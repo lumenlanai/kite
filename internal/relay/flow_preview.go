@@ -19,23 +19,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// flowFrozen is what a confirmation freezes: the plan the user sees and what
-// each step is held to when it is sent. It is app_flow_runs.plan.
-type flowFrozen struct {
-	Plan             wire.FlowPlan    `json:"plan"`
-	Product          wire.FlowProduct `json:"product"`
-	Kind             string           `json:"kind"`
-	VersionLabel     string           `json:"versionLabel,omitempty"`
-	DefinitionDigest string           `json:"definitionDigest"`
-	// Minutes is the run's time limit; a run also ends ten minutes before its
-	// release time.
-	Minutes int              `json:"minutes"`
-	Steps   []flowFrozenStep `json:"steps"`
-
-	// Preflight holds the tools the checks before a run used.
-	Preflight []flowFrozenStep `json:"preflight,omitempty"`
-}
-
+// flowFrozenStep is one step of flowFrozen, found by Group and StepID.
 type flowFrozenStep struct {
 	Group         string `json:"group"`
 	StepID        string `json:"stepId"`
@@ -55,14 +39,6 @@ type flowFrozenStep struct {
 
 	// DeleteLimit is what the flow says a step may delete.
 	DeleteLimit *wire.FlowDeletes `json:"deleteLimit,omitempty"`
-}
-
-// readFlowFrozen reads app_flow_runs.plan back for the checks made before a
-// step is sent.
-func readFlowFrozen(raw []byte) (flowFrozen, error) {
-	var out flowFrozen
-	err := json.Unmarshal(raw, &out)
-	return out, err
 }
 
 type flowPreview struct {
@@ -109,7 +85,10 @@ func (p *flowPreview) block(step, code string, reason wire.LocalText, next *wire
 // for. It reads only: no write, cost or delete tool is called.
 func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (flowFrozen, error) {
 	ctx = withPluginIndex(ctx)
-	store := a.flowStore()
+	if in.Inputs == nil {
+		in.Inputs = map[string]string{}
+	}
+	store := a.flowDefs()
 	f, err := store.flow(ctx, owner, in.FlowID)
 	if err != nil {
 		return flowFrozen{}, err
@@ -131,7 +110,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 		return flowFrozen{}, err
 	}
 	p := &flowPreview{a: a, ctx: ctx, owner: owner, now: time.Now(), def: def, index: index, inputs: in.Inputs, probed: map[string]bool{},
-		out: flowFrozen{Product: def.Product, Kind: def.Kind, VersionLabel: label, DefinitionDigest: version.Digest, Minutes: def.Limits.Minutes,
+		out: flowFrozen{App: f.App, Definition: def,
 			Plan: wire.FlowPlan{FlowID: f.ID, Version: in.Version, Inputs: in.Inputs, Asks: []wire.FlowAsk{}, Steps: []wire.FlowPlanStep{},
 				Keeps: []wire.LocalText{}, Blockers: []wire.FlowBlocker{}}}}
 	if p.states, err = a.flowDependencies(ctx, owner, def); err != nil {
@@ -355,54 +334,17 @@ func (p *flowPreview) reading(label wire.LocalText, ref wire.FlowTool, frozen *f
 
 // flowArgs fills in the inputs. Without a release time the marker stays, and so
 // does every $from: ready reports that nothing is left to fill in.
-func flowArgs(raw json.RawMessage, inputs map[string]string, releaseAt string) (out json.RawMessage, ready bool) {
-	var parsed any = map[string]any{}
-	if len(raw) > 0 && json.Unmarshal(raw, &parsed) != nil {
-		return raw, false
-	}
-	ready = true
-	var fill func(any) any
-	fill = func(value any) any {
-		switch value := value.(type) {
-		case []any:
-			list := make([]any, len(value))
-			for i := range value {
-				list[i] = fill(value[i])
-			}
-			return list
-		case map[string]any:
-			if id, ok := value["$input"].(string); ok {
-				return inputs[id]
-			}
-			if parts, ok := value["$join"].([]any); ok {
-				var joined strings.Builder
-				for _, part := range parts {
-					if text, ok := fill(part).(string); ok {
-						joined.WriteString(text)
-					} else {
-						literal, _ := json.Marshal(part)
-						joined.Write(literal)
-					}
-				}
-				return joined.String()
-			}
-			if _, ok := value["$releaseAt"]; ok && releaseAt != "" {
-				return releaseAt
-			}
-			if _, ok := value["$releaseAt"]; ok || value["$from"] != nil {
-				ready = false
-				return value
-			}
-			object := map[string]any{}
-			for key, item := range value {
-				object[key] = fill(item)
-			}
-			return object
+func flowArgs(raw json.RawMessage, inputs map[string]string, releaseAt string) (json.RawMessage, bool) {
+	var value any = map[string]any{}
+	if len(raw) > 0 {
+		var err error
+		if value, err = flowDecode(raw); err != nil {
+			return raw, false
 		}
-		return value
 	}
-	out, err := json.Marshal(fill(parsed))
-	return out, ready && err == nil
+	filled, missing := flowResolve(value, inputs, nil, releaseAt)
+	out, err := json.Marshal(filled)
+	return out, missing == nil && err == nil
 }
 
 // preview asks the tool what a call would do. The call is never stored or sent.
@@ -627,9 +569,6 @@ func (a *App) postFlowPreview(c *gin.Context) {
 		return
 	}
 	in.FlowID = c.Param("id")
-	if in.Inputs == nil {
-		in.Inputs = map[string]string{}
-	}
 	frozen, err := a.previewFlow(c.Request.Context(), owner, in)
 	if err != nil {
 		writeFlowError(c, err)

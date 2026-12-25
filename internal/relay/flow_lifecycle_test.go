@@ -41,12 +41,7 @@ const flowTestDefinition = `{"schema":1,"product":{"id":"shop","name":"Shop"},"k
 func flowDefinitionsAndPreviews(t *testing.T) {
 	app, router, daemon := setupMCP(t)
 	ctx := t.Context()
-	t.Cleanup(func() {
-		for _, table := range []string{"app_flow_versions", "app_flows"} {
-			_, err := app.mcp.store.db.ExecContext(context.Background(), "DELETE FROM "+table)
-			mcpCheck.NoError(t, err)
-		}
-	})
+	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
 	declared := `,"description":{"zh":"服务器","en":"Servers"},"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token",
 		"type":"secret","label":{"en":"Token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
 		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`
@@ -217,14 +212,19 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	hourly = 20
 
 	plan, _ = preview()
-	// The run that follows reads back exactly what was shown.
-	frozen, err := app.previewFlow(ctx, "user-alice", wire.RunInput{FlowID: first.FlowID, Inputs: map[string]string{"version": "1.2.3"}})
+	// A run keeps what each step is held to, and the digest is of what it keeps.
+	var requested wire.FlowRun
+	send("/v1/flow-runs", wire.RequestRun{FlowID: first.FlowID, Inputs: map[string]string{"version": "1.2.3"}, PlanDigest: plan.PlanDigest,
+		IdempotencyKey: "kept"}, http.StatusOK, &requested)
+	run, _, err := app.flowStore().get(ctx, "user-alice", requested.RunID)
 	mcpCheck.NoError(t, err)
-	raw, err := json.Marshal(frozen)
+	var stored flowFrozen
+	mcpCheck.NoError(t, json.Unmarshal([]byte(run.Plan), &stored))
+	digest, err := stored.digest()
 	mcpCheck.NoError(t, err)
-	stored, err := readFlowFrozen(raw)
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, plan.PlanDigest, stored.Plan.PlanDigest)
+	mcpCheck.Equal(t, plan.PlanDigest, digest)
+	mcpCheck.True(t, len(stored.Steps) == 3 && stored.Steps[0].BindingEpoch != "" && stored.Steps[2].DeleteLimit.Max == 1, stored.Steps)
+	send("/v1/flow-runs/"+requested.RunID+"/control", wire.FlowControl{Action: wire.FlowActionStop, ExpectedRev: requested.Rev}, http.StatusOK, &requested)
 
 	// A script step is checked on its computer, which only probes.
 	save.BaseVersion, save.Scripts = 2, map[string]string{"release.sh": body}

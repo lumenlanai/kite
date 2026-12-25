@@ -19,6 +19,8 @@ import (
 const manifestFile = "manifest.json"
 const signatureFile = manifestFile + ".sig"
 
+var errKeyMismatch = errors.New("签名私钥与仓内公钥不配对")
+
 func main() {
 	if err := run(os.Args[1:], os.Getenv, release.OSSPublicKeyPEM()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -33,7 +35,8 @@ func run(args []string, getenv func(string) string, trustedPEM []byte) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dist := flags.String("dist", "", "release assets directory")
 	version := flags.String("version", "", "release tag")
-	assets := flags.String("assets", string(releasedist.DesktopAssets), "desktop or release-v3")
+	assets := flags.String("assets", string(releasedist.DesktopAssets), "desktop, release-v3 or programs")
+	publicKey := flags.String("public-key", "", "trust only this public key PEM file, for self-built programs")
 	var sums, sumsSHA256 string
 	if args[0] == "sign" {
 		flags.StringVar(&sums, "sums", "", "build SHA256SUMS file")
@@ -48,6 +51,12 @@ func run(args []string, getenv func(string) string, trustedPEM []byte) error {
 	if _, err := release.Compare(*version, *version); err != nil {
 		return err
 	}
+	if *publicKey != "" {
+		var err error
+		if trustedPEM, err = os.ReadFile(*publicKey); err != nil {
+			return err
+		}
+	}
 	trusted, err := release.ParsePublicKeyPEM(trustedPEM)
 	if err != nil {
 		return err
@@ -58,7 +67,11 @@ func run(args []string, getenv func(string) string, trustedPEM []byte) error {
 	if sums == "" || sumsSHA256 == "" {
 		return errors.New("releasesign: -sums and -sums-sha256 are required for sign")
 	}
-	return sign(*dist, *version, sums, sumsSHA256, getenv, trusted, releasedist.AssetSet(*assets))
+	err = sign(*dist, *version, sums, sumsSHA256, getenv, trusted, releasedist.AssetSet(*assets))
+	if errors.Is(err, errKeyMismatch) && *publicKey != "" {
+		return errors.New("releasesign: the signing key does not match -public-key")
+	}
+	return err
 }
 
 func sign(dist, version, sums, sumsSHA256 string, getenv func(string) string, trusted ed25519.PublicKey, set releasedist.AssetSet) error {
@@ -92,7 +105,7 @@ func sign(dist, version, sums, sumsSHA256 string, getenv func(string) string, tr
 	}
 	sig := release.SignBytes(key, raw)
 	if err := release.VerifyBytes(trusted, raw, sig); err != nil {
-		return errors.New("签名私钥与仓内公钥不配对")
+		return errKeyMismatch
 	}
 	return writeManifest(dist, raw, sig)
 }

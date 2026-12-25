@@ -60,7 +60,7 @@ func (a *App) saveFlow(ctx context.Context, owner string, author wire.OpsActor, 
 	def := in.Definition
 	f := flowRow{ID: "fl_" + newOpsID(now)[3:], Owner: owner, App: in.App, ProductID: def.Product.ID, ProductName: def.Product.Name,
 		Kind: def.Kind, Name: strings.TrimSpace(in.Name), CreatedMS: now.UnixMilli(), UpdatedMS: now.UnixMilli()}
-	store := a.flowStore()
+	store := a.flowDefs()
 	if in.FlowID == "" {
 		bad("baseVersion", in.BaseVersion == 0)
 	} else {
@@ -132,7 +132,7 @@ func diffFlowVersions(older, newer flowVersionRow) wire.FlowDiff {
 	for _, id := range afterOrder {
 		next := after[id]
 		previous, existed := before[id]
-		change := wire.FlowStepDiff{StepID: id, Label: next.step.Label, Change: "added", Lines: flowChanged(previous.lines, next.lines)}
+		change := wire.FlowStepDiff{StepID: id, Label: next.step.Label, Change: "added", Lines: flowLineDiff(previous.lines, next.lines)}
 		if existed {
 			change.Change = "changed"
 		}
@@ -143,7 +143,7 @@ func diffFlowVersions(older, newer flowVersionRow) wire.FlowDiff {
 	for _, id := range beforeOrder {
 		if _, kept := after[id]; !kept {
 			out.Steps = append(out.Steps, wire.FlowStepDiff{StepID: id, Label: before[id].step.Label, Change: "removed",
-				Lines: flowChanged(before[id].lines, nil)})
+				Lines: flowLineDiff(before[id].lines, nil)})
 		}
 	}
 	// Everything outside the steps: limits, inputs and the checks before a run.
@@ -151,7 +151,7 @@ func diffFlowVersions(older, newer flowVersionRow) wire.FlowDiff {
 		def.Steps, def.Undo, def.Always = nil, nil, nil
 		return flowLines(def)
 	}
-	if lines := flowChanged(outside(older.Definition), outside(newer.Definition)); len(lines) > 0 {
+	if lines := flowLineDiff(outside(older.Definition), outside(newer.Definition)); len(lines) > 0 {
 		out.Steps = append(out.Steps, wire.FlowStepDiff{Label: flowSentence("flow.blocker.settings_changed", wire.LocalText{}), Change: "changed", Lines: lines})
 	}
 	names := []string{}
@@ -208,7 +208,7 @@ func flowLines(value any) []string {
 	return out
 }
 
-func flowChanged(before, after []string) []string {
+func flowLineDiff(before, after []string) []string {
 	out := []string{}
 	for _, line := range before {
 		if !slices.Contains(after, line) {
@@ -232,7 +232,7 @@ func (a *App) getFlows(c *gin.Context) {
 	if err != nil || limit < 1 || limit > 100 {
 		limit = flowPageSize
 	}
-	ctx, store := c.Request.Context(), a.flowStore()
+	ctx, store := c.Request.Context(), a.flowDefs()
 	rows, next, err := store.list(ctx, owner, c.Query("app"), c.Query("after"), limit)
 	ids := make([]any, 0, len(rows))
 	for _, row := range rows {
@@ -262,7 +262,7 @@ func (a *App) getFlow(c *gin.Context) {
 	if !ok {
 		return
 	}
-	ctx, store := c.Request.Context(), a.flowStore()
+	ctx, store := c.Request.Context(), a.flowDefs()
 	detail, err := func() (wire.FlowDetail, error) {
 		var out wire.FlowDetail
 		f, err := store.flow(ctx, owner, c.Param("id"))

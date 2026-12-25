@@ -1,10 +1,8 @@
 {
   "entries": [
-    {"symbol": "internal/relay/flow_jobs.go::App.dispatchFlowJob", "consumerLane": "R1", "reason": "sends a script step to its computer; the executor calls it"},
-    {"symbol": "internal/relay/flow_jobs.go::App.cancelFlowJob", "consumerLane": "R1", "reason": "stops a script job while its run is finishing"},
-    {"symbol": "internal/relay/flow_jobs.go::App.flowJobTarget", "consumerLane": "R1", "reason": "only reached through dispatchFlowJob and cancelFlowJob"},
-    {"symbol": "internal/relay/flow_jobs.go::App.sendFlowJob", "consumerLane": "R1", "reason": "only reached through dispatchFlowJob and cancelFlowJob"},
-    {"symbol": "internal/relay/flows/keys.go::NoticeID", "consumerLane": "R6", "reason": "frozen delivery id for run notices"},
-    {"symbol": "internal/relay/flow_preview.go::readFlowFrozen", "consumerLane": "R4", "reason": "reads the frozen plan for the checks before a step is sent"}
+    {"symbol": "internal/relay/flow_engine.go::App.decideFlowRun", "consumerLane": "R7", "reason": "run state transition for the confirmation endpoint"},
+    {"symbol": "internal/relay/flow_run.go::flowTx.approve", "consumerLane": "R7", "reason": "only reached through decideFlowRun"},
+    {"symbol": "internal/relay/flow_jobs.go::App.cancelFlowJob", "consumerLane": "R5", "reason": "stops a script job while its run is finishing"},
+    {"symbol": "internal/relay/flows/keys.go::NoticeID", "consumerLane": "R6", "reason": "frozen delivery id for run notices"}
   ]
 }

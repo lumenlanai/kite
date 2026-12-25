@@ -2,219 +2,258 @@ package relay
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
-	"github.com/lumenlanai/kite/internal/relay/flows"
 	"github.com/lumenlanai/kite/wire"
 )
 
-// Flows and their versions live in MySQL only, like the connections they call:
-// the routes are refused without it. Runs are written elsewhere; this file only
-// reads them.
+var (
+	errFlowMissing   = errors.New("flow run not found")
+	errFlowSlotTaken = errors.New("another run holds the slot")
+	errFlowKeyTaken  = errors.New("request key already used")
+)
 
-const flowColumns = "id,owner,app,product_id,product_name,kind,name,version,created_at_ms,updated_at_ms"
+const (
+	flowLogMaxLines  = 2000
+	flowLogKept      = 90 * 24 * time.Hour
+	flowRunKept      = 180 * 24 * time.Hour
+	flowLogLineBytes = 2000
+)
 
-type flowRow struct {
-	ID, Owner, App, ProductID, ProductName, Kind, Name string
-	Version                                            int
-	CreatedMS, UpdatedMS                               int64
+// flowStore keeps runs, their steps and their log.
+type flowStore interface {
+	create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent) error
+	// get reads a run and its steps; an empty owner reads any account's.
+	get(ctx context.Context, owner, runID string) (flowRun, []flowRunStep, error)
+	byKey(ctx context.Context, owner, key string) (string, error)
+	active(ctx context.Context, owner, productID, kind string) (string, error)
+	// jobRun finds the unended run with a step under this job id.
+	jobRun(ctx context.Context, jobID string) (string, error)
+	// update locks one run, lets change edit it and saves what changed, all or nothing.
+	update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error
+	// due lists unleased runs with something to move.
+	due(ctx context.Context, now int64, limit int) ([]string, error)
+	lastSeq(ctx context.Context, runID string) (int64, error)
+	// postpone puts off an unleased run without reading its plan.
+	postpone(ctx context.Context, runID string, now, until int64) error
+	purgeOwner(ctx context.Context, owner string) error
+	prune(ctx context.Context, now int64) error
 }
 
-func (f flowRow) view() wire.Flow {
-	return wire.Flow{FlowID: f.ID, App: f.App, Product: wire.FlowProduct{ID: f.ProductID, Name: f.ProductName},
-		Kind: f.Kind, Name: f.Name, Version: f.Version, UpdatedAt: flowTime(f.UpdatedMS)}
-}
-
-func scanFlow(row interface{ Scan(...any) error }) (flowRow, error) {
-	var f flowRow
-	err := row.Scan(&f.ID, &f.Owner, &f.App, &f.ProductID, &f.ProductName, &f.Kind, &f.Name, &f.Version, &f.CreatedMS, &f.UpdatedMS)
-	return f, err
-}
-
-func flowTime(ms int64) string {
-	if ms == 0 {
-		return ""
+// flowChanged applies change and, when a reader could see the difference, moves
+// the revision on. Taking or releasing a lease does not.
+func flowChanged(t *flowTx, change func(*flowTx) error) (bool, error) {
+	if err := json.Unmarshal([]byte(t.run.Plan), &t.frozen); err != nil {
+		return false, err
 	}
-	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
-}
-
-type flowStore struct{ db *sql.DB }
-
-func (a *App) flowStore() flowStore { return flowStore{db: a.mcp.store.db} }
-
-func flowRefusal(code string) *flows.Error {
-	return &flows.Error{FlowErrorResponse: wire.FlowErrorResponse{Code: code}}
-}
-
-func flowConflict(version int) error {
-	refused := flowRefusal(wire.FlowErrVersionConflict)
-	refused.Version = &version
-	return refused
-}
-
-// flow answers flow_not_found for someone else's flow too.
-func (s flowStore) flow(ctx context.Context, owner, id string) (flowRow, error) {
-	f, err := scanFlow(s.db.QueryRowContext(ctx, "SELECT "+flowColumns+" FROM app_flows WHERE id=? AND owner=?", id, owner))
-	if errors.Is(err, sql.ErrNoRows) {
-		return f, flowRefusal(wire.FlowErrNotFound)
+	before, steps := t.run, slices.Clone(t.steps)
+	if err := change(t); err != nil {
+		return false, err
 	}
-	return f, err
+	visible := before
+	visible.LeaseOwner, visible.LeaseUntil, visible.LeaseEpoch = t.run.LeaseOwner, t.run.LeaseUntil, t.run.LeaseEpoch
+	if visible != t.run || len(t.events) != 0 || !reflect.DeepEqual(flowVisibleSteps(steps), flowVisibleSteps(t.steps)) {
+		t.run.Rev++
+		return true, nil
+	}
+	return before != t.run || !reflect.DeepEqual(steps, t.steps), nil
 }
 
-// list returns the flows changed most recently first. after is the last row of
-// the page before.
-func (s flowStore) list(ctx context.Context, owner, app, after string, limit int) ([]flowRow, string, error) {
-	query, args := "SELECT "+flowColumns+" FROM app_flows WHERE owner=?", []any{owner}
-	if app != "" {
-		query, args = query+" AND app=?", append(args, app)
+// flowVisibleSteps drops what only the executor reads: when to check next, what
+// later steps take from this one and a hold's count of misses.
+func flowVisibleSteps(steps []flowRunStep) []flowRunStep {
+	visible := slices.Clone(steps)
+	for i := range visible {
+		visible[i].NextCheckAt, visible[i].Output, visible[i].Created = 0, nil, nil
 	}
-	if stamp, id, ok := strings.Cut(after, ":"); ok {
-		ms, err := strconv.ParseInt(stamp, 10, 64)
-		if err != nil {
-			return nil, "", flowRefusal(wire.FlowErrInvalid)
+	return visible
+}
+
+// flowDue says whether an executor has something to do with an unleased run.
+// Finishing runs are left for the cleanup to claim.
+func flowDue(run flowRun, now int64) bool {
+	if run.LeaseUntil > now {
+		return false
+	}
+	switch run.State {
+	case wire.FlowRunAwaitingApproval:
+		return run.CreatedAt <= now-flowApprovalTTL.Milliseconds()
+	case wire.FlowRunRunning, wire.FlowRunPaused:
+		return true
+	}
+	return false
+}
+
+func flowOmitted(seq int64) wire.FlowEvent {
+	return wire.FlowEvent{Seq: seq, Level: flowLogOmitted, Text: strconv.FormatInt(seq, 10)}
+}
+
+type memFlowRun struct {
+	run    flowRun
+	steps  []flowRunStep
+	events []wire.FlowEvent
+}
+
+type memFlowStore struct {
+	mu   sync.Mutex
+	runs map[string]*memFlowRun
+}
+
+func newMemFlowStore() *memFlowStore { return &memFlowStore{runs: map[string]*memFlowRun{}} }
+
+func (s *memFlowStore) create(_ context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, other := range s.runs {
+		if other.run.Owner != run.Owner {
+			continue
 		}
-		query, args = query+" AND (updated_at_ms<? OR updated_at_ms=? AND id<?)", append(args, ms, ms, id)
-	}
-	rows, err := s.db.QueryContext(ctx, query+" ORDER BY updated_at_ms DESC,id DESC LIMIT ?", append(args, limit+1)...)
-	out, err := mcpRows(rows, err, scanFlow)
-	if err != nil || len(out) <= limit {
-		return out, "", err
-	}
-	last := out[limit-1]
-	return out[:limit], strconv.FormatInt(last.UpdatedMS, 10) + ":" + last.ID, nil
-}
-
-type flowVersionRow struct {
-	wire.FlowVersion
-	Scripts map[string]string
-}
-
-func (s flowStore) version(ctx context.Context, flowID string, version int, withScripts bool) (flowVersionRow, error) {
-	out := flowVersionRow{FlowVersion: wire.FlowVersion{FlowID: flowID, Version: version}}
-	var definition, author []byte
-	var scripts sql.NullString
-	var created int64
-	err := s.db.QueryRowContext(ctx, "SELECT digest,definition,IF(?,scripts,NULL),note,author,created_at_ms FROM app_flow_versions WHERE flow_id=? AND version=?",
-		withScripts, flowID, version).Scan(&out.Digest, &definition, &scripts, &out.Note, &author, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, flowRefusal(wire.FlowErrNotFound)
-	}
-	if err != nil {
-		return out, err
-	}
-	out.CreatedAt = flowTime(created)
-	if scripts.Valid {
-		if err := json.Unmarshal([]byte(scripts.String), &out.Scripts); err != nil {
-			return out, err
+		if other.run.RequestKey == run.RequestKey {
+			return errFlowKeyTaken
+		}
+		if !flowRunEnded(other.run.State) && other.run.ProductID == run.ProductID && other.run.Kind == run.Kind {
+			return errFlowSlotTaken
 		}
 	}
-	return out, errors.Join(json.Unmarshal(definition, &out.Definition), json.Unmarshal(author, &out.Author))
+	entry := &memFlowRun{run: run, steps: slices.Clone(steps)}
+	entry.append(events, run.CreatedAt)
+	s.runs[run.ID] = entry
+	return nil
 }
 
-// save adds a version to a flow, or creates the flow when base is zero. A
-// version is never changed once written.
-func (s flowStore) save(ctx context.Context, f flowRow, base int, v flowVersionRow) error {
-	definition, err := json.Marshal(v.Definition)
-	if err != nil {
-		return err
-	}
-	author, err := json.Marshal(v.Author)
-	if err != nil {
-		return err
-	}
-	var scripts any
-	if len(v.Scripts) > 0 {
-		raw, err := json.Marshal(v.Scripts)
-		if err != nil {
-			return err
+func (e *memFlowRun) append(events []wire.FlowEvent, now int64) {
+	for _, event := range events {
+		last := int64(0)
+		if n := len(e.events); n != 0 {
+			last = e.events[n-1].Seq
 		}
-		scripts = string(raw)
+		event.Seq, event.At = last+1, flowTime(now)
+		e.events = append(e.events, event)
 	}
-	err = mcpStore{db: s.db}.transaction(ctx, func(tx *sql.Tx) error {
-		if base == 0 {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO app_flows ("+flowColumns+") VALUES ("+mcpSQLSlots(10)+")",
-				f.ID, f.Owner, f.App, f.ProductID, f.ProductName, f.Kind, f.Name, v.Version, f.CreatedMS, f.UpdatedMS); err != nil {
-				return err
-			}
-		} else {
-			result, err := tx.ExecContext(ctx, "UPDATE app_flows SET name=?,product_name=?,version=?,updated_at_ms=? WHERE id=? AND owner=? AND version=?",
-				f.Name, f.ProductName, v.Version, f.UpdatedMS, f.ID, f.Owner, base)
-			if err != nil {
-				return err
-			}
-			if n, err := result.RowsAffected(); err != nil || n == 0 {
-				return errors.Join(err, flowConflict(base+1))
-			}
+	if n := len(e.events); n != 0 && e.events[n-1].Seq > flowLogMaxLines {
+		cut := e.events[n-1].Seq - flowLogMaxLines + 1
+		e.events = slices.DeleteFunc(e.events, func(event wire.FlowEvent) bool { return event.Seq <= cut })
+		e.events = slices.Insert(e.events, 0, flowOmitted(cut))
+	}
+}
+
+func (s *memFlowStore) get(_ context.Context, owner, runID string) (flowRun, []flowRunStep, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.runs[runID]
+	if !ok || owner != "" && entry.run.Owner != owner {
+		return flowRun{}, nil, errFlowMissing
+	}
+	return entry.run, slices.Clone(entry.steps), nil
+}
+
+func (s *memFlowStore) find(match func(flowRun) bool) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, entry := range s.runs {
+		if match(entry.run) {
+			return id, nil
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO app_flow_versions (flow_id,version,digest,definition,scripts,note,author,created_at_ms) VALUES ("+mcpSQLSlots(8)+")",
-			f.ID, v.Version, v.Digest, string(definition), scripts, v.Note, string(author), f.UpdatedMS)
-		return err
+	}
+	return "", errFlowMissing
+}
+
+func (s *memFlowStore) byKey(_ context.Context, owner, key string) (string, error) {
+	return s.find(func(run flowRun) bool { return run.Owner == owner && run.RequestKey == key })
+}
+
+func (s *memFlowStore) active(_ context.Context, owner, productID, kind string) (string, error) {
+	return s.find(func(run flowRun) bool {
+		return run.Owner == owner && run.ProductID == productID && run.Kind == kind && !flowRunEnded(run.State)
 	})
-	if mcpDuplicate(err) {
-		// Another flow already has this name for the product and purpose.
-		var version int
-		if read := s.db.QueryRowContext(ctx, "SELECT version FROM app_flows WHERE owner=? AND app=? AND product_id=? AND kind=? AND name=?",
-			f.Owner, f.App, f.ProductID, f.Kind, f.Name).Scan(&version); read != nil {
-			return errors.Join(err, read)
+}
+
+func (s *memFlowStore) jobRun(_ context.Context, jobID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, entry := range s.runs {
+		if !flowRunEnded(entry.run.State) && slices.ContainsFunc(entry.steps, func(row flowRunStep) bool { return row.JobID == jobID }) {
+			return id, nil
 		}
-		return flowConflict(version)
 	}
-	return err
+	return "", errFlowMissing
 }
 
-const flowRunColumns = "r.id,r.flow_id,f.app,f.product_id,f.product_name,r.kind,r.version_label,r.state,r.code,r.rev,r.started_at_ms,r.finished_at_ms"
-
-func scanFlowRunSummary(row interface{ Scan(...any) error }) (wire.FlowRunSummary, error) {
-	var r wire.FlowRunSummary
-	var started, finished sql.NullInt64
-	err := row.Scan(&r.RunID, &r.FlowID, &r.App, &r.Product.ID, &r.Product.Name, &r.Kind, &r.VersionLabel, &r.State, &r.Code, &r.Rev, &started, &finished)
-	r.StartedAt, r.FinishedAt = flowTime(started.Int64), flowTime(finished.Int64)
-	return r, err
+func (s *memFlowStore) update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.runs[runID]
+	if !ok {
+		return errFlowMissing
+	}
+	t := &flowTx{ctx: ctx, now: now, run: entry.run, steps: slices.Clone(entry.steps)}
+	changed, err := flowChanged(t, change)
+	if err != nil || !changed {
+		return err
+	}
+	entry.run, entry.steps = t.run, t.steps
+	entry.append(t.events, now)
+	return nil
 }
 
-// lastRuns returns the newest run of each flow that has one.
-func (s flowStore) lastRuns(ctx context.Context, owner string, ids []any) (map[string]*wire.FlowRunSummary, error) {
-	out := map[string]*wire.FlowRunSummary{}
-	if len(ids) == 0 {
-		return out, nil
+func (s *memFlowStore) due(_ context.Context, now int64, limit int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []string
+	for id, entry := range s.runs {
+		if len(ids) < limit && flowDue(entry.run, now) {
+			ids = append(ids, id)
+		}
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+flowRunColumns+" FROM app_flow_runs r JOIN app_flows f ON f.id=r.flow_id WHERE r.owner=? AND r.id IN ("+
-		"SELECT SUBSTRING_INDEX(GROUP_CONCAT(id ORDER BY created_at_ms DESC,id DESC),',',1) FROM app_flow_runs WHERE owner=? AND flow_id IN ("+
-		mcpSQLSlots(len(ids))+") GROUP BY flow_id)", append([]any{owner, owner}, ids...)...)
-	runs, err := mcpRows(rows, err, scanFlowRunSummary)
-	for _, run := range runs {
-		out[run.FlowID] = &run
-	}
-	return out, err
+	return ids, nil
 }
 
-// activeRun is the unfinished run holding the product and purpose, if any.
-func (s flowStore) activeRun(ctx context.Context, owner, productID, kind string) (*wire.FlowRunSummary, error) {
-	run, err := scanFlowRunSummary(s.db.QueryRowContext(ctx, "SELECT "+flowRunColumns+
-		" FROM app_flow_runs r JOIN app_flows f ON f.id=r.flow_id WHERE r.active_key=?", owner+"|"+productID+"|"+kind))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+func (s *memFlowStore) postpone(_ context.Context, runID string, now, until int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.runs[runID]; ok && entry.run.LeaseUntil <= now {
+		entry.run.LeaseUntil = until
 	}
-	return &run, err
+	return nil
 }
 
-// succeeded reports the flow version of the last run that succeeded (0 for
-// none), and whether this version label was released before.
-func (s flowStore) succeeded(ctx context.Context, owner string, f flowRow, label string) (version int, released bool, err error) {
-	err = s.db.QueryRowContext(ctx, "SELECT version FROM app_flow_runs WHERE flow_id=? AND owner=? AND state=? ORDER BY created_at_ms DESC LIMIT 1",
-		f.ID, owner, wire.FlowRunSucceeded).Scan(&version)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, false, err
+func (s *memFlowStore) lastSeq(_ context.Context, runID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.runs[runID]; ok && len(entry.events) != 0 {
+		return entry.events[len(entry.events)-1].Seq, nil
 	}
-	if label == "" || f.Kind != wire.FlowKindRelease {
-		return version, false, nil
+	return 0, nil
+}
+
+func (s *memFlowStore) purgeOwner(_ context.Context, owner string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, entry := range s.runs {
+		if entry.run.Owner == owner {
+			delete(s.runs, id)
+		}
 	}
-	err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_flow_runs WHERE owner=? AND product_id=? AND kind=? AND version_label=? AND state=?)",
-		owner, f.ProductID, f.Kind, label, wire.FlowRunSucceeded).Scan(&released)
-	return version, released, err
+	return nil
+}
+
+func (s *memFlowStore) prune(_ context.Context, now int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, entry := range s.runs {
+		switch finished := entry.run.FinishedAt; {
+		case finished == 0:
+		case finished < now-flowRunKept.Milliseconds():
+			delete(s.runs, id)
+		case finished < now-flowLogKept.Milliseconds():
+			entry.events = nil
+		}
+	}
+	return nil
 }

@@ -3,18 +3,9 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
-	"net"
-	"net/http"
-	"net/netip"
-	"reflect"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -25,66 +16,6 @@ const (
 	flowProbePrefix = "flow_probe_"
 	flowProbeWait   = 20 * time.Second
 )
-
-// flowHTTP reaches public addresses only. Every connection is checked after the
-// name is resolved, and a redirect is not followed.
-var flowHTTP = &http.Client{
-	Timeout: 10 * time.Second,
-	Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 5 * time.Second,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			target, err := netip.ParseAddrPort(address)
-			if err != nil || !dialpolicy.AllowedUpstream(target.Addr(), false, nil) {
-				return errMCPUpstreamDenied
-			}
-			return nil
-		}}).DialContext},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-func flowFetch(ctx context.Context, address string) ([]byte, error) {
-	if !flowPublicURL(address) {
-		return nil, errMCPUpstreamDenied
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
-	response, err := flowHTTP.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("flow check: " + response.Status)
-	}
-	return io.ReadAll(io.LimitReader(response.Body, 256<<10))
-}
-
-// flowPath reads "a.b.0.c" from a JSON document.
-func flowPath(raw []byte, path string) (any, bool) {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
-		return nil, false
-	}
-	for _, segment := range strings.Split(path, ".") {
-		switch node := value.(type) {
-		case map[string]any:
-			var ok bool
-			if value, ok = node[segment]; !ok {
-				return nil, false
-			}
-		case []any:
-			i, err := strconv.Atoi(segment)
-			if err != nil || i < 0 || i >= len(node) {
-				return nil, false
-			}
-			value = node[i]
-		default:
-			return nil, false
-		}
-	}
-	return value, true
-}
 
 // preflight runs one read-only check before anything is confirmed.
 func (p *flowPreview) preflight(check wire.FlowPreflight) error {
@@ -110,12 +41,13 @@ func (p *flowPreview) preflight(check wire.FlowPreflight) error {
 			body = envelope.Content
 		}
 	} else {
-		body, _ = flowFetch(p.ctx, check.Check.URL)
+		body, _ = p.a.readFlowURL(p.ctx, check.Check.URL)
 	}
 	want, ready := flowArgs(check.Check.Equals, p.inputs, "")
-	var expected any
-	found, ok := flowPath(body, check.Check.Path)
-	if ready && ok && json.Unmarshal(want, &expected) == nil && reflect.DeepEqual(found, expected) {
+	expected, wantErr := flowDecode(want)
+	answer, bodyErr := flowDecode(body)
+	found, ok := flowPath(answer, check.Check.Path)
+	if ready && ok && wantErr == nil && bodyErr == nil && flowSame(found, expected) {
 		return nil
 	}
 	p.block(check.ID, "preflight_failed", flowSentence("flow.blocker.preflight_failed", check.Label), flowNext("retry_later"))
