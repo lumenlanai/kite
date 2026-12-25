@@ -346,7 +346,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				launchProvider, launchModel, hasLaunch = provider, id, true
 			}
 		}
-		if patch := dshACPPatch(startCtx, cmd, meta.vendor, spec.ExtraArgs, &managed.launch, keyResult.Identity.Source == "key", hasLaunch, launchProvider, launchModel); len(patch) > 0 {
+		if patch := dshACPPatch(prepCtx, cmd, meta.vendor, spec.ExtraArgs, &managed.launch, keyResult.Identity.Source == "key", hasLaunch, launchProvider, launchModel); len(patch) > 0 {
 			var args []string
 			args, cleanupPatch, err = stageDSHPatch("", patch)
 			if err != nil {
