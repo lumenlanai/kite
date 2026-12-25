@@ -55,7 +55,6 @@ func Serve(ctx context.Context, address string, plugin *server.Server) error {
 			return
 		}
 		// The frame opens the plugin's own views only, as in Kite.
-		w.Header().Set("Content-Security-Policy", "frame-src http://"+r.Host+"/app/view/")
 		_ = devHostPage.Execute(w, map[string]any{
 			"Entry": entry, "ConfirmTools": template.JS(confirmJSON), "ConfirmToken": confirmToken,
 		})

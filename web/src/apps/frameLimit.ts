@@ -13,6 +13,7 @@ export function limitFrames(): Promise<boolean> {
 }
 
 async function apply(): Promise<boolean> {
+  if (document) return true
   const views = new URL(`${config.apiBase}/apps/views/`, location.href).href
   if (!meta) {
     meta = document.createElement('meta')
