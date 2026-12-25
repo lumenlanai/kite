@@ -107,7 +107,7 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(unread b
 	// Runs tell this conversation how they end.
 	db := app.opsCalls().db
 	session, _ := app.sessions.Get("s-mcp-fixture")
-	mcpCheck.NoError(t, NewMysqlSessionRepo(&MySQLStore{db: db}).SaveSession(session))
+	mcpCheck.NoError(t, NewMysqlSessionRepo(app.db.(*MySQLStore)).SaveSession(session))
 	app.watch, app.deliveries = newWatchService(app, db), newSessionDeliveryStore(db)
 	tool := func(id, risk string) wire.FlowStep {
 		return wire.FlowStep{ID: id, Kind: wire.FlowStepTool, TimeoutSec: 60, Tool: &wire.FlowTool{Name: risk}}
