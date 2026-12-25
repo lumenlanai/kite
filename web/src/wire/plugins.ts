@@ -158,6 +158,8 @@ export interface PluginApp {
   navDefault: 'shown' | 'hidden'
   uses: string[]
   opens: string
+  /** 清单里列出的、这个应用能打开的其它应用。 */
+  canOpen?: string[]
   needsMachine?: string
 }
 

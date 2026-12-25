@@ -61,6 +61,7 @@
   "GET /v1/agents/supported",
   "GET /v1/approvals",
   "GET /v1/apps/:installId/calls/:callId",
+  "GET /v1/apps/:installId/links",
   "GET /v1/apps/:installId/state/:view",
   "GET /v1/apps/views/:ticket",
   "GET /v1/archives",

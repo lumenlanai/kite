@@ -1,10 +1,10 @@
 // 云鸢：应用自己的设置、关联的对话与文件、请云鸢打开原处；另外三个来源也经这里调用。
 // 工具名、错误码和原始字段只在 sources/ 里出现。
-import type { KiteApp, ToolResult } from '../../../packages/kite-app-ui/src'
+import type { KiteApp, RefusalDetail, ToolResult } from '../../../packages/kite-app-ui/src'
 import type { AppConversation, AppData, AppFileLayer, LinkedSession, LinkedWork } from '../../../src/wire/apps'
 import type { Candidate } from '../facts'
 import type { LocalText } from '../../../src/wire/events'
-import { both, lt, type MessageKey } from '../i18n'
+import { both, lt, t, type MessageKey } from '../i18n'
 import { size, stamp } from '../texts'
 import type { DeliveryFile, DeliveryOpen, DeliverySession, DeliveryTodo, OutputLine, WaitReason } from '../types'
 
@@ -15,7 +15,7 @@ export class Unread extends Error {
   constructor(readonly why: Why) { super(why) }
 }
 
-type Failure = { code?: string; data?: { permission?: string; toolCode?: string } }
+type Failure = { code?: string; data?: { permission?: string; toolCode?: string; detail?: RefusalDetail } }
 const codeOf = (e: unknown) => (e as Failure).data?.toolCode ?? (e as Failure).code ?? ''
 function whyOf(e: unknown): Why {
   const { data } = e as Failure
@@ -48,16 +48,29 @@ const REFUSED: Record<string, MessageKey> = {
   criterion_needs_agent_closable: 'delivery.err.human', invalid_params: 'delivery.err.refused',
 }
 export class Unsaved extends Error {
-  constructor(readonly code: string) { super(code) }
-  get text(): MessageKey { return REFUSED[this.code] ?? 'delivery.err.save' }
+  constructor(readonly code: string, readonly detail?: RefusalDetail) { super(code) }
+  get text(): string { return this.say(this.detail?.message ?? '') }
+  /** 只说这一条的原因：位置已经标在那一条上，开头的位置就不再写 */
+  get own(): string { return this.say((this.detail?.message ?? '').replace(/^(?:(?:closeCriteria|acceptance)\[[^\]]*\](?:\.\w+)?|C\d+)\s*/, '')) }
+  /** 对方说出了是第几条要求，从 1 数起 */
+  get nth(): number | undefined {
+    const [, n] = `${this.detail?.field ?? ''} ${this.detail?.message ?? ''}`.match(/closeCriteria\[C(\d+)\]|^\s*C(\d+)\b/)?.filter(Boolean) ?? []
+    return n ? Number(n) : undefined
+  }
+  private say(message: string): string {
+    const { source } = this.detail ?? {}
+    // 云鸢自己的原因这里有对应的话，优先用
+    if (message && (source === 'plugin' || !REFUSED[this.code])) return t('delivery.err.said', { who: t(source === 'plugin' ? 'delivery.source.robin' : 'delivery.err.kite'), message })
+    return t(REFUSED[this.code] ?? 'delivery.err.save')
+  }
   /** 是这条内容不收，换个写法就可以；其余的再写别的也一样 */
   get content(): boolean { return this.code === 'criterion_needs_agent_closable' || this.code === 'invalid_params' }
 }
-export const unsaved = (e: unknown): MessageKey => (e instanceof Unsaved ? e.text : 'delivery.err.save')
+export const unsaved = (e: unknown): MessageKey => (e instanceof Unsaved && REFUSED[e.code]) || 'delivery.err.save'
 /** 写一次。需要用户在云鸢里点头的，等到有结果才返回。 */
 export async function write<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T | undefined> {
   let result: ToolResult
-  try { result = await app.callTool(name, args) } catch (e) { throw new Unsaved(codeOf(e)) }
+  try { result = await app.callTool(name, args) } catch (e) { throw new Unsaved(codeOf(e), (e as Failure).data?.detail) }
   if (result.isError) throw new Unsaved((result.structuredContent as { code?: string } | undefined)?.code ?? '')
   // 已经写进去了，回来的内容读不出也算成功
   try { return contentOf<T>(result) } catch { return undefined }

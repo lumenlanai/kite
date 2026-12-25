@@ -19,6 +19,16 @@ export interface AppCallReply {
   callId?: string
   decision?: OpsNeedsConfirmation
   code?: string
+  /** 只在失败时有。 */
+  detail?: AppCallDetail
+}
+/** 为什么没收：纯文本、不超过 500 字、已隐去像密钥的内容。source 说明是谁说的；只知道位置或原因时 message 是空的。 */
+export interface AppCallDetail {
+  source: 'plugin' | 'kite'
+  message: string
+  field?: string
+  reason?: string
+  vendorCode?: string
 }
 export interface OpsNeedsConfirmation {
   status: 'needs_confirmation'
@@ -203,6 +213,7 @@ export const APP_RPC_METHODS = {
   setViewState: 'ui/set-view-state',
   logMessage: 'notifications/message',
   navigate: 'kite/navigate',
+  back: 'kite/back',
   hostOpen: 'kite/host.open',
   port: 'kite/port',
 } as const

@@ -295,6 +295,11 @@ it('行上开机只发一次 tools/call（名字与参数取自 actionCalls）�
   expect(called('aliyun_start_server')).toHaveLength(2)
   expect(toasts()).toEqual(['你没有同意这一步'])
   expect(layout()).toEqual(before)
+  // 对方说了为什么没收：照原话，并写明是谁说的。
+  toastItems.value = []
+  h.replies.aliyun_start_server = () => { throw new KiteAppError('failed', 'mcp_tool_failed', -32008, { toolCode: 'zone_closed', detail: { source: 'plugin', message: '这个可用区已停售' } }) }
+  await click(w, '[data-act="start"]')
+  expect(toasts()).toEqual(['Cloud A：这个可用区已停售'])
   w.unmount()
 
   // 删除类动作：参数照 actionCalls 原样发（发信域名要数字编号）；行尾按钮是危险色。

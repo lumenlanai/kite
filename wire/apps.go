@@ -24,6 +24,19 @@ type AppCallReply struct {
 	CallID   string                `json:"callId,omitempty"`
 	Decision *OpsNeedsConfirmation `json:"decision,omitempty"`
 	Code     string                `json:"code,omitempty"`
+	// Detail is only on a failed call.
+	Detail *AppCallDetail `json:"detail,omitempty"`
+}
+
+// AppCallDetail is why a call was refused, in the words of whoever refused it:
+// plain text of at most 500 characters, with anything like a secret removed.
+// Message is empty when only the place or the reason is known.
+type AppCallDetail struct {
+	Source     string `json:"source"` // plugin | kite
+	Message    string `json:"message"`
+	Field      string `json:"field,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	VendorCode string `json:"vendorCode,omitempty"`
 }
 
 type AppStateView struct {
@@ -271,6 +284,7 @@ const (
 	AppMethodSetViewState      = "ui/set-view-state"
 	AppMethodLogMessage        = "notifications/message"
 	AppMethodNavigate          = "kite/navigate"
+	AppMethodBack              = "kite/back"
 	AppMethodHostOpen          = "kite/host.open"
 	AppMethodPort              = "kite/port"
 )

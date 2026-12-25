@@ -522,7 +522,8 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		app := &wire.PluginApp{
 			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
 			Uses: append([]string{}, manifest.App.Uses...), Opens: "/apps/" + install.Name,
-			Views: make([]wire.PluginAppView, 0, len(manifest.App.Views)),
+			CanOpen: manifest.App.Opens,
+			Views:   make([]wire.PluginAppView, 0, len(manifest.App.Views)),
 		}
 		if app.NavDefault == "" {
 			app.NavDefault = "shown"
@@ -914,6 +915,9 @@ type addonProblem struct {
 	Permission string
 	// Relay says the result that came with the error answers the caller.
 	Relay, listed bool
+	// said is the plugin's own refusal, credentials removed. Only applications
+	// are shown it when the code answers for it elsewhere.
+	said string
 }
 
 func (e addonProblem) Error() string { return e.Code }

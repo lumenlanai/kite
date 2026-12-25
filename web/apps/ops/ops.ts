@@ -37,9 +37,13 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   server_quota_exceeded: 'ops.err.quotaExceeded',
 }
 /** 给人看的错误：宿主与工具只回错误码，话由这里按码查，认不得的码说一句通用的。 */
-export function errorText(error: unknown): string {
-  const key = error instanceof KiteAppError ? ERROR_KEYS[error.code] : undefined
-  return t(key ?? 'ops.err.generic', vaultParams())
+export function errorText(error: unknown, service = ''): string {
+  if (!(error instanceof KiteAppError)) return t('ops.err.generic', vaultParams())
+  const code = (error.data as { toolCode?: string } | undefined)?.toolCode ?? error.code
+  const { source, message } = error.detail ?? {}
+  // 只知道「没收」时，对方说了为什么就照它的原话，并写明是谁说的。
+  if (message && (!ERROR_KEYS[code] || code === 'ops_upstream_rejected')) return t('ops.err.said', { who: source === 'plugin' ? service || t('ops.err.service') : t('ops.err.kite'), message })
+  return t(ERROR_KEYS[code] ?? 'ops.err.generic', vaultParams())
 }
 /** 工具自己报了错（isError）：按结果里的码抛成与宿主错误一样的形状。 */
 export function failure(result: ToolResult): KiteAppError {
@@ -229,7 +233,7 @@ export function useOps(app: KiteApp) {
       conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? { ...x, ...view, healthCode: view.healthCode, expiresAt: view.expiresAt, egress: view.egress } : x))
       if (!quiet) toast(view.health === 'ok' ? t('ops.test.ok', { name: c.name }) : t('ops.test.still', { name: c.name }))
     } catch (e) {
-      if (!quiet) toast(errorText(e), { tone: 'bad' })
+      if (!quiet) toast(errorText(e, c.name), { tone: 'bad' })
     }
   }
   async function retryResources(c: OpsConnection) {
@@ -247,7 +251,7 @@ export function useOps(app: KiteApp) {
       conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? next : x))
       if (!kindFilter.value) seedResources(next)
     } catch (e) {
-      toast(errorText(e), { tone: 'bad' })
+      toast(errorText(e, c.name), { tone: 'bad' })
     } finally {
       busy.value = ''
     }
@@ -319,7 +323,7 @@ export function useOps(app: KiteApp) {
       await load(true)
       if (showResources.value) await refreshTable()
     } catch (e) {
-      toast(errorText(e), { tone: 'bad' })
+      toast(errorText(e, cur.value?.name), { tone: 'bad' })
     } finally {
       busy.value = ''
     }
