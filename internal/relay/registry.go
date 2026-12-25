@@ -337,6 +337,11 @@ type Machine struct {
 	// web 机群视图琥珀徽标提示 + 指引检查重复安装。平静后干净接入时撤。
 	DualInstanceSuspect bool        `json:"dualInstanceSuspect,omitempty"`
 	UpgradeDetail       string      `json:"upgradeDetail,omitempty"`
+	// UpgradeFailure says why the last update did not go through while
+	// UpgradeStatus is "failed": "download", "verify", "permission", "selfcheck"
+	// or "other". UpgradeRetryAt is when it is tried again by itself, if it is.
+	UpgradeFailure string     `json:"upgradeFailure,omitempty"`
+	UpgradeRetryAt *time.Time `json:"upgradeRetryAt,omitempty"`
 	Workspace           string      `json:"workspace,omitempty"`
 	Agents              []AgentInfo `json:"agents"`
 	CustomAgentsRev     *int64      `json:"customAgentsRev,omitempty"`
@@ -876,7 +881,7 @@ func (r *Registry) SetUpgradeStatus(id, status, detail string) {
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
 		if status != "" {
-			m.UpgradeStatus = status
+			m.UpgradeStatus, m.UpgradeFailure, m.UpgradeRetryAt = status, "", nil
 		}
 		m.UpgradeDetail = detail
 	}
@@ -887,6 +892,26 @@ func (r *Registry) clearUpgradeStatus(id, detail string) {
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
 		m.UpgradeStatus, m.UpgradeDetail = "", detail
+		m.UpgradeFailure, m.UpgradeRetryAt = "", nil
+	}
+}
+
+// setUpgradeFailed records an update that did not go through. A report that only
+// says it waits to try again keeps the cause reported before it.
+func (r *Registry) setUpgradeFailed(id, detail, cause string, waiting bool, retryAt time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.machines[id]
+	if !ok {
+		return
+	}
+	if waiting && m.UpgradeFailure != "" {
+		cause = m.UpgradeFailure
+	}
+	m.UpgradeStatus, m.UpgradeDetail, m.UpgradeFailure, m.UpgradeRetryAt = "failed", detail, cause, nil
+	if !retryAt.IsZero() {
+		at := retryAt.UTC()
+		m.UpgradeRetryAt = &at
 	}
 }
 

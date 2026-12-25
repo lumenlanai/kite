@@ -985,9 +985,13 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 		return
 	}
 	status, detail := upgradeStatusFromEvent(st)
-	if st.Event == "download-retry-wait" {
+	cause := upgradeFailureCause(st.Event)
+	switch {
+	case cause != "":
+	case st.Event == "expired" || st.Event == "lost" || st.Event == "skip-no-release-base":
+		// Nothing is being installed any more, and nothing failed to say.
 		a.registry.clearUpgradeStatus(machineID, detail)
-	} else {
+	default:
 		a.registry.SetUpgradeStatus(machineID, status, detail)
 	}
 	endsAttempt := st.Event != "replaced" && !isUpgradeLifecycleEvent(st.Event) && !isUpgradeProgressEvent(st.Event)
@@ -1007,6 +1011,10 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 			// poll-ok: the daemon's fallback report schedules one retry at the backoff deadline.
 			a.scheduleUpgradeRetry(machineID, a.upgradeBackoff.remaining(machineID, target, now))
 		}
+	}
+	if cause != "" {
+		// Recorded after the attempt's bookkeeping, which the retry time comes from.
+		a.registry.setUpgradeFailed(machineID, detail, cause, st.Event == "download-retry-wait", a.upgradeRetryAt(machineID, now))
 	}
 	unlock()
 	a.wakeUpgrade(machineID)
@@ -1093,6 +1101,41 @@ func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string)
 		// info / warn 类（如 skip-no-release-base / manifest-fetch-failed）：不覆盖徽标，仅记原因。
 		return "", st.Detail
 	}
+}
+
+// upgradeFailureCause sorts a daemon report that means the update did not go
+// through into what a person can be told; "" for every other report.
+func upgradeFailureCause(event string) string {
+	switch event {
+	case "manifest-fetch-failed", "sig-fetch-failed", "binary-fetch-failed", "download-retry-wait":
+		return "download"
+	case "signature-invalid", "artifact-mismatch", "version-mismatch", "downgrade-request", "manifest-parse-failed":
+		return "verify"
+	case "no-write-permission", "rename-failed":
+		return "permission"
+	case "self-check-failed", "too_many_open_files":
+		return "selfcheck"
+	case "failed":
+		return "other"
+	}
+	return ""
+}
+
+// upgradeRetryAt is when the relay or the daemon tries this machine's update
+// again by itself; zero when nothing is going to.
+func (a *App) upgradeRetryAt(machineID string, now time.Time) time.Time {
+	target := a.targetVersionFor(machineID)
+	if target == "" || !a.releaseHooks().RolloutOpen() {
+		return time.Time{}
+	}
+	wait := a.upgradeBackoff.remaining(machineID, target, time.Now())
+	if next := a.upgradeScheduler.failureBackoff(machineID, target).nextAt; next.Sub(now) > wait {
+		wait = next.Sub(now)
+	}
+	if wait <= 0 {
+		return time.Time{}
+	}
+	return now.Add(wait)
 }
 
 // containsStr 判 slice 是否含某串（小工具，避免引入额外依赖）。

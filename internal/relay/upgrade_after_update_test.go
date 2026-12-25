@@ -1272,8 +1272,10 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	a.runUpgradeRound(machine, a.sessions.now())
 	assertFrames(a, frames, 0) // I1: the same attempt is not resent once the send backoff has passed
 	status("download-retry-wait", "更新下载未完成，稍后自动再试")
-	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "" || time.Until(a.upgradeScheduler.failureBackoff(machine, target).nextAt) <= 9*time.Minute {
-		t.Fatalf("C1.5: status=%s after failed Force; retry must back off about 10 minutes", m.UpgradeStatus)
+	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "failed" || m.UpgradeFailure != "download" || m.UpgradeRetryAt == nil ||
+		time.Until(a.upgradeScheduler.failureBackoff(machine, target).nextAt) <= 9*time.Minute {
+		t.Fatalf("C1.5: a failed update reads %q (%q, retry %v); it must say so and back off about 10 minutes",
+			m.UpgradeStatus, m.UpgradeFailure, m.UpgradeRetryAt)
 	}
 	assertFrames(a, frames, 0)
 	mirrored, redirected, _ := start(true, srv.URL+"/mirror")
