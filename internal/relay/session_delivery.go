@@ -827,7 +827,7 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 			a.cancelDeliveryTurn(d, machineID, turnInputUnconfirmedCode, "送达尚未确认，请先核对原屏与送达记录")
 		}
 		if dshFailure {
-			if a.sessions.HasUnconsumedTurnGeneration(s.ID, d.Generation) {
+			if !res.TurnDoneFollows && a.sessions.HasUnconsumedTurnGeneration(s.ID, d.Generation) {
 				a.cancelDeliveryTurn(d, s.MachineID, res.Reason, "")
 			}
 			if res.Reason == wire.DeliverReasonKeyMissing {
@@ -1187,7 +1187,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			a.noteDraftActivity(d.SessionID, draft)
 		}
 	}
-	if (res.Outcome == wire.DeliverFailed || res.Outcome == wire.DeliverNotConfirmed && (res.Erased || res.NotSubmitted)) && d.Generation != "" {
+	if (res.Outcome == wire.DeliverFailed || res.Outcome == wire.DeliverNotConfirmed && (res.Erased || res.NotSubmitted)) && d.Generation != "" && !res.TurnDoneFollows {
 		code, message := turnInputUnconfirmedCode, "送达尚未确认，请先核对原屏与送达记录"
 		if res.Outcome == wire.DeliverFailed || res.Erased {
 			code = turnInputNotDeliveredCode

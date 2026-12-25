@@ -3545,6 +3545,7 @@ export interface TermDelivered {
   generation?: string
   notSubmitted?: boolean
   erased?: boolean
+  turnDoneFollows?: boolean
   returnedToStaged?: boolean
   attempt?: number
   via?: 'pty' | 'queue' | 'acp'

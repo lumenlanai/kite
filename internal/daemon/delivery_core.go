@@ -319,6 +319,8 @@ type deliveryItem struct {
 	withdrawn, expired bool
 	user               dshHistoryFact
 	receiptVia         string
+
+	turnDoneFollows bool // 见 wire.TermDelivered.TurnDoneFollows
 }
 
 func (it *deliveryItem) receiptGeneration() string {
@@ -741,7 +743,7 @@ func (c *deliveryCore) finish(it *deliveryItem, outcome, reason string, emit, co
 		return false
 	}
 	if emit {
-		c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Generation: it.receiptGeneration(), Outcome: outcome, Reason: reason, Via: it.receiptVia})
+		c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Generation: it.receiptGeneration(), Outcome: outcome, Reason: reason, Via: it.receiptVia, TurnDoneFollows: it.turnDoneFollows})
 	}
 	c.view(it, deliveryViewState(outcome, reason), reason)
 	return true
