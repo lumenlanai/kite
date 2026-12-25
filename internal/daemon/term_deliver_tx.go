@@ -254,6 +254,22 @@ func (p *ProcSupervisor) eraseRunes(ps *ptySession, vendor string, n int) bool {
 	return ok
 }
 
+// eraseStale 删掉认出来的残留。OpenCode 的框读出来不带空白，按读到的字数退格会剩下尾巴：
+// 剩下的仍是原来那段的开头时接着删，每次只删看得见的字数。
+func (p *ProcSupervisor) eraseStale(ps *ptySession, vendor string, e *deliveryEntry, box string) bool {
+	if row, _ := rowFor(vendor); row.carrierSelect == nil {
+		return p.eraseRunes(ps, vendor, staleEraseRunes(e, box))
+	}
+	for !p.eraseRunes(ps, vendor, utf8.RuneCountInString(box)) {
+		rest, ok := ps.deliveryInputBox(vendor)
+		if !ok || len(rest) >= len(box) || !strings.HasPrefix(box, rest) {
+			return false
+		}
+		box = rest
+	}
+	return true
+}
+
 // holdsMessage：输入框里还留着我们那条消息（可能掺了别人的字）。只有图片的消息以 [Image#k] 占位为准。
 func holdsMessage(box, want string) bool {
 	rest := imagePlaceholderRe.ReplaceAllString(box, "")
@@ -399,8 +415,16 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	var written, entered, tabWritten, emptyBefore bool
 	var body, wantEcho, verifiedEcho string
 	pasted := 0
+	// OpenCode 上没送成、也没核实擦净的正文可能晚些才进框：记下原样，之后框里逐字只有它时认得出是云鸢写的。
+	// 短到分不清是谁写的不记，按用户的字处理。
+	keepResidue := func() {
+		if openCodeCarrier && !entered && pasted == 0 && len(images) == 0 && utf8.RuneCountInString(wantEcho) >= 12 {
+			mut(func() { e.Residue = wantEcho })
+		}
+	}
 	fail := func(reason string) txOutcome {
 		out := txOutcome{outcome: wire.DeliverNotConfirmed, reason: reason, notSubmitted: !entered && !tabWritten}
+		keepResidue()
 		if !claudeTx || !written || !emptyBefore {
 			return out
 		}
@@ -476,7 +500,7 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	// 擦掉它，不提交、也不当用户草稿；那条旧送达若还没结算就记 failed/submit_not_taken。
 	if snap.recognized && snap.box != "" {
 		if at, stale := staleLedgerBox(ledger, snap.box, cmd.DeliveryID); stale {
-			if !p.eraseRunes(ps, vendor, staleEraseRunes(&ledger.Entries[at], snap.box)) {
+			if !p.eraseStale(ps, vendor, &ledger.Entries[at], snap.box) {
 				return retryLater // 已认出的云鸢残留删不净，也不能进入用户草稿的暂存与恢复路径。
 			}
 			if ledger.Entries[at].ID != cmd.DeliveryID {
@@ -590,12 +614,17 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 			erased := pasted == 0 && len(images) == 0 && onlyOurs(box, wantEcho) && p.eraseAll(ps, vendor, body)
 			if erased {
 				ps.pairForget(cmd.DeliveryID)
+			} else {
+				keepResidue()
 			}
 			return txOutcome{outcome: wire.DeliverFailed, reason: wire.WaitBusy, erased: erased}
 		}
 		if current, ok := ps.deliveryInputBox(vendor); ok && current == "" && pasted == 0 && len(images) == 0 {
 			ps.pairForget(cmd.DeliveryID)
-			return submitNotTakenOutcome(0)
+			out := submitNotTakenOutcome(0)
+			// 这里没做过任何擦除，空框可能只是还没画出来。
+			out.erased = !openCodeCarrier
+			return out
 		}
 		if claudeTx {
 			return fail("echo_mismatch")
@@ -608,6 +637,14 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 			// 重来有上限：回显一直只出前半截（长文被显示截断）时，再来多少次都一样，不能占着锁反复贴了删。
 			// 次数用完回终态——什么都没写进去，网页可以换新编号重发。
 			return ps.erasedRetryOutcome(cmd.DeliveryID)
+		}
+		// 早先没送成的那段赶在这次写入前才进框：框里两段都是云鸢的，一起清掉稍后重来。
+		if earlier, ok := strings.CutSuffix(box, wantEcho); ok && openCodeCarrier && pasted == 0 && len(images) == 0 {
+			if at, stale := staleLedgerBox(ledger, earlier, cmd.DeliveryID); stale && p.eraseStale(ps, vendor, &ledger.Entries[at], box) {
+				markStaleDelivery(ledger, at, p.deliveryTime())
+				ps.pairForget(cmd.DeliveryID)
+				return ps.erasedRetryOutcome(cmd.DeliveryID)
+			}
 		}
 		return fail("echo_mismatch")
 	}
@@ -759,7 +796,7 @@ func (p *ProcSupervisor) runDeliveryTx(ps *ptySession, vendor string, cmd wire.T
 	return txOutcome{outcome: wire.DeliverWritten, asFile: asFile}
 }
 
-// submitNotTakenOutcome：回车按满次数仍没被收下，已核实擦净。
+// submitNotTakenOutcome：回车按满次数仍没被收下，已核实擦净（一次回车没按的那条路径另行改写 erased）。
 func submitNotTakenOutcome(enters int) txOutcome {
 	return txOutcome{outcome: wire.DeliverFailed, reason: wire.DeliverReasonSubmitNotTaken, erased: true, attempt: enters}
 }
@@ -908,7 +945,7 @@ func staleLedgerBox(ledger *deliveryLedger, box string, exclude ...string) (int,
 	start := max(0, len(ledger.Entries)-50)
 	for i := start; i < len(ledger.Entries); i++ {
 		e := &ledger.Entries[i]
-		excluded := len(exclude) > 0 && e.ID == exclude[0] && !erasedNotTaken(e)
+		excluded := len(exclude) > 0 && e.ID == exclude[0] && !notTaken(e)
 		if excluded && (e.Residue == "" || imagePlaceholderRe.ReplaceAllString(e.Residue, "") != "") {
 			continue
 		}
@@ -929,7 +966,7 @@ func staleLedgerBox(ledger *deliveryLedger, box string, exclude ...string) (int,
 		if excluded {
 			continue
 		}
-		if e.EchoForm == "" || e.Outcome == wire.DeliverDelivered || e.Stage == "entered" && !erasedNotTaken(e) || e.Stage == deliveryStageResponded {
+		if e.EchoForm == "" || e.Outcome == wire.DeliverDelivered || e.Stage == "entered" && !notTaken(e) || e.Stage == deliveryStageResponded {
 			continue
 		}
 		if want == squeezeSpaces(e.EchoForm) && (utf8.RuneCountInString(want) >= 12 || pastedPlaceholder.MatchString(want)) {
@@ -939,9 +976,9 @@ func staleLedgerBox(ledger *deliveryLedger, box string, exclude ...string) (int,
 	return -1, false
 }
 
-// erasedNotTaken：回车没被收下、已核实擦净的那条。
-func erasedNotTaken(e *deliveryEntry) bool {
-	return e.Erased && e.Outcome == wire.DeliverFailed && e.Reason == wire.DeliverReasonSubmitNotTaken
+// notTaken：没被收下的那条。擦没擦净另记在 Erased：没核实过的，正文可能晚到进框，同样要认得出。
+func notTaken(e *deliveryEntry) bool {
+	return e.Outcome == wire.DeliverFailed && e.Reason == wire.DeliverReasonSubmitNotTaken
 }
 
 // staleEraseRunes：擦残留按原文长度退格。长正文在框里只露出尾段时，按看到的字数删会把开头留在框里。

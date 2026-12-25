@@ -1,0 +1,12 @@
+{
+  "baseline": "45ffdeb0d9d533597760518a654cefde6d5de3ae",
+  "lanes": {
+    "OPENCODE_LEFTOVER": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 159,
+      "maxNetTestLines": 160,
+      "reason": "没发出去的字晚到进了 OpenCode 输入框、重试被它挡住，这条路径此前没有用例走到：一个函数从送达入口走起，表驱动覆盖残留先清再写、用户的字与混合不动、Claude 回执不变；真机门在已有的 OpenCode 送达用例里加一段。"
+    }
+  }
+}

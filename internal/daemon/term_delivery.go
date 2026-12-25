@@ -294,8 +294,9 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		}
 		reason, snap = p.deliveryWait(ps, vendor)
 	}
-	// 用户暂存槽已占用时，已入账的旧云鸢残留仍须先清掉；未知草稿照旧等待。
-	if reason == wire.WaitDraft && ps.owedDraft.Load() == nil && (claudeTx && ps.claudeUserStash.Load() || draftStashUnverified(vendor)) {
+	// 用户暂存槽已占用时，已入账的旧云鸢残留仍须先清掉；未知草稿照旧等待。OpenCode 同样放行去清。
+	row, _ := rowFor(vendor)
+	if reason == wire.WaitDraft && ps.owedDraft.Load() == nil && (claudeTx && ps.claudeUserStash.Load() || draftStashUnverified(vendor) || row.carrierSelect != nil) {
 		if _, stale := staleLedgerBox(&ledger, snap.box, cmd.DeliveryID); stale {
 			reason = ""
 		}
@@ -373,7 +374,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	}
 	e.Stage, e.Text, e.TerminalAt = "entered", "", p.deliveryTime()
 	e.Attempt, e.Via, e.Erased = out.attempt, res.Via, out.erased
-	if out.erased && out.reason == wire.DeliverReasonSubmitNotTaken {
+	if out.reason == wire.DeliverReasonSubmitNotTaken {
 		e.Text = cmd.Text
 	}
 	if commandVia {

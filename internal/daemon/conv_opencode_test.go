@@ -122,9 +122,11 @@ func TestOpenCodeExportBudget(t *testing.T) {
 // openCodeFakeTUI 按写入重画 OpenCode 2.x 的输入框（版面同 openCodeInputBox 认的那一种），回车时交给 onEnter。
 type openCodeFakeTUI struct {
 	promptWriteRecorder
-	ps      *ptySession
-	box     string
-	onEnter func()
+	ps          *ptySession
+	box         string
+	onEnter     func()
+	onPaste     func(string) string // 非空时由它决定贴入之后框里是什么
+	beforeEnter func(string)
 }
 
 func (b *openCodeFakeTUI) render() {
@@ -146,17 +148,110 @@ func (b *openCodeFakeTUI) Write(data []byte) (int, error) {
 	_, _ = b.promptWriteRecorder.Write(data)
 	switch s := string(data); {
 	case s == "\r":
+		if b.beforeEnter != nil {
+			b.beforeEnter(b.box)
+		}
 		b.box = ""
 		if b.onEnter != nil {
 			b.onEnter()
 		}
 	case strings.Contains(s, "\x7f"):
-		b.box = ""
+		r := []rune(b.box)
+		b.box = string(r[:max(0, len(r)-strings.Count(s, "\x7f"))])
 	default:
-		b.box += strings.TrimSuffix(strings.TrimPrefix(s, bracketedPasteStart), bracketedPasteEnd)
+		text := strings.TrimSuffix(strings.TrimPrefix(s, bracketedPasteStart), bracketedPasteEnd)
+		if b.onPaste != nil {
+			b.box = b.onPaste(text)
+		} else {
+			b.box += text
+		}
 	}
 	b.render()
 	return len(data), nil
+}
+
+// 没发出去的那段字晚到进了 OpenCode 的框：重试先清掉它再写，只提交一次；框里有用户的字就一个键都不按。
+func TestOpenCodeLeftoverTextIsClearedBeforeRetry(t *testing.T) {
+	oldStep, oldMax := termLockStepTimeout, termLockMax
+	termLockStepTimeout, termLockMax = 30*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { termLockStepTimeout, termLockMax = oldStep, oldMax })
+	// 带空格：框读出来不带空白，一次按读到的字数退格删不干净。
+	const text = "把 报告 第 一 节 重新 改 一 遍 then OK"
+	const late, early, garbled = "晚到的残留", "赶在重试写入时才到", "没核对上、之后才画全"
+	for _, tc := range []struct{ name, box string }{ // box：重试前框里的字
+		{late, text},
+		{early, ""},
+		{garbled, text},
+		{"用户的字", "这是我自己正在写的另一段话，还没有写完"},
+		{"混着用户的字", "先等一下 " + text},
+		{"短得分不清", "继续"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+			sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+			tui := &openCodeFakeTUI{}
+			ps := newPTYSession(sup, "s-oc-left", ttySpecFor("opencode"), "", tui, 100, 30)
+			tui.ps, ps.convVendor = ps, "opencode"
+			ps.openCodeConv = &openCodeConvState{bridge: &openCodeBridge{}}
+			defer closeFixtureEmulator(ps)
+			sup.sessions[ps.sessionID] = ps
+			sup.sessMeta[ps.sessionID] = sessionMeta{agent: "opencode", vendor: "opencode", ocStandalone: true}
+			var sent []string
+			tui.beforeEnter = func(box string) { sent = append(sent, box) }
+			tui.onEnter = func() { ps.openCodeConv.noteEnqueued() }
+			tui.onPaste = func(string) string {
+				if tc.name == garbled {
+					return "别处的字"
+				}
+				return ""
+			}
+			tui.render()
+			deliver := func(id string) wire.TermDelivered {
+				return sup.deliverOnce(wire.TermDeliver{SessionID: ps.sessionID, DeliveryID: id, Text: text, Generation: "g-" + id, Source: "web"})
+			}
+			first := deliver("first")
+			wantOutcome, wantReason := wire.DeliverFailed, wire.DeliverReasonSubmitNotTaken
+			if tc.name == garbled {
+				wantOutcome, wantReason = wire.DeliverNotConfirmed, "echo_mismatch"
+			}
+			if first.Outcome != wantOutcome || first.Reason != wantReason || first.Erased {
+				t.Fatalf("没擦过就不能说擦净了：%+v", first)
+			}
+			tui.onPaste, tui.box = nil, tc.box
+			if tc.name == early {
+				tui.onPaste = func(body string) string { tui.onPaste = nil; return text + body }
+			}
+			tui.render()
+			before := len(writesOf(&tui.promptWriteRecorder, ""))
+			got := deliver("retry")
+			switch tc.name {
+			case early:
+				if got.Outcome != wire.DeliverWaiting || len(sent) != 0 || tui.box != "" {
+					t.Fatalf("两段都是云鸢的，应清掉稍后重来：%+v box=%q", got, tui.box)
+				}
+				got = deliver("retry")
+			case late, garbled:
+			default:
+				if got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitDraft || len(writesOf(&tui.promptWriteRecorder, "")) != before || tui.box != tc.box {
+					t.Fatalf("用户的字一个键都不按：%+v box=%q", got, tui.box)
+				}
+				return
+			}
+			if got.Outcome != wire.DeliverWritten || len(sent) != 1 || sent[0] != text {
+				t.Fatalf("应清掉残留后只提交一次原文：%+v sent=%q", got, sent)
+			}
+		})
+	}
+	// Claude 不变：贴完框空那条仍按已擦净记。
+	t.Run("claude", func(t *testing.T) {
+		sup, ps, b, body, _ := claudeRecordedRig(t, "2.1.330/suggestion-hint")
+		claudeReplayBefore(t, b, "03-paste.raw")
+		b.segments = b.segments[:b.next] // 收下粘贴，但不重画
+		got := sup.deliverOnce(wire.TermDeliver{SessionID: ps.sessionID, DeliveryID: "late", Text: body, Generation: "g-late", Source: "mcp"})
+		if got.Outcome != wire.DeliverFailed || got.Reason != wire.DeliverReasonSubmitNotTaken || !got.Erased {
+			t.Fatalf("Claude 的回执不该变：%+v", got)
+		}
+	})
 }
 
 // 覆盖插件桥经过实际 MCP 端点时的握手、投影、送达计数、模型切换和断开。
