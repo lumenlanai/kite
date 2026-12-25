@@ -756,6 +756,7 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
       class="fp-body"
       @scroll.passive="onBodyScroll"
       :class="{
+        centered: loading || !!error || !!failure || isMedia || kind === 'pdf',
         'image-mode': kind === 'image' && !loading && !error && !failure,
         'media-mode': isMedia && !loading && !error && !failure,
         'office-mode': (!!officeBytes || csvTable) && !loading && !error && !failure && !editing,
@@ -1009,13 +1010,19 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
   overflow: auto;
   padding: 16px 24px 20px;
 }
-/* 媒体铺满：播放器自己有一圈控制条，再套内边距会把可视区挤小。
-   flex 居中是为音频服务的——它只有一条 54px 的控件带，贴在顶上会让弹框下方空出一大片；
-   视频那边本就 height:100%，居中与否不改变它的占位。 */
-.fp-body.media-mode {
+/* PDF、音视频、文件卡和加载 / 出错提示：矮于可视区时上下居中。
+   用自动外边距而不是 justify-content：内容更高时外边距归零，从顶部开始，能滚到顶和底。 */
+.fp-body.centered {
   display: flex;
-  align-items: center;
-  overflow: auto;
+  flex-direction: column;
+  padding-block: 16px;
+}
+.fp-body.centered > * {
+  flex: none;
+  margin-block: auto;
+}
+/* 媒体铺满：播放器自己有一圈控制条，再套内边距会把可视区挤小。 */
+.fp-body.media-mode {
   padding: 12px;
 }
 .fp-body.image-mode {
@@ -1188,6 +1195,11 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
   pointer-events: none;
   backdrop-filter: blur(8px);
 }
+.fp-pdf-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
 .fp-pdf {
   height: 100%;
 }
@@ -1237,6 +1249,8 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
 }
 /* pdf 懒加载失败降级块。 */
 .fp-pdf-error {
+  height: auto;
+  margin-block: auto;
   padding: 18px;
   font-size: 12.5px;
   color: var(--ink-faint);

@@ -109,14 +109,16 @@ async function first() {
   toBottom()
 }
 async function refresh() {
-  if (phase.value !== 'ready') return
+  // 刚派出时过程可能还读不到：之后父条目一有变化就整份重取，取到前保持原样。
+  const missing = phase.value === 'failed' && reason.value === 'not_found'
+  if (phase.value !== 'ready' && !missing) return
   if (inflight) {
     dirty = true // 在途期间又变了：回来后补一次（不叠加、不轮询）
     return
   }
   inflight = true
   const my = gen
-  const r = await request({ sinceRev: rev.value, epoch: epoch.value })
+  const r = await request(missing ? {} : { sinceRev: rev.value, epoch: epoch.value })
   inflight = false
   if (my !== gen) return
   if (r.ok) {
@@ -128,6 +130,7 @@ async function refresh() {
       olderSeq.value = r.olderSeq ?? 0
       headOmitted.value = !!r.headOmitted
     }
+    phase.value = 'ready'
     if (stick) {
       await nextTick()
       toBottom()

@@ -58,6 +58,9 @@ func hnCategory(kind string, detail map[string]any) string {
 	case sessiontools.EventSessionStalled:
 		return hnCatStalled
 	case sessiontools.EventSessionStatus:
+		if str("source") == turnErrorSource {
+			return "" // 报错停下逐条写，带上原因
+		}
 		switch str("state") {
 		case sessiontools.StatusNeedsInput, sessiontools.StatusNeedsApproval:
 			return hnCatAsk

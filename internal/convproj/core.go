@@ -1453,7 +1453,7 @@ func (p *Projection) openWaitingLocked(w WaitingSpec) bool {
 	}
 	id := p.waitingID(w.MenuID)
 	it := wire.ConvItem{ID: id, Kind: wire.ConvKindWaiting, State: wire.ConvWaitOpen, WaitKind: w.Kind, ActionID: action, MenuID: w.MenuID,
-		Prompt: p.cut(w.Prompt, maxPromptText), Detail: p.cut(w.Detail, maxCommand), Options: w.Options, Questions: w.Questions, Multi: w.Multi, WaitQueued: w.Queued, Tool: w.Tool}
+		Prompt: p.cut(w.Prompt, maxPromptText), Detail: p.cut(w.Detail, MaxWaitDetail), Options: w.Options, Questions: w.Questions, Multi: w.Multi, WaitQueued: w.Queued, Tool: w.Tool}
 	if cur := p.st.get(id); cur != nil {
 		it.At = cur.At
 	} else {
@@ -1598,7 +1598,7 @@ func (p *Projection) adoptWaitsBy(actionID string) {
 		}
 		// 同名的调用只有一条在跑才认领，与开卡时同一个判断。
 		byTool := cur.Tool != "" && cur.Tool == action.Tool && p.runningActionFor(WaitingSpec{Kind: cur.WaitKind, MenuID: cur.MenuID, Tool: cur.Tool}) == actionID
-		if byCommand := cur.Tool == "" && action.Summary.Command != "" && cur.Detail == action.Summary.Command; !byTool && !byCommand {
+		if byCommand := cur.Tool == "" && action.Summary.Command != "" && p.cut(cur.Detail, maxCommand) == action.Summary.Command; !byTool && !byCommand {
 			continue
 		}
 		it := *cur

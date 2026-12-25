@@ -3,7 +3,7 @@
 // kind=pdf 时经 defineAsyncComponent 懒加载，pdfjs-dist（及其 worker）因此落进独立 chunk，不撑大主包。
 // worker 走**打包产物**（`?url` 静态 import，交给 Vite/Rollup 一并处理进产物），绝不引用 CDN
 // （CSP 会挡外联、也保离线可用； 关键约束）。
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { nextTick, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { getDocument, GlobalWorkerOptions, RenderingCancelledException } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url'
@@ -26,47 +26,60 @@ let loadingTask: PDFDocumentLoadingTask | null = null
 let pdfDoc: PDFDocumentProxy | null = null
 let renderTask: RenderTask | null = null
 
+// 换文件、翻页、关闭都会让在途的加载 / 绘制作废：每次 await 之后核对，过期的不再动画布和提示。
+let seq = 0
+
 async function loadPdf() {
+  destroyDoc()
+  const mine = seq
   loading.value = true
   error.value = ''
-  destroyDoc()
   try {
     // getDocument 接受原始字节 Uint8Array（内联小文件 / 旁路取回大文件统一走这一口径，见 FilePreview.vue）。
     loadingTask = getDocument({ data: props.data })
-    pdfDoc = await loadingTask.promise
-    pageCount.value = pdfDoc.numPages
+    const doc = await loadingTask.promise
+    if (mine !== seq) return
+    pdfDoc = doc
+    pageCount.value = doc.numPages
     pageNum.value = 1
-    await renderPage(1)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (mine === seq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (mine === seq) loading.value = false
   }
+  // 画布要等「加载中」收起后才挂上，挂上了再画第一页。
+  await nextTick()
+  if (mine === seq) await renderPage(1)
 }
 
 async function renderPage(n: number) {
   if (!pdfDoc || !canvasEl.value) return
-  if (renderTask) {
-    try {
-      renderTask.cancel()
-    } catch {
-      /* 取消已完成/已取消的渲染任务会抛，忽略 */
-    }
-  }
-  const page = await pdfDoc.getPage(n)
-  const viewport = page.getViewport({ scale: 1.3 })
-  const canvas = canvasEl.value
-  canvas.width = viewport.width
-  canvas.height = viewport.height
-  renderTask = page.render({ canvas, viewport })
+  const mine = ++seq
+  cancelRender()
   try {
+    const page = await pdfDoc.getPage(n)
+    const canvas = canvasEl.value
+    if (mine !== seq || !canvas) return
+    const viewport = page.getViewport({ scale: 1.3 })
+    canvas.width = viewport.width
+    canvas.height = viewport.height
+    renderTask = page.render({ canvas, viewport })
     await renderTask.promise
   } catch (e) {
     // 翻页过快取消上一页渲染是正常流程，非取消类错误才当真报错。
-    if (!(e instanceof RenderingCancelledException)) {
+    if (mine === seq && !(e instanceof RenderingCancelledException)) {
       error.value = e instanceof Error ? e.message : String(e)
     }
   }
+}
+
+function cancelRender() {
+  try {
+    renderTask?.cancel()
+  } catch {
+    /* 取消已完成/已取消的渲染任务会抛，忽略 */
+  }
+  renderTask = null
 }
 
 function prevPage() {
@@ -83,14 +96,8 @@ function nextPage() {
 }
 
 function destroyDoc() {
-  if (renderTask) {
-    try {
-      renderTask.cancel()
-    } catch {
-      /* ignore */
-    }
-    renderTask = null
-  }
+  seq++
+  cancelRender()
   pdfDoc = null
   if (loadingTask) {
     void loadingTask.destroy()
@@ -164,14 +171,17 @@ onBeforeUnmount(destroyDoc)
   min-height: 0;
   overflow: auto;
   display: flex;
-  justify-content: center;
 }
+/* 用自动外边距居中：页面比可视区高时外边距归零，从顶部开始，能滚到顶和底。 */
 .pdf-canvas-wrap canvas {
+  flex: none;
+  margin: auto;
   max-width: 100%;
   height: auto;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
 }
 .pdf-empty {
+  margin: auto;
   padding: 24px 12px;
   font-size: 12px;
   color: var(--ink-faint);

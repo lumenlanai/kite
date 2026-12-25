@@ -97,7 +97,7 @@ const props = defineProps<{
   loadSubtask: (actionId: string, q: SubtaskQuery) => Promise<ConvSubtaskProcess>
   /** 把拖进来的文件亮出落点。 */
   dropping?: boolean
-  /** 各张等待卡的本页状态（按菜单编号）：pending=已点选、等那台电脑落实（卡面即时显示「已选择：xx」）；failure=没成功，给用户的一句话。 */
+  /** 各张等待卡的本页状态（按菜单编号）：pending=已点选、等那台电脑落实（卡面即时显示「已选择：xx」）；failure=提问卡没送成时给用户的一句话。 */
   waitLocal?: Record<string, QuestionLocal>
   /** 这些卡所在的会话：提问卡按它记没交的作答。 */
   sessionId?: string

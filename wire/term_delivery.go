@@ -208,6 +208,8 @@ type TermDelivered struct {
 	FailedAttachments []AttachmentFailure `json:"failedAttachments,omitempty"`
 	NotSubmitted      bool                `json:"notSubmitted,omitempty"` // 本次事务没写过提交键（Enter / Tab）。
 	Erased            bool                `json:"erased,omitempty"`
+	// TurnDoneFollows 表示这一轮为什么失败另由 turn.done 带码上报，relay 不按送达原因结束这一轮。
+	TurnDoneFollows bool `json:"turnDoneFollows,omitempty"`
 	// ReturnedToStaged tells the page the original is already back in staging.
 	ReturnedToStaged bool            `json:"returnedToStaged,omitempty"`
 	Attempt          int             `json:"attempt,omitempty"`

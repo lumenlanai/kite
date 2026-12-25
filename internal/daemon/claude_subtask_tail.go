@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -23,6 +26,9 @@ type claudeSubtaskTail struct {
 
 // claudeSubtaskModelProbeLimit：结束后补读子任务模型时，一份记录最多读这么多字节。
 const claudeSubtaskModelProbeLimit = 1 << 20
+
+// claudeSubtaskMetaMax：子任务元数据文件的大小上限，超过的不认。
+const claudeSubtaskMetaMax = 64 << 10
 
 // claudeChildRecord 是子任务自己记录（subagents/agent-<id>.jsonl）里本旁路关心的字段。
 type claudeChildRecord struct {
@@ -55,6 +61,7 @@ func (t *claudeTodoTailer) drainSubtasks(budget int) {
 		return
 	}
 	projection := t.sess.convProj
+	t.sess.registerClaudeSubtasks(t.path)
 	ids := projection.ClaudeRunningSubtasks()
 	sort.Strings(ids)
 	active := map[string]bool{}
@@ -207,4 +214,68 @@ func (s *ptySession) claudeSubtaskPath(key string) (path string, startOrdinal in
 		return "", 0, false
 	}
 	return filepath.Join(trimJSONL(main), "subagents", "agent-"+key+".jsonl"), 0, true
+}
+
+// registerClaudeSubtasks 用 subagents/agent-<id>.meta.json 里的 toolUseId，给在跑但还没有 agentId 的子任务登记编号。
+// 没有这样的动作就不扫目录；解析成功的文件只读一次（结果缓存），读不出或写到一半的下次再试。
+// 读文件时不持投影锁；任一路径卡住就结束本轮，免得拖住主记录的读取。
+func (s *ptySession) registerClaudeSubtasks(transcript string) {
+	if s.convProj == nil || transcript == "" {
+		return
+	}
+	pending := s.convProj.ClaudeUnregisteredSubtasks()
+	if len(pending) == 0 {
+		return
+	}
+	s.subtask.metaMu.Lock()
+	defer s.subtask.metaMu.Unlock()
+	dir := filepath.Join(trimJSONL(transcript), "subagents")
+	entries, err := guardedOp(dir, claudeTodoReadTimeout, func() ([]os.DirEntry, error) { return os.ReadDir(dir) })
+	if err != nil {
+		return
+	}
+	if s.subtask.metas == nil {
+		s.subtask.metas = map[string]string{}
+	}
+	for _, entry := range entries {
+		id, prefixed := strings.CutPrefix(entry.Name(), "agent-")
+		id, suffixed := strings.CutSuffix(id, ".meta.json")
+		// 只认普通文件：符号链接可能指到目录外。
+		if !prefixed || !suffixed || !claudeSubtaskIDRE.MatchString(id) || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		tool, seen := s.subtask.metas[path]
+		if !seen {
+			tool, err = guardedOp(path, claudeTodoReadTimeout, func() (string, error) { return readClaudeSubtaskMeta(path) })
+			if errors.Is(err, errFSOpTimeout) {
+				return
+			}
+			if err != nil {
+				continue
+			}
+			s.subtask.metas[path] = tool
+		}
+		if pending[tool] {
+			s.convProj.RegisterClaudeSubtask(tool, id)
+		}
+	}
+}
+
+// readClaudeSubtaskMeta 读出元数据里的派出动作 id；超过大小上限的按没有处理。
+func readClaudeSubtaskMeta(path string) (string, error) {
+	f, err := os.Open(path) //nolint:gosec // path 在本对话记录的 subagents 目录下，且已确认是普通文件
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, claudeSubtaskMetaMax+1))
+	if err != nil || len(data) > claudeSubtaskMetaMax {
+		return "", err
+	}
+	var meta struct {
+		ToolUseID string `json:"toolUseId"`
+	}
+	err = json.Unmarshal(data, &meta)
+	return meta.ToolUseID, err
 }
