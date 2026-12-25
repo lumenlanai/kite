@@ -35,6 +35,8 @@ func prepareOpenCodeSayHi(tempDir string, spec AgentSpec) (sayHiInvocation, erro
 	}
 
 	argv := []string{"run", agentSayHiFixedPrompt}
+	// 版本判定和下面的启动用同一个程序路径。
+	spec.Bin = opencodeProgram(spec.Bin)
 	if features, found := opencodeFeaturesForBin(context.Background(), spec.Bin); found {
 		if features.refused() {
 			return sayHiInvocation{}, errOpencodeUndetermined

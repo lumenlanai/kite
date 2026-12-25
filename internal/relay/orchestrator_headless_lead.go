@@ -1300,23 +1300,34 @@ func (a *App) invokeHeadlessLeadOnce(
 			if message == "" {
 				message = agenttext.T(agenttext.ZH, "d1.legacy.host_call_failed", nil)
 			}
-			switch response.ErrorCode {
-			case wire.RemoteAgentErrorTimeout:
-				// 超时的响应可能带着目标进程被收割前最后说的话（daemon 原样带回）。
-				// 它随错误一起交给调用方：执行体那条链会把它收成报告，领队那条链只进审计。
-				return strings.TrimSpace(response.Result), unapplied,
-					fmt.Errorf("%w: %s", errHeadlessLeadTimeout, message)
-			case wire.RemoteAgentErrorResultMissing:
-				return "", unapplied, fmt.Errorf("%w: %s", errHeadlessLeadBadShape, message)
-			case wire.RemoteAgentErrorStartFailed, wire.RemoteAgentErrorProcessFailed:
-				return "", unapplied, fmt.Errorf("%w: %s", errHeadlessLeadProcessFailed, message)
-			}
-			return "", unapplied, errors.New(message)
+			result, failure := headlessLeadFailure(response, message)
+			return result, unapplied, failure
 		}
 		// 目标机回报的「这一项没生效」原样带回：它不是错误，调用跑完了——但用户得知道
 		// 他在机器上写的那句「要求调用模型 X」这一次没能落到实处。
 		return strings.TrimSpace(response.Result), response.UnappliedOptions, nil
 	}
+}
+
+// headlessLeadFailure 把目标机回报的失败归进调用方认的几类。
+// 超时的响应可能带着目标进程被收割前最后说的话（daemon 原样带回），它随错误一起交出去：
+// 执行体那条链会把它收成报告，领队那条链只进审计。
+func headlessLeadFailure(response wire.RemoteAgentResponse, message string) (string, error) {
+	code := response.ErrorCode
+	if response.NoFinalMessage {
+		code = wire.RemoteAgentErrorResultMissing
+	}
+	switch code {
+	case wire.RemoteAgentErrorTimeout:
+		return strings.TrimSpace(response.Result), fmt.Errorf("%w: %s", errHeadlessLeadTimeout, message)
+	case wire.RemoteAgentErrorResultMissing:
+		return "", fmt.Errorf("%w: %s", errHeadlessLeadBadShape, message)
+	case wire.RemoteAgentErrorStartFailed, wire.RemoteAgentErrorProcessFailed,
+		wire.RemoteAgentErrorVersionUnsupported, wire.RemoteAgentErrorLoginRequired,
+		wire.RemoteAgentErrorQuotaExhausted, wire.RemoteAgentErrorUnreachable:
+		return "", fmt.Errorf("%w: %s", errHeadlessLeadProcessFailed, message)
+	}
+	return "", errors.New(message)
 }
 
 // headlessCallImages 把这场行动的图换成这一次调用能用的引用。

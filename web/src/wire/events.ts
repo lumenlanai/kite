@@ -1251,6 +1251,8 @@ export interface RemoteAgentResponse {
   error?: string
   errorCode?: string
   detail?: { arg: string }
+  /** 进程正常退出却没有最终结果，errorCode 给的是认出的原因。 */
+  noFinalMessage?: boolean
   unappliedOptions?: string[]
   unappliedDetails?: UnappliedDetail[]
   /** 本次花费（美元）；这家不报花费时缺省。 */

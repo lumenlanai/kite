@@ -73,6 +73,8 @@ Self-hosting Kite requires a domain with an HTTPS certificate and nginx. Once th
 
 Before the relay's first start you **must** generate and set two encryption keys, `KITE_RELAY_ENCRYPTION_KEY` and `KITE_RELAY_SECRET_HMAC_KEY` (each is 32 random bytes in base64; run `openssl rand -base64 32` once for each to get two different values). Keys entered on the site are stored encrypted only when both are set; if either is missing they are stored in the database unencrypted. Back up both values somewhere safe: **if they are lost or changed, saved keys can no longer be read** and have to be entered again. See section 3.3 of [deployments/agent-setup.md](deployments/agent-setup.md).
 
+The Plugins page lists what the plugin directory offers: set `KITE_ADDON_INDEX_URL` on the relay; the default address is the line in [`internal/relay/.env.example`](internal/relay/.env.example). The relay reads the directory and its signature over HTTPS at startup, every 6 hours and when you check for updates, and downloads the plugin package the directory points to when you install or update one. No account data or conversations are sent. You can point it at another directory, or leave it empty to turn it off. A site deployed earlier has to add the setting itself and restart the relay.
+
 Connected computers update themselves: set `KITE_RELAY_DAEMON_VERSION` on the relay to the version to use and `KITE_RELAY_DAEMON_AUTOUPDATE=1`. To update later, change the version and restart the relay; each computer updates when it is idle, with no need to connect it again. Programs you build yourself do not update themselves. See section 4 of [deployments/agent-setup.md](deployments/agent-setup.md).
 
 ## Build and test

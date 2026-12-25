@@ -415,7 +415,7 @@ func sayHiJSONResultError(stdout string) (failed bool, diag string) {
 func classifySayHiFailureText(text string) sayHiExecutionResult {
 	switch {
 	case containsAny(text,
-		"unknown option", "unknown flag", "unrecognized option", "unrecognized argument",
+		"unknown option", "unknown flag", "unrecognized flag", "unrecognized option", "unrecognized argument",
 		"unexpected argument", "no such option", "invalid option", "unknown feature"):
 		return sayHiExecutionResult{
 			status: wire.AgentSayHiStatusUnsupported, errorCode: wire.AgentSayHiErrorUnsafeCLIVersion,

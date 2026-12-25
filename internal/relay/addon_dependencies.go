@@ -25,6 +25,9 @@ type pluginAt struct {
 	install  addonInstall
 	service  mcpService
 	manifest *addon.Manifest
+	// unconfirmed: the directory or the revocation list could not be read, so
+	// the state beside it is not proof that the dependency cannot be had.
+	unconfirmed bool
 }
 
 // pluginIndex is one member's installed packages, by plugin name.
@@ -126,11 +129,17 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 		at, found := index.choose(dep.Plugin, minRank)
 		if !found {
 			out.State, out.Name = "not_in_catalog", a.pluginName(ctx, index, dep.Plugin)
-			if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "") {
+			offers, known := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "")
+			if offers || !known {
 				out.State = "missing"
 			}
-		} else if err := a.installedDependencyState(ctx, index, at, dep, &out); err != nil {
-			return nil, nil, err
+			at.unconfirmed = !known
+		} else {
+			unconfirmed, err := a.installedDependencyState(ctx, index, at, dep, &out)
+			if err != nil {
+				return nil, nil, err
+			}
+			at.unconfirmed = unconfirmed
 		}
 		states, installs = append(states, out), append(installs, at)
 	}
@@ -140,7 +149,9 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 // installedDependencyState takes the first state that applies, in a fixed order.
 // A state only asks for what can work: an update only where the directory has
 // one, and switching on for a preparation that may succeed on another try.
-func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, at pluginAt, dep addon.Dependency, out *wire.PluginDependency) error {
+// unconfirmed reports that something needed to judge it could not be read.
+func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, at pluginAt, dep addon.Dependency,
+	out *wire.PluginDependency) (unconfirmed bool, err error) {
 	install := at.install
 	out.Name, out.InstallID, out.Version = wire.LocalText(at.manifest.DisplayName), install.ID, install.Version
 	if install.RunKind == "machine" {
@@ -149,18 +160,25 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 			out.MachineName = install.RunMachineID.String
 		}
 	}
-	current := !newerAddonVersion(dep.MinVersion, install.Version) && a.appInstallRevoked(ctx, install) == nil
+	// A revocation list that cannot be read revokes nothing here; calls still
+	// check it and refuse on their own.
+	var problem addonProblem
+	revoked := a.appInstallRevoked(ctx, install)
+	unconfirmed = errors.As(revoked, &problem) && problem.Code == "plugin_unavailable"
+	current := !newerAddonVersion(dep.MinVersion, install.Version) && (revoked == nil || unconfirmed)
 	failed := install.State == "failed" || install.State == "broken"
 	switch {
 	case !trustedPlugin(install.Source):
-		out.State = "untrusted"
+		out.State, unconfirmed = "untrusted", false
 	case install.State == "installing" && !install.awaitsAccount() || install.PendingVersion.Valid && !current:
 		out.State = "preparing"
 	case !current || failed && addonPermanent(install.Code.String):
 		out.State = "not_in_catalog"
-		if a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, install.Version) {
+		offers, known := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, install.Version)
+		if offers || !known {
 			out.State = "outdated"
 		}
+		unconfirmed = unconfirmed || !known
 	case failed || install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
 		out.State = "disabled"
 	case install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String):
@@ -168,15 +186,15 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 	default:
 		connected, err := a.dependencyConnected(ctx, index, at)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !connected {
 			out.State = "not_connected"
-			return nil
+			return unconfirmed, nil
 		}
 		callable, err := a.callableTools(ctx, index, at)
 		if err != nil {
-			return err
+			return false, err
 		}
 		out.State = "ready"
 		for _, tool := range dep.Tools {
@@ -186,7 +204,7 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 			}
 		}
 	}
-	return nil
+	return unconfirmed, nil
 }
 
 // dependencyConnected reports whether this member's account reaches the plugin.
@@ -240,18 +258,31 @@ func toolLabel(m *addon.Manifest, name string) wire.LocalText {
 }
 
 // catalogOffers reports whether the directory has a version new enough, and
-// newer than the installed one where there is one.
-func (a *App) catalogOffers(ctx context.Context, name, minVersion, installed string) bool {
+// newer than the installed one where there is one. known is false when the
+// answer could not be read, which is not the same as "no".
+func (a *App) catalogOffers(ctx context.Context, name, minVersion, installed string) (offers, known bool) {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
 	if index == nil {
-		return false
+		return false, a.cfg.addonIndexURL == "" // none configured offers nothing
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
 	release, found := latestAddonRelease(index, name, "", revoked)
-	return found && !*failed && trustedPlugin(wire.PluginSource(release.Source)) && !newerAddonVersion(minVersion, release.Version) &&
+	offers = found && !*failed && trustedPlugin(wire.PluginSource(release.Source)) && !newerAddonVersion(minVersion, release.Version) &&
 		(installed == "" || newerAddonVersion(release.Version, installed))
+	return offers, offers || !*failed
+}
+
+// unconfirmedDependency refuses, for now, an install whose required dependency
+// could not be judged.
+func unconfirmedDependency(states []wire.PluginDependency, installs []pluginAt) error {
+	for i, dep := range states {
+		if !dep.Optional && installs[i].unconfirmed {
+			return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		}
+	}
+	return nil
 }
 
 // pluginName is a plugin's display name, from the install or the directory.
@@ -411,7 +442,7 @@ func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPS
 	[]wire.PluginDependency, []wire.PluginPlanStep, []wire.PluginAffectedApp, error) {
 	states, installs, err := a.dependencyStatesFrom(ctx, member, m, mcpScopeRank(scope))
 	if err == nil {
-		err = nestedInstalled(installs)
+		err = cmp.Or(nestedInstalled(installs), unconfirmedDependency(states, installs))
 	}
 	if err != nil {
 		return nil, nil, nil, err
@@ -549,6 +580,9 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 	states, installs, err := a.dependencyStatesFrom(ctx, who.member, m, mcpScopeRank(input.Scope))
 	if err == nil {
 		err = nestedInstalled(installs)
+	}
+	if err == nil && input.withDependencies() {
+		err = unconfirmedDependency(states, installs)
 	}
 	if err != nil || !input.withDependencies() {
 		return nil, false, err

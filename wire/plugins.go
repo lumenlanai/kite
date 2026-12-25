@@ -312,6 +312,9 @@ type PluginInstallResult struct {
 type PluginCatalogPage struct {
 	Items      []PluginListing `json:"items"`
 	NextCursor string          `json:"nextCursor,omitempty"`
+	// Unconfigured: this server has no plugin directory address, so there is
+	// nothing to list.
+	Unconfigured bool `json:"unconfigured,omitempty"`
 }
 
 const (
