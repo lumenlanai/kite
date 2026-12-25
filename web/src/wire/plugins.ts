@@ -38,6 +38,8 @@ export interface PluginAppPermission {
   name: LocalText
   detail: LocalText
   state: 'pending' | 'allowed' | 'denied'
+  /** 升级时按原来能做的保留下来的允许，不是本人选的；本人选过就没有了。 */
+  fromUpgrade?: boolean
 }
 
 /** 应用看到的内容可能去哪：联网地址、它自己的程序、别的插件。 */

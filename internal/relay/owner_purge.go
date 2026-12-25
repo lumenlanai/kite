@@ -138,6 +138,9 @@ func (a *App) DeleteOwnerRuntime(ctx context.Context, actor string) error {
 	if err := a.purgeOwnerSSH(ctx, actor); err != nil {
 		return fmt.Errorf("delete account SSH credentials before purge: %w", err)
 	}
+	if err := a.flowStore().purgeOwner(ctx, actor); err != nil {
+		return fmt.Errorf("delete account flows before purge: %w", err)
+	}
 	if a.mcp != nil && a.mcp.store.db != nil {
 		if err := a.mcp.store.purgeOwner(ctx, actor); err != nil {
 			return err

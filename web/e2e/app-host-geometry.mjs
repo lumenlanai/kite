@@ -334,10 +334,10 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
 }
 
 // 应用用到的插件与它的权限（预览场景 apps）：安装、停在半路、详情、没准备好、权限卡、停用与更新前的确认。
-const FIXED = '.pdr-row, .apc-row, .wb-sec, .anr h1, .anr p, .dc-question, .pc-foot'
+const FIXED = '.pdr-row, .apc-row, .wb-seg-opt, .apd-box, .apd-acts button, .otp-row, .wb-sec, .anr h1, .anr p, .dc-question, .pc-foot'
 at('应用场景')
 await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme, lang]) => { // 四组同时量，一组内逐个场景
-  for (const [name, sel] of [['install', T('plugin-confirm-uses')], ['install-first', T('plugin-confirm-uses')], ['detail', T('plugin-detail-uses')], ['disable', T('plugin-used-by')], ['upgrade', T('plugin-diff')], ['blocked', T('app-not-ready')], ['card', '.apc-row'], ['dialog', '.apd-box[data-armed="true"]']]) {
+  for (const [name, sel] of [['install', T('plugin-confirm-uses')], ['install-first', T('plugin-confirm-uses')], ['detail', T('plugin-detail-uses')], ['disable', T('plugin-used-by')], ['upgrade', T('plugin-diff')], ['blocked', T('app-not-ready')], ['card', '.apc-row'], ['dialog', '.apd-box[data-armed="true"]'], ['first', '.apd-box[data-armed="true"]'], ['kept', '.apd-box[data-armed="true"]'], ['policy', '.apd-box[data-armed="true"]'], ['policy-off', '[data-testid="toast"]']]) {
     await session(size, theme, lang, `/preview.html?scene=apps&case=${name}&lang=${lang}&theme=${theme}`, async (page, where) => {
       const tag = `${where} ${name}`
       await page.locator(sel).first().waitFor({ timeout: 60_000 })
@@ -347,9 +347,27 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
       await shot()
       if (name === 'card') { check(await page.locator('.pc-body').evaluate((b) => [...b.querySelectorAll('.apc-reach')].every((e) => e.getBoundingClientRect().bottom <= b.getBoundingClientRect().bottom)), `${tag} 不滚动就看不到内容会去哪里`); await page.locator('.apc-row').last().scrollIntoViewIfNeeded() }
       const before = await fixed()
-      if (['install', 'card', 'dialog'].includes(name)) {
+      if (['install', 'card', 'dialog', 'first'].includes(name)) {
         for (const v of ['allow', 'deny']) { await page.locator(`.apc-row:nth-child(${v === 'allow' ? 1 : 2}) [data-v="${v}"]`).click(); await page.waitForTimeout(500) }
         check(same(before, await fixed()), `${tag} 逐项选择后有块挪了位`)
+      }
+      if (name === 'first') check((await page.locator(T('app-frame')).count()) === 0, `${tag} 还没选过权限就加载了应用`)
+      if (name === 'kept') { // 关掉「查看」，「操作」一起关；重新打开「查看」，「操作」等人再选
+        for (const v of ['deny', 'allow']) { await page.locator(`${T('app-permission-ops_view')} [data-v="${v}"]`).click(); await page.waitForTimeout(500) }
+        check(same(before, await fixed()) && (await page.locator(`${T('app-permission-ops_act')} [data-v="deny"].on`).count()) === 1, `${tag} 「操作」自己恢复了，或有块挪了位`)
+      }
+      if (name === 'policy-off') {
+        const [msg, go] = [(await rects(page, '.toast-msg'))[0], (await rects(page, '.toast-action'))[0]]
+        const spill = await page.locator('.toast-msg').evaluate((e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().right })
+        check(Math.max(msg[0] + msg[2], spill) <= go[0] + 0.5, `${tag} 提示的文字和按钮叠在一起`)
+      }
+      if (name === 'policy') {
+        for (const r of ['write', 'cost', 'delete']) await page.locator(`${T(`ops-tier-${r}`)} [data-m="off"]`).click()
+        check(same(before, await fixed()), `${tag} 改档位后有块挪了位`)
+        await page.mouse.move(0, 0)
+        const marks = await page.locator('.wb-seg-opt.on').evaluateAll((all) => all.map((e) => getComputedStyle(e).boxShadow))
+        check(marks.length === 5 && marks.every((m) => / 0px 0px 0px 1px$/.test(m)), `${tag} 选中的档位没有框出来：${marks}`)
+        await shot('-changed')
       }
       if (name === 'install') {
         await page.locator(T('plugin-install')).click()
@@ -362,7 +380,7 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
       }
       if (name === 'disable') { await page.locator(T('plugin-more')).click(); await page.locator(T('plugin-disable')).click(); await page.locator(T('plugin-affected')).waitFor(); await page.waitForTimeout(500); await shot('-confirm') }
       check((await overflowOf(page)) <= 0, `${tag} 横向溢出`)
-      const bad = await page.evaluate(() => [...document.querySelectorAll('.pdr button, .apc-opt, .pc-foot button, .pf button, .pdr-r')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (e.scrollWidth > e.clientWidth + 1 || r.right > innerWidth + 0.5) }).map((e) => e.textContent))
+      const bad = await page.evaluate(() => [...document.querySelectorAll('.pdr button, .wb-seg-opt, .pc-foot button, .pf button, .pdr-r, .apd-acts button')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (e.scrollWidth > e.clientWidth + 1 || r.right > innerWidth + 0.5) }).map((e) => e.textContent))
       check(!bad.length, `${tag} 按钮被截断或伸出视口：${bad}`)
       const squeezed = await page.evaluate(() => [...document.querySelectorAll('.pf-msg, .apc-un, .pdh h2')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 2 || r.height > 60 || r.right > e.parentElement.getBoundingClientRect().right + 0.5) }).map((e) => e.textContent))
       check(!squeezed.length, `${tag} 文字被截断或挤成竖排：${squeezed}`)

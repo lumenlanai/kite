@@ -5,6 +5,9 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import SettingsDialog from '../../components/settings/SettingsDialog.vue'
 import OpsCallCard from '../../components/ops/OpsCallCard.vue'
 import AppPermissionDialog from '../../components/plugins/AppPermissionDialog.vue'
+import AppPolicyDialog from '../../apps/AppPolicyDialog.vue'
+import { useHostOpen } from '../../apps/hostOpen'
+import AppHostDialogs from '../../apps/AppHostDialogs.vue'
 import ToastHost from '../../components/ToastHost.vue'
 import AppHostView from '../../views/AppHostView.vue'
 import { setMockPlugins } from '../../api/pluginsMock'
@@ -52,16 +55,20 @@ const card = {
 } as unknown as DecisionView
 
 const Frame = defineComponent({
-  props: { at: { type: String, default: '/' }, decision: { type: Object as PropType<DecisionView>, default: undefined }, dialog: Boolean },
+  props: { at: { type: String, default: '/' }, decision: { type: Object as PropType<DecisionView>, default: undefined }, dialog: Boolean, policy: Boolean, off: Boolean },
   setup(props) {
     syncHtmlLang()
     const history = createMemoryHistory()
     history.replace(props.at)
     getCurrentInstance()!.appContext.app.use(createRouter({ history, routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }, { path: '/:rest(.*)*', component: { render: () => null } }] }))
     const ui = useSettingsUiStore()
+    const host = useHostOpen({ app: () => ({ installId: 'ad_planner', name: 'planner', title: PLANNER.zh, firstParty: false }) } as unknown as Parameters<typeof useHostOpen>[0])
+    if (props.off) setTimeout(() => host.policyOff('svc_cloud', 'cost'), 300)
     return () => h('div', [
       props.decision ? h('div', { style: 'width:min(420px,calc(100vw - 96px));height:clamp(340px,calc(100dvh - 200px),430px)' }, [h(OpsCallCard, { decision: props.decision })]) : null,
       props.dialog ? h(AppPermissionDialog, { installId: 'ad_planner' }) : null,
+      props.policy ? h(AppPolicyDialog, { installId: 'ad_cloud' }) : null,
+      props.off ? h(AppHostDialogs, { dialog: host.dialog.value }) : null,
       props.at.startsWith('/apps/') ? h('div', { style: 'position:fixed;inset:0' }, [h(RouterView)]) : null,
       ui.present ? h(SettingsDialog) : null,
       h(ToastHost),
@@ -72,10 +79,23 @@ const show = (at: string, list: PluginView[], more: { props?: Record<string, unk
   props: { at, ...more.props },
   seed: () => {
     setMockPlugins(list, more.offer ? [more.offer] : [], more.failOnce)
-    if (more.props?.dialog) useAppsStore().setPlugins(list)
+    if (more.props?.dialog || more.props?.policy || more.props?.off) useAppsStore().setPlugins(list)
     if (more.settings !== false) useSettingsUiStore().openAt('plugins')
   },
 })
+const cloud = (more: Partial<PluginView> = {}): PluginView => {
+  const p = plugin('cloud', L('示例云', 'Sample Cloud'), { category: 'ops', serviceId: 'svc_cloud', ...more })
+  const tool = (name: string, risk: 'read' | 'write' | 'cost' | 'delete', label: LocalText) => ({ name, risk, label })
+  return { ...p, permissions: { ...p.permissions, tools: [tool('list', 'read', L('查看服务器', 'View servers')), tool('stop', 'write', L('停止服务器', 'Stop servers')), tool('make', 'cost', L('开服务器', 'Create servers')), tool('drop', 'delete', L('释放服务器', 'Release servers'))] } }
+}
+/** 运维的两项权限，从升级前带过来的。 */
+const kept = (): PluginView => {
+  const p = planner({}, [])
+  return { ...p, permissions: { ...p.permissions, reach: undefined, app: [
+    { id: 'ops_view', name: L('查看运维服务', 'View connected services'), detail: L('能看到服务器、域名、账单和操作记录，看不到密钥', 'Sees servers, domains, billing and activity, never keys'), state: 'allowed', fromUpgrade: true },
+    { id: 'ops_act', name: L('操作运维服务', 'Make changes in connected services'), detail: L('按你给每个服务设的权限执行；花钱和删除每次都会先问你', 'Follows the permissions you set for each service. Always asks before spending or deleting'), state: 'allowed', fromUpgrade: true },
+  ] } }
+}
 const offer = (o: Partial<PluginInstallPreview>): PluginInstallPreview => ({ ...offered, ...o })
 const scene: Scene = {
   component: Frame,
@@ -106,6 +126,12 @@ const scene: Scene = {
     ], { settings: false }),
     card: show('/', [planner()], { props: { decision: card }, settings: false }),
     dialog: show('/', [planner()], { props: { dialog: true }, settings: false }),
+    first: show('/apps/planner', [planner({}, [])], { settings: false }),
+    kept: show('/', [kept()], { props: { dialog: true }, settings: false }),
+    policy: show('/', [cloud()], { props: { policy: true }, settings: false }),
+    'policy-detail': show('/?plugin=ad_cloud', [cloud()]),
+    'policy-team': show('/', [cloud({ editable: false, scope: 'team' })], { props: { policy: true }, settings: false }),
+    'policy-off': show('/', [cloud({ policy: { read: 'direct', write: 'direct', cost: 'off', delete: 'ask', unrated: 'ask' } })], { props: { off: true }, settings: false }),
   },
 }
 export default scene

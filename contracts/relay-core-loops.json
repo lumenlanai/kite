@@ -11,6 +11,11 @@
       "phase": "main.runTerminalPushOutbox"
     },
     {
+      "lane": "fl",
+      "name": "runFlowExecutor",
+      "phase": "main.sweepOpsCalls"
+    },
+    {
       "lane": "gr",
       "name": "runGroupWorker",
       "phase": "main.runGroupWorker"

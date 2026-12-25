@@ -40,6 +40,9 @@ type PluginAppPermission struct {
 	Name   LocalText `json:"name"`
 	Detail LocalText `json:"detail"`
 	State  string    `json:"state"` // pending|allowed|denied
+	// FromUpgrade marks what the upgrade allowed so that nothing stopped
+	// working; the member's own choice clears it.
+	FromUpgrade bool `json:"fromUpgrade,omitempty"`
 }
 
 const (
