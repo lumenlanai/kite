@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -217,7 +218,7 @@ func (s *ptySession) claudeSubtaskPath(key string) (path string, startOrdinal in
 
 // registerClaudeSubtasks 用 subagents/agent-<id>.meta.json 里的 toolUseId，给在跑但还没有 agentId 的子任务登记编号。
 // 没有这样的动作就不扫目录；解析成功的文件只读一次（结果缓存），读不出或写到一半的下次再试。
-// 读文件时不持投影锁。
+// 读文件时不持投影锁；任一路径卡住就结束本轮，免得拖住主记录的读取。
 func (s *ptySession) registerClaudeSubtasks(transcript string) {
 	if s.convProj == nil || transcript == "" {
 		return
@@ -229,7 +230,7 @@ func (s *ptySession) registerClaudeSubtasks(transcript string) {
 	s.subtask.metaMu.Lock()
 	defer s.subtask.metaMu.Unlock()
 	dir := filepath.Join(trimJSONL(transcript), "subagents")
-	entries, err := fsCall(claudeTodoReadTimeout, func() ([]os.DirEntry, error) { return os.ReadDir(dir) })
+	entries, err := guardedOp(dir, claudeTodoReadTimeout, func() ([]os.DirEntry, error) { return os.ReadDir(dir) })
 	if err != nil {
 		return
 	}
@@ -246,7 +247,10 @@ func (s *ptySession) registerClaudeSubtasks(transcript string) {
 		path := filepath.Join(dir, entry.Name())
 		tool, seen := s.subtask.metas[path]
 		if !seen {
-			tool, err = fsCall(claudeTodoReadTimeout, func() (string, error) { return readClaudeSubtaskMeta(path) })
+			tool, err = guardedOp(path, claudeTodoReadTimeout, func() (string, error) { return readClaudeSubtaskMeta(path) })
+			if errors.Is(err, errFSOpTimeout) {
+				return
+			}
 			if err != nil {
 				continue
 			}
