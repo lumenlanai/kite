@@ -177,7 +177,8 @@ func TestAppPermissions(t *testing.T) {
 	for _, source := range []string{"builtin", "third_party"} {
 		var id string
 		if source == "builtin" {
-			serveSignedAddonFixture(t, app, source, "1.0.0", described, opsApp)
+			// The signed fixture names its key after the version, so each needs its own.
+			serveSignedAddonFixture(t, app, source, "1.5.0", described, opsApp)
 			id = installed(opsApp.name)
 		} else {
 			opsApp.name, opsApp.prefix = "opsother", "opsother"
@@ -196,7 +197,7 @@ func TestAppPermissions(t *testing.T) {
 	}
 	// An operations app installed before these permissions keeps what it could
 	// do once upgraded, and the user can take it back.
-	serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", addonFixtureOptions{name: "ops", prefix: "opsui", protocol: "1.1",
+	serveSignedAddonFixture(t, app, "builtin", "1.6.0", "", addonFixtureOptions{name: "ops", prefix: "opsui", protocol: "1.1",
 		servers: `{}`, tools: `{}`, views: views, app: `,"requires":[],"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main",
 			"uses":["category:ops","kite:kite_get_ops_overview","kite:kite_set_ops_policy","kite:kite_test_ops_connection"]}`})
 	old := installed("ops")
