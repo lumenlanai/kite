@@ -173,16 +173,16 @@ func (f flowPlugins) read(ctx context.Context, run flowRun, frozen flowFrozen, r
 
 // flowCheckedCall is one call on its way through prepare.
 type flowCheckedCall struct {
-	f        flowPlugins
-	ctx      context.Context
-	run      flowRun
-	frozen   flowFrozenStep
-	step     wire.FlowStep
-	row      flowRunStep
-	call     opsCall
-	target   flowTool
-	shown    opsStoredPreview
-	consent  *opsStoredPreview // what the step's own card showed, once answered
+	f       flowPlugins
+	ctx     context.Context
+	run     flowRun
+	frozen  flowFrozenStep
+	step    wire.FlowStep
+	row     flowRunStep
+	call    opsCall
+	target  flowTool
+	shown   opsStoredPreview
+	consent *opsStoredPreview // what the step's own card showed, once answered
 }
 
 func (f flowPlugins) prepare(ctx context.Context, run flowRun, frozen flowFrozen, step wire.FlowStep, callID string) (flowSend, string, error) {
