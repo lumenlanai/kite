@@ -1140,33 +1140,15 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		defer func() { client.Transport = prior }()
 		var resourcesDenied atomic.Bool
 		var asked atomic.Int32
-		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-			raw, err := io.ReadAll(req.Body)
-			if err != nil {
-				return nil, err
-			}
-			var input struct {
-				Method string
-				Params struct{ Name string }
-			}
-			if err := json.Unmarshal(raw, &input); err != nil {
-				return nil, err
-			}
-			if input.Method != "tools/call" {
-				req.Body = io.NopCloser(bytes.NewReader(raw))
-				return prior.RoundTrip(req)
-			}
+		flowTestVendor(app, func(tool string, _ gin.H, _ []byte) any {
 			asked.Add(1)
-			data := `{"account":"Fixture"}`
-			if input.Params.Name == "list_resources" {
-				if resourcesDenied.Load() {
-					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
-				}
-				data = `{"status":"ok","rows":[{"id":"fixture","name":"Fixture"}]}`
+			if tool != "list_resources" {
+				return gin.H{"account": "Fixture"}
 			}
-			body := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":` + data + `}}`
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
-				Header: http.Header{"Content-Type": {"application/json"}}}, nil
+			if resourcesDenied.Load() {
+				return flowTestReply{broken: "denied"}
+			}
+			return json.RawMessage(`{"status":"ok","rows":[{"id":"fixture","name":"Fixture"}]}`)
 		})
 		checkHealth := func(health, code string) wire.OpsConnection {
 			t.Helper()

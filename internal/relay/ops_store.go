@@ -369,3 +369,54 @@ func (s opsCallStore) list(ctx context.Context, access ext.AuditQuery, filters o
 	rows, err := s.db.QueryContext(ctx, "SELECT "+opsCallColumns+" FROM ops_calls WHERE "+strings.Join(where, " AND ")+" ORDER BY created_at_ms DESC,id DESC LIMIT ?", args...)
 	return mcpRows(rows, err, scanOpsCall)
 }
+
+// flowRunCreated lists what a run's calls on one connection say they created,
+// by the tool that said so.
+func (s opsCallStore) flowRunCreated(ctx context.Context, runID, serviceID string) (map[string][]flowCreated, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT tool,flow_created FROM ops_calls
+		WHERE flow_run_id=? AND service_id=? AND via='flow' AND flow_created IS NOT NULL`, runID, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]flowCreated{}
+	for rows.Next() {
+		var tool string
+		var raw []byte
+		var created []flowCreated
+		if err := rows.Scan(&tool, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &created); err != nil {
+			return nil, err
+		}
+		out[tool] = append(out[tool], created...)
+	}
+	return out, rows.Err()
+}
+
+// flowRunSpent adds up the quoted worst case of a run's cost calls that may have
+// made something: all that left, but those known to have created nothing.
+func (s opsCallStore) flowRunSpent(ctx context.Context, runID string) (spent int64, unknown map[string]bool, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status,COALESCE(idem_key,''),preview_json FROM ops_calls
+		WHERE flow_run_id=? AND via='flow' AND risk='cost' AND status IN ('running','unknown','succeeded')`, runID)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	unknown = map[string]bool{}
+	for rows.Next() {
+		var status, key string
+		var raw []byte
+		var preview opsStoredPreview
+		if err := rows.Scan(&status, &key, &raw); err != nil {
+			return 0, nil, err
+		}
+		if err := json.Unmarshal(raw, &preview); err != nil {
+			return 0, nil, err
+		}
+		spent += preview.FlowWorst
+		unknown[key] = status == "unknown"
+	}
+	return spent, unknown, rows.Err()
+}
