@@ -23,7 +23,10 @@ type flowJobStep struct {
 	Owner                string
 	Entry                wire.FlowEntry
 	TimeoutSec           int
-	Open                 bool // the step is still waiting for this job
+	// Open is true until the attempt is settled, whatever the run is doing:
+	// paused, waiting for an offline computer or finishing.
+	Open       bool
+	Dispatched bool // the job may have reached the computer
 }
 
 // flowJobResult is what a finished (or refused) job means for its step.
@@ -38,6 +41,12 @@ type flowJobResult struct {
 // flowJobStore is what computer jobs need from the run store.
 type flowJobStore interface {
 	FlowJobStep(ctx context.Context, jobID string) (flowJobStep, bool, error)
+	// MarkFlowJobDispatched records, before the job is first sent, that the
+	// computer may have it.
+	MarkFlowJobDispatched(ctx context.Context, step flowJobStep) error
+	// FlowJobMissing records that the computer has no job by this id. The step
+	// stays open: the executor decides what happens to it.
+	FlowJobMissing(ctx context.Context, step flowJobStep) error
 	// SettleFlowJob writes the result only while that attempt is still open.
 	SettleFlowJob(ctx context.Context, step flowJobStep, result flowJobResult) error
 }
@@ -73,26 +82,57 @@ func (s flowJobStep) jobStart() (wire.JobStart, bool) {
 	return req, code == ""
 }
 
-// dispatchFlowJob sends a step's job and returns why it could not, or "". The
-// computer runs a job id once and answers a repeat with its current status, so
-// the executor also calls this to fetch a result it may have missed.
-func (a *App) dispatchFlowJob(step flowJobStep) string {
+// dispatchFlowJob sends a step's job and returns why it could not, or "". An
+// error means nothing was sent and the next round should try again. The computer
+// runs a job id once and answers a repeat with its current status, so the
+// executor also calls this to fetch a result it may have missed.
+func (a *App) dispatchFlowJob(ctx context.Context, step flowJobStep) (string, error) {
 	req, ok := step.jobStart()
 	if !ok {
-		return wire.FlowReasonStepFailed
+		return wire.FlowReasonStepFailed, nil
 	}
-	machine := step.Entry.Machine
-	if !a.ownsMachine(step.Owner, machine) {
+	if code := a.flowJobTarget(step); code != "" {
+		return code, nil
+	}
+	// Only a Linux computer with a registered script reports the capability. One
+	// that lost it may still hold the job it was sent, so that one is asked.
+	typ, payload := wire.TypeJobStart, any(req)
+	if !a.hub.DaemonSupportsReleaseJob(step.Entry.Machine) {
+		if !step.Dispatched {
+			return wire.FlowReasonDependencyBlocked, nil
+		}
+		typ, payload = wire.TypeJobStatus, wire.JobStatus{JobID: req.JobID}
+	}
+	if !step.Dispatched {
+		if err := a.flowJobs.MarkFlowJobDispatched(ctx, step); err != nil {
+			return "", err
+		}
+	}
+	return a.sendFlowJob(step.Entry.Machine, typ, payload), nil
+}
+
+// cancelFlowJob asks the computer to stop a step's job and returns why it could
+// not ask, or "". Repeating it, or cancelling a finished job, changes nothing.
+func (a *App) cancelFlowJob(step flowJobStep) string {
+	if code := a.flowJobTarget(step); code != "" {
+		return code
+	}
+	return a.sendFlowJob(step.Entry.Machine, wire.TypeJobCancel, wire.JobCancel{JobID: step.jobID()})
+}
+
+// flowJobTarget is why nothing can be sent to the step's computer, or "".
+func (a *App) flowJobTarget(step flowJobStep) string {
+	if !a.ownsMachine(step.Owner, step.Entry.Machine) {
 		return wire.FlowReasonDependencyBlocked
 	}
-	if !a.hub.DaemonOnline(machine) {
+	if !a.hub.DaemonOnline(step.Entry.Machine) {
 		return wire.FlowReasonMachineOffline
 	}
-	// Only a Linux computer with a registered script reports this.
-	if !a.hub.DaemonSupportsReleaseJob(machine) {
-		return wire.FlowReasonDependencyBlocked
-	}
-	frame, err := wire.NewFrame(wire.TypeJobStart, req)
+	return ""
+}
+
+func (a *App) sendFlowJob(machine string, typ wire.Type, payload any) string {
+	frame, err := wire.NewFrame(typ, payload)
 	if err != nil {
 		return wire.FlowReasonStepFailed
 	}
@@ -132,6 +172,12 @@ func (a *App) onFlowJobStatus(machineID string, st wire.JobStatus) {
 		return
 	}
 	if !found || !step.Open || step.Entry.Machine != machineID || step.jobID() != st.JobID {
+		return
+	}
+	if st.State == wire.JobStateUnknown {
+		if err := a.flowJobs.FlowJobMissing(ctx, step); err != nil {
+			a.log.Warn("flow job status: record missing job", zap.String("jobId", st.JobID), zap.Error(err))
+		}
 		return
 	}
 	result, settled := flowJobOutcome(step, st)

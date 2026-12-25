@@ -1199,6 +1199,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	running, runningRuns, startingRuns := l.sup.helloSessionRuns()
 	allowShell := l.cfg.AllowShell // 上报物理 shell 闸现态（改 env 需重启 daemon → 重连 hello 自然刷新）
 	adminRun := l.admin.availability()
+	l.reloadReleaseEntries() // 能力声明看登记的入口，须在算 caps 之前
 	caps := l.caps()
 	if adminRun.Available {
 		caps = append(caps, wire.CapAdminRun)
@@ -1208,7 +1209,6 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	eventEpoch := l.eventEpoch.Add(1)
 	restartAttempt, restartOutbox := l.restartHelloSnapshot(eventEpoch)
 	l.queueModelsRead()
-	l.reloadReleaseEntries() // 能力声明看登记的入口，须在组 hello 之前
 	l.mu.Lock()
 	l.agents = l.overlayModels(l.agents)
 	l.mu.Unlock()

@@ -132,6 +132,8 @@ type releaseJobMeta struct {
 
 	// CheckoutSync：起任务前把发布 checkout 切到本次提交的记录（没切为空）。
 	CheckoutSync *wire.JobCheckoutSync `json:"checkoutSync,omitempty"`
+	// Tree 是起任务时算好的互斥键（见 treeKey）：重启接回时照用，不按那时的登记表重算。旧记录没有。
+	Tree string `json:"tree,omitempty"`
 
 	// 终态（一旦写入不再改变）。
 	State            string `json:"state,omitempty"`
@@ -252,9 +254,8 @@ func (m *releaseJobManager) jobDir(id string) string { return filepath.Join(m.ro
 // treeKey 是入口所在的 git 工作树（真实路径）：同一工作树上一次只跑一个任务。演练与发布共用发布机上的专用
 // checkout，一个任务在切提交、跑脚本时，另一个不能同时在同一棵树上动；两个入口指向同一棵树也一样。
 // 取不到工作树（入口不存在、不在 git 里）就按入口名——这样的任务随后会在核对时被拒。
-func (m *releaseJobManager) treeKey(entry string) string {
-	script, ok := m.registered()[entry]
-	if !ok {
+func (m *releaseJobManager) treeKey(entry, script string) string {
+	if script == "" {
 		return "entry:" + entry
 	}
 	resolved, err := filepath.EvalSymlinks(script)
@@ -314,7 +315,7 @@ func (m *releaseJobManager) Resume() {
 		}
 		if meta.State == "" {
 			unlock()
-			m.watch(id, meta.Entry)
+			m.watch(id, meta.Entry, meta.Tree)
 			continue
 		}
 		if meta.FinishedAtUnixMs > 0 && m.now().Sub(time.UnixMilli(meta.FinishedAtUnixMs)) > releaseJobRetention {
@@ -370,6 +371,19 @@ func (m *releaseJobManager) Start(req wire.JobStart) wire.JobStatus {
 }
 
 func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
+	// 已有记录的任务号先按记录回答：入口后来被删、本机不再能起新任务，也取得回结果。
+	if m.root != "" && validJobID(req.JobID) {
+		unlock := m.lockJob(req.JobID)
+		defer unlock()
+		// 幂等：同一任务号已存在（含已清理的墓碑）就返回它的当前状态，绝不重跑。
+		if meta, err := m.readMeta(req.JobID); err == nil {
+			m.reconcile(&meta)
+			return m.statusOf(meta, 0, true)
+		}
+		if st, ok := m.recordedReject(req.JobID); ok {
+			return m.withBusy(st)
+		}
+	}
 	if !m.Supported() {
 		return m.transientReject(req, wire.JobRejectUnsupported, "这台电脑不能执行发布任务")
 	}
@@ -381,25 +395,13 @@ func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
 		return m.transientReject(req, code, msg)
 	}
 
-	unlock := m.lockJob(req.JobID)
-	defer unlock()
-
-	// 幂等：同一任务号已存在（含已清理的墓碑）就返回它的当前状态，绝不重跑。
-	if meta, err := m.readMeta(req.JobID); err == nil {
-		m.reconcile(&meta)
-		return m.statusOf(meta, 0, true)
-	}
-	if st, ok := m.recordedReject(req.JobID); ok {
-		return m.withBusy(st)
-	}
-
 	script, ok := m.registered()[req.Entry]
 	if !ok {
 		return m.persistentReject(req, wire.JobRejectUnknownEntry, "这台电脑没有登记该发布入口")
 	}
 
 	// 先占位再做慢检查：占位让「同一工作树只一个任务」与升级避让门立刻生效，且不必持 m.mu 去碰磁盘 / systemd。
-	tree := m.treeKey(req.Entry)
+	tree := m.treeKey(req.Entry, script) // 与核对、启动用同一份登记
 	m.mu.Lock()
 	for _, t := range m.running {
 		if t == tree {
@@ -437,7 +439,7 @@ func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
 		JobID: req.JobID, Entry: req.Entry, Mode: req.Mode, Version: req.Version, RC: req.RC, To: req.To,
 		Stage: req.Stage, ObserveMinutes: req.ObserveMinutes, ScriptSHA256: req.ScriptSHA256,
 		SourceCommit: req.SourceCommit, Unit: unit, TimeoutSeconds: timeoutSecs,
-		StartedAtUnixMs: m.now().UnixMilli(), CheckoutSync: sync,
+		StartedAtUnixMs: m.now().UnixMilli(), CheckoutSync: sync, Tree: tree,
 	}
 	// 先落盘再起单元：起单元成功但写盘失败会留下查不到的孤儿，反过来最多留下一个 lost 记录。
 	if err := m.writeMeta(&meta); err != nil {
@@ -557,8 +559,10 @@ func (m *releaseJobManager) Status(q wire.JobStatus) wire.JobStatus {
 
 // ── 对账与监视 ─────────────────────────────────────────────────────────────────
 
-func (m *releaseJobManager) watch(id, entry string) {
-	tree := m.treeKey(entry)
+func (m *releaseJobManager) watch(id, entry, tree string) {
+	if tree == "" {
+		tree = m.treeKey(entry, m.registered()[entry])
+	}
 	m.mu.Lock()
 	if _, ok := m.running[id]; ok || m.stopped {
 		m.mu.Unlock()

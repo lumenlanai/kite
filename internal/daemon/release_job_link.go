@@ -89,16 +89,17 @@ func (l *RelayLink) initReleaseJobs() {
 		log.Warn("发布任务：本机不能作为发布机", zap.Error(err))
 		return
 	}
-	if registered {
-		if err := os.MkdirAll(root, 0o700); err != nil {
-			log.Warn("发布任务：创建任务目录失败，本机不作为发布机", zap.String("dir", root), zap.Error(err))
-			return
-		}
-	}
 	l.jobs = newReleaseJobManager(root, nil, l.cfg.ReleaseCheckoutRoot, l.cfg.ReleaseJobEnv, launcher, l.log)
 	l.jobs.ignoredAllow = l.cfg.ReleaseIgnoredAllow
 	l.jobs.SetEmitter(l.emitJobStatus)
 	l.reloadReleaseEntries()
+	// 有有效入口才建任务目录；之后才登记的，起任务时再建。
+	if l.jobs.Supported() {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			log.Warn("发布任务：创建任务目录失败，本机不作为发布机", zap.String("dir", root), zap.Error(err))
+			l.jobs = nil
+		}
+	}
 }
 
 // startReleaseJobs 在 Run 起点调：接回重启前仍在跑的任务。

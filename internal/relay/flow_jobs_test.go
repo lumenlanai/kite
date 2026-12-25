@@ -12,6 +12,17 @@ import (
 type jobStepFixture struct {
 	step    flowJobStep
 	settled []flowJobResult
+	missing int
+}
+
+func (f *jobStepFixture) MarkFlowJobDispatched(context.Context, flowJobStep) error {
+	f.step.Dispatched = true
+	return nil
+}
+
+func (f *jobStepFixture) FlowJobMissing(context.Context, flowJobStep) error {
+	f.missing++
+	return nil
 }
 
 func (f *jobStepFixture) FlowJobStep(_ context.Context, id string) (flowJobStep, bool, error) {
@@ -35,8 +46,15 @@ func testJobStatusReceivers(t *testing.T) {
 	conn := fakeDaemonConn()
 	conn.releaseJobCap = true
 	app.hub.addDaemonHeld("m-1", conn)
-	if code := app.dispatchFlowJob(store.step); code != "" || len(conn.send) != 1 {
-		t.Fatalf("dispatch = %q, frames = %d", code, len(conn.send))
+	code, err := app.dispatchFlowJob(t.Context(), store.step)
+	if code != "" || err != nil || len(conn.send) != 1 || !store.step.Dispatched {
+		t.Fatalf("dispatch = %q %v, frames = %d", code, err, len(conn.send))
+	}
+	// 能力没了：派过的改发查询，取消照发。
+	conn.releaseJobCap = false
+	code, err = app.dispatchFlowJob(t.Context(), store.step)
+	if code != "" || err != nil || app.cancelFlowJob(store.step) != "" || len(conn.send) != 3 {
+		t.Fatalf("redispatch = %q %v, frames = %d", code, err, len(conn.send))
 	}
 	report := func(machine string, st wire.JobStatus) {
 		app.handleDaemonFrame(machine, mustFrame(t, wire.TypeJobStatus, st))
@@ -45,8 +63,9 @@ func testJobStatusReceivers(t *testing.T) {
 	report("m-1", wire.JobStatus{JobID: "rj_other", State: wire.JobStateSucceeded})
 	report("m-2", wire.JobStatus{JobID: id, State: wire.JobStateSucceeded})
 	report("m-1", wire.JobStatus{JobID: id, State: wire.JobStateRunning})
+	report("m-1", wire.JobStatus{JobID: id, State: wire.JobStateUnknown})
 	report("m-1", wire.JobStatus{JobID: id, State: wire.JobStateRejected, RejectCode: wire.JobRejectBusy})
-	if len(store.settled) != 0 || !slices.Equal(others, []string{"rj_other"}) {
+	if len(store.settled) != 0 || store.missing != 1 || !slices.Equal(others, []string{"rj_other"}) {
 		t.Fatalf("settled = %+v, others = %v", store.settled, others)
 	}
 	report("m-1", wire.JobStatus{JobID: id, State: wire.JobStateFailed, ExitCode: &two, StdoutTail: "token=ghp_" + strings.Repeat("A1b2", 9)})

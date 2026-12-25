@@ -5,13 +5,17 @@ package daemon
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/lumenlanai/kite/wire"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 )
 
@@ -27,7 +31,54 @@ func (l *recordingReleaseJobLauncher) Launch(spec releaseJobLaunch) error {
 func (*recordingReleaseJobLauncher) State(string) releaseUnitState { return unitActive }
 func (*recordingReleaseJobLauncher) Stop(string) error             { return nil }
 
+// 登记文件坏着不建任务目录；改好后，同一次连接的 hello 就声明能力。
+func testReleaseRegistryOnReconnect(t *testing.T) {
+	conf := t.TempDir()
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(conf, "daemon.env"))
+	file := filepath.Join(conf, releaseEntriesFile)
+	_ = os.WriteFile(file, []byte("{"), 0o600) // 写不成时下面的断言会红
+	caps := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var frame wire.Frame
+		var hello wire.Hello
+		if ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+			defer ws.Close()
+			_ = ws.ReadJSON(&frame)
+			_ = frame.Decode(&hello) // 读不到时 caps 为空
+			caps <- hello.Caps
+		}
+	}))
+	defer server.Close()
+	link := NewRelayLink(t.Context(), &Config{MachineID: "m", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), ReleaseCheckoutRoot: conf}, zap.NewNop())
+	if _, err := os.Stat(filepath.Join(conf, releaseJobsDirName)); link.jobs == nil || !os.IsNotExist(err) {
+		t.Fatalf("bad registry: manager=%v jobs dir err=%v", link.jobs, err)
+	}
+	_ = os.WriteFile(file, []byte(fmt.Sprintf(`{"kite":%q}`, filepath.Join(conf, "release.sh"))), 0o600)
+	_ = link.ConnectOnce(t.Context())
+	if got := <-caps; !slices.Contains(got, wire.CapReleaseJobV1) {
+		t.Fatalf("hello caps = %v", got)
+	}
+}
+
+// 入口从登记里删掉后：同号仍答得出；重启接回的任务按记下的工作树继续互斥。
+func testReleaseJobOutlivesEntry(t *testing.T, m *releaseJobManager, req wire.JobStart) {
+	entries := m.registered()
+	m.setEntries(nil)
+	if st := m.Start(req); st.State != wire.JobStateRunning {
+		t.Fatalf("lookup without entries: %+v", st)
+	}
+	again := newReleaseJobManager(m.root, nil, m.checkoutRoot, nil, &recordingReleaseJobLauncher{}, nil)
+	t.Cleanup(again.Close)
+	again.Resume()
+	again.setEntries(entries)
+	req.JobID = "rj_second"
+	if st := again.Start(req); st.RejectCode != wire.JobRejectBusy {
+		t.Fatalf("same tree after restart: %+v", st)
+	}
+}
+
 func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
+	t.Run("registry_on_reconnect", testReleaseRegistryOnReconnect)
 	for _, tc := range []struct {
 		name, wantReject string
 		wantSwitch       bool
@@ -128,8 +179,12 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 			if strings.HasSuffix(tc.name, "digest_mismatch") {
 				digest = fmt.Sprintf("%x", sha256.Sum256([]byte(oldBody)))
 			}
-			status := manager.Start(wire.JobStart{JobID: "rj_checkout", Entry: "kite", Mode: wire.JobModeRehearse,
-				Version: version, RC: rc, SourceCommit: rcHead, ScriptSHA256: digest})
+			req := wire.JobStart{JobID: "rj_checkout", Entry: "kite", Mode: wire.JobModeRehearse,
+				Version: version, RC: rc, SourceCommit: rcHead, ScriptSHA256: digest}
+			status := manager.Start(req)
+			if tc.name == "registered_in_file" {
+				defer testReleaseJobOutlivesEntry(t, manager, req)
+			}
 			if tc.wantReject == "" {
 				if status.State != wire.JobStateRunning || len(launcher.calls) != 1 || launcher.calls[0].Script != entry {
 					t.Fatalf("expected one launch of %s, status=%+v launches=%+v", entry, status, launcher.calls)
