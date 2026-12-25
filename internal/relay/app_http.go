@@ -29,6 +29,7 @@ func (a *App) registerAppRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.GET("/apps/:installId/calls/:callId", a.getAppCall)
 	web.GET("/apps/:installId/state/:view", a.getAppState)
 	web.PUT("/apps/:installId/state/:view", a.putAppState)
+	web.GET("/apps/:installId/links", a.httpGetAppLinks)
 	web.PUT("/apps/:installId/links", a.httpPutAppLinks)
 }
 
@@ -363,7 +364,7 @@ func (a *App) postAppCall(c *gin.Context) {
 			if code == "" {
 				code = "mcp_tool_failed"
 			}
-			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: appFailureResult(err)})
+			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: appFailureResult(err), Detail: appErrorDetail(err)})
 			return
 		}
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "done", Result: raw})
@@ -376,7 +377,7 @@ func (a *App) postAppCall(c *gin.Context) {
 		appTarget: &appDispatchTarget{serviceID: target.service.ID, installID: target.service.AddonInstallID, toolName: target.tool.Name},
 	}, "", "", callRaw)
 	if denied != nil {
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: appCallDeniedCode(denied)})
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: appCallDeniedCode(denied), Detail: appDeniedDetail(raw, denied)})
 		return
 	}
 	if confirmation != nil {
@@ -400,7 +401,7 @@ func appCallReplyFromRaw(raw json.RawMessage) wire.AppCallReply {
 		if code == "" {
 			code = "mcp_tool_failed"
 		}
-		return wire.AppCallReply{Status: "failed", Code: code, Result: raw}
+		return wire.AppCallReply{Status: "failed", Code: code, Result: raw, Detail: appResultDetail(raw)}
 	}
 	return wire.AppCallReply{Status: "done", Result: raw}
 }
@@ -431,15 +432,15 @@ func (a *App) getAppCall(c *gin.Context) {
 	case "succeeded":
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "done", Result: call.Result})
 	case "rejected":
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrCallRejected, Result: call.Result})
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrCallRejected, Result: call.Result, Detail: appResultDetail(call.Result)})
 	case "expired":
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrCallExpired, Result: call.Result})
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrCallExpired, Result: call.Result, Detail: appResultDetail(call.Result)})
 	default:
 		code := call.Code
 		if code == "" {
 			code = "mcp_tool_failed"
 		}
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: call.Result})
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: call.Result, Detail: appResultDetail(call.Result)})
 	}
 }
 

@@ -323,11 +323,11 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     let kept: robin.Kept
     try {
       kept = f.released ? await robin.draftRepair(app, p.robinProjectId!, from, fixes, releases(p).filter((r) => r.final).map((r) => r.version)) : await robin.draftFixes(app, p.robinProjectId!, from, fixes)
-    } catch (e) { kept = { name: v, why: kite.unsaved(e) } }
-    const refused = Object.entries(kept.items ?? {}).map(([id, why]) => [id, t(why)])
+    } catch (e) { kept = { name: v, why: e instanceof kite.Unsaved ? e.text : t(kite.unsaved(e)) } }
+    const refused = Object.keys(kept.items ?? {})
     if (!kept.why && !refused.length) toast(t('delivery.toast.fixes', { n: fixes.length, name: kept.name }))
     reread()
-    return kept.why || refused.length ? { failed: kept.why ? t(kept.why, { name: kept.name }) : t('delivery.err.some', { n: refused.length }), items: Object.fromEntries(refused) } : ''
+    return kept.why || refused.length ? { failed: kept.why ?? t('delivery.err.some', { n: refused.length }), items: kept.items ?? {} } : ''
   }
 
   const ROLE = ['plan', 'dev', 'accept', 'accept'] as const

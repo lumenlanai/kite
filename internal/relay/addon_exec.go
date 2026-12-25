@@ -476,21 +476,21 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	en bool, credential mcpCredential, binding mcpBinding, frozen json.RawMessage) (json.RawMessage, error) {
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
 	if err != nil {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		return nil, flowUnsent(call, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 	}
 	if call.AddonVersion != "" && install.Version != call.AddonVersion {
-		return nil, addonProblem{Code: "ops_preview_stale"}
+		return nil, flowUnsent(call, addonProblem{Code: "ops_preview_stale"})
 	}
 	if err := a.addonInvocationState(ctx, install); err != nil {
-		return nil, err
+		return nil, flowUnsent(call, err)
 	}
 	manifest, err := install.manifest()
 	if err != nil {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		return nil, flowUnsent(call, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 	}
 	definition, err := addonToolDefinition(install, manifest, tool.Name)
 	if err != nil {
-		return nil, err
+		return nil, flowUnsent(call, err)
 	}
 	timeout := definition.TimeoutSec
 	if timeout == 0 {
@@ -568,7 +568,7 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 		if code == "mcp_input_invalid" {
 			field = mcpTrimRunes(result.Detail.Field, 128)
 		}
-		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed}
+		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed, said: string(safe)}
 	}
 	return safe, nil
 }
@@ -725,20 +725,31 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	defer clear(frozen)
 	reconcile := map[string]any{"callId": call.ID, "tool": call.Tool, "status": call.Status, "arguments": arguments, "preview": frozen}
 	ctx = context.WithValue(ctx, addonReconcileKey{}, reconcile)
-	raw, err := a.executeOpsTool(ctx, call, svc, mcpCatalogTool{Name: manifest.ReconcileTool, Risk: "read"}, nil, false)
+	execute := a.executeOpsTool
+	if call.Via == "flow" {
+		execute = a.runOpsTool // what it created is read before anything is cut
+	}
+	raw, err := execute(ctx, call, svc, mcpCatalogTool{Name: manifest.ReconcileTool, Risk: "read"}, nil, false)
 	if err != nil {
 		return
 	}
 	var response struct {
 		Structured struct {
-			Status string
-			Result json.RawMessage
+			Status     string
+			Result     json.RawMessage
+			NotCreated bool
 		} `json:"structuredContent"`
 	}
 	if json.Unmarshal(raw, &response) != nil {
 		return
 	}
 	status := response.Structured.Status
+	if call.Via == "flow" {
+		written := a.settleFlowReconcile(ctx, call.ID, status, response.Structured.Result, response.Structured.NotCreated)
+		if !written || call.Status != "succeeded" {
+			return // the arguments stay until an answer is written down
+		}
+	}
 	if status != "succeeded" && status != "failed" {
 		return
 	}

@@ -83,7 +83,7 @@ const mounted = async (path: string, over: Record<string, unknown> = {}) => {
   const replies = { ...answers(), ...over }
   calls = []
   const app = {
-    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {},
+    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, back: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {},
     hostOpen: vi.fn(async () => ({ changed: false })), openLink: vi.fn(async () => {}),
     callTool: async (name: string, args: Args = {}) => {
       calls.push(name)
@@ -198,7 +198,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照里程碑的�
 })
 
 // ── 会写的来源：真的记下写入，断言看最后留下什么 ──
-const refuse = (toolCode: string) => new KiteAppError('没有写入', 'mcp_tool_failed', -32000, { toolCode })
+const refuse = (toolCode: string, message?: string) => new KiteAppError('没有写入', 'mcp_tool_failed', -32000, { toolCode, ...(message ? { detail: { source: 'plugin', message } } : {}) })
 interface World {
   values: Record<string, any>; version: number; milestones: Args[]; items: Args[]
   round: Args; plan: 'waiting' | 'effective' | 'none'; page: string; released: string; roles: string[]
@@ -218,7 +218,7 @@ function sources(w: World): Record<string, unknown> {
   ] }
   const read = () => { if (w.down) throw refuse('upstream_error') }
   const written = (x: unknown) => { if (w.lose) { w.lose = false; w.down = true; throw refuse('mcp_upstream_timeout') } return plugin(x) }
-  const human = (list: Args[]) => { if (list.some((x) => /用户确认/.test(x.text))) throw refuse('criterion_needs_agent_closable') }
+  const human = (list: Args[], at: string) => { const x = list.find((y) => /用户确认/.test(y.text)); if (x) throw refuse('criterion_needs_agent_closable', `${at}[${x.code}].text 不得由人完成闭合`) }
   return {
     ...answers(),
     kite_get_app_data: ({ key }: Args) => own({ app: 'delivery', version: w.version, values: structuredClone(w.values), ...(key ? { links: { sessions: [{ id: 's_dev', roles: w.roles }] } } : {}) }),
@@ -235,13 +235,13 @@ function sources(w: World): Record<string, unknown> {
     robin_get_milestone: ({ milestoneId }: Args) => plugin(w.milestones.find((m) => m.id === milestoneId)),
     robin_list_plan_items: () => { read(); return plugin({ items: w.items }) },
     robin_draft_milestone: (x: Args) => {
-      human(x.closeCriteria)
+      human(x.closeCriteria, 'closeCriteria')
       if (w.milestones.some((m) => m.name.split(' ')[0] === x.name.split(' ')[0])) throw refuse('invalid_params')
       w.milestones.push({ ...x, id: `m${w.milestones.length + 1}`, status: 'planned' })
       return written({ milestone: w.milestones[w.milestones.length - 1] })
     },
     robin_draft_plan_item: (x: Args) => {
-      human(x.acceptance)
+      human(x.acceptance, 'acceptance')
       w.items.push({ ...x, id: `p${w.items.length + 1}`, status: 'todo' })
       return written({ item: w.items[w.items.length - 1] })
     },
@@ -306,6 +306,12 @@ it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进�
   await press('delivery-main')
   expect(at('k-dialog').text()).toContain('v1.0.1')
   expect(page.findAll('textarea').map((x) => x.element.value)).toEqual(['能登录', '能退出'].map((x) => `已修复：${x}；补上能复现它的自动化测试并通过，合入发布线`))
+  // 几条一起写，对方说了是第二条：原话标在第二条上
+  const second = page.findAll('textarea')[1], fine = second.element.value
+  await second.setValue('用户确认已经修好')
+  await press('dialog-save')
+  expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['', '知更：不得由人完成闭合'])
+  await second.setValue(fine)
   w.lose = true
   await press('dialog-save', 2)
   expect(at('save-failed').text()).toBe('没有保存，请重试')
@@ -336,7 +342,7 @@ it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进�
     await press('delivery-main')
     await page.findAll('textarea')[1].setValue('用户确认已经修好')
     await press('dialog-save', 2)
-    expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['知更没有收：不能写成由人来确认'])
+    expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['知更：不得由人完成闭合'])
     expect(x.items.map((i) => i.title)).toEqual(['能登录'])
     // 改好再写，写进去了却没有回应；再点一次
     await page.find('textarea').setValue('退出后回到登录页，自动化测试通过')

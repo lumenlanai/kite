@@ -62,7 +62,7 @@ function submit() {
 .lx-from p { margin: 0 0 6px; overflow-wrap: anywhere; font-weight: 500; line-height: 1.55; }
 .lx-from span { display: inline-flex; align-items: center; gap: 8px; }
 .lx-from small { color: var(--k-text-3); font-size: 12px; }
-.lx-line { display: flex; justify-content: space-between; height: 20px; margin: 0; color: var(--k-text-3); font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; }
-.lx-line span { color: var(--k-bad); }
+.lx-line { display: flex; justify-content: space-between; gap: 12px; height: 38px; margin: 0; color: var(--k-text-3); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.lx-line span { min-width: 0; overflow: hidden auto; overflow-wrap: anywhere; color: var(--k-bad); }
 @media (max-width: 680px) { .lx-head { display: none; } .lx-row { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
 </style>
