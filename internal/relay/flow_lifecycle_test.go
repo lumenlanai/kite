@@ -42,9 +42,17 @@ const flowDefinitionSample = `{"schema":1,"product":{"id":"shop","name":"Shop"},
 	"always":[{"id":"drop","label":{"zh":"删机器","en":"Delete"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"drop",
 		"args":{"id":{"$from":"boot.id"}},"deletes":{"kinds":["server"],"max":1}}}]}`
 
+// flowTestReply is what a fixture's tool answers beyond its data: an error it
+// reports, or a response that does not arrive whole.
+type flowTestReply struct {
+	data         any
+	said, broken string
+	isError      bool
+}
+
 // flowTestVendor stands for the service behind the fixture plugin: it answers
 // every tool call, and leaves the rest of the protocol to the fixture.
-func flowTestVendor(app *App, answer func(tool string, request []byte) any) {
+func flowTestVendor(app *App, answer func(tool string, args gin.H, request []byte) any) {
 	client := app.mcp.upstream.outbound.client
 	prior := client.Transport
 	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
@@ -54,23 +62,45 @@ func flowTestVendor(app *App, answer func(tool string, request []byte) any) {
 		}
 		var in struct {
 			Method string
-			Params struct{ Name string }
+			Params struct {
+				Name      string
+				Arguments gin.H
+			}
 		}
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return nil, err
-		}
-		if in.Method != "tools/call" {
+		if err := json.Unmarshal(raw, &in); err != nil || in.Method != "tools/call" {
 			req.Body = io.NopCloser(bytes.NewReader(raw))
 			return prior.RoundTrip(req)
 		}
-		reply := gin.H{"content": []gin.H{}, "structuredContent": answer(in.Params.Name, raw)}
-		if said, ok := reply["structuredContent"].(string); ok { // the tool reports an error
-			reply = gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": said}}}
+		said := answer(in.Params.Name, in.Params.Arguments, raw)
+		reply, ok := said.(flowTestReply)
+		if !ok {
+			reply.data = said
 		}
-		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": reply})
+		content := []gin.H{}
+		if reply.said != "" {
+			content = append(content, gin.H{"type": "text", "text": reply.said})
+		}
+		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1,
+			"result": gin.H{"content": content, "structuredContent": reply.data, "isError": reply.isError}})
+		switch reply.broken {
+		case "timeout":
+			return nil, http.ErrHandlerTimeout
+		case "disconnect":
+			return nil, io.ErrUnexpectedEOF
+		case "garbled":
+			body = body[:len(body)/2]
+		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
 			Header: http.Header{"Content-Type": {"application/json"}}}, err
 	})
+}
+
+// flowTestQuote is a preview of a server billed by the hour.
+func flowTestQuote(hourly int64, disk string, at time.Time) gin.H {
+	return gin.H{"summary": wire.LocalText{ZH: "开一台", EN: "One server"},
+		"quote": &wire.OpsQuote{Per: "hour", MaxPerHour: &wire.Money{AmountMinor: hourly, Currency: "CNY"}, VendorTime: at.UTC().Format(time.RFC3339),
+			Traffic: &wire.OpsQuoteTraffic{UnitPerGB: wire.Money{AmountMinor: 50, Currency: "CNY"}, BandwidthMbps: 3}},
+		"serverQuote": gin.H{"prices": gin.H{"currency": "CNY", "diskPerHour": json.Number(disk)}}}
 }
 
 func flowDefinitionsAndPreviews(t *testing.T) {
@@ -94,18 +124,15 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	// every tool it is asked for is recorded.
 	disk, skew, traffic, hourly := "0.097", time.Duration(0), true, int64(20)
 	var called []string
-	flowTestVendor(app, func(tool string, _ []byte) any {
+	flowTestVendor(app, func(tool string, _ gin.H, _ []byte) any {
 		called = append(called, tool)
 		data := gin.H{"ready": true}
 		switch tool {
 		case "plan":
-			quote := wire.OpsQuote{Per: "hour", MaxPerHour: &wire.Money{AmountMinor: hourly, Currency: "CNY"},
-				VendorTime: time.Now().Add(skew).UTC().Format(time.RFC3339)}
-			if traffic {
-				quote.Traffic = &wire.OpsQuoteTraffic{UnitPerGB: wire.Money{AmountMinor: 50, Currency: "CNY"}, BandwidthMbps: 3}
+			data = flowTestQuote(hourly, cmp.Or(disk, "0"), time.Now().Add(skew))
+			if !traffic {
+				data["quote"].(*wire.OpsQuote).Traffic = nil
 			}
-			data = gin.H{"summary": wire.LocalText{ZH: "开一台", EN: "One server"}, "quote": quote,
-				"serverQuote": gin.H{"prices": gin.H{"currency": "CNY", "diskPerHour": json.Number(cmp.Or(disk, "0"))}}}
 		}
 		return data
 	})
