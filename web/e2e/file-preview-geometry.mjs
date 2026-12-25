@@ -75,7 +75,7 @@ async function run(host, width, theme) {
     await page.goto(`${origin}/${host === 'chat' ? 'actions' : 'devices'}?${new URLSearchParams({ mock: '1', ...query })}`)
     await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
     const [easy, more, toChat] = ['uimode-pick-easy', 'stage-more', 'stage-to-chat'].map((id) => page.getByTestId(id))
-    const row = (name) => (host === 'chat' ? page.getByText('说明文档', { exact: true }) : page.locator('.fd-row', { has: page.getByTitle(name, { exact: true }) }))
+    const row = (name) => (host === 'chat' ? page.locator('.md-path.ok[data-testid="chat-path-link"]').first() : page.locator('.fd-row', { has: page.getByTitle(name, { exact: true }) }))
     await row('short.pdf').or(easy).or(more).or(toChat).first().waitFor()
     if (await easy.isVisible()) await easy.click()
     if (host === 'chat' && !(await row().isVisible()) && (await more.isVisible())) await more.click()
@@ -143,8 +143,7 @@ async function run(host, width, theme) {
   await page.close()
 }
 
-for (const theme of ['light', 'dark']) for (const width of [1440, 390]) await run('files', width, theme)
-for (const width of [1440, 390]) await run('chat', width, 'light')
+for (const [host, theme] of [['files', 'light'], ['files', 'dark'], ['chat', 'light']]) await Promise.all([1440, 390].map((width) => run(host, width, theme)))
 await browser.close()
 console.log(`文件预览几何门：${checks} 条断言，${failures.length} 条失败`)
 for (const f of failures) console.log(`  ✗ ${f}`)
