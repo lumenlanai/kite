@@ -377,7 +377,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	decide(answer, http.StatusOK)
 	decide(answer, http.StatusOK)
 	closed(card, decisionAnswered)
-	landed(turn(3), wire.FlowRunUndone, "point", "back")
+	over(turn(3), wire.FlowRunUndone, "point", "back")
 	start("ends-first", held)
 	card, answer = asked()
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionEndHold))
@@ -397,5 +397,5 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	decide(answer, http.StatusConflict)
 	// The user's own request needs no card.
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRequestUndo))
-	landed(turn(3), wire.FlowRunUndone, "back")
+	over(turn(3), wire.FlowRunUndone, "back")
 }
