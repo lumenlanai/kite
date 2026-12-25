@@ -46,8 +46,6 @@ func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managed
 	if key.Code != "" {
 		return nil, errors.New("key unavailable")
 	}
-	ctx, cancel := context.WithTimeout(parent, acpHandshakeTimeout)
-	defer cancel()
 	cwd, err := os.MkdirTemp("", "kite-readiness-")
 	if err != nil {
 		return nil, err
@@ -55,13 +53,16 @@ func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managed
 	defer os.RemoveAll(cwd)
 	args := []string{"--profile", "acp"}
 	if key.Identity.Source == "key" {
-		patchArgs, cleanupPatch, err := stageDSHPatch("", dshSavedKeyPatch(headlessSelectionSource{ctx: ctx, dir: cwd, env: key.Env, profile: "acp", savedKey: true, launch: &launch}))
+		patchArgs, cleanupPatch, err := stageDSHPatch("", dshSavedKeyPatch(headlessSelectionSource{ctx: parent, dir: cwd, env: key.Env, profile: "acp", savedKey: true, launch: &launch, dumpTimeout: 5 * time.Second}))
 		if err != nil {
 			return nil, err
 		}
 		defer cleanupPatch()
 		args = append(args, patchArgs...)
 	}
+	// 握手的时限从补丁备好才起算，读配置不占它的份额。
+	ctx, cancel := context.WithTimeout(parent, acpHandshakeTimeout)
+	defer cancel()
 	owner, err := launch.command(ctx, args...)
 	if err != nil {
 		return nil, err

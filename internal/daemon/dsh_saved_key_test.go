@@ -159,6 +159,15 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 			if done.Code != wire.DSRErrorAgentQuotaExhausted || !receipt.TurnDoneFollows {
 				t.Fatalf("余额不足没有写明: code=%s turnDoneFollows=%v", done.Code, receipt.TurnDoneFollows)
 			}
+			// 断线重连按账本重放这条回执，标记要还在。
+			sent := len(out.ofType(wire.TypeTermDelivered))
+			sup.replayDeliveryOutcomes()
+			receipts := out.ofType(wire.TypeTermDelivered)
+			var replayed wire.TermDelivered
+			_ = receipts[len(receipts)-1].Decode(&replayed)
+			if len(receipts) == sent || replayed.Reason != wire.DeliverReasonAgentError || !replayed.TurnDoneFollows {
+				t.Fatalf("重放的回执丢了标记: replayed=%v reason=%s turnDoneFollows=%v", len(receipts) > sent, replayed.Reason, replayed.TurnDoneFollows)
+			}
 			link := &RelayLink{cfg: sup.cfg, log: zap.NewNop(), ctx: t.Context(), remote: newRemoteInitiator(), runtimeKeys: sup.runtimeKeys, sup: sup}
 			if resp := link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "one-" + string(source), Agent: "deepseek", Prompt: "hi", KeySource: source, KeyVersion: version}); resp.Error != "" {
 				t.Fatalf("一次性运行失败: %s %s", resp.ErrorCode, resp.Error)

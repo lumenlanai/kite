@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -394,6 +395,7 @@ type headlessSelectionSource struct {
 	launchModel string
 	savedKey    bool           // 这次用的是云鸢保存的钥匙
 	launch      *managedLaunch // 读配置用哪一份运行包；空则按当前选中的
+	dumpTimeout time.Duration  // 读现有配置的上限；零值用 10 秒。
 }
 
 // headlessSelectionArgs is the runtime entry for model and effort. Callers must
@@ -553,7 +555,7 @@ func headlessSelectionBase(source headlessSelectionSource, id string) (*yaml.Nod
 // headlessDumpConfigs 读一次 DSH 的有效配置，按插件 id 给出 config。读不到返回 nil；
 // 重名、没有 config 或 config 不是映射的项记为 nil。
 func headlessDumpConfigs(source headlessSelectionSource) map[string]*yaml.Node {
-	ctx, cancel := context.WithTimeout(source.ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(source.ctx, cmp.Or(source.dumpTimeout, 10*time.Second))
 	defer cancel()
 	profile := source.profile
 	if profile == "" {

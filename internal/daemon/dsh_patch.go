@@ -16,19 +16,20 @@ import (
 type dshPatchEntry = daemonext.DSHPatchEntry
 
 func stageDSHPatch(tempDir string, patch []dshPatchEntry) ([]string, func(), error) {
+	none := func() {} // 出错时也交回能直接调用的清理函数：调用方常把它覆盖进已经 defer 的变量。
 	body, err := yaml.Marshal(patch)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	dir, err := os.MkdirTemp(tempDir, "kite-headless-selection-*")
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	path := filepath.Join(dir, "selection.yaml")
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		cleanup()
-		return nil, nil, err
+		return nil, none, err
 	}
 	return []string{"--patch", path}, cleanup, nil
 }
