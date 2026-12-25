@@ -253,7 +253,9 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 			reason = botReasonResultNotSaved
 		}
 	}
-	updated, changed, err := a.bots.casRun(ctx, r.Owner, r.RunID, r.State, state, func(current *botRunRow) {
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), botResultCommitLimit)
+	defer cancel()
+	updated, changed, err := a.bots.casRun(commit, r.Owner, r.RunID, r.State, state, func(current *botRunRow) {
 		current.Reason, current.UpdatedAt = reason, now
 		current.CostUSDMicros = botAddCost(current.CostUSDMicros, cost)
 		if current.StartedAt != nil {

@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/lib/archivestore"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
@@ -46,18 +46,23 @@ const (
 	botReasonResultSecretLike = "result_secret_like"
 )
 
-// botResultRetry：存储暂时出错（超时、断连、5xx、限流）时一共写三次，间隔 0.5 秒、2 秒；只重写文件，不重跑智能体。
+// botResultRetry：暂时出错时一共写三次，间隔 0.5 秒、2 秒；只重写文件，不重跑智能体。
 var botResultRetry = schedule.RetryPolicy{MaxAttempts: 3, InitialInterval: 500 * time.Millisecond, Multiplier: 4}
 
-func (a *App) writeBotResult(ctx context.Context, run botRunRow, text string) (string, error) {
-	// 日志记哪一步、哪类对象、存储返回的错误码；正文、密钥和完整对象键都不进日志（网络与磁盘错误的原文会带键）。
+// 智能体写完之后，保存与落库不随调用方取消（否则重启会把写完的运行当掉线重跑），各自限时。
+const (
+	botResultSaveLimit   = 20 * time.Second
+	botResultCommitLimit = 5 * time.Second
+)
+
+func (a *App) writeBotResult(caller context.Context, run botRunRow, text string) (string, error) {
+	// 不记错误原文：网络与磁盘错误会带账号编号、对象键或路径。
 	failed := func(step string, err error) {
 		var response minio.ErrorResponse
 		errors.As(err, &response)
-		message := strings.ReplaceAll(err.Error(), botResultKey(run), "bots/…")
 		a.log.Warn("automation result not saved", zap.String("step", step), zap.String("objects", "bots"),
 			zap.String("run", run.RunID), zap.String("code", response.Code), zap.Int("status", response.StatusCode),
-			zap.String("error", redact.SafeRequestError(errors.New(message))))
+			zap.String("kind", botResultErrorKind(err)))
 	}
 	if err := scanDossierText(run.RunID, text); err != nil {
 		var found secretLikeError
@@ -69,7 +74,21 @@ func (a *App) writeBotResult(ctx context.Context, run botRunRow, text string) (s
 		failed("open_store", errObjectStoreUnavailable)
 		return "", errObjectStoreUnavailable
 	}
-	err := schedule.Retry(ctx, "bot.result.write", botResultRetry, func(attempt context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(caller), botResultSaveLimit)
+	defer cancel()
+	policy := botResultRetry
+	// 调用方已取消（服务在退出）时不再等下一次重试。
+	policy.Sleep = func(ctx context.Context, wait time.Duration) error {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		select {
+		case <-caller.Done():
+			return caller.Err()
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	err := schedule.Retry(ctx, "bot.result.write", policy, func(attempt context.Context) (bool, error) {
 		err := a.groupObjects.store.Put(attempt, botResultKey(run), []byte(text), "text/markdown; charset=utf-8")
 		if err == nil {
 			return false, nil
@@ -83,16 +102,35 @@ func (a *App) writeBotResult(ctx context.Context, run botRunRow, text string) (s
 	return "/v1/bots/" + url.PathEscape(run.BotID) + "/runs/" + url.PathEscape(run.RunID) + "/result", nil
 }
 
-// botResultRetryable：权限拒绝、键或桶不对这类错误不会自己好，不重试。
+// botResultErrorKind 把错误归成日志里可以放心记的几类。
+func botResultErrorKind(err error) string {
+	var path *fs.PathError
+	var link *os.LinkError
+	var network net.Error
+	switch {
+	case errors.As(err, &path), errors.As(err, &link):
+		return "disk"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "timeout"
+	case errors.As(err, &network), errors.Is(err, io.ErrUnexpectedEOF):
+		return "network"
+	default:
+		return "other"
+	}
+}
+
+// botResultRetryable：只放弃明确重试也不会好的错误，认不出的一律当暂时出错（存储与网络的错误形态列不全）。
 func botResultRetryable(err error) bool {
 	var response minio.ErrorResponse
-	if errors.As(err, &response) {
-		return response.StatusCode >= http.StatusInternalServerError || response.StatusCode == http.StatusTooManyRequests ||
-			response.Code == "RequestTimeout"
+	if errors.As(err, &response) && response.StatusCode >= http.StatusBadRequest && response.StatusCode < http.StatusInternalServerError {
+		switch response.Code { // 与 minio 自己认作可重试的错误码一致
+		case "RequestError", "RequestTimeout", "Throttling", "ThrottlingException", "RequestLimitExceeded", "RequestThrottled",
+			"InternalError", "ExpiredToken", "ExpiredTokenException", "SlowDown", "SlowDownWrite", "SlowDownRead":
+			return true
+		}
+		return response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests
 	}
-	var network *net.OpError
-	var timeout net.Error
-	return errors.As(err, &network) || (errors.As(err, &timeout) && timeout.Timeout()) || errors.Is(err, io.ErrUnexpectedEOF)
+	return !errors.Is(err, fs.ErrPermission)
 }
 
 func (a *App) readBotResult(ctx context.Context, run botRunRow) (string, error) {

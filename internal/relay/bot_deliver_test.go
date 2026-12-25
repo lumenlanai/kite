@@ -2,9 +2,13 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,18 +129,27 @@ func TestBotLongResultSaveFailures(t *testing.T) {
 	long := strings.Repeat("今日要闻摘录。", 1700)
 	busy := minio.ErrorResponse{StatusCode: http.StatusServiceUnavailable, Code: "SlowDown", Message: "Please reduce your request rate."}
 	denied := minio.ErrorResponse{StatusCode: http.StatusForbidden, Code: "AccessDenied", Message: "Access Denied."}
+	closed := &url.Error{Op: "Put", URL: "https://objects.invalid/kite/u/userA/bots/x.md", Err: errors.New("Connection closed by foreign host")}
+	full := &fs.PathError{Op: "open", Path: "/data/kite/u/userA/bots/x/.put-1", Err: syscall.ENOSPC}
+	stopping, stop := context.WithCancel(t.Context())
+	stop()
 	for _, tc := range []struct {
 		name, text    string
 		err           error
 		failures      int
 		state, reason string
 		puts, logged  int
-		code          string
+		code, kind    string
+		stopped       bool
 	}{
-		{"recovers", long, busy, 2, "done", "", 3, 2, "SlowDown"},
-		{"stays busy", long, busy, 9, "done", "result_not_saved", 3, 3, "SlowDown"},
-		{"denied", long, denied, 9, "done", "result_not_saved", 1, 1, "AccessDenied"},
-		{"secret", long + "\n密码：Abc12345xyz", nil, 0, "failed", "result_secret_like", 0, 1, ""},
+		{"recovers", long, busy, 2, "done", "", 3, 2, "SlowDown", "other", false},
+		{"stays busy", long, busy, 9, "done", "result_not_saved", 3, 3, "SlowDown", "other", false},
+		{"denied", long, denied, 9, "done", "result_not_saved", 1, 1, "AccessDenied", "other", false},
+		{"connection closed", long, closed, 2, "done", "", 3, 2, "", "network", false},
+		{"disk full", long, full, 9, "done", "result_not_saved", 3, 3, "", "disk", false},
+		{"stopping", long, nil, 0, "done", "", 1, 0, "", "", true},
+		{"stopping and busy", long, busy, 9, "done", "result_not_saved", 1, 1, "SlowDown", "other", true},
+		{"secret", long + "\n密码：Abc12345xyz", nil, 0, "failed", "result_secret_like", 0, 1, "", "other", false},
 	} {
 		store := &botFailingStore{ObjectStore: local, err: tc.err, failures: tc.failures}
 		a.groupObjects.store = store
@@ -146,11 +159,20 @@ func TestBotLongResultSaveFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := a.finishBotRun(t.Context(), run, "delivering", "", tc.text, nil, nil, clock.now()); err != nil {
+		caller := t.Context()
+		if tc.stopped {
+			caller = stopping
+		}
+		if err := a.finishBotRun(caller, run, "delivering", "", tc.text, nil, nil, clock.now()); err != nil && !tc.stopped {
 			t.Fatal(err)
 		}
+		if tc.stopped { // 重启接手：已写完的运行只补交付，不重跑。
+			if err := a.recoverBotRuns(t.Context(), clock.now(), true); err != nil {
+				t.Fatal(err)
+			}
+		}
 		run = botWaitForRun(t, a, run.RunID, tc.state)
-		if run.Reason != tc.reason || store.puts != tc.puts {
+		if run.Reason != tc.reason || store.puts != tc.puts || run.Attempt != 1 {
 			t.Fatalf("%s: reason = %q, writes = %d", tc.name, run.Reason, store.puts)
 		}
 		entries := logs.TakeAll()
@@ -160,7 +182,7 @@ func TestBotLongResultSaveFailures(t *testing.T) {
 		for _, entry := range entries {
 			fields := entry.ContextMap()
 			line := fmt.Sprint(entry.Message, fields)
-			if fields["objects"] != "bots" || fields["code"] != tc.code || fields["step"] == "" ||
+			if fields["objects"] != "bots" || fields["code"] != tc.code || fields["kind"] != tc.kind || fields["step"] == "" || strings.Contains(line, "userA") ||
 				strings.Contains(line, "今日要闻") || strings.Contains(line, "Abc12345xyz") || strings.Contains(line, "kite/u/") {
 				t.Fatalf("%s: log = %s", tc.name, line)
 			}
