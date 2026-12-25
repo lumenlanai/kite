@@ -392,6 +392,30 @@ func testAppDependencies(t *testing.T) {
 	ready := view(id)
 	mcpCheck.Equal(t, "ready", ready.AppState)
 	mcpCheck.Equal(t, "lorry:ready kettle:ready", dependencyStateList(ready.Dependencies))
+	// Revocations that cannot be read for one dependency: the app page still
+	// opens without calling it unavailable, and installing says to try again.
+	for _, statement := range []string{
+		"ALTER TABLE addon_revocations MODIFY seen_at_ms BIGINT NULL",
+		"INSERT INTO addon_revocations (name, version, reason_json, seen_at_ms) VALUES ('kettle', '1.2.0', 'null', NULL)",
+	} {
+		_, err = app.addons.db.ExecContext(t.Context(), statement)
+		mcpCheck.NoError(t, err)
+	}
+	unread := view(id)
+	mcpCheck.Equal(t, "lorry:ready kettle:ready", dependencyStateList(unread.Dependencies))
+	_, err = app.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.InstallPlugin,
+		json.RawMessage(`{"name":"loopshort","reason":"Add it","idempotencyKey":"loop-unread"}`))
+	var later addonProblem
+	mcpCheck.True(t, errors.As(err, &later), err)
+	mcpCheck.Equal(t, "plugin_unavailable", later.Code)
+	mcpCheck.True(t, later.RetryAfterSec > 0)
+	for _, statement := range []string{
+		"DELETE FROM addon_revocations WHERE name='kettle'",
+		"ALTER TABLE addon_revocations MODIFY seen_at_ms BIGINT NOT NULL",
+	} {
+		_, err = app.addons.db.ExecContext(t.Context(), statement)
+		mcpCheck.NoError(t, err)
+	}
 	mcpCheck.Len(t, view(lorry.ID).UsedBy, 2)
 	// Installed or not, a dependency with its own dependencies is refused, and an
 	// update is only asked for where the directory has one.
