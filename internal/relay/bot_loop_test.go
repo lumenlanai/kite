@@ -344,6 +344,15 @@ func TestBotRunStateFlow(t *testing.T) {
 		}
 		return len(items)
 	}
+	// 失败状态先落库，通知随后写：等通知到了再数。
+	notified := func(before int) int {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for failures() == before && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		return failures() - before
+	}
 	// 发请求前读不出任务状态：记成没跑成并通知，不当成用户停了。
 	collectDaemonFrames(daemon)
 	before := failures()
@@ -362,11 +371,7 @@ func TestBotRunStateFlow(t *testing.T) {
 	if failed := botWaitForRun(t, a, try.Run.RunID, "failed"); failed.Reason == "stopped" {
 		t.Fatalf("unreadable run recorded as stopped: %+v", failed)
 	}
-	deadline := time.Now().Add(4 * time.Second)
-	for failures() == before && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := failures() - before; got != 1 {
+	if got := notified(before); got != 1 {
 		t.Fatalf("unreadable run notifications = %d, want 1", got)
 	}
 	collectDaemonFrames(daemon)
@@ -386,7 +391,7 @@ func TestBotRunStateFlow(t *testing.T) {
 			t.Fatal("a failed write run was sent again")
 		}
 	}
-	if got := failures() - before; got != 1 {
+	if got := notified(before); got != 1 {
 		t.Fatalf("failure notifications = %d, want 1", got)
 	}
 	// 电脑上的云鸢较旧、不上报这项能力：任务原样留着，这次按只看跑并记下来。

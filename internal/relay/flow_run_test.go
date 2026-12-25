@@ -302,12 +302,13 @@ func flowSlotCases(t *testing.T) {
 	}
 	// A restart brings questions back to their conversations and leaves this be.
 	app.restorePendingDecisions(t.Context())
-	mcpCheck.Equal(t, decisionPending, cardStatus(waiting.DecisionID))
+	asked := flowTestCard(t, app, waiting.RunID, wire.FlowCardRun).ID
+	mcpCheck.Equal(t, decisionPending, cardStatus(asked))
 	clock.pass(flowApprovalTTL)
 	flowTickOnce(t, app)
 	run, _ = flowTestRead(t, app, waiting.RunID)
 	mcpCheck.Equal(t, wire.FlowRunExpired, run.State)
-	mcpCheck.Equal(t, decisionExpired, cardStatus(waiting.DecisionID))
+	mcpCheck.Equal(t, decisionExpired, cardStatus(asked))
 	later := flowTestRequest("expire")
 	later.IdempotencyKey = "later"
 	post("/v1/flow-runs", later, http.StatusOK)
@@ -321,8 +322,8 @@ func flowSlotCases(t *testing.T) {
 		flowTickOnce(t, app)
 		run, _ := flowTestRead(t, app, id)
 		mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowReasonNeedsPerson}, []string{run.State, run.Code})
-		card, found, err := app.decisions.GetDecision(t.Context(), "user-alice", run.DecisionID)
-		mcpCheck.True(t, err == nil && found && card.Status == decisionPending, card, err)
+		card := flowTestCard(t, app, id, wire.FlowCardConfirm)
+		mcpCheck.Equal(t, decisionPending, card.Status)
 		var body wire.FlowConfirmCard
 		mcpCheck.NoError(t, json.Unmarshal([]byte(card.Context), &body))
 		return run, card, body.PlanDigest
@@ -445,6 +446,51 @@ func flowWaitingStepCases(t *testing.T) {
 	run, _ = flowTestRead(t, app, id)
 	mcpCheck.Equal(t, wire.FlowRunStopped, run.State)
 
+	// A rate limited script is made again on its own, out of the same retries an
+	// agent has. A late report of an earlier attempt counts for nothing.
+	limited := defs["script"].Steps[0]
+	limited.Retry = 1
+	defs["limited"] = flowTestDefinition("limited", limited)
+	id = flowTestApprove(t, app, "limited")
+	report := func(job, state string, exit int) {
+		t.Helper()
+		app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: job, State: state, ExitCode: &exit}))
+	}
+	round := func() (string, flowRunStep) {
+		t.Helper()
+		mcpCheck.Equal(t, 1, sent())
+		_, steps := flowTestRead(t, app, id)
+		return start.JobID, flowTestRow(steps, "build")
+	}
+	// A step that fails under the user's own pause leaves it theirs.
+	paused, _ := round()
+	web := func(action string) {
+		t.Helper()
+		run, _ := flowTestRead(t, app, id)
+		_, err := app.flowControl(t.Context(), flowWebCaller("user-alice"), id, action, run.Rev)
+		mcpCheck.NoError(t, err)
+	}
+	web(wire.FlowActionPause)
+	report(paused, wire.JobStateFailed, 1)
+	run, _ = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowReasonByUser, run.Code)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, fmt.Sprint(err))
+	web(wire.FlowActionRetry)
+	first, _ := round()
+	report(first, wire.JobStateFailed, 4)
+	clock.pass(flowJobEvery)
+	second, _ := round()
+	report(first, wire.JobStateSucceeded, 0)
+	_, row := round()
+	mcpCheck.Equal(t, []any{wire.FlowStepRunning, 3}, []any{row.State, row.Attempt})
+	mcpCheck.NotEqual(t, first, second)
+	report(second, wire.JobStateFailed, 4)
+	run, _ = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
+
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32
 	private := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
@@ -454,4 +500,20 @@ func flowWaitingStepCases(t *testing.T) {
 	_, err = app.flow.client.Get(private.URL) // as when a name resolves there
 	mcpCheck.ErrorIs(t, err, errFlowCheckAddress)
 	mcpCheck.Equal(t, int32(0), reached.Load())
+}
+
+// flowTestCard finds a run's card the way a page does: by what it says it is
+// about.
+func flowTestCard(t *testing.T, app *App, runID, action string) (found AgentDecision) {
+	t.Helper()
+	cards, err := app.decisions.ListDecisions(t.Context(), "user-alice", false, 200)
+	mcpCheck.NoError(t, err)
+	for _, card := range cards {
+		var body struct{ Action, RunID string }
+		if json.Unmarshal([]byte(card.Context), &body) == nil && body.Action == action && body.RunID == runID {
+			return card
+		}
+	}
+	t.Fatalf("run %s has no %s card", runID, action)
+	return found
 }

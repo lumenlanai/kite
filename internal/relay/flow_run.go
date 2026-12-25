@@ -148,7 +148,7 @@ func (t *flowTx) release(step wire.FlowStep) {
 func (t *flowTx) approve(by string) {
 	t.run.State, t.run.ConfirmedBy, t.run.StartedAt = wire.FlowRunRunning, by, t.now
 	t.run.DeadlineAt = t.now + int64(t.frozen.Definition.Limits.Minutes)*time.Minute.Milliseconds()
-	t.closeCard(t.run.DecisionID, decisionAnswered, "confirm")
+	t.closeCard(flowRunCardID(t.run.ID), decisionAnswered, "confirm")
 	t.log("", "started")
 }
 
@@ -157,11 +157,11 @@ func (t *flowTx) endNow(state string) {
 	t.run.State, t.run.Outcome, t.run.FinishedAt = state, state, t.now
 	switch state {
 	case wire.FlowRunRejected:
-		t.closeCard(t.run.DecisionID, decisionAnswered, "reject")
+		t.closeCard(flowRunCardID(t.run.ID), decisionAnswered, "reject")
 	case wire.FlowRunExpired:
-		t.closeCard(t.run.DecisionID, decisionExpired, "")
+		t.closeCard(flowRunCardID(t.run.ID), decisionExpired, "")
 	default:
-		t.closeCard(t.run.DecisionID, decisionWithdrawn, "")
+		t.closeCard(flowRunCardID(t.run.ID), decisionWithdrawn, "")
 	}
 	t.log("", state)
 }
@@ -231,7 +231,12 @@ func (t *flowTx) finish(outcome, code string) error {
 		}
 		row.State, row.FinishedAt = wire.FlowStepSkipped, t.now
 	}
-	t.setBook(flowBook{Since: t.now, Reason: code})
+	book := readFlowBook(t.steps)
+	if err := t.closeUndo(&book, decisionWithdrawn, "", decisionByHost, "web"); err != nil {
+		return err
+	}
+	book.Since, book.Reason = t.now, code
+	t.setBook(book)
 	t.log("", "finishing:"+outcome)
 	return nil
 }
@@ -267,10 +272,7 @@ func (t *flowTx) failStep(step wire.FlowStep, row *flowRunStep, code string) err
 	case "finish":
 		return t.finish(wire.FlowRunFailed, code)
 	}
-	if t.run.State == wire.FlowRunPaused {
-		t.run.Code = code
-	}
-	t.pause(code)
+	t.halt(code)
 	return nil
 }
 
@@ -284,17 +286,28 @@ func flowActions(frozen flowFrozen, run flowRun, steps []flowRunStep) []string {
 	switch run.State {
 	case wire.FlowRunAwaitingApproval:
 		return []string{wire.FlowActionStop}
-	case wire.FlowRunRunning:
-		return []string{wire.FlowActionPause, wire.FlowActionStop}
-	case wire.FlowRunPaused:
-		// A failed or unknown step is retried or judged, not resumed past.
+	case wire.FlowRunRunning, wire.FlowRunPaused:
 		step, row, ok := flowCurrentStep(frozen.Definition, steps)
+		var actions []string
+		switch {
+		case run.State == wire.FlowRunRunning:
+			actions = []string{wire.FlowActionPause}
+			if ok && step.Kind == wire.FlowStepHold && row.State == wire.FlowStepRunning {
+				actions = append(actions, wire.FlowActionEndHold)
+			}
+		// A failed or unknown step is retried or judged, not resumed past.
 		// Only the card of a confirm step goes past it.
-		if ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown ||
-			row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepConfirm) {
-			return []string{wire.FlowActionStop}
+		case ok && step.Kind == wire.FlowStepConfirm && row.State == wire.FlowStepRunning:
+		case ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown):
+			actions = flowStoppedActions(frozen, step, row, readFlowBook(steps))
+		default:
+			actions = []string{wire.FlowActionResume}
 		}
-		return []string{wire.FlowActionResume, wire.FlowActionStop}
+		actions = append(actions, wire.FlowActionStop)
+		if len(frozen.Definition.Undo) != 0 {
+			actions = append(actions, wire.FlowActionRequestUndo)
+		}
+		return actions
 	case wire.FlowRunFinishing, wire.FlowRunCleanupFailed:
 		actions := []string{}
 		if run.State == wire.FlowRunCleanupFailed {

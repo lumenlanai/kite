@@ -340,8 +340,8 @@ func TestFlowPreapproval(t *testing.T) {
 	}
 	base := ask(input(flow, "1.0.0", "east"))
 	mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, base.State)
-	card1, found, err := app.decisions.GetDecision(ctx, "user-alice", base.DecisionID)
-	mcpCheck.True(t, err == nil && found && card1.Status == decisionPending, card1, err)
+	card1 := flowTestCard(t, app, base.RunID, wire.FlowCardRun)
+	mcpCheck.Equal(t, decisionPending, card1.Status)
 	var shownCard wire.FlowRunCard
 	mcpCheck.NoError(t, json.Unmarshal([]byte(card1.Context), &shownCard))
 	var listedSteps []string
@@ -349,7 +349,7 @@ func TestFlowPreapproval(t *testing.T) {
 		listedSteps = append(listedSteps, step.StepID)
 	}
 	mcpCheck.Equal(t, []string{"boot", "back", "sweep"}, listedSteps)
-	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/decisions?kind=flow_run", nil).Body.String(), base.DecisionID)
+	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/decisions?kind=flow_run", nil).Body.String(), card1.ID)
 
 	// Only the user's own web session answers it or makes a grant.
 	bearer := relaytestHTTP(router, web.AgentBearer(t, "flow agent", "machines.read", "sessions.write", "review.request"))
@@ -373,7 +373,7 @@ func TestFlowPreapproval(t *testing.T) {
 	}
 	app.delegatedPolicy = nil
 	for _, path := range []string{"/answer", "/dismiss"} {
-		reply := web.Request(http.MethodPost, "/v1/decisions/"+base.DecisionID+path, gin.H{"answer": "confirm"})
+		reply := web.Request(http.MethodPost, "/v1/decisions/"+card1.ID+path, gin.H{"answer": "confirm"})
 		mcpCheck.Equal(t, http.StatusConflict, reply.Code, reply.Body.String())
 	}
 	held, _ := flowTestRead(t, app, base.RunID)
@@ -381,8 +381,7 @@ func TestFlowPreapproval(t *testing.T) {
 	_, _, refusedGrant := grants(web, terms)
 	mcpCheck.Equal(t, wire.FlowErrGrantUnavailable, refusedGrant.Code, "not confirmed yet")
 	decide(base, true)
-	card1, _, err = app.decisions.GetDecision(ctx, "user-alice", base.DecisionID)
-	mcpCheck.True(t, err == nil && card1.Status == decisionAnswered, card1, err)
+	mcpCheck.Equal(t, decisionAnswered, flowTestCard(t, app, base.RunID, wire.FlowCardRun).Status)
 	drive(base.RunID)
 	done, _ := flowTestRead(t, app, base.RunID)
 	mcpCheck.Equal(t, wire.FlowRunSucceeded, done.State)

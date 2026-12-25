@@ -70,7 +70,9 @@ func newFlowCard(id, owner, question string, body any, now, until int64) (AgentD
 		Persistent: true, Status: decisionPending, CreatedAt: flowMoment(now), ExpiresAt: &expires}, err
 }
 
-func newFlowCardID(now int64) string { return flowRunCardPrefix + newOpsID(flowMoment(now))[3:] }
+// flowRunCardID is the card that confirms a run. It follows from the run, whose
+// own decision slot belongs to the request to roll back.
+func flowRunCardID(runID string) string { return flowRunCardPrefix + runID[3:] }
 
 // runCard is the card that confirms a run.
 func (a *App) runCard(run flowRun, frozen flowFrozen) (AgentDecision, error) {
@@ -114,7 +116,7 @@ func (a *App) runCard(run flowRun, frozen flowFrozen) (AgentDecision, error) {
 	}
 	question := agenttext.T(a.accountAgentLocale(run.Owner), "flow.run.question."+run.Kind,
 		agenttext.P{"what": flowProductVersion(frozen, run.VersionLabel)})
-	return newFlowCard(run.DecisionID, run.Owner, question, body, run.CreatedAt, until)
+	return newFlowCard(flowRunCardID(run.ID), run.Owner, question, body, run.CreatedAt, until)
 }
 
 // flowPin is what one step is held to. A run confirmed or granted against other
@@ -214,22 +216,6 @@ func (t *flowTx) closeCard(id, status, answer string) {
 	}
 	t.ends = append(t.ends, flowCardEnd{id, status, answer, by})
 	t.cards = append(t.cards, id)
-	if t.run.DecisionID == id {
-		t.run.DecisionID = ""
-	}
-}
-
-// announceFlowCards tells open pages about the run cards a change put up or
-// took away.
-func (a *App) announceFlowCards(ctx context.Context, owner string, ids []string) {
-	for _, id := range ids {
-		if d, found, err := a.decisions.GetDecision(ctx, owner, id); err == nil && found {
-			a.broadcastDecision(owner, d)
-		}
-	}
-	if len(ids) != 0 {
-		a.broadcastFleet()
-	}
 }
 
 // flowConfirm is the card of a confirm step and its answer, kept in the step's
@@ -266,7 +252,7 @@ func (t *flowTx) askConfirm(step wire.FlowStep, row *flowRunStep, question strin
 	row.Attempt++
 	row.State, row.Code, row.StartedAt, row.FinishedAt = wire.FlowStepRunning, "", t.now, 0
 	t.pause(wire.FlowReasonNeedsPerson)
-	mark := flowConfirm{Card: newFlowCardID(t.now), Until: min(t.now+int64(step.TimeoutSec)*1000, t.run.PauseDeadlineAt)}
+	mark := flowConfirm{Card: flowRunCardPrefix + newOpsID(flowMoment(t.now))[3:], Until: min(t.now+int64(step.TimeoutSec)*1000, t.run.PauseDeadlineAt)}
 	mark.Digest = opsDigest([]byte(t.run.PlanDigest), []byte(mark.Card))
 	card, err := newFlowCard(mark.Card, t.run.Owner, question, wire.FlowConfirmCard{Action: wire.FlowCardConfirm, RunID: t.run.ID,
 		PlanDigest: mark.Digest, Product: t.frozen.Definition.Product, Kind: t.run.Kind, VersionLabel: t.run.VersionLabel,
@@ -280,7 +266,6 @@ func (t *flowTx) askConfirm(step wire.FlowStep, row *flowRunStep, question strin
 	if row.Output, err = json.Marshal(mark); err != nil {
 		return err
 	}
-	t.run.DecisionID = mark.Card
 	t.cards = append(t.cards, mark.Card)
 	return nil
 }
@@ -317,11 +302,11 @@ func (t *flowTx) decideConfirm(digest string, approve bool) (bool, error) {
 		if *mark.Answer == approve {
 			return true, nil
 		}
-		return true, t.ended(wire.FlowErrRunEnded)
+		return true, t.ended(flows.CallerWeb, wire.FlowErrRunEnded)
 	}
 	_, row, mark, ok := t.waitingConfirm()
 	if !ok || mark.Digest != digest {
-		return true, t.ended(wire.FlowErrPlanStale)
+		return true, t.ended(flows.CallerWeb, wire.FlowErrPlanStale)
 	}
 	if t.now >= mark.Until {
 		return true, t.expireConfirm()

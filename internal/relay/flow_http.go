@@ -69,7 +69,7 @@ func (a *App) postFlowDecide(c *gin.Context) {
 		writeFlowError(c, flowRefusal(wire.FlowErrInvalid))
 		return
 	}
-	writeFlowRun(c)(a.decideFlowRun(c.Request.Context(), owner, c.Param("id"), in.PlanDigest, in.Approve))
+	writeFlowRun(c)(a.answerFlowDecision(c.Request.Context(), owner, c.Param("id"), in.PlanDigest, in.Approve))
 }
 
 func (a *App) postFlowControl(c *gin.Context) {
