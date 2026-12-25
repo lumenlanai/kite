@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -198,6 +199,13 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(unread b
 	run := turn(3)
 	mcpCheck.Equal(t, []string{wire.FlowRunCleanupFailed, "home"}, []string{run.State, v.ip})
 	mcpCheck.Equal(t, []string{"boot", "point", "flaky", "back", "release"}, v.sent)
+	// Reading it stands at the cleanup step that went wrong, which no main step counts.
+	view, err := app.flowReadRun(ctx, flowWebCaller("user-alice"), id, false)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, []any{"flaky", 0}, []any{view.Current.StepID, view.Current.Index})
+	mcpCheck.True(t, view.Current.Reason != nil && slices.ContainsFunc(view.Steps, func(s wire.FlowStepView) bool {
+		return s.StepID == "flaky" && s.Reason != nil
+	}), view.Steps)
 	mcpCheck.Equal(t, wire.FlowErrRunActive, again("write-out").Error())
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
 	// Retries on their own stay quiet; failing after the user's retry is told.
