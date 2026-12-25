@@ -51,8 +51,9 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		}
 	})
 	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"zh":"服务器","en":"Servers"},
-		"credentials":{"type":"token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`,
+		"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret","label":{"en":"Token"},
+		"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`,
 		addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowTestTools})
 	web := relaytestHTTP(router, "alice")
 	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
