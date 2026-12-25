@@ -128,18 +128,51 @@ The relay's [shell installer](../internal/relay/installtmpl/install.sh.tmpl) and
 - `<KITE_RELAY_DAEMON_RELEASE_BASE>/download/<version>/<file>` when `KITE_RELAY_DAEMON_VERSION` is set to `<version>`, or
 - `<KITE_RELAY_DAEMON_RELEASE_BASE>/download/<latest tag>/<file>` when it is not. The relay reads the latest tag from `<KITE_RELAY_DAEMON_RELEASE_BASE>/latest/download/manifest.json`.
 
-Before it installs anything, the script checks both files against the release's signed manifest. The relay must be able to download that manifest and its signature from the same address. If it cannot verify them, or a file does not match, the script says why and installs nothing. Only programs from Kite's signed releases pass this check; programs you build yourself are refused. A release whose manifest does not list `kite-launcher` cannot be installed this way; choose a newer one.
+Before it installs anything, the script checks both files against the release's signed manifest. The relay must be able to download that manifest and its signature from the same address. If it cannot verify them, or a file does not match, the script says why and installs nothing. By default only programs from Kite's signed releases pass this check; to install programs you build yourself, follow the steps below. A release whose manifest does not list `kite-launcher` cannot be installed this way; choose a newer one.
 
 `<os>` is `linux` or `darwin` and `<arch>` is `amd64` or `arm64` for the shell script. If `KITE_RELAY_DAEMON_RELEASE_BASE` is empty, the script stops and says so.
 
 If you need to host the files yourself, the simplest place is the same nginx site. Put **all** files of the release, including `manifest.json` and `manifest.json.sig`, under `/usr/share/nginx/html/kite-releases/download/<tag>/` (for example with `gh release download <tag> -R lumenlanai/kite -D <that directory>`), make them readable by nginx (`chmod 644` on the files; otherwise nginx answers `403` and the installer stops with a download error), then set `KITE_RELAY_DAEMON_RELEASE_BASE=https://<domain>/kite-releases` and `KITE_RELAY_DAEMON_VERSION=<tag>`. The address must start with `https://` and the files must be served from that same address, not redirected to another host. The same certificate covers the downloads. Computers installed from this address also take their updates from it. If you later change `KITE_RELAY_DAEMON_RELEASE_BASE`, run a newly generated install command once on each connected computer.
 
-Programs you build yourself do not update themselves; to update them, build the new version, put it in place, and run a newly generated install command on each computer. When you build the binaries yourself, stamp the version into both, and use the same tag for `KITE_RELAY_DAEMON_VERSION`:
+#### Programs you build yourself
 
-```bash
-go build -ldflags "-X main.daemonVersion=<tag>" -o kite-daemon-linux-amd64 ./cmd/kite-daemon
-go build -ldflags "-X main.launcherVersion=<tag> -X main.launcherBuildRef=<tag>" -o kite-launcher-linux-amd64 ./cmd/kite-launcher
-```
+The relay can check your own programs with your own key. Do steps 1–3 on a Linux computer you build on; the private key never goes to the server.
+
+1. Make a key pair once, and keep the private key somewhere safe:
+
+   ```bash
+   openssl genpkey -algorithm ed25519 -out ~/kite-site-signing.key
+   openssl pkey -in ~/kite-site-signing.key -pubout -out ~/kite-site-signing.pub
+   chmod 600 ~/kite-site-signing.key
+   ```
+
+2. In a checkout of this repository, build both programs for all six platforms. Stamp the version into both, and use the same tag for `KITE_RELAY_DAEMON_VERSION`:
+
+   ```bash
+   tag=<tag>
+   out="$PWD/dist"
+   mkdir -p "$out"
+   for os in linux darwin windows; do
+     for arch in amd64 arm64; do
+       ext=""; if [ "$os" = windows ]; then ext=".exe"; fi
+       CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -ldflags "-X main.daemonVersion=$tag" -o "$out/kite-daemon-$os-$arch$ext" ./cmd/kite-daemon
+       CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -ldflags "-X main.launcherVersion=$tag -X main.launcherBuildRef=$tag" -o "$out/kite-launcher-$os-$arch$ext" ./cmd/kite-launcher
+     done
+   done
+   ```
+
+3. Sign the list of those 12 files:
+
+   ```bash
+   (cd "$out" && sha256sum kite-daemon-* kite-launcher-* > SHA256SUMS)
+   KITE_RELEASE_SIGNING_KEY="$(cat ~/kite-site-signing.key)" go run ./tools/releasesign sign -assets programs -public-key ~/kite-site-signing.pub \
+     -dist "$out" -version "$tag" -sums "$out/SHA256SUMS" -sums-sha256 "$(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1)"
+   ```
+
+4. Copy everything in `dist/` to `<download directory>/download/<tag>/` on the server, as described above. If you leave `KITE_RELAY_DAEMON_VERSION` empty, copy `manifest.json` and `manifest.json.sig` to `<download directory>/latest/download/` as well.
+5. Copy only `kite-site-signing.pub` to the server and set `KITE_RELAY_INSTALL_PUBLIC_KEY_FILE` to its path, then restart the relay. The relay then accepts only lists signed with your key for new computers, not Kite's. It does not start if the file cannot be read or is not a public key.
+
+Programs you build yourself do not update themselves; to update them, build and sign the new version, put it in place, and run a newly generated install command on each computer.
 
 Any tag you pin in `KITE_RELAY_DAEMON_VERSION` must not be older than the oldest version the relay works with (`daemonMinVersionFloor` in [config.go](../internal/relay/config.go)). Otherwise the relay does not start, and its error names the version to use.
 

@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"go.uber.org/zap"
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/release"
 )
@@ -213,10 +216,13 @@ printf '%s\n' "$*" >> "$KITE_TEST_ROOT/registered"
 `
 	for _, tc := range []struct {
 		name, version, swapped, want string
+		site                         string // whose public key the site configured
 		old, forged, noKey, noTool   bool
 		runs                         int
 	}{
 		{name: "pinned version", version: "v0.54.1", runs: 1},
+		{name: "the site's own key", version: "v0.54.1", site: "signer", runs: 1},
+		{name: "signed by another key than the site's", version: "v0.54.1", site: "other", want: "暂时无法确认", runs: 4},
 		{name: "latest version when none is pinned", runs: 1},
 		{name: "swapped daemon", swapped: "daemon", want: "与发布的不一致", runs: 1},
 		{name: "swapped launcher", swapped: "launcher", want: "与发布的不一致", runs: 1},
@@ -263,6 +269,31 @@ case "$2" in */kite-"$KITE_TEST_SWAPPED"-*) echo '# swapped' >> "$4" ;; esac
 			if tc.noKey {
 				a.daemonRelease = nil
 			}
+			if tc.site != "" {
+				seeded, public := a.daemonRelease, a.daemonRelease.key
+				if tc.site == "other" {
+					public, _, _ = ed25519.GenerateKey(nil)
+				}
+				der, _ := x509.MarshalPKIXPublicKey(public)
+				file := filepath.Join(root, "site.pub")
+				if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE", file)
+				cfg, err := LoadConfig(ext.Edition{Name: "solo"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.DaemonVersion = tc.version
+				a = NewApp(cfg, zap.NewNop())
+				if tc.site == "other" { // the built-in key still trusts the signer
+					a.daemonRelease = seeded
+				}
+				a.installRelease.base, a.installRelease.client, a.installRelease.now = seeded.base, seeded.client, seeded.now
+				for range tc.runs {
+					a.checkDaemonReleases(t.Context())
+				}
+			}
 			var script bytes.Buffer
 			if err := a.Containers().WriteInstallScript(&script, ext.InstallParams{
 				RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", DaemonVersion: tc.version,
@@ -299,6 +330,17 @@ case "$2" in */kite-"$KITE_TEST_SWAPPED"-*) echo '# swapped' >> "$4" ;; esac
 				}
 			}
 		})
+	}
+	// A key file the relay cannot use stops it; the content never reaches the error.
+	for _, content := range []string{"", "not a key", "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----\n"} {
+		file := filepath.Join(t.TempDir(), "site.pub")
+		if content != "" && os.WriteFile(file, []byte(content), 0o600) != nil {
+			t.Fatal("cannot write the key file")
+		}
+		t.Setenv("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE", file)
+		if _, err := LoadConfig(ext.Edition{Name: "solo"}); err == nil || !strings.Contains(err.Error(), "KITE_RELAY_INSTALL_PUBLIC_KEY_FILE") || strings.Contains(err.Error(), "c2VjcmV0") {
+			t.Errorf("key file %q: %v", content, err)
+		}
 	}
 }
 

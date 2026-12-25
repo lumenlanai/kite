@@ -296,6 +296,9 @@ type App struct {
 	releaseAccess                ext.ReleaseAccess
 	webReleaseGate               releaseGate
 	daemonRelease                *daemonReleaseCheck
+	// installRelease is set only when the site configured its own key. It then replaces
+	// daemonRelease for first installs; updates never read it.
+	installRelease               *daemonReleaseCheck
 	restrictedDaemons            restrictedDaemons
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
@@ -1541,6 +1544,9 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.registry.onRemoved = app.onMachineRemoved
 	if daemonReleaseKey != nil {
 		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
+	}
+	if cfg.InstallPublicKey != nil {
+		app.installRelease = newDaemonReleaseCheck(cfg.InstallPublicKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
 	}
 	if err := app.initInfStates(); err != nil {
 		panic(err)

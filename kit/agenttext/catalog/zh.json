@@ -854,6 +854,7 @@
   "relay.daemon_release.unverified_files": "电脑端自动更新暂未开始：{url} 上的文件不是 Kite 为 {version} 发布的原件。已接入的电脑保持当前版本。请从发布页重新取 {version} 的全套文件放到下载点。",
   "relay.daemon_release.unverified_address": "电脑端自动更新暂未开始：下载地址 {base} 不能用于更新。已接入的电脑保持当前版本。请把下载地址改成以 https:// 开头、不带账号、问号参数或 # 的地址。",
   "relay.daemon_release.verified": "电脑端自动更新已就绪：已核对 {version} 的更新包。",
+  "relay.install_release.unverified": "新电脑暂时装不上：没能用你配置的公钥核对 {version} 的清单。请确认下载点上有清单和签名，并且是用配对的私钥签的。",
   "relay.daemon_release.no_connection": "连不上",
   "solo.setup_code": "云鸢设置码：{code}（首次打开网页设置管理员时填写，设置完成后失效）",
   "solo.no_database": "没有配置数据库：这个站点接不了电脑，服务重启后管理员和所有数据都会丢失。请设置 KITE_RELAY_DB_DSN 指向 MySQL（版本见 deployments/mysql-version）后重启。",

@@ -179,7 +179,10 @@ var installDigest = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 // 不用 daemonReleaseVerified：它在没有检查器或版本为空时放行。
 func (a *App) installManifest(version string) (*release.Manifest, string) {
 	const unverified, checking = "install_unverified", "install_checking"
-	check := a.daemonRelease
+	check := a.installRelease
+	if check == nil {
+		check = a.daemonRelease
+	}
 	if check == nil {
 		return nil, unverified
 	}
