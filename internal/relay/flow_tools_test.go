@@ -340,7 +340,7 @@ func TestFlowPreapproval(t *testing.T) {
 		listedSteps = append(listedSteps, step.StepID)
 	}
 	mcpCheck.Equal(t, []string{"boot", "back", "sweep"}, listedSteps)
-	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/decisions", nil).Body.String(), base.DecisionID)
+	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/decisions?kind=flow_run", nil).Body.String(), base.DecisionID)
 
 	// Only the user's own web session answers it or makes a grant.
 	bearer := relaytestHTTP(router, web.AgentBearer(t, "flow agent", "machines.read", "sessions.write", "review.request"))

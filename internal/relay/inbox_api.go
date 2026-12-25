@@ -128,7 +128,7 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 			out = append(out, items...)
 		}
 	}
-	if kind == decisionKindAsk || kind == decisionKindMachineRemoval || kind == decisionKindMachineMerge || kind == decisionKindServerAccess || kind == "machine_quota" || a.contributedDecisionKind(kind) || kind == decisionKindOpsSwitch || kind == decisionKindCustomAgent || kind == decisionKindMCPChange || kind == decisionKindSkillChange || kind == decisionKindDossierExpand || kind == decisionKindPermissionSwitch || kind == "all" {
+	if kind == decisionKindAsk || kind == decisionKindMachineRemoval || kind == decisionKindMachineMerge || kind == decisionKindServerAccess || kind == "machine_quota" || a.contributedDecisionKind(kind) || kind == decisionKindOpsSwitch || kind == decisionKindCustomAgent || kind == decisionKindMCPChange || kind == decisionKindSkillChange || kind == decisionKindDossierExpand || kind == decisionKindPermissionSwitch || kind == decisionKindFlowRun || kind == "all" {
 		list, err := a.decisions.ListDecisions(ctx, actor, status == "pending", limit)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
