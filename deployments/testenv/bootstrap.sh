@@ -4,7 +4,7 @@ umask 077
 
 fail() { printf 'bootstrap: %s\n' "$1" >&2; exit 1; }
 
-public_key= script_sha= fingerprint= floor= domain= verify_only=false
+public_key= script_sha= fingerprint= floor= domain= candidate= verify_only=false
 while (($#)); do
     case "$1" in
         --public-key) public_key=${2:?}; shift 2 ;;
@@ -12,6 +12,7 @@ while (($#)); do
         --key-fingerprint) fingerprint=${2:?}; shift 2 ;;
         --floor) floor=${2:?}; shift 2 ;;
         --domain) domain=${2:?}; shift 2 ;;
+        --candidate) candidate=${2:?}; shift 2 ;;
         --verify-only) verify_only=true; shift ;;
         *) fail invalid_argument ;;
     esac
@@ -20,6 +21,7 @@ done
 # Compare decimal components without shell integer overflow or a locale-dependent sort.
 export LC_ALL=C
 stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+rc="${stable%$}-rc(0|[1-9][0-9]*)$"
 at_least() {
     local -a lhs rhs
     IFS=. read -r -a lhs <<< "${1#v}"
@@ -35,6 +37,7 @@ at_least() {
 }
 
 [[ "$domain" =~ ^[a-z0-9]+([.-][a-z0-9]+)+$ && "$floor" =~ $stable ]] || fail invalid_configuration
+[[ -z "$candidate" || "$candidate" =~ $rc ]] || fail invalid_configuration
 [[ "$script_sha" =~ ^[a-f0-9]{64}$ && "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || fail invalid_trust_root
 actual=$(sha256sum -- "${BASH_SOURCE[0]}")
 [[ "${actual%% *}" == "$script_sha" ]] || fail bootstrap_sha256_mismatch
@@ -59,8 +62,16 @@ download() {
         --max-time 180 --max-filesize "$3" -o "$2" "$1" || fail download_failed
     [[ "$(stat -c %s -- "$2")" -le "$3" ]] || fail download_failed
 }
-download "$api" "$work/latest.json" 1048576
-tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name | strings' "$work/latest.json") || fail not_stable
+allow=()
+if [[ -n "$candidate" ]]; then
+    # Take exactly the named candidate, never whatever is newest.
+    download "${api%/latest}/tags/$candidate" "$work/latest.json" 1048576
+    tag=$(jq -er --arg tag "$candidate" 'select(.draft == false) | .tag_name | select(. == $tag)' "$work/latest.json") || fail not_published
+    allow=(--allow-candidate)
+else
+    download "$api" "$work/latest.json" 1048576
+    tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name | strings' "$work/latest.json") || fail not_stable
+fi
 # The path must be safe before it can be used to fetch the signed manifest.
 [[ "$tag" =~ ^[[:alnum:]._-]+$ && "$tag" != . && "$tag" != .. ]] || fail not_stable
 download "$release_base/$tag/manifest.json" "$work/manifest.json" 1048576
@@ -69,8 +80,14 @@ download "$release_base/$tag/manifest.json.sig" "$work/manifest.json.sig" 65536
 openssl pkeyutl -verify -pubin -inkey "$public_key" -rawin -in "$work/manifest.json" \
     -sigfile "$work/manifest.json.sig" >/dev/null 2>&1 || fail sig_mismatch
 jq -e --arg tag "$tag" '.version == $tag' "$work/manifest.json" >/dev/null || fail version_mismatch
-[[ "$tag" =~ $stable ]] || fail not_stable
-at_least "$tag" "$floor" || fail below_floor
+if [[ -n "$candidate" ]]; then
+    # A candidate sorts before its own release, so its base must be above the floor.
+    base=${tag%-rc*}
+    [[ "$base" != "$floor" ]] && at_least "$base" "$floor" || fail below_floor
+else
+    [[ "$tag" =~ $stable ]] || fail not_stable
+    at_least "$tag" "$floor" || fail below_floor
+fi
 expected=$(jq -er --arg asset "$asset" '.artifacts[$asset] | select(type == "string" and test("^[a-f0-9]{64}$"))' "$work/manifest.json") || fail asset_missing
 download "$release_base/$tag/$asset" "$work/$asset" 268435456
 actual=$(sha256sum -- "$work/$asset")
@@ -80,7 +97,7 @@ install -d "$work/release"
 tar -xzf "$work/$asset" --no-same-owner --no-same-permissions -C "$work/release" || fail stage_failed
 relay="$work/release/kite-relay"
 [[ -f "$relay" && ! -L "$relay" && -x "$relay" ]] || fail stage_failed
-"$relay" release admit -tag "$tag" -floor "$floor" || fail below_floor
+"$relay" release admit -tag "$tag" -floor "$floor" "${allow[@]}" || fail below_floor
 "$relay" release verify -dist "$work" -tag "$tag" -asset "$asset" || fail verify_failed
 if "$verify_only"; then
     printf '%s\n' "$tag"
@@ -153,6 +170,7 @@ GIN_MODE=release
 ENV
 mv -T "$config/relay.env.new" "$config/relay.env"
 printf '%s\n' "$domain" > "$config/domain"
+[[ -z "$candidate" ]] || printf '%s\n' "$candidate" > "$config/candidate"
 
 if [[ ! -s /etc/nginx/certs/web.key ]]; then
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /etc/nginx/certs/web.key.new 2>/dev/null

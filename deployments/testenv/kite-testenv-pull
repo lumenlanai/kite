@@ -35,10 +35,12 @@ flock -n 9 || exit 0
 tag= prev= id= phase= started= stopped= offset=0 migrated=false daemon_ahead=false
 skipped='[]' health='{"process":false,"ready":false,"web":false,"public":false}'
 manifest_sha= asset_sha= daemon_release=not_ready
-boot=false
+boot=false candidate= candidate_set=false
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-stable_tag() { [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
+release_tag() { [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc(0|[1-9][0-9]*))?$ ]]; }
+candidate_tag() { release_tag "$1" && [[ "$1" == *-rc* ]]; }
+stable_tag() { release_tag "$1" && [[ "$1" != *-rc* ]]; }
 
 atomic_write() {
     local destination="$1" temporary
@@ -86,7 +88,7 @@ load_transaction() {
     daemon_ahead=$(jq -r '.daemonAhead' "$tx")
     manifest_sha=$(jq -r '.manifestSha256' "$tx")
     asset_sha=$(jq -r '.assetSha256' "$tx")
-    [[ "$id" =~ ^a-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]] && stable_tag "$tag" && stable_tag "$prev"
+    [[ "$id" =~ ^a-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]] && release_tag "$tag" && release_tag "$prev"
 }
 
 heartbeat() {
@@ -132,7 +134,7 @@ prune_files() {
 prune_versions() {
     local keep="$1" name count=2
     while IFS= read -r name; do
-        stable_tag "$name" || continue
+        release_tag "$name" || continue
         [[ "$name" != "$keep" && "$name" != "$prev" ]] || continue
         ((++count <= 3)) || rm -rf -- "$opt/releases/$name" "$web/releases/$name" "$nginx/kite-testenv/releases/$name"
     done < <(find "$opt/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' |
@@ -144,7 +146,7 @@ finish() {
     local finished filename phases='[]' codes='[]' instance count=0 last= blocked=false
     case "$result" in
         verify_failed) severity=security ;;
-        broken|rolled_back|backup_failed|stop_failed|stage_failed|download_failed) severity=warn ;;
+        broken|rolled_back|backup_failed|stop_failed|stage_failed|download_failed|not_deployed) severity=warn ;;
     esac
     # The receipt commits the outcome. A recovery after either rename reuses it.
     record=$(find "$receipts" -maxdepth 1 -name "*-$id.json" -print -quit)
@@ -169,7 +171,7 @@ finish() {
     if [[ -f "$status" ]]; then
         read -r count last blocked < <(jq -r '[.attempts,.lastAttempt,.blocked]|@tsv' "$status")
     fi
-    if [[ "$last" != "$id" && "$result" != installed && "$result" != exhausted ]]; then
+    if [[ "$last" != "$id" && "$result" != installed && "$result" != exhausted && "$result" != not_deployed ]]; then
         count=$((count + 1))
         [[ "$result" != verify_failed ]] || blocked=true
         jq -cn --argjson count "$count" --arg id "$id" --argjson blocked "$blocked" \
@@ -409,9 +411,13 @@ restore_database() {
 
 restore_previous() {
     local verify="$opt/releases/$tag/kite-relay" floor
+    local admit="$verify"
+    local -a allow=()
     floor=$(<"$state/floor")
+    # A pinned older target may not know about candidates; the installed candidate does.
+    if candidate_tag "$prev"; then admit="$opt/releases/$prev/kite-relay"; allow=(--allow-candidate); fi
     # Keep the verifier used at the start of rollback across a power loss during relinking.
-    "$verify" release admit -tag "$prev" -floor "$floor" -pin &&
+    "$admit" release admit -tag "$prev" -floor "$floor" -pin "${allow[@]}" &&
         "$verify" release verify -dist "$opt/releases/$prev/distribution" -tag "$prev" -asset "$asset" &&
         set_links "$prev" && set_version "$prev" || return 1
     if "$migrated"; then restore_database || return 1; fi
@@ -567,17 +573,41 @@ record_skipped() {
     done < <(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name | strings' "$state/github-list.json")
 }
 
+# Nobody can log in to a test environment, so a candidate that cannot start still gets a public receipt.
+refuse() {
+    tag=$candidate
+    release_tag "$tag" || tag=$prev
+    if jq -e --arg tag "$tag" --arg reason "$1" \
+        '.tag == $tag and .result == "not_deployed" and .reasonCode == $reason' \
+        "$data/public/latest.json" >/dev/null 2>&1; then return 0; fi
+    begin
+    finish not_deployed "$1"
+}
+
+halt() {
+    heartbeat "$1"
+    if "$candidate_set"; then refuse "$1"; fi
+}
+
 run_pull() {
     local floor endpoint=/latest key=latest pin="" verifier="$opt/current/kite-relay" rc reason
-    local cache previous_result attempts=0 blocked=false
-    local -a pin_arg=()
+    local cache previous_result attempts=0 blocked=false deadline
+    local -a pin_arg=() allow=()
+    local select_tag='select(.draft == false and .prerelease == false) | .tag_name | strings' refusal=not_stable
     "$self/kite-testenv-publish" || heartbeat publish_failed
     if [[ -f "$state/txn.json" ]]; then recover; return; fi
-    if [[ -f "$state/broken" ]]; then heartbeat broken; return; fi
-    if [[ -s "$state/reclaim-notice" ]]; then heartbeat reclaim_notice; return; fi
-    if ! initialized; then heartbeat waiting_setup; return; fi
     prev=$(<"$opt/current/VERSION")
-    stable_tag "$prev"
+    release_tag "$prev"
+    # The file both declares a candidate environment and names the one tag it may take.
+    if [[ -e "$etc/candidate" ]]; then candidate_set=true; candidate=$(<"$etc/candidate"); fi
+    if [[ -f "$state/broken" ]]; then halt broken; return; fi
+    if [[ -s "$state/reclaim-notice" ]]; then halt reclaim_notice; return; fi
+    # A candidate is requested once at boot, possibly before relay is listening.
+    deadline=$((SECONDS + health_seconds))
+    until initialized; do
+        if ! "$candidate_set" || ((SECONDS >= deadline)); then halt waiting_setup; return; fi
+        sleep "$sleep_seconds"
+    done
     if [[ -f "$state/first-install" ]]; then
         tag="$prev"
         if health_once "$tag" full; then
@@ -587,27 +617,48 @@ run_pull() {
             asset_sha=$(sha256sum -- "$opt/releases/$tag/distribution/$asset")
             asset_sha=${asset_sha%% *}
             finish installed none
+        elif "$candidate_set"; then
+            halt health_timeout
         fi
         return
     fi
     floor=$(<"$state/floor")
-    if [[ -s "$etc/pin" ]]; then
+    if "$candidate_set"; then
+        if [[ -s "$etc/pin" ]]; then halt config_conflict; return; fi
+        if ! candidate_tag "$candidate"; then halt candidate_invalid; return; fi
+        endpoint="/tags/$candidate"
+        key="candidate-$candidate"
+        allow=(--allow-candidate)
+        select_tag="select(.draft == false) | .tag_name | select(. == \"$candidate\")"
+        refusal=not_published
+    elif [[ -s "$etc/pin" ]]; then
         pin=$(<"$etc/pin")
-        if ! "$verifier" release stable "$pin"; then heartbeat not_stable; return; fi
+        if ! "$verifier" release stable "$pin"; then halt not_stable; return; fi
         endpoint="/tags/$pin"
         key="pin-$pin"
         pin_arg=(-pin)
     fi
-    if ! api_get "$endpoint" "$key"; then heartbeat download_failed; return; fi
-    tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name | strings' "$state/github-$key.json") ||
-        { heartbeat not_stable; return; }
-    if ! stable_tag "$tag" || [[ -n "$pin" && "$pin" != "$tag" ]] ||
-        ! "$verifier" release stable "$tag"; then heartbeat not_stable; return; fi
-    if ! "$verifier" release admit -tag "$tag" -current "$prev" -floor "$floor" "${pin_arg[@]}"; then
-        heartbeat not_admitted
+    if ! api_get "$endpoint" "$key"; then halt download_failed; return; fi
+    tag=$(jq -er "$select_tag" "$state/github-$key.json") || { halt "$refusal"; return; }
+    if ! "$candidate_set" &&
+        { ! stable_tag "$tag" || [[ -n "$pin" && "$pin" != "$tag" ]] || ! "$verifier" release stable "$tag"; }; then
+        halt not_stable
         return
     fi
-    if [[ "$tag" == "$prev" ]]; then heartbeat no_update; return; fi
+    if ! "$verifier" release admit -tag "$tag" -current "$prev" -floor "$floor" "${pin_arg[@]}" "${allow[@]}"; then
+        halt not_admitted
+        return
+    fi
+    if [[ "$tag" == "$prev" ]]; then
+        heartbeat no_update
+        # Replace an earlier refusal once the requested candidate is running.
+        if "$candidate_set" && jq -e '.result == "not_deployed"' "$data/public/latest.json" >/dev/null 2>&1 &&
+            health_once "$tag" full; then
+            begin
+            finish installed none
+        fi
+        return
+    fi
     if [[ -f "$state/tags/$tag.json" ]]; then
         read -r attempts blocked < <(jq -r '[.attempts,.blocked]|@tsv' "$state/tags/$tag.json")
     fi
@@ -637,7 +688,7 @@ run_pull() {
     manifest_sha=${manifest_sha%% *}
     asset_sha=$(sha256sum -- "$staging/$id/$asset")
     asset_sha=${asset_sha%% *}
-    record_skipped
+    "$candidate_set" || record_skipped
     save_phase S1
     if reclaim_pending; then return; fi
     rc=0
@@ -671,7 +722,7 @@ run_pull() {
 case "${1:-}" in
     --initial-install)
         tag="$2"
-        stable_tag "$tag"
+        release_tag "$tag"
         stage_version "$3"
         set_links "$tag"
         set_version "$tag"

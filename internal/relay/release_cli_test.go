@@ -68,6 +68,11 @@ func TestReleaseSubcommand(t *testing.T) {
 		{"automatic downgrade", []string{"admit", "-tag", tag, "-floor", tag, "-current", "v2.8.1"}, 3, ""},
 		{"pinned downgrade", []string{"admit", "-tag", tag, "-floor", tag, "-current", "v2.8.1", "-pin"}, 0, ""},
 		{"pinned below floor", []string{"admit", "-tag", "v0.45.1", "-floor", tag, "-current", "v2.8.1", "-pin"}, 3, ""},
+		{"candidate not asked for", []string{"admit", "-tag", "v2.8.1-rc1", "-floor", tag}, 3, ""},
+		{"candidate asked for", []string{"admit", "-tag", "v2.8.1-rc1", "-floor", tag, "-allow-candidate"}, 0, ""},
+		{"candidate of the floor", []string{"admit", "-tag", "v2.8.0-rc1", "-floor", tag, "-allow-candidate"}, 3, ""},
+		{"other prerelease", []string{"admit", "-tag", "v2.8.1-beta", "-floor", tag, "-allow-candidate"}, 3, ""},
+		{"candidate to release", []string{"admit", "-tag", "v2.8.1", "-floor", tag, "-current", "v2.8.1-rc1"}, 0, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.name == "tampered distribution" {

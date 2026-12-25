@@ -25,6 +25,8 @@ const (
 	serverArchive = "kite-server-linux-amd64.tar.gz"
 	oldVersion    = "v2.8.0"
 	newVersion    = "v2.8.3"
+	candidate     = "v2.8.4-rc1"
+	nextCandidate = "v2.8.4-rc2"
 )
 
 func writeFixture(t *testing.T, path string, data []byte, mode os.FileMode) {
@@ -101,6 +103,7 @@ func writeJSON(t *testing.T, path string, value any) {
 
 type hostFixture struct {
 	root, data, opt, web, nginx, config, bin, upstream string
+	signer                                              ed25519.PrivateKey
 }
 
 func newHostFixture(t *testing.T) hostFixture {
@@ -110,6 +113,16 @@ func newHostFixture(t *testing.T) hostFixture {
 		root: root, data: root + "/var/lib/kite-testenv", opt: root + "/opt/kite", web: root + "/srv/kite/web",
 		nginx: root + "/etc/nginx", config: root + "/etc/kite-testenv", bin: root + "/bin", upstream: root + "/github",
 	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.signer = key
+	writeFixture(t, root+"/trusted.pem", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0644)
 	for _, directory := range []string{f.data + "/backup", f.data + "/public", f.root + "/proc/42", f.nginx + "/conf.d"} {
 		if err := os.MkdirAll(directory, 0755); err != nil {
 			t.Fatal(err)
@@ -131,8 +144,8 @@ func newHostFixture(t *testing.T) hostFixture {
 		apiRelease(newVersion, false, false, false), apiRelease("v2.8.2", false, false, false),
 		apiRelease("v2.8.1", false, true, false), apiRelease(oldVersion, false, false, false),
 	})
-	for _, version := range []string{oldVersion, newVersion} {
-		writeJSON(t, f.upstream+"/tag-"+version, apiRelease(version, false, false, false))
+	for _, version := range []string{oldVersion, newVersion, candidate, nextCandidate} {
+		writeJSON(t, f.upstream+"/tag-"+version, apiRelease(version, false, strings.Contains(version, "-rc"), false))
 		bundle := serverBundle(t, version)
 		f.distribution(t, version, version, bundle, nil)
 	}
@@ -148,11 +161,7 @@ func (f hostFixture) distribution(t *testing.T, tag, manifestTag string, bundle 
 	writeJSON(t, dir+"/manifest.json", manifest)
 	raw := readFixture(t, dir+"/manifest.json")
 	if signer == nil {
-		_, key, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signer = key
+		signer = f.signer
 	}
 	writeFixture(t, dir+"/manifest.json.sig", ed25519.Sign(signer, raw), 0644)
 }
@@ -240,6 +249,7 @@ func TestBootstrapVerifiesBeforeExtraction(t *testing.T) {
 		{"valid", ""}, {"bootstrap sha", "bootstrap_sha256_mismatch"}, {"public key", "key_fingerprint_mismatch"},
 		{"signature", "sig_mismatch"}, {"tag mismatch", "version_mismatch"}, {"unstable", "not_stable"},
 		{"floor", "below_floor"}, {"package checksum", "asset_mismatch"},
+		{"candidate", ""}, {"candidate draft", "not_published"}, {"candidate of the floor", "below_floor"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newHostFixture(t)
@@ -247,6 +257,10 @@ func TestBootstrapVerifiesBeforeExtraction(t *testing.T) {
 			writeFixture(t, pubfile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0644)
 			tag, manifestTag, floor := newVersion, newVersion, oldVersion
 			digest, fp, signer := bootSHA, fingerprint, key
+			var extra []string
+			if strings.HasPrefix(test.name, "candidate") {
+				tag, manifestTag, extra = candidate, candidate, []string{"--candidate", candidate}
+			}
 			switch test.name {
 			case "bootstrap sha":
 				digest = strings.Repeat("0", 64)
@@ -258,16 +272,20 @@ func TestBootstrapVerifiesBeforeExtraction(t *testing.T) {
 				manifestTag = oldVersion
 			case "unstable":
 				tag, manifestTag = "v2.8.3-rc1", "v2.8.3-rc1"
-			case "floor":
+			case "floor", "candidate of the floor":
 				floor = "v2.8.4"
 			}
-			writeJSON(t, f.upstream+"/latest", apiRelease(tag, false, false, false))
+			if extra == nil {
+				writeJSON(t, f.upstream+"/latest", apiRelease(tag, false, false, false))
+			} else {
+				writeJSON(t, f.upstream+"/tag-"+tag, apiRelease(tag, test.name == "candidate draft", true, false))
+			}
 			f.distribution(t, tag, manifestTag, bundle, signer)
 			if test.name == "package checksum" {
 				writeFixture(t, f.upstream+"/"+tag+"/"+serverArchive, append(slices.Clone(bundle), 0), 0644)
 			}
-			out, err := f.command(t, "bootstrap.sh", nil, "--verify-only", "--domain", "kite-test.example", "--public-key", pubfile,
-				"--bootstrap-sha256", digest, "--key-fingerprint", fp, "--floor", floor)
+			out, err := f.command(t, "bootstrap.sh", nil, append(extra, "--verify-only", "--domain", "kite-test.example",
+				"--public-key", pubfile, "--bootstrap-sha256", digest, "--key-fingerprint", fp, "--floor", floor)...)
 			events := string(readFixture(t, f.root+"/events"))
 			if test.reason == "" {
 				if err != nil || strings.TrimSpace(string(out)) != tag || strings.Count(events, "tar extract") != 1 ||
@@ -376,6 +394,108 @@ func TestPullReleaseAndRollback(t *testing.T) {
 			}
 		})
 	}
+
+	// A candidate environment has no login and no timer: one pull must end in a public answer.
+	for _, test := range []struct{ name, config, result, reason, fault string }{
+		{"candidate installed", candidate, "installed", "none", ""},
+		{"candidate before relay listens", candidate, "installed", "none", "slowrelay"},
+		{"candidate bad signature", candidate, "verify_failed", "verify_failed", "signature"},
+		{"candidate unhealthy", candidate, "rolled_back", "health_timeout", "unhealthy"},
+		{"candidate not found", "v2.8.9-rc1", "not_deployed", "download_failed", ""},
+		{"candidate draft", candidate, "not_deployed", "not_published", "draft"},
+		{"candidate with old installed program", candidate, "not_deployed", "not_admitted", "oldrelay"},
+		{"candidate is not one", newVersion, "not_deployed", "candidate_invalid", ""},
+		{"candidate and pin", candidate, "not_deployed", "config_conflict", "pin"},
+		{"candidate before setup", candidate, "not_deployed", "waiting_setup", "setup"},
+		{"candidate not declared", "", "", "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newHostFixture(t)
+			f.baseline(t)
+			env := []string{"TEST_FAULT=" + test.fault}
+			switch test.fault {
+			case "signature":
+				_, other, err := ed25519.GenerateKey(rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.distribution(t, candidate, candidate, serverBundle(t, candidate), other)
+			case "unhealthy":
+				env = append(env, "TEST_BAD_VERSION="+candidate)
+			case "slowrelay":
+				env = append(env, "KITE_TESTENV_HEALTH_SECONDS=5")
+			case "draft":
+				writeJSON(t, f.upstream+"/tag-"+candidate, apiRelease(candidate, true, true, false))
+			case "pin":
+				writeFixture(t, f.config+"/pin", []byte(oldVersion+"\n"), 0644)
+			}
+			if test.config == "" {
+				// Even a release that lost its prerelease mark is not taken without being named.
+				writeJSON(t, f.upstream+"/latest", apiRelease(candidate, false, false, false))
+			} else {
+				writeFixture(t, f.config+"/candidate", []byte(test.config+"\n"), 0644)
+			}
+			f.invoke(t, "kite-testenv-pull", env)
+			events := string(readFixture(t, f.root+"/events"))
+			if strings.Contains(events, "/releases/latest") != (test.config == "") {
+				t.Fatalf("wrong release lookup: %s", events)
+			}
+			want, tag := oldVersion, test.config
+			if test.result == "installed" {
+				want = candidate
+			}
+			f.checkVersion(t, want)
+			if test.result == "" {
+				if _, err := os.Stat(f.data + "/public/latest.json"); !os.IsNotExist(err) || strings.Contains(events, "systemctl stop") {
+					t.Fatalf("undeclared candidate was handled: %v %s", err, events)
+				}
+				return
+			}
+			receipt := f.latest(t)
+			if receipt["tag"] != tag || receipt["result"] != test.result || receipt["reasonCode"] != test.reason {
+				t.Fatalf("receipt=%v events=%s", receipt, events)
+			}
+			if test.result != "not_deployed" {
+				return
+			}
+			f.invoke(t, "kite-testenv-pull", env)
+			files, err := os.ReadDir(f.data + "/private/receipts")
+			if err != nil || len(files) != 1 || strings.Contains(events, "systemctl stop") {
+				t.Fatalf("repeated refusal: receipts=%v err=%v events=%s", files, err, events)
+			}
+			if _, err := os.Stat(f.data + "/state/tags/" + tag + ".json"); !os.IsNotExist(err) {
+				t.Fatalf("refusal used up an attempt: %v", err)
+			}
+		})
+	}
+
+	t.Run("candidate falls back to the previous candidate", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.config+"/candidate", []byte(candidate+"\n"), 0644)
+		f.invoke(t, "kite-testenv-pull", nil)
+		writeFixture(t, f.config+"/candidate", []byte(nextCandidate+"\n"), 0644)
+		f.invoke(t, "kite-testenv-pull", []string{"TEST_BAD_VERSION=" + nextCandidate})
+		f.checkVersion(t, candidate)
+		if receipt := f.latest(t); receipt["result"] != "rolled_back" || receipt["previousTag"] != candidate {
+			t.Fatalf("receipt=%v", receipt)
+		}
+	})
+
+	t.Run("candidate running replaces an earlier refusal", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.config+"/candidate", []byte(candidate+"\n"), 0644)
+		f.invoke(t, "kite-testenv-pull", nil)
+		f.invoke(t, "kite-testenv-pull", []string{"TEST_FAULT=setup"})
+		if f.latest(t)["result"] != "not_deployed" {
+			t.Fatal("refusal was not published")
+		}
+		f.invoke(t, "kite-testenv-pull", nil)
+		if receipt := f.latest(t); receipt["result"] != "installed" || receipt["tag"] != candidate {
+			t.Fatalf("receipt=%v", receipt)
+		}
+	})
 }
 
 func TestRecoverInterruptedRelease(t *testing.T) {
@@ -497,9 +617,13 @@ case "$2" in
         if [[ "$3" == "$4" ]]; then echo 0
         elif [[ "$(printf '%s\n' "$3" "$4" | sort -V | tail -1)" == "$3" ]]; then echo 1
         else echo -1; fi ;;
-    admit) ;;
+    admit)
+        [[ "${TEST_FAULT:-}" != oldrelay || " $* " != *" --allow-candidate "* ]] || exit 2
+        [[ "$4" != *-rc* || " $* " == *" --allow-candidate "* ]] ;;
     verify)
         dir=$4
+        openssl pkeyutl -verify -pubin -inkey "$TEST_ROOT/trusted.pem" -rawin -in "$dir/manifest.json" \
+            -sigfile "$dir/manifest.json.sig" >/dev/null
         expected=$(jq -er '.artifacts["kite-server-linux-amd64.tar.gz"]' "$dir/manifest.json")
         actual=$(sha256sum "$dir/kite-server-linux-amd64.tar.gz")
         [[ "${actual%% *}" == "$expected" ]] ;;
@@ -528,9 +652,11 @@ case "$endpoint" in
     */releases/download/*) cat "$base/${endpoint#*/download/}" > "$output" ;;
     */readyz)
         if [[ "${TEST_FAULT:-}" == health && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
+        if [[ "${TEST_BAD_VERSION:-}" == "$(cat "$TEST_ROOT/version")" ]]; then exit 22; fi
         if [[ "${TEST_FAULT:-}" == restarthealth && -f "$TEST_ROOT/restarted" && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
         echo '{"ready":true}' > "$output" ;;
     */solo-auth/status)
+        if [[ "${TEST_FAULT:-}" == slowrelay && ! -f "$TEST_ROOT/listening" ]]; then touch "$TEST_ROOT/listening"; exit 7; fi
         if [[ "${TEST_FAULT:-}" == setup ]]; then echo '{"initialized":false}' > "$output"
         else echo '{"initialized":true}' > "$output"; fi ;;
     */kite-testenv/latest.json) cat "$TEST_ROOT/var/lib/kite-testenv/public/latest.json" > "$output" ;;
