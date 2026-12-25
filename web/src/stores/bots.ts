@@ -79,7 +79,8 @@ export const useBotsStore = defineStore('bots', () => {
   /** 收到一帧 bot.event。 */
   function applyEvent(ev: BotEvent) {
     if (ev.kind === 'bot.deleted') return drop(ev.botId)
-    if (ev.kind === 'bot.changed' && ev.bot) return applyBot(ev.bot)
+    // 服务端这次没拼出完整的一份：自己去读，不停在旧状态
+    if (ev.kind === 'bot.changed') return ev.bot ? applyBot(ev.bot) : void refreshOne(ev.botId)
     if (ev.kind === 'run.changed' && ev.run) {
       applyRun(ev.run)
       if (ev.bot) applyBot(ev.bot)

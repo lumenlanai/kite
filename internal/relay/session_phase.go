@@ -433,8 +433,7 @@ func (s *SessionStore) transitionPhase(sessionID string, event phaseEvent, code,
 		if snap.Phase == wire.PhaseEnded {
 			snap.BackgroundShells = 0
 		}
-		stampPhaseAt(current, &snap, s.now())
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, s.now())
 		current.Phase, current.Running = snap.Phase, snap.Running
 		if current.Phase == wire.PhaseEnded {
 			current.BackgroundShells = 0
@@ -500,7 +499,7 @@ func (a *App) publishCurrentPhase(sessionID string) error {
 		at = a.sessions.now().UnixMilli()
 	}
 	f, err := wire.NewFrame(wire.TypeSessionPhase, wire.SessionPhase{
-		SessionID: s.ID, RunID: s.RunID, Phase: s.Phase,
+		SessionID: s.ID, RunID: s.RunID, Phase: s.Phase, TurnOpen: s.TurnOpen,
 		Waiting:          s.PhaseWaiting,
 		BackgroundShells: shells,
 		Generation:       s.PhaseGeneration, Code: code, Failure: s.PhaseFailure, At: at,
@@ -574,15 +573,45 @@ func (s *SessionStore) SetBackgroundShells(id string, n int) bool {
 	return true
 }
 
-// stampPhaseAt 在 Phase / PhaseWaiting / BackgroundShells 任一与 before 不同时，给 after 记下新的 PhaseAt：
+// SetTurnOpen records, for display only, that the conversation transcript has a turn in progress
+// while no turn is running in the authoritative phase. It never changes the phase.
+func (s *SessionStore) SetTurnOpen(id string, open bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[id]
+	if sess == nil || sess.EndedAt != nil || sess.SuspendedAt != nil {
+		return false
+	}
+	open = open && sess.Phase != wire.PhaseTurnRunning
+	if sess.TurnOpen == open {
+		return false
+	}
+	next := *sess
+	next.TurnOpen = open
+	stampPhaseAt(sess, &next, s.now())
+	sess.PhaseAt, sess.TurnOpen = next.PhaseAt, open
+	return true
+}
+
+// commitPhaseStamp 是结束、挂起、接回、重新打开与阶段迁移共用的一处：把 snap 的阶段时刻记到 current，
+// 并收掉 TurnOpen——离开过或换了阶段，先前那一轮就不能再当作还在跑。只有「准备中 → 就绪」例外：
+// 启动时带的第一句话在就绪之前就开了轮。须在改写 current 的 Phase / SuspendedAt 之前调用。
+func commitPhaseStamp(current, snap *Session, now time.Time) {
+	snap.TurnOpen = current.TurnOpen && current.SuspendedAt == nil && snap.SuspendedAt == nil &&
+		current.Phase == wire.PhasePreparing && snap.Phase == wire.PhaseReady
+	stampPhaseAt(current, snap, now)
+	current.PhaseAt, current.TurnOpen = snap.PhaseAt, snap.TurnOpen
+}
+
+// stampPhaseAt 在 Phase / PhaseWaiting / BackgroundShells / TurnOpen 任一与 before 不同时，给 after 记下新的 PhaseAt：
 // max(now 毫秒, before.PhaseAt+1)，同一会话严格递增，同一毫秒内连变两次也分得出先后。
-// 三项都没变就沿用 before.PhaseAt。before 为 nil 视为全新会话。
+// 都没变就沿用 before.PhaseAt。before 为 nil 视为全新会话。
 func stampPhaseAt(before, after *Session, now time.Time) {
 	var prev Session
 	if before != nil {
 		prev = *before
 	}
-	if after.Phase != prev.Phase || after.PhaseWaiting != prev.PhaseWaiting || after.BackgroundShells != prev.BackgroundShells {
+	if after.Phase != prev.Phase || after.PhaseWaiting != prev.PhaseWaiting || after.BackgroundShells != prev.BackgroundShells || after.TurnOpen != prev.TurnOpen {
 		after.PhaseAt = max(now.UnixMilli(), prev.PhaseAt+1)
 		return
 	}

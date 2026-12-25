@@ -125,6 +125,27 @@ func TestClaudeSubtaskSidechainProgress(t *testing.T) {
 			t.Fatalf("probe=%+v probed=%v", item.Subtask, probe.modelProbed)
 		}
 	}
+	// 重新同步从头读主记录：子任务的读游标一起清掉，进度和模型照样回来。
+	if err = os.WriteFile(parent, raw[:lines[split].Off], 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := &RelayLink{send: make(chan linkItem, 4), cfg: &Config{Archive: true}}
+	link.onConvHelloAck([]string{"conv.store.v1"})
+	stream := link.newConvStream("s-child-resync", convproj.VendorClaude, "", "", "")
+	stream.proj = convproj.New(convproj.Options{SessionID: "s-child-resync", Vendor: convproj.VendorClaude})
+	resync := &claudeTodoTailer{sess: &ptySession{convProj: stream.proj, convStream: stream, convVendor: convproj.VendorClaude}, nativeTail: nativeTail{path: parent}, state: newClaudeTodoState()}
+	resync.drainAndEmit()
+	stream.onState(wire.ConvStreamState{SessionID: "s-child-resync", State: "live", Gen: 1, Cursor: &wire.ConvCursor{Gen: 1, Files: []string{"other.jsonl"}}})
+	resync.drainAndEmit()
+	var again wire.ConvSubtask
+	for _, item := range stream.proj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items {
+		if item.ID == "s-child-resync:"+source.ToolUseID {
+			again = *item.Subtask
+		}
+	}
+	if again.Steps != 4 || len(again.Recent) != 3 || again.Effort != "high" {
+		t.Fatalf("progress lost after resync: %+v", again)
+	}
 }
 
 // 子任务过程的现读：从 <主记录>/subagents 读子记录投成条目，按窗口与增量回；找不到记录 / 不是子任务动作回 not_found；
@@ -181,6 +202,68 @@ func TestSubtaskProcessRequest(t *testing.T) {
 	}
 	if delta := ask(wire.ConvSubtaskRequest{Epoch: full.Epoch, SinceRev: full.Rev}); !delta.OK || !delta.Delta || len(delta.Items) != 0 {
 		t.Fatalf("nothing new since rev: %+v", delta)
+	}
+	// 前台子任务：主记录只有派出动作，回执做完才写；靠元数据里的 toolUseId 对上。
+	raw, err = os.ReadFile("../convproj/testdata/subtask/claude-foreground.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fg, lines := sources["foreground"], subtaskLines(raw)
+	dir := filepath.Join(root, "fg", "subagents")
+	write := func(name string, data []byte) {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := []byte(`{"agentType":"web-fetch","toolUseId":"` + fg.ToolUseID + `","requestShape":"foreground","finished":true}`)
+	write("agent-"+fg.TaskID+".jsonl", child)
+	write("agent-other.meta.json", []byte(`{"toolUseId":"toolu_nested"}`))
+	write("agent-"+fg.TaskID+".meta.json", meta[:len(meta)/2])
+	front := convproj.New(convproj.Options{SessionID: "s-proc", Vendor: convproj.VendorClaude})
+	front.FeedBatchNoDefer(lines[:1], time.Now().UnixMilli())
+	sess = &ptySession{sessionID: "s-proc", convProj: front}
+	sess.convSrcPath.Store(filepath.Join(root, "fg.jsonl"))
+	action = "s-proc:" + fg.ToolUseID
+	if got := ask(wire.ConvSubtaskRequest{}); got.OK || len(front.ClaudeSubtaskAgents()) != 0 {
+		t.Fatalf("partial or unmatched meta registered: %+v %v", got, front.ClaudeSubtaskAgents())
+	}
+	write("agent-"+fg.TaskID+".meta.json", meta)
+	// 排在前面的文件卡住：本轮到此为止，下一轮也不越过它起新的读取。
+	write("agent-0.meta.json", []byte(`{}`))
+	hungFSPaths.Store(filepath.Join(dir, "agent-0.meta.json"), struct{}{})
+	if got := ask(wire.ConvSubtaskRequest{}); got.OK {
+		t.Fatalf("read past a hung meta: %+v", got)
+	}
+	hungFSPaths.Delete(filepath.Join(dir, "agent-0.meta.json"))
+	if got := ask(wire.ConvSubtaskRequest{}); !got.OK {
+		t.Fatalf("running foreground child not openable: %+v", got)
+	}
+	// 投影重建后定时读取也能重新登记；meta 的 finished 不改状态。
+	front = convproj.New(convproj.Options{SessionID: "s-proc", Vendor: convproj.VendorClaude})
+	front.FeedBatchNoDefer(lines[:1], time.Now().UnixMilli())
+	sess.convProj = front
+	tail := &claudeTodoTailer{sess: sess, nativeTail: nativeTail{path: filepath.Join(root, "fg.jsonl")}}
+	tail.drainSubtasks(4)
+	var running, done wire.ConvSubtask
+	for _, item := range front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items {
+		if item.ID == action {
+			running = *item.Subtask
+		}
+	}
+	if running.State != wire.ConvSubtaskRunning || running.Steps != 4 || len(running.Recent) != 3 {
+		t.Fatalf("running foreground progress: %+v", running)
+	}
+	front.FeedBatchNoDefer(lines[1:], time.Now().UnixMilli())
+	for _, item := range front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items {
+		if item.ID == action {
+			done = *item.Subtask
+		}
+	}
+	if ids := front.ClaudeSubtaskAgents(); done.State != wire.ConvSubtaskDone || !reflect.DeepEqual(ids, []string{fg.TaskID}) {
+		t.Fatalf("after receipt: %+v %v", done, ids)
 	}
 	cmd := wire.ConvSubtaskRequest{SessionID: "s-proc", ActionID: "s-proc:not-a-subtask"}
 	if got := sess.subtaskProcess(cmd); got.OK || got.Reason != wire.ConvSubtaskProcessNotFound {

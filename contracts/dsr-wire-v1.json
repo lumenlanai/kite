@@ -81,6 +81,7 @@
     "SessionPhase": {
       "fields": {
         "backgroundShells": {"type": "number", "optional": true},
+        "turnOpen": {"type": "boolean", "optional": true},
         "sessionId": {
           "type": "string",
           "optional": false

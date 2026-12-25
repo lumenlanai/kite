@@ -34,9 +34,38 @@ export function markdownEngine(kind: MarkdownEngine): MarkdownIt {
     const base = created.validateLink.bind(created)
     created.validateLink = (url: string) => /^file:/i.test(url.trim()) || base(url)
   }
+  allowCjkEmphasis(created)
   md = created
   engines.set(kind, md)
   return md
+}
+
+// 中日韩文字之间不空格，标准规则会把「。**我」「是**“」这类紧贴标点的强调符号判成不能收尾 / 不能开头，符号原样露出。
+// 符号一侧是中日韩标点（含与西文共用的弯引号、省略号、破折号、间隔号）、另一侧紧接中日韩文字时，开头收尾都放行。
+const CJK_PUNCT = '[“”‘’…—·]|(?=[\\p{P}\\p{S}])[\\u3001-\\u303F\\u30A0\\u30FB\\uFE10-\\uFE1F\\uFE30-\\uFE4F\\uFF01-\\uFFEF]'
+const CJK_TEXT = '(?=[\\p{L}\\p{N}])[\\p{scx=Han}\\p{scx=Hira}\\p{scx=Kana}\\p{scx=Hang}\\p{scx=Bopo}]'
+const PUNCT_BEFORE = new RegExp(`(?:${CJK_PUNCT})$`, 'u')
+const PUNCT_AFTER = new RegExp(`^(?:${CJK_PUNCT})`, 'u')
+const TEXT_BEFORE = new RegExp(`(?:${CJK_TEXT})$`, 'u')
+const TEXT_AFTER = new RegExp(`^(?:${CJK_TEXT})`, 'u')
+
+/** 只换这个实例的行内解析状态，不改 markdown-it 的全局原型。 */
+function allowCjkEmphasis(md: MarkdownIt): void {
+  const Base = md.inline.State
+  md.inline.State = class extends Base {
+    override scanDelims(start: number, canSplitWord: boolean) {
+      const r = super.scanDelims(start, canSplitWord)
+      // 下划线（canSplitWord 为 false）保持词中规则；两侧恰为标点与文字时，原判断必是只能开头或只能收尾。
+      if (!canSplitWord || r.can_open === r.can_close) return r
+      const end = start + r.length
+      if (start === 0 || end >= this.posMax) return r
+      // 取两个码元，够放一个扩展区汉字。
+      const before = this.src.slice(Math.max(0, start - 2), start)
+      const after = this.src.slice(end, end + 2)
+      const cjk = (PUNCT_BEFORE.test(before) && TEXT_AFTER.test(after)) || (TEXT_BEFORE.test(before) && PUNCT_AFTER.test(after))
+      return cjk ? { ...r, can_open: true, can_close: true } : r
+    }
+  }
 }
 
 // 代码块经 highlight.js 高亮。同一段代码（语言 + 原文）只高亮一次：流式输出时前面已写完的代码块不再每次重算。

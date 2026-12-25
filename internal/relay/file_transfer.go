@@ -38,6 +38,15 @@ func (a *App) fileXferMode() string {
 	return ""
 }
 
+// fileXferFailure 说明这一趟为什么拿不到中转位：站点没有能用的文件存储（重试没用），还是这一次没办成（可以重试）。
+// 配了存储但启动时没连上的算后者。
+func (a *App) fileXferFailure() string {
+	if a.fileXferMode() != wire.FileModePresigned && !a.archiveOpenFailed {
+		return wire.FileErrorStorageNotConfigured
+	}
+	return "file_transfer_unavailable"
+}
+
 func (a *App) fileXferPutURL(ctx context.Context, key, contentType string, audience teamFileAudience, cacheTagging bool) (string, error) {
 	if a.hasTeamPolicy() {
 		return a.teamPolicy().TeamFileXferURL(http.MethodPut, key, contentType, audience)
@@ -279,7 +288,7 @@ func (a *App) onFilePutInit(actor string, cmd wire.FilePutInit) {
 	}
 	resp.Mode, resp.Ref, resp.PutURL = a.mintFileReadXferSlot(actor, fileXferDefaultContentType, "", cmd.CacheTagging, ext.TeamFileBrowser)
 	if resp.Mode != wire.FileModePresigned {
-		resp.Error = "file_transfer_unavailable"
+		resp.Error = a.fileXferFailure()
 		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFilePutInitResponse, resp)
 		return
 	}
@@ -375,7 +384,7 @@ func (a *App) onFileGetRequest(actor string, cmd wire.FileGetRequest) {
 	cmd.CacheScope = fileDownloadScope(actor, owner, cmd.MachineID)
 	cmd.Mode, cmd.Ref, cmd.PutURL = a.mintFileReadXferSlot(actor, fileXferDefaultContentType, cmd.CacheScope, a.hub.DaemonSupportsCachePutTagging(cmd.MachineID), ext.TeamFileWorkspace)
 	if cmd.Mode != wire.FileModePresigned {
-		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileGetResponse, wire.FileGetResponse{ReqID: cmd.ReqID, Status: wire.FileStatusError, Error: "file_transfer_unavailable"})
+		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileGetResponse, wire.FileGetResponse{ReqID: cmd.ReqID, Status: wire.FileStatusError, Error: a.fileXferFailure()})
 		return
 	}
 	cmd.CacheTTLSeconds = int(fileDownloadCacheTTL / time.Second)
@@ -463,7 +472,7 @@ func (a *App) onFileReadRequest(actor string, cmd wire.FileReadRequest, auditCom
 	}
 	cmd.Mode, cmd.Ref, cmd.PutURL = a.mintFileReadXferSlot(actor, putCT, scope, a.hub.DaemonSupportsCachePutTagging(cmd.MachineID), ext.TeamFileWorkspace)
 	if cmd.Mode != wire.FileModePresigned {
-		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileReadResponse, wire.FileReadResponse{ReqID: cmd.ReqID, Status: wire.FileStatusError, Error: "file_transfer_unavailable"})
+		a.deliverFileError(cmd.MachineID, cmd.ReqID, wire.TypeFileReadResponse, wire.FileReadResponse{ReqID: cmd.ReqID, Status: wire.FileStatusError, Error: a.fileXferFailure()})
 		return
 	}
 

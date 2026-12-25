@@ -217,6 +217,9 @@ const (
 
 // 等待用户（kind=waiting）。
 const (
+	// ConvPermissionMenuPrefix 开头的确认卡由授权钩子作答，后面是每次等待新生成的随机串。
+	ConvPermissionMenuPrefix = "conv:hook:"
+
 	ConvWaitApproval = "approval"
 	ConvWaitChoice   = "choice"
 	ConvWaitQuestion = "question"

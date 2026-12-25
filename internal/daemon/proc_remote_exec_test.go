@@ -562,7 +562,10 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ws := t.TempDir()
 			fake := filepath.Join(ws, "fake-opencode.sh")
-			if err := os.WriteFile(fake, []byte(tt.script), 0o755); err != nil {
+			// A stand-in that exits with its prompt unread can close the pipe under the
+			// writer, which is a failure of its own; each reads the input first.
+			script := strings.Replace(tt.script, "\n", "\ncat >/dev/null\n", 1)
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			link := newRemoteTestLink(&Config{

@@ -268,7 +268,7 @@ func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, 
 			return map[string]any{"sessionId": sid}, err
 		default:
 			run.Confirms, err = a.botRunConfirms(ctx, owner, run.RunID)
-			return run.BotRunView, err
+			return run.view(), err
 		}
 	}
 	return nil, errBotToolNotAllowed
@@ -538,7 +538,7 @@ func (a *App) botTry(ctx context.Context, b botRow, key string, now time.Time) (
 		a.botRunChanged(r)
 		a.wakeBots()
 	}
-	return map[string]any{"run": r.BotRunView, "limits": b.Limits}, nil
+	return map[string]any{"run": r.view(), "limits": b.Limits}, nil
 }
 
 func (a *App) botView(ctx context.Context, b botRow) (wire.BotView, error) {
@@ -597,7 +597,7 @@ func (a *App) botListRuns(ctx context.Context, b botRow, before string, limit in
 	}
 	items := make([]wire.BotRunView, 0, len(runs))
 	for _, run := range runs {
-		items = append(items, run.BotRunView)
+		items = append(items, *run.view())
 	}
 	return map[string]any{"items": items, "nextBefore": next}, nil
 }

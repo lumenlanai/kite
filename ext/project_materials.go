@@ -231,6 +231,9 @@ type CreationRatio struct {
 }
 
 type CreationConfirmation struct {
+	// CreatedAt is filled by the edition when it knows when the request was made.
+	// It dates the decision card and is not part of the confirmation content.
+	CreatedAt  time.Time           `json:"-"`
 	Ref        string              `json:"ref"`
 	Subject    string              `json:"subject"`
 	Tool       string              `json:"tool"`
