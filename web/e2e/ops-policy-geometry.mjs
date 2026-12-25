@@ -60,7 +60,6 @@ const replyTo = (name, query) => ({
   kite_get_ops_overview: { connections: [CONN], entries: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG },
   kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [PLUGIN] }, kite_list_ops_resources: CONN.resources,
   kite_list_plugin_cards: [{ id: 'o-servers', status: 'ok', data: { value: 12, unit: L('台', '') } }],
-  kite_set_ops_policy: { status: 'succeeded', policy: { ...POLICY, write: 'ask' } },
 }[name] ?? {})
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-3d-apis'] })
 const KEY_LEAK = /\b(?:ops|common|decision|mcp|srv)\.[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_]+)+\b/
@@ -106,11 +105,11 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const main = async () => ({ rows: await rects(F, T('k-table-row')), bill: await rects(F, T('ops-billing')), rail: await rects(F, T('k-rail-item')), page: await rects(F, T('ops-page')), host: await rects(page, T('app-frame')) })
     const before = await main()
     await F.locator(T('ops-policy-open')).click()
-    await F.locator(T('ops-policy-dialog')).waitFor()
+    await page.locator(T('app-policy-dialog')).waitFor()
     await page.waitForTimeout(400)
     check(same(before, await main()), `${tag} 权限弹框打开后页面主体位置变了（浮层占了位）`)
-    const dlg = (await F.locator(T('ops-policy-dialog')).innerText()).replace(/\s+/g, ' ')
-    const labels = (risk) => F.locator(`${T('ops-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
+    const dlg = (await page.locator(T('app-policy-dialog')).innerText()).replace(/\s+/g, ' ')
+    const labels = (risk) => page.locator(`${T('app-policy-dialog')} ${T(`ops-tier-${risk}`)} [role="radio"]`).allInnerTexts()
     const direct = lang === 'zh' ? '直接执行' : 'Run'
     const [cost, del, write] = [await labels('cost'), await labels('delete'), await labels('write')]
     check(!cost.includes(direct) && !del.includes(direct) && write.includes(direct), `${tag} 档位选项不对：费用 ${cost}｜删除 ${del}｜写入 ${write}`)
@@ -118,13 +117,13 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     const mixed = lang === 'en' ? /[一-鿿]/.test(dlg) : /\b(?:Ask me|Don.t allow|Quote, then|List, then)\b/.test(dlg)
     check(!mixed, `${tag} 权限弹框混语言：${dlg.slice(0, 160)}`)
     await page.screenshot({ path: path.join(out, `policy-${size}-${theme}-${lang}.png`) })
-    await F.locator(`${T('ops-policy-dialog')} ${T('ops-tier-write')} [data-m="ask"]`).click()
-    await F.locator(T('ops-policy-save')).click()
-    await F.locator(T('k-toast')).first().waitFor({ timeout: 8000 })
+    await page.locator(`${T('app-policy-dialog')} ${T('ops-tier-write')} [data-m="ask"]`).click()
+    await page.locator(T('app-policy-save')).click()
+    await page.locator(T('toast')).first().waitFor({ timeout: 8000 })
     await page.waitForTimeout(500)
-    const floating = await F.locator(T('k-toast')).first().evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false })
+    const floating = await page.locator(T('toast')).first().evaluate((e) => { for (let n = e; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false })
     check(floating, `${tag} 保存后的提示不是浮层（没有 fixed 定位的祖先）`)
-    await F.locator(T('ops-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
+    await page.locator(T('app-policy-dialog')).waitFor({ state: 'hidden', timeout: 8000 })
     check(same(before, await main()), `${tag} 保存提示出现后页面主体位置变了`)
     check(!KEY_LEAK.test((await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
   })

@@ -175,6 +175,23 @@ async function frameChecks(page, tag, vp, strip) {
 const railSeen = {}
 for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   const vp = SIZES[size]
+  // 没有允许查看：内容换成「去允许」；打开云鸢的权限弹框，页面不动。
+  at(`没有允许查看 ${size}/${theme}/${lang}`)
+  await session(size, theme, lang, '/apps/ops?mock=1&apps=1', async (page, tag) => {
+    const F = page.frameLocator(T('app-frame'))
+    await F.locator(T('ops-denied')).waitFor()
+    const place = async () => [await rects(F, T('ops-page')), await rects(F, T('ops-denied')), await rects(F, T('ops-allow')), await rects(page, T('app-frame'))]
+    const before = await place()
+    const words = await F.locator(T('ops-page')).innerText()
+    check(!KEY_LEAK.test(words) && /[一-鿿]/.test(words) === (lang === 'zh'), `${tag} 「没有允许查看」漏文案键或混语言：${words.slice(0, 120)}`)
+    await page.screenshot({ path: path.join(out, `ops-denied-${size}-${theme}-${lang}.png`) })
+    await F.locator(T('ops-allow')).click()
+    await page.locator(T('app-permission-dialog')).waitFor()
+    await page.waitForTimeout(400)
+    await page.screenshot({ path: path.join(out, `ops-denied-ask-${size}-${theme}-${lang}.png`) })
+    check(same(before, await place()) && (await overflowOf(page)) <= 0, `${tag} 打开权限弹框后页面位置变了，或横向溢出`)
+  }, { reply: () => ({ status: 'failed', code: 'app_permission_required', result: { structuredContent: { permission: 'ops_view' } } }) })
+
   at(`运维应用 ${size}/${theme}/${lang}`)
   await session(size, theme, lang, '/apps/ops?mock=1&apps=1', async (page, tag) => {
     const F = page.frameLocator(T('app-frame'))

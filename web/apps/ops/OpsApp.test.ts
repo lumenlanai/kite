@@ -22,8 +22,10 @@ const h = {
   tools: [] as { name: string; args: Record<string, unknown> }[],
   opens: [] as unknown[],
   navs: [] as unknown[],
+  refused: [] as string[],
   replies: {} as Record<string, (args: Record<string, unknown>) => unknown>,
 }
+const unpermitted = () => new KiteAppError('refused', 'app_permission_required', -32010)
 const ok = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
 const emptyPage = { status: 'ok', total: 0, rows: [], fetchedAt: '2026-12-09T00:00:00Z' }
 
@@ -33,7 +35,7 @@ function fakeHost(query: Record<string, string>): HostLink {
     async request(method, params) {
       const body = (params ?? {}) as Record<string, unknown>
       if (method === 'ui/initialize') return { hostContext: { theme: 'light', locale: 'zh-CN', 'com.lumenlan.kite/route': { path: '/apps/ops', query } } }
-      if (method === 'kite/host.open') { h.opens.push(body); return { changed: h.changed } }
+      if (method === 'kite/host.open') { h.opens.push(body); if (h.refused.includes(body.target as string)) throw unpermitted(); return { changed: h.changed } }
       if (method === 'kite/navigate') { h.navs.push(body); return {} }
       if (method !== 'tools/call') return {}
       const name = body.name as string
@@ -96,7 +98,7 @@ const toasts = () => [...document.querySelectorAll('[data-testid="k-toast"]')].m
 const called = (name: string) => h.tools.filter((x) => x.name === name)
 
 beforeEach(() => {
-  Object.assign(h, { catalog: [], conns: [], plugins: [], cards: [], changed: false, tools: [], opens: [], navs: [], replies: {} })
+  Object.assign(h, { catalog: [], conns: [], plugins: [], cards: [], changed: false, tools: [], opens: [], navs: [], refused: [], replies: {} })
   toastItems.value = []
 })
 afterEach(() => {
@@ -331,7 +333,7 @@ it('行上开机只发一次 tools/call（名字与参数取自 actionCalls）�
   }
 })
 
-it('从运维页「添加服务」打开连接界面；权限弹框里产生费用一档没有「直接执行」，改了写入档后保存', async () => {
+it('从运维页「添加服务」打开连接界面；「权限」打开云鸢的弹框，改了就重读', async () => {
   const risk = (name: string, r: 'read' | 'write' | 'cost' | 'delete') => ({ name, label: { zh: name, en: name }, risk: r })
   h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity'], [risk('get', 'read'), risk('stop', 'write'), risk('create', 'cost'), risk('drop', 'delete')]), entry('b', 'Cloud B', ['billing'])]
   h.conns = [conn('a', 'Cloud A')]
@@ -349,19 +351,11 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   h.changed = false
 
   await pick(w, 'a')
+  // 权限在云鸢自己的弹框里改；改了只重读，应用不另外提示。
+  Object.assign(h, { opens: [], tools: [], changed: true })
   await click(w, '[data-testid="ops-policy-open"]')
-  const labels = (tier: string) => [...document.querySelectorAll(`[data-testid="ops-tier-${tier}"] button`)].map((b) => b.textContent)
-  expect(labels('write')).toEqual(['直接执行', '先问我', '不允许'])
-  expect(labels('cost')).toEqual(['先报价再问我', '不允许'])
-  expect(labels('delete')).toEqual(['先列清单再问我', '不允许'])
-  h.replies.kite_set_ops_policy = () => ({ status: 'succeeded' })
-  ;(document.querySelector('[data-testid="ops-tier-write"] [data-m="ask"]') as HTMLElement).click()
-  await flushPromises()
-  ;(document.querySelector('[data-testid="ops-policy-save"]') as HTMLElement).click()
-  await flushPromises()
-  expect(called('kite_set_ops_policy')).toEqual([{ name: 'kite_set_ops_policy', args: { serviceId: 'svc_a', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } } }])
-  expect(toasts()).toEqual(['已保存：智能体用Cloud A时按新的权限执行'])
-  expect(document.querySelector('[data-testid="ops-policy-dialog"]')).toBeNull()
+  expect([h.opens, called('kite_get_ops_overview').map((x) => x.args), toasts()]).toEqual([[{ target: 'ops.policy', serviceId: 'svc_a' }], [{ probe: false }], []])
+  h.changed = false
   w.unmount()
 
   // 一个都没连：空态只有「添加服务」。
@@ -371,6 +365,41 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   expect(empty.findAll('[data-testid="ops-empty"] button')).toHaveLength(1)
   await click(empty, '[data-testid="ops-empty-add"]')
   expect(h.opens).toEqual([{ target: 'ops.connect' }])
+})
+
+it('没有允许查看：换成「去允许」，允许后接着打开原来要看的那一家；只允许查看时，要操作就带去允许', async () => {
+  h.catalog = [entry('a', 'Cloud A', ['resources', 'activity'])]
+  h.conns = [conn('a', 'Cloud A')]
+  h.plugins = [plugin('a')]
+  h.replies.kite_get_ops_overview = () => { throw unpermitted() }
+  const w = await mountPage({ service: 'svc_a' })
+  const denied = () => w.find('[data-testid="ops-denied"]').exists()
+  expect(w.get('[data-testid="ops-denied"]').text()).toBe('没有允许查看运维服务去允许')
+  expect(h.opens).toEqual([])
+  await click(w, '[data-testid="ops-allow"]')
+  expect([h.opens, denied(), toasts()]).toEqual([[{ target: 'app.permissions' }], true, []])
+  delete h.replies.kite_get_ops_overview
+  h.changed = true
+  await click(w, '[data-testid="ops-allow"]')
+  expect([denied(), w.get('.k-rail-item.is-on').attributes('data-key')]).toEqual([false, 'svc_a'])
+
+  h.changed = false
+  h.refused = ['ops.policy', 'ops.connect']
+  h.replies.aliyun_start_server = () => { throw unpermitted() }
+  for (const [button, first] of [['[data-testid="ops-policy-open"]', ['ops.policy']], ['[data-testid="ops-add"]', ['ops.connect']], ['[data-act="start"]', []]] as const) {
+    h.opens = []
+    await click(w, button)
+    expect(h.opens.map((x) => (x as { target: string }).target)).toEqual([...first, 'app.permissions'])
+  }
+  // 被这家的权限挡住：云鸢已经提示过，应用不重复。
+  h.opens = []
+  h.replies.aliyun_start_server = () => { throw new KiteAppError('refused', 'ops_not_allowed', -32010) }
+  await click(w, '[data-act="start"]')
+  expect([h.opens, toasts()]).toEqual([[], []])
+  // 看着的时候被收回：已读到的内容收起来。
+  h.replies.kite_list_ops_calls = () => { throw unpermitted() }
+  await click(w, '.k-tab[data-key="activity"]')
+  expect([denied(), w.findAll('.k-rail-item').length]).toEqual([true, 0])
 })
 
 it('从连接卡「去连接」进来：地址里只有目录号和卡号；没连接就开连接、没连好就换原连接的凭据，连好了只说一句并试连一次', async () => {
