@@ -24,13 +24,11 @@ type AppCallReply struct {
 	CallID   string                `json:"callId,omitempty"`
 	Decision *OpsNeedsConfirmation `json:"decision,omitempty"`
 	Code     string                `json:"code,omitempty"`
-	// Detail is only on a failed call.
+	// Detail says why a call failed, in the words of whoever refused it.
 	Detail *AppCallDetail `json:"detail,omitempty"`
 }
 
-// AppCallDetail is why a call was refused, in the words of whoever refused it:
-// plain text of at most 500 characters, with anything like a secret removed.
-// Message is empty when only the place or the reason is known.
+// AppCallDetail is plain text, redacted, at most 500 characters.
 type AppCallDetail struct {
 	Source     string `json:"source"` // plugin | kite
 	Message    string `json:"message"`
