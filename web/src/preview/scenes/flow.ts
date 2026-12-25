@@ -7,6 +7,7 @@ import ToastHost from '../../components/ToastHost.vue'
 import DecisionCard from '../../components/agentloop/DecisionCard.vue'
 import FlowGrantDialog from '../../components/flows/FlowGrantDialog.vue'
 import { FlowApiError, flowsApi } from '../../api/flows'
+import { syncHtmlLang } from '../../i18n'
 import type { Scene } from '../main'
 import type { DecisionView, LocalText } from '../../wire/events'
 import type { FlowCard, FlowCardStep, FlowErrorResponse, FlowGrant, FlowGrantState, FlowRun, FlowRunCard } from '../../wire/flows'
@@ -53,9 +54,12 @@ const grant = (state: FlowGrantState, usedRuns: number, days = 28): FlowGrant =>
 const Frame = defineComponent({
   props: { decision: { type: Object as PropType<DecisionView>, default: undefined }, grant: Boolean },
   setup(props) {
+    syncHtmlLang()
     getCurrentInstance()!.appContext.app.use(createRouter({ history: createMemoryHistory(), routes: [{ path: '/:rest(.*)*', component: { render: () => null } }] }))
+    // 与「等你决定」牌堆里的卡同宽同高
+    const width = innerWidth <= 560 ? 'calc(100vw - 96px)' : 'min(440px,calc(100vw - 120px))'
     return () => h('div', [
-      props.decision ? h('div', { 'data-testid': 'decision-frame', style: 'width:min(440px,calc(100vw - 48px));height:min(400px,calc(100dvh - 48px))' }, [h(DecisionCard, { decision: props.decision })]) : null,
+      props.decision ? h('div', { 'data-testid': 'decision-frame', style: `width:${width};height:clamp(340px,calc(100dvh - 200px),430px)` }, [h(DecisionCard, { decision: props.decision })]) : null,
       props.grant ? h(FlowGrantDialog, { runId: 'rn_release' }) : null,
       h(ToastHost),
     ])
@@ -83,6 +87,8 @@ const scene: Scene = {
     release: decided(release, releaseAsk),
     again: decided({ ...release, releasedBefore: true, changes: 0 }, releaseAsk),
     environment: decided(environment, environmentAsk),
+    // 步骤特别多，放不下才滚动
+    many: decided({ ...environment, steps: Array.from({ length: 5 }, () => environment.steps).flat() }, environmentAsk),
     confirm: decided(confirm, confirmAsk),
     undo: decided({ action: 'request_undo', runId: 'rn_release', planDigest: 'd3' }, L('要把 Example 0.54.0 退回吗？', 'Roll back Example 0.54.0?')),
     // 点下去之后仍停着、没生效、内容变了

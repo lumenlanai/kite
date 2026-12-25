@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 一次发布或验收环境在等你的卡（kind=flow_run）：确认开始、继续到下一步、请求退回。
 // 答复只带这张卡自己的摘要；服务端收下不等于已经继续，结果按它回的运行状态说。结果用浮层说，不在卡里插提示。
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { FlowApiError, flowErrorText, flowsApi } from '../../api/flows'
 import { toast, toastError } from '../../composables/useToast'
@@ -13,6 +13,7 @@ import { flowCardOf } from '../../util/flowCard'
 import { lt, opsList, opsMoney } from '../../util/opsFormat'
 import type { DecisionView } from '../../wire/events'
 import type { FlowCardStep, FlowDiff, FlowRun, FlowRunCard } from '../../wire/flows'
+import AnchoredPopover from '../AnchoredPopover.vue'
 import { botAt } from '../bots/botTime'
 
 const props = defineProps<{ decision: DecisionView }>()
@@ -59,23 +60,37 @@ const estimate = (c: FlowRunCard) => (['compute', 'disk', 'traffic'] as const).f
   const basis = k === 'traffic' ? lt(c.cap.trafficBasis) : ''
   return basis ? `${line} · ${basis}` : line
 })
-const spendOpen = ref(false)
-
-/** 这次改了哪几处：点了才取。 */
+/** 花费明细与这次的改动放在浮层里：卡的大小与各行位置不变。改动点了才取。 */
+const shown = ref<'' | 'spend' | 'diff'>('')
+const spendBtn = ref<HTMLElement | null>(null)
+const diffBtn = ref<HTMLElement | null>(null)
 const diff = ref<FlowDiff>()
-const diffState = ref<'closed' | 'loading' | 'failed' | 'open'>('closed')
+const diffFailed = ref(false)
 async function toggleDiff() {
-  if (diffState.value === 'loading') return
-  if (diffState.value === 'open') { diffState.value = 'closed'; return }
-  if (diff.value) { diffState.value = 'open'; return }
-  diffState.value = 'loading'
+  shown.value = shown.value === 'diff' ? '' : 'diff'
+  if (!shown.value || diff.value) return
+  diffFailed.value = false
   try {
     diff.value = (await flowsApi.run(card.value.runId, true)).plan?.diff
-    diffState.value = diff.value ? 'open' : 'failed'
-  } catch {
-    diffState.value = 'failed'
-  }
+  } catch { /* 下面按没读到显示 */ }
+  diffFailed.value = !diff.value
 }
+
+/** 步骤特别多、放不下时才滚动，底边淡出表示下面还有。 */
+const body = ref<HTMLElement | null>(null)
+const more = ref(false)
+function measure() {
+  const el = body.value
+  more.value = !!el && el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+let watching: ResizeObserver | undefined
+onMounted(() => {
+  measure()
+  if (typeof ResizeObserver === 'undefined' || !body.value) return
+  watching = new ResizeObserver(measure)
+  for (const el of [body.value, ...body.value.children]) watching.observe(el)
+})
+onBeforeUnmount(() => watching?.disconnect())
 
 const busy = ref(false)
 function settle(msg: string, bad = false, go?: { label: string; run: () => void }) {
@@ -139,17 +154,13 @@ async function answer(yes: boolean) {
   <article class="dc" data-testid="decision-card" data-kind="flow_run" :data-action="card.action">
     <div class="dc-meta"><span class="dc-asker">{{ tag }}</span></div>
     <p class="dc-question">{{ question }}</p>
-    <div class="fd-body" tabindex="0">
+    <div ref="body" class="fd-body" :class="{ 'has-more': more }" tabindex="0" @scroll.passive="measure">
       <dl v-if="start" class="fd-rows">
         <div v-if="start.cap.total.amountMinor > 0" data-row="spend">
           <dt>{{ t('flow.card.spend') }}</dt>
           <dd>
             <b class="fd-total">{{ opsMoney(start.cap.total) }}</b>
-            <button type="button" class="fd-link" :aria-expanded="spendOpen" data-testid="flow-card-spend" @click="spendOpen = !spendOpen">{{ t('flow.card.spend.show') }}</button>
-            <ul v-if="spendOpen" class="fd-more" data-testid="flow-card-estimate">
-              <li v-for="line in estimate(start)" :key="line">{{ line }}</li>
-              <li>{{ t('flow.card.spend.note') }}</li>
-            </ul>
+            <button ref="spendBtn" type="button" class="fd-link" :aria-expanded="shown === 'spend'" data-testid="flow-card-spend" @click="shown = shown === 'spend' ? '' : 'spend'">{{ t('flow.card.spend.show') }}</button>
           </dd>
         </div>
         <div v-for="r in rows" :key="r.key" :data-row="r.key">
@@ -162,12 +173,7 @@ async function answer(yes: boolean) {
             <span v-if="!start.changes">{{ t(start.changes === undefined ? 'flow.card.diff.first' : 'flow.card.diff.none') }}</span>
             <template v-else>
               {{ t('flow.card.diff.some', { n: start.changes }) }}
-              <button type="button" class="fd-link" :aria-expanded="diffState === 'open'" data-testid="flow-card-diff" @click="toggleDiff">{{ t(diffState === 'loading' ? 'flow.card.diff.loading' : 'flow.card.diff.show') }}</button>
-              <span v-if="diffState === 'failed'">{{ t('flow.card.diff.failed') }}</span>
-              <ul v-if="diffState === 'open' && diff" class="fd-more">
-                <li v-for="s in diff.steps" :key="s.stepId">{{ lt(s.label) }}<pre v-if="s.lines.length">{{ s.lines.join('\n') }}</pre></li>
-                <li v-for="s in diff.scripts" :key="s.path">{{ s.path }}<pre>{{ s.patch }}</pre></li>
-              </ul>
+              <button ref="diffBtn" type="button" class="fd-link" :aria-expanded="shown === 'diff'" data-testid="flow-card-diff" @click="toggleDiff">{{ t('flow.card.diff.show') }}</button>
             </template>
           </dd>
         </div>
@@ -184,6 +190,19 @@ async function answer(yes: boolean) {
         </div>
       </template>
     </div>
+    <AnchoredPopover v-if="start" :open="shown === 'spend'" :anchor="spendBtn" :width="280" :label="t('flow.card.spend.show')" testid="flow-card-more" @close="shown = ''">
+      <ul class="fd-more">
+        <li v-for="line in estimate(start)" :key="line">{{ line }}</li>
+        <li>{{ t('flow.card.spend.note') }}</li>
+      </ul>
+    </AnchoredPopover>
+    <AnchoredPopover v-if="start?.changes" :open="shown === 'diff'" :anchor="diffBtn" placement="top-end" :width="300" :label="t('flow.card.diff.show')" testid="flow-card-more" @close="shown = ''">
+      <ul v-if="diff" class="fd-more">
+        <li v-for="s in diff.steps" :key="s.stepId">{{ lt(s.label) }}<pre v-if="s.lines.length">{{ s.lines.join('\n') }}</pre></li>
+        <li v-for="s in diff.scripts" :key="s.path">{{ s.path }}<pre>{{ s.patch }}</pre></li>
+      </ul>
+      <p v-else class="fd-more">{{ t(diffFailed ? 'flow.card.diff.failed' : 'flow.card.diff.loading') }}</p>
+    </AnchoredPopover>
   </article>
 </template>
 
@@ -194,6 +213,7 @@ async function answer(yes: boolean) {
 .dc-asker::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ask-dot); vertical-align: 1px; }
 .dc-question { flex: none; margin: 0; color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
 .fd-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; }
+.fd-body.has-more { -webkit-mask-image: linear-gradient(#000 calc(100% - 32px), transparent); mask-image: linear-gradient(#000 calc(100% - 32px), transparent); }
 .fd-body:focus-visible { border-radius: 4px; box-shadow: 0 0 0 2px var(--azure-soft); }
 .fd-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13px; line-height: 1.6; }
 .fd-rows > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: baseline; }
@@ -203,7 +223,7 @@ async function answer(yes: boolean) {
 .fd-rows [data-row='delete'] dd { color: var(--verm-ink); }
 .fd-rows [data-row='separate'] dd { color: var(--gold-ink); }
 .fd-total { font-size: 20px; line-height: 1.3; }
-.fd-more { margin: 4px 0 0; padding: 0; color: var(--ink-2); font-size: 12px; list-style: none; }
+.fd-more { box-sizing: border-box; max-height: 180px; margin: 0; padding: 12px 14px; overflow-y: auto; color: var(--ink-2); font-size: 12px; line-height: 1.7; list-style: none; overflow-wrap: anywhere; }
 .fd-more pre { margin: 2px 0 6px; padding: 6px 8px; border-radius: 6px; background: var(--paper-3); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fd-text { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
 .fd-link { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--azure-strong); font: inherit; font-size: 12px; cursor: pointer; }
@@ -215,4 +235,13 @@ async function answer(yes: boolean) {
 .dc-opt { padding: 7px 14px; border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; background: var(--azure-wash); color: var(--azure-strong); font: inherit; font-size: 12.5px; line-height: 1.4; white-space: nowrap; cursor: pointer; }
 .dc-opt:disabled { opacity: .5; cursor: not-allowed; }
 .dc-yes { border-color: var(--azure); background: var(--azure); color: var(--on-accent); font-weight: 600; }
+@media (max-width: 680px) {
+  .dc { gap: 6px; padding: 12px 14px; }
+  .dc-question { font-size: 14px; line-height: 1.45; }
+  .fd-rows { gap: 4px; font-size: 12.5px; line-height: 1.5; }
+  .fd-rows > div { grid-template-columns: 78px minmax(0, 1fr); gap: 8px; }
+  .fd-rows dt { font-size: 11.5px; }
+  .fd-total { font-size: 17px; }
+  .fd-foot { min-height: 24px; }
+}
 </style>
