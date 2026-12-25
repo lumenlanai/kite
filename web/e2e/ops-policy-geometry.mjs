@@ -85,7 +85,8 @@ async function session(size, theme, lang, query, body, answer = (call) => replyT
     await page.frameLocator(T('app-frame')).locator(T('ops-page')).waitFor({ timeout: 60_000 })
     await body(page, tag)
   } catch (e) {
-    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
+    // 整段留下：点击超时的等待记录写着在等什么、被哪个元素挡住
+    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).replace(/\x1b\[[0-9;]*m/g, '')}`)
     await page.screenshot({ path: path.join(out, `error-${size}-${theme}-${lang}.png`) }).catch(() => undefined)
   }
   check(errors.length === 0, `${tag} 页面有脚本错误：${errors.join(' | ')}`)
