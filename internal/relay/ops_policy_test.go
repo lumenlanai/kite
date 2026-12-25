@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/flows"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -94,6 +95,35 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		return mcpTestCall(t, app, daemon, session, name, args)
 	}
 	cost := wire.MCPServicesCall{Name: "opsfixture_start_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`)}
+	t.Run("release runs are judged as an unattended agent", func(t *testing.T) {
+		t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
+		step := flowTestToolStep("stop")
+		step.Tool.Plugin, step.Tool.Name = "opsfixture", "stop_server"
+		app.flow.planner = func(_ context.Context, _ string, in wire.RunInput) (flowFrozen, error) {
+			return flowFrozen{App: "release", Definition: flowTestDefinition("denied", step),
+				Steps: []flowFrozenStep{{Group: wire.FlowGroupSteps, StepID: "stop", Tool: "stop_server", ServiceID: service.ServiceID}},
+				Plan:  wire.FlowPlan{PlanDigest: "digest-" + in.FlowID, FlowID: in.FlowID, Version: 1}}, nil
+		}
+		id := flowTestApprove(t, app, "denied")
+		who := flows.Caller{Kind: flows.CallerWeb, Owner: "user-alice"}
+		for _, attempt := range []string{"run", "retry"} {
+			flowTickOnce(t, app)
+			run, steps := flowTestRead(t, app, id)
+			mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowReasonPolicyDenied, ""}, []string{run.State, run.Code, steps[0].CallID}, attempt)
+			if attempt == "run" {
+				_, err := app.flowControl(t.Context(), who, id, wire.FlowActionResume, run.Rev)
+				mcpCheck.NoError(t, err)
+			}
+		}
+		// Cleanup steps are recorded through the same door.
+		run, steps := flowTestRead(t, app, id)
+		var frozen flowFrozen
+		mcpCheck.NoError(t, json.Unmarshal([]byte(run.Plan), &frozen))
+		_, code, err := app.flow.tools.call(t.Context(), run, frozen, step, steps)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, wire.FlowReasonPolicyDenied, code, "cleanup")
+		mcpCheck.Equal(t, int32(0), upstreamCalls.Load())
+	})
 	t.Run("session cost", func(t *testing.T) {
 		got := frame(t, wire.MethodMCPServicesCall, cost)
 		mcpCheck.Equal(t, "ops_not_allowed", got.ErrorCode, got.Message)

@@ -40,19 +40,23 @@ func (t *flowTx) insertCall(call opsCall, step wire.FlowStep, row *flowRunStep) 
 	return nil
 }
 
-// voidCall retires a call that has not left and gives its reservation back. It
-// reports false when the call is past that point.
+// voidCall retires a call that has not left, takes back a card still asking
+// about it and gives its reservation back. It reports false when the call is
+// past that point.
 func (t *flowTx) voidCall(step wire.FlowStep, callID, code string) (bool, error) {
 	if t.db == nil {
 		return false, errFlowNoCalls
 	}
-	result, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET status='stale',code=?,args_ct=NULL,finished_at_ms=? WHERE id=? AND status='confirmed' AND via='flow'",
+	result, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET status='stale',code=?,args_ct=NULL,finished_at_ms=? WHERE id=? AND status IN ('confirmed','awaiting_confirmation') AND via='flow'",
 		mcpNullableString(code), t.now, callID)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
 	if err != nil || n != 1 {
+		return false, err
+	}
+	if err := withdrawFlowCardsTx(t.ctx, t.db, callID, flowMoment(t.now)); err != nil {
 		return false, err
 	}
 	t.release(step)
@@ -81,6 +85,7 @@ func (t *flowTx) takeCall(callID string) error {
 // when and what is sent. Stopping takes the same lock, so one comes first.
 func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int64, send flowSend) (int64, bool, error) {
 	var sentAt int64
+	var cards []AgentDecision
 	now := a.flowNow()
 	err := a.flowStore().update(ctx, runID, now, func(t *flowTx) error {
 		if t.db == nil {
@@ -91,6 +96,11 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 			t.run.State != wire.FlowRunRunning || t.run.LeaseEpoch != epoch || t.run.LeaseUntil <= now ||
 			t.run.DeadlineAt != 0 && t.run.DeadlineAt <= now {
 			return nil
+		}
+		if send.ask != nil {
+			var err error
+			cards, err = a.askFlowCall(t, step, callID, send)
+			return err
 		}
 		result, err := t.db.ExecContext(ctx, `UPDATE ops_calls SET status='running',flow_sent_at_ms=?,preview_hash=COALESCE(?,preview_hash),
 			preview_json=COALESCE(?,preview_json),args_ct=COALESCE(?,args_ct) WHERE id=? AND status='confirmed' AND via='flow' AND flow_epoch=?`,
@@ -108,7 +118,21 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 		}
 		return nil
 	})
+	if err == nil {
+		for _, card := range cards {
+			a.broadcastDecision(card.Owner, card)
+			a.emitDecisionEvent(card.Owner, card, "created")
+		}
+	}
 	return sentAt, err == nil && sentAt != 0, err
+}
+
+// updateFlowAskTx sets an unsent call waiting for its card.
+func updateFlowAskTx(ctx context.Context, tx *sql.Tx, call opsCall) error {
+	_, err := tx.ExecContext(ctx, `UPDATE ops_calls SET status=?,expires_at_ms=?,preview_hash=?,preview_json=?,risk=?,approver_kind=?,addon_version=?,
+		decided_at_ms=NULL,decided_by=NULL WHERE id=? AND status='confirmed' AND via='flow'`,
+		call.Status, call.ExpiresAt, mcpNullableString(call.PreviewHash), []byte(call.Preview), call.Risk, call.ApproverKind, call.AddonVersion, call.ID)
+	return err
 }
 
 type flowCallResult struct {

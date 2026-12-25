@@ -211,6 +211,10 @@ type opsStoredPreview struct {
 	QuoteRef     string              `json:"quoteRef,omitempty"`
 	VendorFields json.RawMessage     `json:"vendorFields,omitempty"`
 	PriorUnknown bool                `json:"priorUnknown,omitempty"`
+	// Set on flow calls only: the quoted worst case of a cost call, and the
+	// plugin (version:manifest digest) the preview was made with.
+	FlowWorst  int64  `json:"flowWorst,omitempty"`
+	FlowDigest string `json:"flowDigest,omitempty"`
 }
 
 func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason string, active *opsCredentialExecution) (opsStoredPreview, error) {
@@ -377,26 +381,9 @@ func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpServic
 		if call.Via == "web" && call.ApproverKind == "self" {
 			return nil
 		}
-		expires := time.UnixMilli(call.ExpiresAt).UTC()
-		for _, approver := range approvers {
-			body, err := json.Marshal(a.opsCallView(call, svc, approver))
-			if err != nil {
-				return err
-			}
-			question := preview.Summary.ZH
-			if preview.Summary.EN != "" && a.accountAgentLocale(approver) == agenttext.EN {
-				question = preview.Summary.EN
-			}
-			options := []string{"confirm", "reject"}
-			card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
-				Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
-				AskerCredential: call.AskerCredential, AskerName: call.AskerName,
-				Options: options, Context: string(body), Persistent: true, Status: decisionPending,
-				CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
-			if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
-				return err
-			}
-			cards = append(cards, card)
+		cards, err = a.insertOpsCardsTx(ctx, tx, call, svc, preview, approvers)
+		if err != nil {
+			return err
 		}
 		return nil
 	})
@@ -419,6 +406,34 @@ func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpServic
 		})
 	}
 	return call, cards, reused, err
+}
+
+// insertOpsCardsTx asks each approver about a call, in the transaction that set
+// it waiting.
+func (a *App) insertOpsCardsTx(ctx context.Context, tx *sql.Tx, call opsCall, svc mcpService, preview opsStoredPreview, approvers []string) ([]AgentDecision, error) {
+	var cards []AgentDecision
+	expires := time.UnixMilli(call.ExpiresAt).UTC()
+	for _, approver := range approvers {
+		body, err := json.Marshal(a.opsCallView(call, svc, approver))
+		if err != nil {
+			return nil, err
+		}
+		question := preview.Summary.ZH
+		if preview.Summary.EN != "" && a.accountAgentLocale(approver) == agenttext.EN {
+			question = preview.Summary.EN
+		}
+		options := []string{"confirm", "reject"}
+		card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
+			Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
+			AskerCredential: call.AskerCredential, AskerName: call.AskerName,
+			Options: options, Context: string(body), Persistent: true, Status: decisionPending,
+			CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
+		if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
+			return nil, err
+		}
+		cards = append(cards, card)
+	}
+	return cards, nil
 }
 
 func (a *App) claimRunningOpsCall(ctx context.Context, call opsCall) (opsCall, bool, error) {
@@ -903,6 +918,9 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	}
 	if !slices.Contains(approvers, actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")
+	}
+	if call.Via == "flow" {
+		return a.answerFlowCall(ctx, call, actor, previewHash, reject)
 	}
 	if call.Tool == opsPolicyTool && !reject {
 		return a.applyPolicyCall(ctx, call, svc, actor, previewHash)

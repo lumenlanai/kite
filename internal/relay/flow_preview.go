@@ -157,8 +157,8 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 	return p.out, err
 }
 
-// digest covers what the user agrees to. Prices enter it through the limits and
-// the lines shown; the time of the quote does not.
+// digest covers what the user agrees to. A price enters it through the limits
+// only: a quote and the lines that word it move while the limit holds.
 func (f flowFrozen) digest() (string, error) {
 	f.Plan.PlanDigest, f.Plan.Diff, f.Plan.ReleasedBefore, f.Plan.GrantMatched = "", nil, false, false
 	f.Plan.Asks = slices.Clone(f.Plan.Asks)
@@ -166,6 +166,9 @@ func (f flowFrozen) digest() (string, error) {
 		if ask.Preview != nil {
 			shown := *ask.Preview
 			shown.Quote, shown.PreviewHash = nil, ""
+			if ask.Risk == "cost" {
+				shown.Lines = nil
+			}
 			f.Plan.Asks[i].Preview = &shown
 		}
 	}
@@ -479,43 +482,54 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 	return nil
 }
 
-// price is the most a cost step can spend: the highest hourly price and the
-// disk for its whole time plus ten minutes, and traffic at full bandwidth with
-// a tenth to spare. Anything not quoted is unknown, never zero.
+// flowWorstCase is the most a cost step can spend: the highest hourly price and
+// the disk for its whole time plus ten minutes, and traffic at full bandwidth
+// with a tenth to spare. Anything not quoted is unknown, never zero.
+func flowWorstCase(maxMinutes int, shown opsStoredPreview, currency string) (compute, disk, traffic *big.Int, ok bool) {
+	quote := shown.Quote
+	compute, disk, traffic = new(big.Int), new(big.Int), new(big.Int)
+	if maxMinutes == 0 {
+		if quote == nil || quote.Per != "" && quote.Per != "once" || quote.Unit.Currency != currency || quote.Unit.AmountMinor <= 0 {
+			return nil, nil, nil, false
+		}
+		return compute.SetInt64(quote.Unit.AmountMinor), disk, traffic, true
+	}
+	if quote == nil || quote.MaxPerHour == nil || quote.MaxPerHour.Currency != currency || quote.MaxPerHour.AmountMinor <= 0 ||
+		quote.Traffic == nil || shown.ServerQuote == nil || shown.ServerQuote.Prices.Currency != currency {
+		return nil, nil, nil, false
+	}
+	diskPerHour, parsed := new(big.Rat).SetString(shown.ServerQuote.Prices.DiskPerHour.String())
+	bandwidth, perGB := quote.Traffic.BandwidthMbps, quote.Traffic.UnitPerGB
+	if !parsed || diskPerHour.Sign() <= 0 || bandwidth < 0 || bandwidth > 0 && (perGB.Currency != currency || perGB.AmountMinor <= 0) {
+		return nil, nil, nil, false
+	}
+	minutes := int64(maxMinutes + 10)
+	hours := big.NewRat(minutes, 60)
+	compute = flowRoundUp(new(big.Rat).Mul(big.NewRat(quote.MaxPerHour.AmountMinor, 1), hours))
+	disk = flowRoundUp(new(big.Rat).Mul(diskPerHour.Mul(diskPerHour, big.NewRat(100, 1)), hours))
+	// Mbps × seconds ÷ 8 is megabytes, ÷ 1000 gigabytes, × 1.1.
+	traffic = flowRoundUp(new(big.Rat).Mul(new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(int64(bandwidth)), big.NewInt(minutes*60*11)),
+		big.NewInt(8*1000*10)), big.NewRat(perGB.AmountMinor, 1)))
+	return compute, disk, traffic, true
+}
+
+// price adds a cost step's worst case to the plan.
 func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Money {
-	tool, quote, currency := *step.Tool, shown.Quote, p.def.Limits.Cost.Currency
+	tool, currency := *step.Tool, p.def.Limits.Cost.Currency
 	unknown := func() *wire.Money {
 		p.block(step.ID, wire.FlowReasonPriceUnknown, flowSentence("flow.blocker.step_price_unknown", step.Label), flowNext("change_spec"))
 		return nil
 	}
-	compute, disk, traffic := new(big.Int), new(big.Int), new(big.Int)
-	if tool.MaxMinutes == 0 {
-		if quote == nil || quote.Per != "" && quote.Per != "once" || quote.Unit.Currency != currency || quote.Unit.AmountMinor <= 0 {
-			return unknown()
-		}
-		compute.SetInt64(quote.Unit.AmountMinor)
-	} else {
-		if quote == nil || quote.MaxPerHour == nil || quote.MaxPerHour.Currency != currency || quote.MaxPerHour.AmountMinor <= 0 ||
-			quote.Traffic == nil || shown.ServerQuote == nil || shown.ServerQuote.Prices.Currency != currency {
-			return unknown()
-		}
-		diskPerHour, ok := new(big.Rat).SetString(shown.ServerQuote.Prices.DiskPerHour.String())
-		bandwidth, perGB := quote.Traffic.BandwidthMbps, quote.Traffic.UnitPerGB
-		if !ok || diskPerHour.Sign() <= 0 || bandwidth < 0 || bandwidth > 0 && (perGB.Currency != currency || perGB.AmountMinor <= 0) {
-			return unknown()
-		}
-		minutes := int64(tool.MaxMinutes + 10)
-		hours := big.NewRat(minutes, 60)
-		compute = flowRoundUp(new(big.Rat).Mul(big.NewRat(quote.MaxPerHour.AmountMinor, 1), hours))
-		disk = flowRoundUp(new(big.Rat).Mul(diskPerHour.Mul(diskPerHour, big.NewRat(100, 1)), hours))
-		// Mbps × seconds ÷ 8 is megabytes, ÷ 1000 gigabytes, × 1.1.
-		traffic = flowRoundUp(new(big.Rat).Mul(new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(int64(bandwidth)), big.NewInt(minutes*60*11)),
-			big.NewInt(8*1000*10)), big.NewRat(perGB.AmountMinor, 1)))
-		if bandwidth > 0 {
+	compute, disk, traffic, ok := flowWorstCase(tool.MaxMinutes, shown, currency)
+	if !ok {
+		return unknown()
+	}
+	if tool.MaxMinutes != 0 {
+		if shown.Quote.Traffic.BandwidthMbps > 0 {
 			p.out.Plan.Cap.TrafficBasis = flowSentence("flow.blocker.traffic_basis", wire.LocalText{})
 		}
 		p.out.Plan.Cap.MaxMinutes = max(p.out.Plan.Cap.MaxMinutes, tool.MaxMinutes)
-		p.clock(step, quote.VendorTime)
+		p.clock(step, shown.Quote.VendorTime)
 	}
 	// A price too large to hold is not a price: nothing wraps around.
 	sum := new(big.Int).Add(new(big.Int).Add(compute, disk), traffic)

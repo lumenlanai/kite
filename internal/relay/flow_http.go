@@ -17,7 +17,7 @@ func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	if a.cfg.opsOff || a.cfg.mcpServicesOff {
 		return
 	}
-	a.flow.planner = a.previewFlow
+	a.flow.planner, a.flow.tools = a.previewFlow, flowPlugins{a}
 	read, write := a.flowStub(false), a.flowStub(true)
 	web.GET("/flows", a.getFlows)
 	web.POST("/flows", a.postFlow)

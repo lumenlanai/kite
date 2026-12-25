@@ -47,6 +47,8 @@ type flowSend struct {
 	releaseAt   int64 // when the vendor releases what this call creates
 	// send sends the request and records its result. It needs no lease.
 	send func(ctx context.Context, sentAtMs int64) error
+	// ask, when set, means the step needs its own consent: nothing is sent.
+	ask *flowAsk
 }
 
 type flowState struct {

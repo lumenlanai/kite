@@ -27,6 +27,10 @@ const flowDefinitionTools = `{
 	"change":{"risk":"write","label":{"en":"Change"}},
 	"report":{"risk":"read","label":{"en":"Report"}}}`
 
+const flowDefinitionConnect = `,"description":{"zh":"服务器","en":"Servers"},"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token",
+		"type":"secret","label":{"en":"Token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`
+
 const flowDefinitionSample = `{"schema":1,"product":{"id":"shop","name":"Shop"},"kind":"release",
 	"inputs":[{"id":"version","label":{"zh":"版本","en":"Version"},"role":"version","pattern":"\\d+\\.\\d+\\.\\d+"}],
 	"limits":{"cost":{"amountMinor":500,"currency":"CNY"},"minutes":240},
@@ -38,29 +42,9 @@ const flowDefinitionSample = `{"schema":1,"product":{"id":"shop","name":"Shop"},
 	"always":[{"id":"drop","label":{"zh":"删机器","en":"Delete"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"drop",
 		"args":{"id":{"$from":"boot.id"}},"deletes":{"kinds":["server"],"max":1}}}]}`
 
-func flowDefinitionsAndPreviews(t *testing.T) {
-	app, router, daemon := setupMCP(t)
-	ctx := t.Context()
-	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
-	declared := `,"description":{"zh":"服务器","en":"Servers"},"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token",
-		"type":"secret","label":{"en":"Token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`
-	guide := map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}
-	serveSignedAddonFixture(t, app, "official", "1.0.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowDefinitionTools, assets: guide})
-	web := relaytestHTTP(router, "alice")
-	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
-		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}})
-	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
-	var connection struct{ ServiceID string }
-	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &connection))
-	service, err := app.mcp.store.getService(ctx, connection.ServiceID)
-	mcpCheck.NoError(t, err)
-	awaitAddonActive(t, app, service.AddonInstallID)
-
-	// The vendor behind the plugin: what it quotes is set by each case, and
-	// every tool it is asked for is recorded.
-	disk, skew, traffic, hourly := "0.097", time.Duration(0), true, int64(20)
-	var called []string
+// flowTestVendor stands for the service behind the fixture plugin: it answers
+// every tool call, and leaves the rest of the protocol to the fixture.
+func flowTestVendor(app *App, answer func(tool string, request []byte) any) {
 	client := app.mcp.upstream.outbound.client
 	prior := client.Transport
 	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
@@ -79,9 +63,38 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 			req.Body = io.NopCloser(bytes.NewReader(raw))
 			return prior.RoundTrip(req)
 		}
-		called = append(called, in.Params.Name)
+		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1,
+			"result": gin.H{"content": []gin.H{}, "structuredContent": answer(in.Params.Name, raw)}})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
+			Header: http.Header{"Content-Type": {"application/json"}}}, err
+	})
+}
+
+func flowDefinitionsAndPreviews(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	ctx := t.Context()
+	declared := flowDefinitionConnect
+	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
+	guide := map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}
+	serveSignedAddonFixture(t, app, "official", "1.0.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowDefinitionTools, assets: guide})
+	web := relaytestHTTP(router, "alice")
+	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
+		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}})
+	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+	var connection struct{ ServiceID string }
+	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &connection))
+	service, err := app.mcp.store.getService(ctx, connection.ServiceID)
+	mcpCheck.NoError(t, err)
+	awaitAddonActive(t, app, service.AddonInstallID)
+
+	// The vendor behind the plugin: what it quotes is set by each case, and
+	// every tool it is asked for is recorded.
+	disk, skew, traffic, hourly := "0.097", time.Duration(0), true, int64(20)
+	var called []string
+	flowTestVendor(app, func(tool string, _ []byte) any {
+		called = append(called, tool)
 		data := gin.H{"ready": true}
-		switch in.Params.Name {
+		switch tool {
 		case "plan":
 			quote := wire.OpsQuote{Per: "hour", MaxPerHour: &wire.Money{AmountMinor: hourly, Currency: "CNY"},
 				VendorTime: time.Now().Add(skew).UTC().Format(time.RFC3339)}
@@ -91,9 +104,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 			data = gin.H{"summary": wire.LocalText{ZH: "开一台", EN: "One server"}, "quote": quote,
 				"serverQuote": gin.H{"prices": gin.H{"currency": "CNY", "diskPerHour": json.Number(cmp.Or(disk, "0"))}}}
 		}
-		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{}, "structuredContent": data}})
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
-			Header: http.Header{"Content-Type": {"application/json"}}}, err
+		return data
 	})
 
 	definition := func(edit func(*wire.FlowDefinition)) wire.FlowDefinition {
