@@ -669,6 +669,7 @@ type App struct {
 	startLifecycleExtensions []func(context.Context, *lifecycleWorker)
 	controlJobExtensions     []func(schedule.Budget) schedule.Job
 	onMachineJobStatus       func(string, wire.JobStatus)
+	flowProbes               sync.Map // machine and job id of a probe -> chan of its answer
 	flowJobs                 flowJobStore
 
 	projectDocuments        projectDocuments

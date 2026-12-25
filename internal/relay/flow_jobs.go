@@ -148,6 +148,11 @@ func (a *App) routeJobStatus(machineID string, f wire.Frame) {
 	if f.Decode(&st) != nil {
 		return
 	}
+	// A preview's probe shares the prefix of a run's jobs and no step waits for it.
+	if strings.HasPrefix(st.JobID, flowProbePrefix) {
+		a.answerFlowProbe(machineID, st)
+		return
+	}
 	if strings.HasPrefix(st.JobID, flows.JobPrefix) {
 		a.onFlowJobStatus(machineID, st)
 		return
