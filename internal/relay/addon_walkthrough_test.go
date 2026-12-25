@@ -990,6 +990,8 @@ func testFlowWalkthrough(t *testing.T) {
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
 	clock := &flowTestClock{}
 	clock.use(app)
+	session, _ := app.sessions.Get("s-mcp-fixture") // saved, as a conversation that can be told things is
+	mcpCheck.NoError(t, NewMysqlSessionRepo(app.db.(*MySQLStore)).SaveSession(session))
 	shipped := map[string][]byte{}
 	for _, name := range []string{"plugin.json", "mcp.json", "skills/release/SKILL.md"} {
 		body, err := os.ReadFile("../../web/apps/release/plugin/" + name)
