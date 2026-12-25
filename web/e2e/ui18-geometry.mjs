@@ -2,6 +2,7 @@
 //   · 时区不一致的气泡出现与收起前后，自动弹框里各段、各行的位置与高度不变；「更改时区」选新时区前后弹框不变高；
 //   · 成员页头放上额度与上下文前后，页头高度与名字左边界不变，两者不压到名字；
 //   · 对话输入框旁的权限：各状态、浮层、确认与结果出现前后，输入框、发送按钮、对话流不动；
+//   · 对话与新建两处输入框（含「@」提及）选中的字看得清，选中前后输入框不变；
 //   · 390 宽没有横向溢出。设备时区固定为洛杉矶，账号时区由 mockTz 给出。
 // 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -193,6 +194,59 @@ for (const view of [...VIEWS, { width: 1440, theme: 'dark' }, { width: 390, them
     for (let i = 0; i < 14 && !(await card.count()); i++) { await page.getByTestId('waiting-deck-next').click(); await page.waitForTimeout(450) }
     await card.waitFor()
     check(!(await overflow(page, '.psc, .psc-lines')), `${label}: 申请卡横向溢出`)
+    await shot(page, label)
+  })
+}
+// 选中的字：全选含「@」的正文，字对选中底 ≥ 4.5、选中底对输入框底 ≥ 3。底色取屏幕上实际画出来的（浏览器会改动不透明的选中底色）。
+const paintedBg = async (page, input) => {
+  const box = await input.boundingBox()
+  const png = await page.screenshot({ clip: { x: box.x + 6, y: box.y + 4, width: 100, height: 20 } })
+  return page.evaluate(async (src) => {
+    const img = new Image()
+    img.src = src
+    await img.decode()
+    const ctx = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    const { data } = ctx.getImageData(0, 0, img.width, img.height)
+    const seen = {}
+    for (let i = 0; i < data.length; i += 4) { const k = data.slice(i, i + 3).join(); seen[k] = (seen[k] ?? 0) + 1 }
+    return Object.entries(seen).sort((a, b) => b[1] - a[1])[0][0].split(',').map(Number)
+  }, `data:image/png;base64,${png.toString('base64')}`)
+}
+const contrast = (...colors) => {
+  const [a, b] = colors.map((c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))).map(([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b)
+  return +((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2)
+}
+for (const theme of ['light', 'dark']) {
+  for (const [where, url, inputId, mentionId] of [
+    ['chat', '/actions?mock=1&task=task:t_login&session=s_lead', 'chat-composer-input', 'chat-composer-mention'],
+    ['new', `/e2e/new-work.html?c=composer&initMachine=PC-A&initAgent=claude&lang=zh&theme=${theme}`, 'nwc-input', 'nwc-mention'],
+  ]) await run(`selection-${where}`, { width: 1440, theme }, url, async (page, label) => {
+    const input = page.getByTestId(inputId)
+    if (where === 'chat') {
+      await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
+      const [toChat, more] = [page.getByTestId('stage-to-chat'), page.getByTestId('stage-more')]
+      await pickMode(page, input.or(toChat).or(more).first())
+      if (!(await input.isVisible()) && (await more.isVisible())) await more.click()
+      if (await toChat.isVisible()) await toChat.click()
+    }
+    await input.fill('先看一下 ')
+    const style = () => input.evaluate((el) => { const s = getComputedStyle(el, '::selection'); return [s.color, s.backgroundColor] })
+    const plain = await style()
+    await input.press('End')
+    await input.pressSequentially('@')
+    await page.getByTestId('mention-opt').first().waitFor()
+    await input.press('Enter')
+    await page.getByTestId(mentionId).waitFor()
+    await input.pressSequentially('上的草稿，再改两处文字')
+    const [before, field] = [await rects(page, `[data-testid="${inputId}"]`), await paintedBg(page, input)]
+    await input.press('Control+a')
+    const [picked, bg] = [await style(), await paintedBg(page, input)]
+    const [text, base] = [contrast(picked[0].match(/[\d.]+/g).slice(0, 3).map(Number), bg), contrast(bg, field)]
+    console.log(`${label}: 字对选中底 ${text}，选中底对输入框底 ${base} ${JSON.stringify({ picked, bg, field })}`)
+    check(text >= 4.5 && base >= 3, `${label}: 选中的字看不清（字对选中底 ${text}，选中底对输入框底 ${base}）`)
+    same(picked, plain, `${label}: 有没有「@」时选中颜色不同`)
+    same(await rects(page, `[data-testid="${inputId}"]`), before, `${label}: 选中前后输入框变了`)
     await shot(page, label)
   })
 }
