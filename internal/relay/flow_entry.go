@@ -83,6 +83,9 @@ func flowJobFor(run flowRun, frozen flowFrozen, steps []flowRunStep, step wire.F
 func (a *App) driveEntry(ctx context.Context, run flowRun, frozen flowFrozen, steps []flowRunStep,
 	step wire.FlowStep, row flowRunStep, epoch, until int64) (flowWait, error) {
 	if row.State == wire.FlowStepPending {
+		if at := row.NextCheckAt; at > a.flowNow() { // a retry waits a little
+			return flowWait{wake: min(at, max(until, a.flowNow())), rev: run.Rev}, nil
+		}
 		return a.moveStep(ctx, run.ID, epoch, row, func(t *flowTx, _ wire.FlowStep, row *flowRunStep) error {
 			row.State, row.StartedAt, row.NextCheckAt, row.Output = wire.FlowStepRunning, t.now, 0, nil
 			row.Attempt++
@@ -238,6 +241,9 @@ func (j flowRunJobs) SettleFlowJob(ctx context.Context, job flowJobStep, result 
 		default:
 			if result.Retryable {
 				row.Output = flowEntryMark{Retryable: true}.encode()
+			}
+			if result.Retryable && t.autoRetry(step, row) {
+				return nil
 			}
 			return t.failStep(step, row, result.Code)
 		}

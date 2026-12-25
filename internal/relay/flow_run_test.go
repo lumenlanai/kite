@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -397,6 +398,51 @@ func flowWaitingStepCases(t *testing.T) {
 	flowTickOnce(t, app)
 	run, _ = flowTestRead(t, app, id)
 	mcpCheck.Equal(t, wire.FlowRunStopped, run.State)
+
+	// A rate limited script is made again on its own, out of the same retries an
+	// agent has. A late report of an earlier attempt counts for nothing.
+	limited := defs["script"].Steps[0]
+	limited.Retry = 1
+	defs["limited"] = flowTestDefinition("limited", limited)
+	id = flowTestApprove(t, app, "limited")
+	report := func(job, state string, exit int) {
+		t.Helper()
+		app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: job, State: state, ExitCode: &exit}))
+	}
+	round := func() (string, flowRunStep) {
+		t.Helper()
+		mcpCheck.Equal(t, 1, sent())
+		_, steps := flowTestRead(t, app, id)
+		return start.JobID, flowTestRow(steps, "build")
+	}
+	// A step that fails under the user's own pause leaves it theirs.
+	paused, _ := round()
+	web := func(action string) {
+		t.Helper()
+		run, _ := flowTestRead(t, app, id)
+		_, err := app.flowControl(t.Context(), flowWebCaller("user-alice"), id, action, run.Rev)
+		mcpCheck.NoError(t, err)
+	}
+	web(wire.FlowActionPause)
+	report(paused, wire.JobStateFailed, 1)
+	run, _ = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowReasonByUser, run.Code)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, fmt.Sprint(err))
+	web(wire.FlowActionRetry)
+	first, _ := round()
+	report(first, wire.JobStateFailed, 4)
+	clock.pass(flowJobEvery)
+	second, _ := round()
+	report(first, wire.JobStateSucceeded, 0)
+	_, row := round()
+	mcpCheck.Equal(t, []any{wire.FlowStepRunning, 3}, []any{row.State, row.Attempt})
+	mcpCheck.NotEqual(t, first, second)
+	report(second, wire.JobStateFailed, 4)
+	run, _ = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
 
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32

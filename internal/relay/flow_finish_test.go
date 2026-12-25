@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/relay/flows"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -98,7 +100,8 @@ func (v *flowVendor) read(context.Context, flowRun, flowFrozen, wire.FlowTool, [
 }
 
 // Stopping, waiting for what left, cleanup and the deadlines, with MySQL.
-func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(unread bool)) {
+func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor, plugin func(gin.H, string)) {
+	vendor := func(unread bool) { plugin(gin.H{"status": "unknown", "notCreated": !unread}, "") }
 	ctx := t.Context()
 	mcpCheck.NoError(t, app.flowStore().purgeOwner(ctx, "user-alice"))
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
@@ -162,14 +165,25 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(unread b
 		mcpCheck.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM session_hold_wakes WHERE kind='flow' AND ref_id=?", id).Scan(&n))
 		return n
 	}
+	// over is for a run that also paused on the way, and was told each time.
+	over := func(run flowRun, state string, sent ...string) {
+		t.Helper()
+		mcpCheck.Equal(t, state, run.State)
+		mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
+		mcpCheck.Equal(t, sent, v.sent)
+	}
 	landed := func(run flowRun, state string, sent ...string) {
 		t.Helper()
 		if state != wire.FlowRunStopped {
 			mcpCheck.Equal(t, 1, told())
 		}
-		mcpCheck.Equal(t, state, run.State)
-		mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
-		mcpCheck.Equal(t, sent, v.sent)
+		over(run, state, sent...)
+	}
+	refused := func(code string, kind flows.CallerKind, actions ...string) {
+		t.Helper()
+		for _, action := range actions {
+			mcpCheck.Equal(t, code, fmt.Sprint(control(kind, action)), action)
+		}
 	}
 	again := func(name string) error {
 		request := flowTestRequest(name)
@@ -292,4 +306,131 @@ func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(unread b
 	turn(2)
 	clock.pass(3 * time.Hour)
 	landed(turn(3), wire.FlowRunSucceeded, "boot", "point", "flaky", "back", "release")
+
+	// Retries: an agent has what the step declares, also after a restart; the
+	// user has no limit.
+	write := tool("point", "write")
+	write.Retry = 1
+	start("retries", flowTestDefinition("retries", write))
+	v.fail = "point"
+	turn(2)
+	mcpCheck.NoError(t, control(flows.CallerAgent, wire.FlowActionRetry))
+	turn(2)
+	restarted := NewAppWithDeps(app.cfg, app.log, AppDeps{DB: app.db.(*MySQLStore), SecretBox: app.box})
+	run, _ = flowTestRead(t, app, id)
+	_, err = restarted.flowControl(ctx, flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
+	v.fail = ""
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
+	over(turn(3), wire.FlowRunSucceeded, "point", "point", "point")
+
+	// A create with an unknown result is never made again, also after the
+	// vendor said it has no server: the run can only be stopped and cleaned up.
+	start("lost-boot", env)
+	v.unknown = "boot"
+	turn(2)
+	vendor(false)
+	clock.pass(flowSendWindow + flowProbeSettle)
+	turn(2)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	turn(3) // the last check has been read before the clock jumps
+	clock.pass(40 * time.Minute)
+	over(turn(3), wire.FlowRunStopped, "boot", "flaky", "back")
+
+	// Ending the hold early closes an environment as a success.
+	start("early", env)
+	turn(3)
+	mcpCheck.NoError(t, control(flows.CallerAgent, wire.FlowActionEndHold))
+	landed(turn(6), wire.FlowRunSucceeded, "boot", "point", "flaky", "back", "release")
+
+	// An unknown write is the user's to judge, once the engine had an answer read
+	// after the call could no longer be on its way. No answer is not one.
+	start("unsure", flowTestDefinition("unsure", tool("point", "write")))
+	v.unknown = "point"
+	turn(2)
+	clock.pass(flowProbeSettle)
+	turn(2)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionApplied)
+	plugin(gin.H{}, "timeout")
+	clock.pass(flowSendWindow)
+	turn(2)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	vendor(false)
+	clock.pass(flowProbeEvery)
+	turn(2)
+	refused(wire.FlowErrUserOnly, flows.CallerAgent, wire.FlowActionRetry)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionApplied))
+	over(turn(2), wire.FlowRunSucceeded, "point")
+
+	// Once something was seen to be made it is not made again, and a result a
+	// later hold reads cannot be taken as given.
+	start("made", flowTestDefinition("made", tool("point", "write"), wire.FlowStep{ID: "watch", Kind: wire.FlowStepHold, TimeoutSec: 600,
+		Hold: &wire.FlowHold{MaxMinutes: 5, While: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ok", Equals: json.RawMessage(`{"$from":"point.ok"}`)}}}))
+	v.unknown = "point"
+	turn(2)
+	plugin(gin.H{"status": "unknown", "result": gin.H{"created": []gin.H{{"kind": "server", "id": "a"}}}}, "")
+	clock.pass(flowSendWindow + flowProbeSettle)
+	turn(2)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	over(turn(3), wire.FlowRunStopped, "point")
+
+	// An agent only asks to roll back: the run goes on until the user agrees,
+	// and a run that ends first takes the card back.
+	held := flowTestDefinition("held", tool("point", "write"),
+		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 7200, Hold: &wire.FlowHold{MaxMinutes: 360}})
+	held.Undo = []wire.FlowStep{tool("back", "write")}
+	asked := func() (AgentDecision, wire.FlowDecision) {
+		t.Helper()
+		turn(2)
+		mcpCheck.NoError(t, control(flows.CallerAgent, wire.FlowActionRequestUndo))
+		mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRequestUndo).Error())
+		run = turn(2)
+		mcpCheck.Equal(t, wire.FlowRunRunning, run.State)
+		card, _, err := app.decisions.GetDecision(ctx, "user-alice", run.DecisionID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, card.Status == decisionPending && card.ExpiresAt != nil, card)
+		var answer wire.FlowDecision
+		mcpCheck.NoError(t, json.Unmarshal([]byte(card.Context), &answer))
+		answer.Approve = true
+		return card, answer
+	}
+	decide := func(answer wire.FlowDecision, status int) {
+		t.Helper()
+		reply := web.Request(http.MethodPost, "/v1/flow-runs/"+id+"/decide", answer)
+		mcpCheck.Equal(t, status, reply.Code, reply.Body.String())
+	}
+	closed := func(card AgentDecision, status string) {
+		t.Helper()
+		got, _, err := app.decisions.GetDecision(ctx, "user-alice", card.ID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, status, got.Status)
+	}
+	start("agreed", held)
+	card, answer := asked()
+	decide(answer, http.StatusOK)
+	decide(answer, http.StatusOK)
+	closed(card, decisionAnswered)
+	over(turn(3), wire.FlowRunUndone, "point", "back")
+	start("ends-first", held)
+	card, answer = asked()
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionEndHold))
+	landed(turn(3), wire.FlowRunSucceeded, "point")
+	closed(card, decisionWithdrawn)
+	decide(answer, http.StatusConflict)
+
+	// Unanswered, the card runs out and the run is left as it was.
+	long := flowTestDefinition("long", wire.FlowStep{ID: "wait", Kind: wire.FlowStepCheck, TimeoutSec: 200000,
+		Check: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ip", Equals: json.RawMessage(`"never"`)}})
+	long.Limits.Minutes, long.Undo = 3000, held.Undo
+	start("unanswered", long)
+	card, answer = asked()
+	clock.pass(flowUndoTTL)
+	mcpCheck.Equal(t, wire.FlowRunRunning, turn(2).State)
+	closed(card, decisionExpired)
+	decide(answer, http.StatusConflict)
+	// The user's own request needs no card.
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRequestUndo))
+	over(turn(3), wire.FlowRunUndone) // nothing was changed, so nothing to undo
 }

@@ -158,7 +158,8 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		ctx = dbpolicy.WithCachePath(ctx, dbpolicy.CacheWrite)
 	}
 	var wake *wakeRow
-	var withdrawn []string
+	var withdrawn, cards []string
+	var owner string
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		if err := notice.lock(ctx, tx); err != nil {
 			return err
@@ -200,7 +201,7 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		if err := appendFlowEvents(ctx, tx, r.ID, now, t.events); err != nil {
 			return err
 		}
-		withdrawn = t.withdrawn
+		withdrawn, cards, owner = t.withdrawn, t.cards, r.Owner
 		wake, err = notice.write(ctx, tx, run.State, t)
 		return err
 	})
@@ -212,6 +213,7 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 		for _, callID := range withdrawn {
 			s.app.emitOpsSettlement(context.WithoutCancel(ctx), callID)
 		}
+		s.app.announceFlowCards(context.WithoutCancel(ctx), owner, cards)
 	}
 	return err
 }

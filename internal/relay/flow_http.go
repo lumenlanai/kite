@@ -27,7 +27,7 @@ func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	web.POST("/flow-runs", a.postFlowRun)
 	web.GET("/flow-runs/:id", a.getFlowRun)
 	web.GET("/flow-runs/:id/events", a.getFlowRunEvents)
-	web.POST("/flow-runs/:id/decide", write)
+	web.POST("/flow-runs/:id/decide", a.postFlowDecide)
 	web.POST("/flow-runs/:id/control", a.postFlowControl)
 	web.GET("/flow-grants", read)
 	// Letting agents start runs on their own also takes the operation password.
@@ -63,6 +63,20 @@ func (a *App) postFlowRun(c *gin.Context) {
 		return
 	}
 	writeFlowRun(c)(a.flowRequest(c.Request.Context(), flowWebCaller(owner), in))
+}
+
+// postFlowDecide takes the user's own answer to what a run asks.
+func (a *App) postFlowDecide(c *gin.Context) {
+	owner, ok := a.mcpWebActor(c, true)
+	if !ok {
+		return
+	}
+	var in wire.FlowDecision
+	if err := c.ShouldBindJSON(&in); err != nil {
+		writeFlowError(c, flowRefusal(wire.FlowErrInvalid))
+		return
+	}
+	writeFlowRun(c)(a.decideFlowUndo(c.Request.Context(), owner, c.Param("id"), in.PlanDigest, in.Approve))
 }
 
 func (a *App) postFlowControl(c *gin.Context) {
