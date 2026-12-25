@@ -4,6 +4,7 @@ import { defineComponent, type PropType } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
+import { limitFrames } from '../apps/frameLimit'
 import { appsApi } from '../api/apps'
 import { answerDecision } from '../api/decisions'
 import { pluginsApi } from '../api/plugins'
@@ -23,6 +24,8 @@ vi.mock('../api/apps', async (orig) => ({
   ...(await orig<typeof import('../api/apps')>()),
   appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), putLinks: vi.fn() },
 }))
+// 框架能打开的地址由真浏览器拦，在 e2e/app-host-geometry.mjs 里验
+vi.mock('../apps/frameLimit', () => ({ limitFrames: vi.fn(async () => true) }))
 vi.mock('../api/plugins', async (orig) => { const m = await orig<typeof import('../api/plugins')>(); return { ...m, pluginsApi: { ...m.pluginsApi, list: vi.fn() } } })
 vi.mock('../api/actionDossier', async (orig) => ({ ...(await orig<typeof import('../api/actionDossier')>()), readDoc: vi.fn() }))
 vi.mock('../api/tasks', async (orig) => ({ ...(await orig<typeof import('../api/tasks')>()), getTaskRecord: vi.fn() }))
@@ -248,7 +251,12 @@ describe('应用宿主', () => {
     expect(api.openView).toHaveBeenCalledTimes(2)
   })
 
-  it('端口通道：窗口上只受理首次 load 前的第一条 ui/initialize，只转移一次端口，之后一切走端口', async () => {
+  it('端口通道：窗口上只受理第一条 ui/initialize，只转移一次端口，之后一切走端口', async () => {
+    // 限制不住框架能打开的地址时，不取界面也不建框架
+    vi.mocked(limitFrames).mockResolvedValueOnce(false)
+    await expect(open()).rejects.toThrow()
+    expect([api.openView.mock.calls.length, document.querySelector('iframe'), q('app-notice')?.getAttribute('data-block')]).toEqual([0, null, 'unlimited'])
+    wrapper!.unmount()
     const { frame, win, router } = await open()
     fromWindow({}, { id: 1, method: 'ui/initialize', params: {} }) // 不是本框架的窗口
     fromWindow(win, { id: 2, method: 'tools/call', params: { name: 'x' } }) // 不是握手

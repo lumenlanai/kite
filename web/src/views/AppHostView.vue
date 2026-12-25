@@ -18,12 +18,13 @@ import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
 import AppNotReady from '../apps/AppNotReady.vue'
 import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome } from '../apps/appBridge'
+import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
 
-type Block = 'notReady' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left'
+type Block = 'notReady' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited'
 
 const route = useRoute()
 const router = useRouter()
@@ -94,6 +95,10 @@ async function open() {
   if (a.state === 'disabled' || a.state === 'revoked') { block.value = 'disabled'; return }
   if (a.plugin.appState === 'blocked') { block.value = 'notReady'; return }
   const entry = a.plugin.app?.entry
+  // 框架能打开的地址还没限制住，就不打开应用
+  const limited = await limitFrames()
+  if (mine !== openSeq) return
+  if (!limited) { block.value = 'unlimited'; return }
   try {
     const ticket = await appsApi.openView(a.installId, entry ?? '')
     if (mine !== openSeq) return
@@ -315,6 +320,7 @@ const notice = computed(() => {
     case 'packageMissing': return { text: t('apps.state.packageMissing', { machine: machine.value }), go: t('apps.state.packageMissing.go'), run: () => void router.push(pluginsLink({ plugin: id, open: 'upgrade' }, here())) }
     case 'noResponse': return { text: t('apps.state.noResponse'), go: t('apps.reopen'), run: reopen }
     case 'left': return { text: t('apps.state.left'), go: t('apps.reopen'), run: reopen }
+    case 'unlimited': return { text: t('apps.state.unlimited'), go: t('apps.state.unlimited.go'), run: () => location.reload() }
     default: return null
   }
 })

@@ -1,9 +1,10 @@
 // 应用界面 ⇄ 宿主的消息通道（D15 / P11）：不透明源的文档 origin 都是 "null"，宿主无法凭来源区分「原文档」和「它导航去的页面」，
 // 所以把通道绑到一个文档上：
-//   1. 首次 load 之前、来自本 iframe 窗口的第一条 ui/initialize 才受理，其余窗口消息一律丢弃；
+//   1. 来自本 iframe 窗口的第一条 ui/initialize 才受理，最晚到首次 load 之后 1 秒，其余窗口消息一律丢弃；
+//      （消息和 load 走不同的路，应用在 load 之前发的也可能晚到。框架能打开的地址由 frameLimit.ts 限制。）
 //   2. 宿主对 iframe 窗口只发一条不含数据的 kite/port，转移一个专属 MessagePort；此后（含 hostContext）一切消息只走这个端口；
 //   3. iframe 任何第二次 load（应用把自己导航走了）立即关端口、丢弃挂起的结果，状态转 left；
-//   4. 首次 load 时还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
+//   4. 首次 load 之后 1 秒还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
 import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
 import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
 import { AppApiError, type appsApi } from '../api/apps'
@@ -96,6 +97,9 @@ async function idempotencyKey(openSeq: string, rpcId: number | string): Promise<
   return `app:${hex.slice(0, 56)}`
 }
 
+/** 首次 load 之后还等多久 ui/initialize。 */
+const LATE_MS = 1000
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 export function createAppBridge(o: BridgeOptions): AppBridge {
@@ -163,7 +167,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
   }
 
   function onWindowMessage(event: MessageEvent) {
-    if (closed || loads !== 0 || initReceived || event.source !== frame.contentWindow) return
+    if (closed || loads > 1 || initReceived || event.source !== frame.contentWindow) return
     const m = event.data as Rpc
     if (m?.jsonrpc !== '2.0' || m.method !== APP_RPC_METHODS.initialize || m.id === undefined) return
     initReceived = true
@@ -180,7 +184,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     loads += 1
     if (closed) return
     if (loads >= 2) shut('left')
-    else if (!initReceived) shut('no_response')
+    else timers.push(setTimeout(() => { if (!initReceived) shut('no_response') }, LATE_MS))
   }
 
   async function onPortMessage(m: Rpc) {

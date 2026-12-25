@@ -245,6 +245,14 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") {
 		t.Fatalf("devhost app view response: %d %v", resp.StatusCode, resp.Header)
 	}
+	page, err := http.Get("http://" + address + "/app/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Body.Close()
+	if got := page.Header.Get("Content-Security-Policy"); got != "frame-src http://"+address+"/app/view/" {
+		t.Fatalf("devhost page lets its frame open %q", got)
+	}
 	devRPC := func(method, tool string) string {
 		t.Helper()
 		params := map[string]any{}
