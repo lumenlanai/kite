@@ -530,6 +530,7 @@ await Promise.all([
     check(!calls.length && await page.locator(T('app-notice')).count() === 1, `${tag} 应用框架打开了别的地址，还调了工具：${calls}`)
   }, { html: `<script>location.href = '${ELSEWHERE}'</script>`, elsewhere: THIRD_HTML.replace("ports[0]; port.onmessage", "ports[0]; setTimeout(() => document.getElementById('go').click(), 500); port.onmessage") }),
   session('desktop', 'light', 'zh', '/apps/release-calendar?mock=1&apps=1', async (page, tag, { calls }) => {
+    await page.locator('.ah-loading').waitFor({ state: 'detached', timeout: 10_000 })
     await page.frameLocator(T('app-frame')).locator('#go').click()
     await page.waitForTimeout(500)
     check(calls.includes('list_entries') && !(await page.locator(T('app-notice')).count()), `${tag} 请求晚到一点的应用没有打开`)
