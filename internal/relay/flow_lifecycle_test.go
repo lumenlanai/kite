@@ -18,7 +18,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const flowTestTools = `{
+const flowDefinitionTools = `{
 	"offer":{"risk":"read","role":"quote_server","label":{"en":"Quote"}},
 	"boot":{"risk":"cost","role":"create_server","previewTool":"plan","creates":["server"],"label":{"en":"Create"}},
 	"drop":{"risk":"delete","role":"release_server","previewTool":"plan_drop","label":{"en":"Delete"}},
@@ -27,7 +27,7 @@ const flowTestTools = `{
 	"change":{"risk":"write","label":{"en":"Change"}},
 	"report":{"risk":"read","label":{"en":"Report"}}}`
 
-const flowTestDefinition = `{"schema":1,"product":{"id":"shop","name":"Shop"},"kind":"release",
+const flowDefinitionSample = `{"schema":1,"product":{"id":"shop","name":"Shop"},"kind":"release",
 	"inputs":[{"id":"version","label":{"zh":"版本","en":"Version"},"role":"version","pattern":"\\d+\\.\\d+\\.\\d+"}],
 	"limits":{"cost":{"amountMinor":500,"currency":"CNY"},"minutes":240},
 	"preflight":[{"id":"candidate","label":{"zh":"候选在","en":"Candidate"},"check":{"tool":{"plugin":"mosaic","name":"report"},"path":"ready","equals":true}}],
@@ -46,7 +46,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		"type":"secret","label":{"en":"Token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
 		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`
 	guide := map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}
-	serveSignedAddonFixture(t, app, "official", "1.0.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowTestTools, assets: guide})
+	serveSignedAddonFixture(t, app, "official", "1.0.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowDefinitionTools, assets: guide})
 	web := relaytestHTTP(router, "alice")
 	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
 		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}})
@@ -98,7 +98,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 
 	definition := func(edit func(*wire.FlowDefinition)) wire.FlowDefinition {
 		var def wire.FlowDefinition
-		mcpCheck.NoError(t, json.Unmarshal([]byte(flowTestDefinition), &def))
+		mcpCheck.NoError(t, json.Unmarshal([]byte(flowDefinitionSample), &def))
 		if edit != nil {
 			edit(&def)
 		}
@@ -259,7 +259,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 
 	// The check's tool may change what it does after the flow was saved.
 	serveSignedAddonFixture(t, app, "official", "1.1.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", assets: guide,
-		tools: strings.Replace(flowTestTools, `"report":{"risk":"read"`, `"report":{"risk":"delete","previewTool":"plan_drop"`, 1)})
+		tools: strings.Replace(flowDefinitionTools, `"report":{"risk":"read"`, `"report":{"risk":"delete","previewTool":"plan_drop"`, 1)})
 	path := "/v1/plugins/" + service.AddonInstallID
 	var checked wire.PluginView
 	send(path+":check-update", gin.H{}, http.StatusOK, &checked)

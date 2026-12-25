@@ -155,7 +155,7 @@ func (s flowDefStore) save(ctx context.Context, f flowRow, base int, v flowVersi
 	return err
 }
 
-const flowRunColumns = "r.id,r.flow_id,f.app,f.product_id,f.product_name,r.kind,r.version_label,r.state,r.code,r.rev,r.started_at_ms,r.finished_at_ms"
+const flowSummaryColumns = "r.id,r.flow_id,f.app,f.product_id,f.product_name,r.kind,r.version_label,r.state,r.code,r.rev,r.started_at_ms,r.finished_at_ms"
 
 func scanFlowRunSummary(row interface{ Scan(...any) error }) (wire.FlowRunSummary, error) {
 	var r wire.FlowRunSummary
@@ -171,7 +171,7 @@ func (s flowDefStore) lastRuns(ctx context.Context, owner string, ids []any) (ma
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+flowRunColumns+" FROM app_flow_runs r JOIN app_flows f ON f.id=r.flow_id WHERE r.owner=? AND r.id IN ("+
+	rows, err := s.db.QueryContext(ctx, "SELECT "+flowSummaryColumns+" FROM app_flow_runs r JOIN app_flows f ON f.id=r.flow_id WHERE r.owner=? AND r.id IN ("+
 		"SELECT SUBSTRING_INDEX(GROUP_CONCAT(id ORDER BY created_at_ms DESC,id DESC),',',1) FROM app_flow_runs WHERE owner=? AND flow_id IN ("+
 		mcpSQLSlots(len(ids))+") GROUP BY flow_id)", append([]any{owner, owner}, ids...)...)
 	runs, err := mcpRows(rows, err, scanFlowRunSummary)
@@ -183,7 +183,7 @@ func (s flowDefStore) lastRuns(ctx context.Context, owner string, ids []any) (ma
 
 // activeRun is the unfinished run holding the product and purpose, if any.
 func (s flowDefStore) activeRun(ctx context.Context, owner, productID, kind string) (*wire.FlowRunSummary, error) {
-	run, err := scanFlowRunSummary(s.db.QueryRowContext(ctx, "SELECT "+flowRunColumns+
+	run, err := scanFlowRunSummary(s.db.QueryRowContext(ctx, "SELECT "+flowSummaryColumns+
 		" FROM app_flow_runs r JOIN app_flows f ON f.id=r.flow_id WHERE r.active_key=?", owner+"|"+productID+"|"+kind))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
