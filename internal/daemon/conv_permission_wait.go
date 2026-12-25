@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -382,11 +383,13 @@ func (s *ptySession) attachPermissionWait(w *permissionWait, conn net.Conn) bool
 	s.permHeld.Store(true)
 	// 同一条命令再问一次时事件号相同，上一次留下的丢弃登记不能吞掉这一次的事件。
 	s.takeDroppedPermission(w.record.EventID)
+	// poll-ok: 屏幕与记录驱动开卡；到点仍没开出来才移交
 	w.openLimit = s.permissionTimer(w, permissionOpenLimit, func() {
 		if !w.opened {
 			s.handOverPermissionLocked()
 		}
 	})
+	// poll-ok: 钩子连接断开；到点是钩子超时之前的上限
 	w.hold = s.permissionTimer(w, permissionHoldLimit, s.handOverPermissionLocked)
 	_ = conn.SetWriteDeadline(time.Now().Add(permissionWriteWait))
 	if _, err := conn.Write([]byte(`{"held":true}` + "\n")); err != nil {
@@ -399,6 +402,7 @@ func (s *ptySession) attachPermissionWait(w *permissionWait, conn net.Conn) bool
 
 // permissionTimer 到点在 convMu 内执行 fn；这次等待已经放手就什么都不做。
 func (s *ptySession) permissionTimer(w *permissionWait, d time.Duration, fn func()) *time.Timer {
+	// poll-ok: 屏幕、记录与连接断开各自触发重算；这里只兜住到点的上限
 	return time.AfterFunc(d, func() {
 		s.convMu.Lock()
 		defer s.convMu.Unlock()
@@ -485,6 +489,24 @@ func (p *ProcSupervisor) handOverPermission(s *ptySession, record tuiCompletionR
 			return
 		}
 	}
+}
+
+// menuKeys 是在菜单 m 上选第 optIndex 项要按的键。
+func menuKeys(m detectedMenu, optIndex int) []byte {
+	if key := m.options[optIndex].key; key != "" { // 编号菜单：数字 + 回车（最稳，design-spec c）
+		return append([]byte(key), '\r')
+	}
+	// 箭头高亮菜单：算高亮→目标步数，方向键 + 回车
+	var seq []byte
+	delta := optIndex - m.highlightIndex
+	down, up := []byte{0x1b, '[', 'B'}, []byte{0x1b, '[', 'A'}
+	for i := 0; i < delta; i++ {
+		seq = append(seq, down...)
+	}
+	for i := 0; i < -delta; i++ {
+		seq = append(seq, up...)
+	}
+	return append(seq, '\r')
 }
 
 // ── 晚到的 blocked 事件 ──────────────────────────────────────────────────────
@@ -679,6 +701,7 @@ func (s *ptySession) markPermissionGoneLocked(w *permissionWait, byInput bool) {
 	if w.settle != nil {
 		w.settle.Stop()
 	}
+	// poll-ok: 屏幕与记录；宽限到点时画面可能静止
 	w.settle = s.permissionTimer(w, convWaitGrace+100*time.Millisecond, s.syncPermissionLocked)
 }
 
@@ -686,6 +709,7 @@ func (s *ptySession) markPermissionGoneLocked(w *permissionWait, byInput bool) {
 func (s *ptySession) openPermissionLocked(w *permissionWait, screen []byte) {
 	if w.boxSince.IsZero() {
 		w.boxSince = time.Now()
+		// poll-ok: 屏幕重绘；认不出的画面静止时到点开卡
 		w.recognize = s.permissionTimer(w, permissionRecognizeWait, s.syncPermissionLocked)
 	}
 	if w.options == nil && !s.freezePermissionOptions(w, screen) {
@@ -720,6 +744,10 @@ func (s *ptySession) openPermissionLocked(w *permissionWait, screen []byte) {
 
 // ── 作答 ─────────────────────────────────────────────────────────────────────
 
+func permissionMenuErr(code, key string) error {
+	return menuErr(code, agenttext.T(agenttext.ZH, key, nil))
+}
+
 // answerPermission 受理对钩子卡的一次点选（也挡住等待期间对别的编号的点选）。调用方持 menuAnswerMu，
 // 并处在送达 latch 内。
 func (s *ptySession) answerPermission(menuID string, a menuAnswer) error {
@@ -734,21 +762,21 @@ func (s *ptySession) answerPermission(menuID string, a menuAnswer) error {
 	defer unlock()
 	w := s.permWait
 	if w == nil || w.id != menuID || !w.opened {
-		return menuErr(wire.MenuReasonChanged, "菜单已变更，点选作废")
+		return permissionMenuErr(wire.MenuReasonChanged, "menu.changed")
 	}
 	screen, syncing := s.readConvScreen()
 	if w.taken || w.goneByInput || !syncing && permissionScreen(s.convVendor, screen) == permissionAtInput {
-		return menuErr(wire.MenuReasonAnswerTaken, "这一框已经有人答过了")
+		return permissionMenuErr(wire.MenuReasonAnswerTaken, "menu.answer_taken")
 	}
 	switch {
 	case w.lost:
-		return menuErr(wire.MenuReasonChanged, "菜单已变更，点选作废")
+		return permissionMenuErr(wire.MenuReasonChanged, "menu.changed")
 	case a.index < 0 || a.index >= len(w.options):
-		return menuErr(wire.MenuReasonOutOfRange, "点选越界")
+		return permissionMenuErr(wire.MenuReasonOutOfRange, "menu.out_of_range")
 	case len(a.picks) > 0:
-		return menuErr(wire.MenuReasonPicksInvalid, "这是单选，不收勾选")
+		return permissionMenuErr(wire.MenuReasonPicksInvalid, "menu.single_choice")
 	case a.text != "":
-		return menuErr(wire.MenuReasonTextRejected, "这一项不收内容")
+		return permissionMenuErr(wire.MenuReasonTextRejected, "menu.no_text")
 	}
 	var reply string
 	switch w.options[a.index].Decision {
@@ -774,7 +802,7 @@ func (s *ptySession) answerPermission(menuID string, a menuAnswer) error {
 		if s.permWait == w {
 			s.handOverPermissionLocked()
 		}
-		return menuErr(wire.MenuReasonWriteFailed, "答复没有送到")
+		return permissionMenuErr(wire.MenuReasonWriteFailed, "menu.reply_failed")
 	}
 	return nil
 }
@@ -782,15 +810,15 @@ func (s *ptySession) answerPermission(menuID string, a menuAnswer) error {
 // pressPermissionOptionLocked 答一个额外选项：屏上仍是这一框、同一组选项才按键，之后关连接让钩子空返回。
 func (s *ptySession) pressPermissionOptionLocked(w *permissionWait, index int, screen []byte, syncing bool) error {
 	if syncing {
-		return menuErr(wire.MenuReasonBusy, "画面还在刷新")
+		return permissionMenuErr(wire.MenuReasonBusy, "menu.redrawing")
 	}
 	m, ok := s.permissionBox(w, screen)
 	if !ok || !slices.EqualFunc(m.options, w.options, func(o menuOpt, c wire.ConvOption) bool { return o.index == c.Index && o.label == c.Label }) {
-		return menuErr(wire.MenuReasonChanged, "菜单已变更，点选作废")
+		return permissionMenuErr(wire.MenuReasonChanged, "menu.changed")
 	}
 	s.noteInput()
 	if _, err := s.backend().Write(menuKeys(m, index)); err != nil {
-		return menuErr(wire.MenuReasonWriteFailed, "按键没能写进终端")
+		return permissionMenuErr(wire.MenuReasonWriteFailed, "menu.key_failed")
 	}
 	w.taken = true
 	s.notePermissionDrop(w)

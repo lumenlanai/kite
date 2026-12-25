@@ -73,11 +73,10 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 	switch {
 	case claudeQuestionFooter(hint):
 		p.kind = "question"
-	case claudeApprovalFooter(hint):
+	case strings.HasPrefix(hint, "Esc to cancel"):
 		p.kind = "approval"
-		if strings.HasPrefix(hint, "Esc to cancel") {
-			break
-		}
+	case claudeApprovalFooter(hint): // 2.1.357 实拍
+		p.kind = "approval"
 		// 认不全时只有光标停在带编号的选项上才交给通用菜单识别；无编号的框只收用户本人点选，不能从别的识别口漏出去。
 		defer func() {
 			above := strings.Join(lines[:footer], "\n")

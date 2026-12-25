@@ -1737,7 +1737,7 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 		s.convMu.Lock()
 		defer s.convMu.Unlock()
 		if s.permWait != nil {
-			return &menuSelectError{code: wire.MenuReasonChanged, msg: "菜单已变更，点选作废"}
+			return permissionMenuErr(wire.MenuReasonChanged, "menu.changed")
 		}
 		m, ok = s.detectConversationMenu(s.conversationScreen())
 	} else {
@@ -1769,24 +1769,6 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 	s.noteInput()                    // 菜单点选=用户输入
 	_, err := s.backend().Write(seq) // 与 WriteInput 同口径，经 backend 写 PTY
 	return err
-}
-
-// menuKeys 是在菜单 m 上选第 optIndex 项要按的键。
-func menuKeys(m detectedMenu, optIndex int) []byte {
-	if key := m.options[optIndex].key; key != "" { // 编号菜单：数字 + 回车（最稳，design-spec c）
-		return append([]byte(key), '\r')
-	}
-	// 箭头高亮菜单：算高亮→目标步数，方向键 + 回车
-	var seq []byte
-	delta := optIndex - m.highlightIndex
-	down, up := []byte{0x1b, '[', 'B'}, []byte{0x1b, '[', 'A'}
-	for i := 0; i < delta; i++ {
-		seq = append(seq, down...)
-	}
-	for i := 0; i < -delta; i++ {
-		seq = append(seq, up...)
-	}
-	return append(seq, '\r')
 }
 
 // Stop 中断当前 turn（进程存活、可续）：向 PTY 写该 vendor 的 TUI 原生中断键。

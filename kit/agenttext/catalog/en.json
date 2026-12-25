@@ -1161,5 +1161,13 @@
   "tool.put_action_doc.kind": "Usually omit this field and let the dossier infer the kind from the path.",
   "tool.put_action_doc.machine": "The computer that local paths in the body belong to. Defaults to the computer running the writer’s conversation.",
   "tool.dispatch_lane.details": "Dispatch a registered member. If the member has no planned runtime, Kite uses the launch settings and returns carrierDefaults. A missing runtime returns lane_carrier_required with an example. Dispatch follows the session approval rules. Reuse the same idempotencyKey on retry.",
-  "tool.dispatch_lane.example": "kite_bind_action_project {\"actionId\":\"tk_example\",\"expectedRevision\":2,\"binding\":{\"projects\":[{\"robinProjectId\":\"p_example\",\"milestoneIds\":[\"m_example\"]}]}}\nkite_put_action_doc {\"actionId\":\"tk_example\",\"path\":\"{briefs}/TOOLS.md\",\"content\":\"Task brief\"}\nkite_update_action_dossier {\"actionId\":\"tk_example\",\"expectedRevision\":4,\"ops\":[{\"op\":\"upsert_lane\",\"lane\":{\"laneKey\":\"TOOLS\",\"title\":\"Tool calls\",\"brief\":{\"path\":\"{briefs}/TOOLS.md\"},\"covers\":[{\"kind\":\"robin_criterion\",\"projectId\":\"p_example\",\"milestoneId\":\"m_example\",\"code\":\"C1\",\"evidenceStage\":\"merge\"}],\"carrier\":{\"planned\":{\"agent\":\"codex\",\"machineId\":\"m_example\",\"workspace\":\"~/worktree/kite\"}}}}]}\nkite_dispatch_lane {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"idempotencyKey\":\"dispatch-tools\"}"
+  "tool.dispatch_lane.example": "kite_bind_action_project {\"actionId\":\"tk_example\",\"expectedRevision\":2,\"binding\":{\"projects\":[{\"robinProjectId\":\"p_example\",\"milestoneIds\":[\"m_example\"]}]}}\nkite_put_action_doc {\"actionId\":\"tk_example\",\"path\":\"{briefs}/TOOLS.md\",\"content\":\"Task brief\"}\nkite_update_action_dossier {\"actionId\":\"tk_example\",\"expectedRevision\":4,\"ops\":[{\"op\":\"upsert_lane\",\"lane\":{\"laneKey\":\"TOOLS\",\"title\":\"Tool calls\",\"brief\":{\"path\":\"{briefs}/TOOLS.md\"},\"covers\":[{\"kind\":\"robin_criterion\",\"projectId\":\"p_example\",\"milestoneId\":\"m_example\",\"code\":\"C1\",\"evidenceStage\":\"merge\"}],\"carrier\":{\"planned\":{\"agent\":\"codex\",\"machineId\":\"m_example\",\"workspace\":\"~/worktree/kite\"}}}}]}\nkite_dispatch_lane {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"idempotencyKey\":\"dispatch-tools\"}",
+  "menu.changed": "The menu has changed, so this choice was not applied",
+  "menu.answer_taken": "This prompt has already been answered",
+  "menu.out_of_range": "That choice is out of range",
+  "menu.single_choice": "This prompt takes a single choice",
+  "menu.no_text": "This option does not take text",
+  "menu.reply_failed": "The answer was not delivered",
+  "menu.redrawing": "The screen is still updating",
+  "menu.key_failed": "The key press could not be written to the terminal"
 }
