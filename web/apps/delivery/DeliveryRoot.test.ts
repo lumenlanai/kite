@@ -182,7 +182,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照事实写，�
   // v1.6.0 里程碑一直写着没开始，要求达成几条由 done 定
   let done = 0
   const over = {
-    kite_get_linked_work: own({ ...work, attentionTotal: 1, attention: [{ kind: 'todo', title: '去确认域名', at: '2026-01-01T23:00:00Z' }] }),
+    kite_get_linked_work: own({ ...work, attentionTotal: 2, attention: ['去确认域名', '去开通短信'].map((title) => ({ kind: 'todo', title, at: '2026-01-01T23:00:00Z' })) }),
     robin_list_milestones: () => plugin({ items: [
       milestone('m5', 'v1.5', 'closed'), milestone('m6', 'v1.6', 'planned', done), milestone('m7', 'v1.7', 'suspended'), milestone('m8', 'v1.8', 'closed'), milestone('m1', 'v2.0', 'closed'), milestone('m2', 'v2.1', 'active'), milestone('m3', 'v2.2', 'planned', 0),
     ] }),
@@ -197,7 +197,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照事实写，�
     await vi.advanceTimersByTimeAsync(50)
     expect(at('home-title').text(), v).toBe(state)
     expect(at('home-sub').text(), v).toBe('已有更新的版本')
-    expect(page.find('.delivery-mood b').text(), v).toBe('1')
+    expect(page.find('.delivery-mood b').text(), v).toBe('2')
     expect([under('v1.6.0'), under('v2.2.0')], v).toEqual(['还没开始', '接下来'])
     expect(at('delivery-home').attributes('data-mood'), v).toBe(['已发布', '已完成'].includes(state) ? 'done' : 'plain')
     expect(page.find('.dr-stage[data-at="3"]').text(), v).toContain(stage)
