@@ -33,9 +33,9 @@ func readinessMCPTools() []mcpTool {
 // 免得本机的混进已保存的那把；local 来源正是要用本机密钥，环境原样。两个探测都经这里取，不各写一遍判断。
 func readinessBaseEnv(plan runtimeKeyPlan) []string {
 	if plan.Source == wire.AgentKeySourceLocal {
-		return os.Environ()
+		return envWithout(os.Environ(), dshSavedKeyEnv)
 	}
-	return envWithout(os.Environ(), "DEEPSEEK_API_KEY")
+	return envWithout(os.Environ(), "DEEPSEEK_API_KEY", dshSavedKeyEnv)
 }
 
 func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managedLaunch, plan runtimeKeyPlan) (*wire.ReadinessCatalog, error) {
@@ -46,14 +46,24 @@ func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managed
 	if key.Code != "" {
 		return nil, errors.New("key unavailable")
 	}
-	ctx, cancel := context.WithTimeout(parent, acpHandshakeTimeout)
-	defer cancel()
 	cwd, err := os.MkdirTemp("", "kite-readiness-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(cwd)
-	owner, err := launch.command(ctx, "--profile", "acp")
+	args := []string{"--profile", "acp"}
+	if key.Identity.Source == "key" {
+		patchArgs, cleanupPatch, err := stageDSHPatch("", dshSavedKeyPatch(headlessSelectionSource{ctx: parent, dir: cwd, env: key.Env, profile: "acp", savedKey: true, launch: &launch, dumpTimeout: 5 * time.Second}))
+		if err != nil {
+			return nil, err
+		}
+		defer cleanupPatch()
+		args = append(args, patchArgs...)
+	}
+	// 握手的时限从补丁备好才起算，读配置不占它的份额。
+	ctx, cancel := context.WithTimeout(parent, acpHandshakeTimeout)
+	defer cancel()
+	owner, err := launch.command(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +107,7 @@ func checkReadinessNode(ctx context.Context, launch managedLaunch, nodeVersion s
 		return errors.New("runtime version unavailable")
 	}
 	node := agentExecCmd(ctx, launch.Exe, []string{"--version"})
-	node.Env = envWithout(os.Environ(), "DEEPSEEK_API_KEY")
+	node.Env = envWithout(os.Environ(), "DEEPSEEK_API_KEY", dshSavedKeyEnv)
 	node.Stderr = io.Discard
 	nodeOut := &limitedBuffer{limit: 4096}
 	node.Stdout = nodeOut
@@ -134,7 +144,7 @@ func checkReadinessDSHVersion(checkCtx context.Context, launch managedLaunch) er
 	if err != nil {
 		return err
 	}
-	cmd.Cmd.Env = envWithout(os.Environ(), "DEEPSEEK_API_KEY")
+	cmd.Cmd.Env = envWithout(os.Environ(), "DEEPSEEK_API_KEY", dshSavedKeyEnv)
 	cmd.Cmd.Stderr = io.Discard
 	cmd.outputLimit = 4096
 	out, err := cmd.Output()
@@ -417,7 +427,7 @@ func readinessCatalogFromSession(ctx context.Context, peer dshConfigCaller, sess
 const readinessBalanceProgram = `
 const https = require('https');
 const req = https.get('https://api.deepseek.com/user/balance', {
-  headers: { Authorization: 'Bearer ' + process.env.DEEPSEEK_API_KEY }
+  headers: { Authorization: 'Bearer ' + (process.env.KITE_DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY) }
 }, res => {
   let data = '';
   res.setEncoding('utf8');

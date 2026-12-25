@@ -164,7 +164,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 				return fail("ledger_unavailable")
 			}
 		}
-		res.Outcome, res.Reason, res.Generation, res.Via, res.Attempt, res.Erased = e.Outcome, e.Reason, e.Generation, e.Via, e.Attempt, e.Erased
+		res.Outcome, res.Reason, res.Generation, res.Via, res.Attempt, res.Erased, res.TurnDoneFollows = e.Outcome, e.Reason, e.Generation, e.Via, e.Attempt, e.Erased, e.TurnDoneFollows
 		return res
 	}
 	if cmd.DeadlineInMs != nil && *cmd.DeadlineInMs <= 0 {
@@ -1036,7 +1036,7 @@ func (q *termDeliveryQueue) cancel(l *RelayLink, cmd wire.TermDeliveryCancel) {
 			break
 		}
 		if e.Outcome != "" {
-			l.emitDelivery(wire.TermDelivered{SessionID: cmd.SessionID, DeliveryID: cmd.DeliveryID, Outcome: e.Outcome, Reason: e.Reason, Generation: e.Generation})
+			l.emitDelivery(e.report(cmd.SessionID))
 			return
 		}
 		entry.Hash, entry.Generation = e.Hash, e.Generation

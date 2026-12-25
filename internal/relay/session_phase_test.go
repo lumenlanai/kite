@@ -382,8 +382,13 @@ func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 
 func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []string{"delivery-first", "turn-first", "ready"} {
+	for _, tc := range []string{"delivery-first", "turn-first", "ready", "quota-delivery-first"} {
 		t.Run(tc, func(t *testing.T) {
+			// 余额不足：电脑端先到的送达回执是笼统原因，带码的 turn.done 随后到，不能被它顶掉。
+			reason, code, quota := wire.DeliverReasonKeyMissing, wire.DeliverReasonKeyMissing, tc == "quota-delivery-first"
+			if quota {
+				reason, code = wire.DeliverReasonAgentError, wire.DSRErrorAgentQuotaExhausted
+			}
 			a := newTestApp()
 			peer := seedOwnedMachine(a, "alice", "M1", "")
 			web := fakeWebConn("alice", false)
@@ -401,13 +406,13 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				s, _ := a.sessions.Get(phaseTestSID)
 				notify := func(outcome, reason string) {
 					a.noteSessionDelivered("M1", wire.TermDelivered{
-						SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason,
+						SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason, TurnDoneFollows: quota,
 					})
 				}
 				notify(wire.DeliverWritten, "")
 				done := func() {
 					f := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{
-						SessionID: phaseTestSID, RunID: s.RunID, Generation: gen, Code: wire.DeliverReasonKeyMissing,
+						SessionID: phaseTestSID, Generation: gen, Code: code,
 					})
 					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "M1", SessionID: phaseTestSID, DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
 						t.Fatal(err)
@@ -416,18 +421,18 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				if tc == "turn-first" {
 					done()
 				}
-				notify(wire.DeliverFailed, wire.DeliverReasonKeyMissing)
-				if tc == "delivery-first" {
+				notify(wire.DeliverFailed, reason)
+				if tc == "delivery-first" || quota {
 					done()
 				}
 				s, _ = a.sessions.Get(phaseTestSID)
-				if s.Phase != wire.PhaseTurnFailed || s.Code != wire.DeliverReasonKeyMissing {
+				if s.Phase != wire.PhaseTurnFailed || s.Code != code {
 					t.Fatalf("failure phase = %s/%s", s.Phase, s.Code)
 				}
 				published := false
 				for _, f := range collectDaemonFrames(web) {
 					var phase wire.SessionPhase
-					if f.Type == wire.TypeSessionPhase && f.Decode(&phase) == nil && phase.Phase == wire.PhaseTurnFailed && phase.Code == wire.DeliverReasonKeyMissing {
+					if f.Type == wire.TypeSessionPhase && f.Decode(&phase) == nil && phase.Phase == wire.PhaseTurnFailed && phase.Code == code {
 						published = true
 					}
 				}
