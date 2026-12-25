@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -118,27 +119,20 @@ func (a *App) publishFlowRun(ctx context.Context, runID, owner string) {
 		return
 	}
 	var event wire.FlowRunEvent
-	for try := range flowNewsTries {
-		attempt, cancel := context.WithTimeout(ctx, flowNewsTimeout)
-		read, err := a.flowRunEvent(attempt, runID)
-		cancel()
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			event = read
-			break
-		}
-		if try == flowNewsTries-1 {
-			a.warnFlow("A flow run change could not be announced", runID, err)
-			event = wire.FlowRunEvent{Missed: true}
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(flowNewsBackoff << try):
-		}
+	err := schedule.Retry(ctx, "flow.run.news", schedule.RetryPolicy{MaxAttempts: flowNewsTries, InitialInterval: flowNewsBackoff, Multiplier: 2},
+		func(ctx context.Context) (bool, error) {
+			attempt, cancel := context.WithTimeout(ctx, flowNewsTimeout)
+			defer cancel()
+			var err error
+			event, err = a.flowRunEvent(attempt, runID)
+			return true, err
+		})
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		a.warnFlow("A flow run change could not be announced", runID, err)
+		event = wire.FlowRunEvent{Missed: true}
 	}
 	if frame, err := wire.NewFrame(wire.TypeFlowRun, event); err == nil {
 		a.hub.BroadcastFilteredConn(frame, mine)
