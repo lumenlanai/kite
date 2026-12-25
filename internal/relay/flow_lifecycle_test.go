@@ -125,6 +125,9 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	}
 
 	// Each bad sample is refused at the step and field that are wrong.
+	args := func(step int, raw string) func(*wire.FlowDefinition) {
+		return func(d *wire.FlowDefinition) { d.Steps[step].Tool.Args = json.RawMessage(raw) }
+	}
 	for _, bad := range []struct {
 		name              string
 		edit              func(*wire.FlowDefinition)
@@ -132,14 +135,11 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	}{
 		{"nothing deletes what is created", func(d *wire.FlowDefinition) { d.Always = nil }, "boot", "tool.name", "cleanup_missing"},
 		{"a plugin that is not installed", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Plugin = "absent" }, "point", "tool.name", "not_installed"},
-		{"a timed tool without a release time", func(d *wire.FlowDefinition) { d.Steps[0].Tool.Args = json.RawMessage(`{}`) },
-			"boot", "tool.args", "release_time_required"},
-		{"a later step's output", func(d *wire.FlowDefinition) { d.Steps[0].Tool.Args = json.RawMessage(`{"a":{"$from":"point.x"},"b":{"$releaseAt":true}}`) },
-			"boot", "tool.args.a", "invalid"},
-		{"a key in the arguments", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Args = json.RawMessage(`{"userData":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`) },
-			"point", "tool.args.userData", "secret"},
+		{"a timed tool without a release time", args(0, `{}`), "boot", "tool.args", "release_time_required"},
+		{"a later step's output", args(0, `{"a":{"$from":"point.x"},"b":{"$releaseAt":true}}`), "boot", "tool.args.a", "invalid"},
+		{"a key in the arguments", args(1, `{"userData":"ghp_CANARY0123456789abcdefghijklmnopqrstuv"}`), "point", "tool.args.userData", "secret"},
 		{"an environment over its limit", func(d *wire.FlowDefinition) { d.Kind, d.Limits.Cost.AmountMinor = "environment", 600 }, "", "limits.cost", "too_large"},
-		{"a private check address", func(d *wire.FlowDefinition) { d.Preflight[0].Check.Tool, d.Preflight[0].Check.URL = nil, "https://10.0.0.8/x" },
+		{"a private check address", func(d *wire.FlowDefinition) { d.Preflight[0].Check = wire.FlowCheck{URL: "https://10.0.0.8/x"} },
 			"candidate", "preflight.check.url", "not_allowed"},
 	} {
 		var refused wire.FlowErrorResponse
