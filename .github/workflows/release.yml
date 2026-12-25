@@ -232,7 +232,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(gh release view --json isDraft --jq .isDraft -- "$RELEASE_TAG")" = true
-          gh release download "$RELEASE_TAG" -p 'kite-daemon-*' -p 'kite-server-*' -p SHA256SUMS -D "$RUNNER_TEMP/dist"
+          gh release download "$RELEASE_TAG" -p 'kite-daemon-*' -p 'kite-launcher-*' -p 'kite-server-*' -p SHA256SUMS -D "$RUNNER_TEMP/dist"
 
       - name: Sign
         shell: bash
@@ -241,7 +241,7 @@ jobs:
           SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
         run: |
           set +x
-          "$RUNNER_TEMP/releasesign" sign -assets release-v2 -dist "$RUNNER_TEMP/dist" -version "$RELEASE_TAG" -sums "$RUNNER_TEMP/dist/SHA256SUMS" -sums-sha256 "$SUMS_SHA256"
+          "$RUNNER_TEMP/releasesign" sign -assets release-v3 -dist "$RUNNER_TEMP/dist" -version "$RELEASE_TAG" -sums "$RUNNER_TEMP/dist/SHA256SUMS" -sums-sha256 "$SUMS_SHA256"
 
       - name: Upload the manifest and signature
         env:
@@ -252,8 +252,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$RELEASE_TAG" -p manifest.json -p manifest.json.sig -p 'kite-daemon-*' -p 'kite-server-*' -D "$RUNNER_TEMP/verify"
-          "$RUNNER_TEMP/releasesign" verify -assets release-v2 -dist "$RUNNER_TEMP/verify" -version "$RELEASE_TAG"
+          gh release download "$RELEASE_TAG" -p manifest.json -p manifest.json.sig -p 'kite-daemon-*' -p 'kite-launcher-*' -p 'kite-server-*' -D "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/releasesign" verify -assets release-v3 -dist "$RUNNER_TEMP/verify" -version "$RELEASE_TAG"
 
       - name: Publish verified release
         env:
