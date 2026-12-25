@@ -379,6 +379,7 @@ type tuiCompletionEffort struct {
 	Effort             string
 	Resumed            bool
 	StopFailure        bool // only after probing the executable used by this launch
+	PermissionWait     bool // 确认框由授权钩子作答（permissionWaitEnabled）
 }
 
 // completionInjectArgsWith 为一把 agent TUI 创建私有完成通道，并按 vendor 返回临时注入，
@@ -457,6 +458,11 @@ func completionInjectArgsWith(vendor, daemonBin, sessionID string, oc opencodeFe
 			if events.authOK != "" {
 				hooks[events.notification] = append(hooks[events.notification].([]any), commandHookGroup(withSignal("login-ok"), events.authOK))
 				hooks[events.blockedPermission] = []any{commandHookGroup(withSignal("blocked"), "")}
+				if effort.PermissionWait {
+					hooks[events.blockedPermission] = []any{map[string]any{"hooks": []any{map[string]any{
+						"type": "command", "command": hookCommand(withSignal("permission"), runtime.GOOS), "timeout": permissionHookTimeout,
+					}}}}
+				}
 				hooks[events.preCompact] = []any{commandHookGroup(withSignal("compacting"), "")}
 				hooks[events.blockedQuestion] = []any{commandHookGroup(withSignal("blocked"), "AskUserQuestion")}
 				if effort.StopFailure {
@@ -899,6 +905,13 @@ func runTUIEvent(args []string) int {
 		record := tuiCompletionRecord{EventID: "oc-conv", ConvPart: payload}
 		_ = hookSendTUIEventBody(os.Getenv(waitEventsSocketEnv), os.Getenv(waitEventsSessionEnv), os.Getenv(mcpSessionKeyEnv), *token, record)
 		return 0 // structured content is socket-only; never append it to the event file
+	}
+	if *signal == "permission" {
+		// 先请求接住、再照 blocked 原样走一遍：daemon 在原来的路径开卡之前就知道这一次已被接住。
+		// 决定在最后写出；没接住时什么都不输出。
+		hold := requestPermissionWait(os.Getenv(waitEventsSocketEnv), os.Getenv(waitEventsSessionEnv), os.Getenv(mcpSessionKeyEnv), *token, payload)
+		defer hold.answer(os.Stdout)
+		*signal = "blocked"
 	}
 	if *signal == "blocked" && carrierFor(*vendor) == carrierClaudeTx {
 		// 等你批准的那个调用：工具名与入参交给对话投影，用来把「等批准」的动作从进行中层里让出来。
@@ -1721,6 +1734,12 @@ func (p *ProcSupervisor) tuiOutcomeTokenLocked(sessionID string, latch *tuiOutco
 }
 
 func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, tool, source, detail string, atMs int64, proofs ...*convSignal) bool {
+	applied, _ := p.applyTUIBlocked(sessionID, vendor, blocked, tool, source, detail, atMs, proofs...)
+	return applied
+}
+
+// applyTUIBlocked 是 setTUIBlocked 的本体；stale 表示取快照之后阶段已被推进，这次观察整条没有生效。
+func (p *ProcSupervisor) applyTUIBlocked(sessionID, vendor string, blocked bool, tool, source, detail string, atMs int64, proofs ...*convSignal) (applied, stale bool) {
 	vendor = wire.VendorOf(vendor)
 	if blocked {
 		tool = tuiToolName(tool)
@@ -1736,7 +1755,7 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 	_, tuiOK := sess.(termSession)
 	if sess == nil || !metaOK || !tuiOK || meta.kind == wire.SessionKindShell || wire.VendorOf(meta.vendor) != vendor {
 		p.mu.Unlock()
-		return false
+		return false, false
 	}
 	observedSess := sess
 	latch := p.tuiOutcomeLatchLocked(sessionID)
@@ -1752,19 +1771,24 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 	if sess != observedSess || !metaOK || !tuiOK || meta.kind == wire.SessionKindShell ||
 		wire.VendorOf(meta.vendor) != vendor {
 		p.mu.Unlock()
-		return false
+		return false, false
+	}
+	// 授权钩子已经作答或收卡的那一次，它的 blocked 事件晚到就整条丢弃。
+	if ps, ok := sess.(*ptySession); ok && blocked && len(proofs) > 0 && proofs[0] != nil && ps.takeDroppedPermission(proofs[0].eventID) {
+		p.mu.Unlock()
+		return false, false
 	}
 	// A successful user input / active transition that linearized after this signal moved epoch.
 	// Do not let a stale blocked observation relight a prompt, or an old active observation clear a
 	// newer blocked phase.
 	if latch.epoch != token.epoch {
 		p.mu.Unlock()
-		return false
+		return false, true
 	}
 	prev, had := p.tuiBlocked[sessionID]
 	if source == "workspace-trust" && had && prev.source != source {
 		p.mu.Unlock()
-		return false
+		return false, false
 	}
 	if blocked {
 		tool, source = strings.TrimSpace(tool), strings.TrimSpace(source)
@@ -1775,7 +1799,7 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 				token = tuiOutcomeToken{epoch: latch.epoch}
 			} else {
 				p.mu.Unlock()
-				return false // durable done already owns this exact turn/interaction phase
+				return false, false // durable done already owns this exact turn/interaction phase
 			}
 		}
 		if had && prev.outcome == token && prev.tool == tool && prev.source == source {
@@ -1787,7 +1811,7 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 			if ps, ok := sess.(*ptySession); ok && len(proofs) > 0 && proofs[0] != nil {
 				ps.acceptConvSignal(vendor, blocked, tool, source, proofs)
 			}
-			return false
+			return false, false
 		}
 		if p.tuiBlocked == nil {
 			p.tuiBlocked = make(map[string]tuiBlockedState)
@@ -1797,7 +1821,7 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 	} else {
 		if !had {
 			p.mu.Unlock()
-			return false
+			return false, false
 		}
 		p.clearTUIBlockedLocked(sessionID, latch)
 	}
@@ -1810,12 +1834,12 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 		Detail: tuiSummaryText(detail, tuiSummaryMaxRunes),
 	})
 	if err != nil {
-		return false
+		return false, false
 	}
 	p.emit(f)
 	p.log.Info("真 TUI 等待用户事件已归一化", zap.String("session", sessionID), zap.String("vendor", vendor),
 		zap.Bool("blocked", blocked), zap.String("tool", tool), zap.String("source", source))
-	return true
+	return true, false
 }
 
 func (p *ProcSupervisor) clearTUIBlockedLocked(sessionID string, latch *tuiOutcomeLatch) {

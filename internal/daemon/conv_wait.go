@@ -42,6 +42,10 @@ func (s *ptySession) syncConvWaiting() {
 }
 
 func (s *ptySession) syncApprovalLocked(signal *convSignal) {
+	if s.permWait != nil {
+		s.syncPermissionLocked() // 授权钩子正接着这一次：原来的识别路径不参与
+		return
+	}
 	if carrierExact(s.convVendor) == carrierCodexProto {
 		s.syncCodexApprovalLocked() // codex 的授权卡只认协议请求（codex_proto_requests.go）
 		return

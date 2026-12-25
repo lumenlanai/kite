@@ -42,6 +42,11 @@ func claudeQuestionFooter(hint string) bool {
 		(strings.Contains(hint, "enter to select") || strings.Contains(hint, "enter to submit"))
 }
 
+// claudeApprovalFooter：Claude 确认框的末行页脚（第二种是 2.1.357 实拍）。
+func claudeApprovalFooter(hint string) bool {
+	return strings.HasPrefix(hint, "Esc to cancel") || strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel")
+}
+
 // claudeMultiTitle 认单问题多选的页签行；页签里还有别的问题（带框字符）就不认。
 func claudeMultiTitle(line string) bool {
 	m := claudeMultiTitleRE.FindStringSubmatch(line)
@@ -68,10 +73,11 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 	switch {
 	case claudeQuestionFooter(hint):
 		p.kind = "question"
-	case strings.HasPrefix(hint, "Esc to cancel"):
+	case claudeApprovalFooter(hint):
 		p.kind = "approval"
-	case strings.HasPrefix(hint, "tab to amend · ") && strings.HasSuffix(hint, "esc to cancel"): // 2.1.357 实拍
-		p.kind = "approval"
+		if strings.HasPrefix(hint, "Esc to cancel") {
+			break
+		}
 		// 认不全时只有光标停在带编号的选项上才交给通用菜单识别；无编号的框只收用户本人点选，不能从别的识别口漏出去。
 		defer func() {
 			above := strings.Join(lines[:footer], "\n")

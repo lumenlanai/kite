@@ -1,0 +1,12 @@
+{
+  "baseline": "a4f187f886eff7d806d71116ecb7458786eedd89",
+  "lanes": {
+    "PERMISSION_HOOK": {
+      "newFunctions": 4,
+      "maxNewFunctions": 4,
+      "netTestLines": 687,
+      "maxNetTestLines": 320,
+      "reason": "确认卡由授权钩子作答是全新路径：作答、没接住回原路径、只答一次且结果如实各一个函数，另一个函数钉系统与版本开关；缺菜单帧时的权限、真机用例和网页提示扩在已有用例里。另有一个画面夹具。行数超出原定上限，待主持裁定。"
+    }
+  }
+}

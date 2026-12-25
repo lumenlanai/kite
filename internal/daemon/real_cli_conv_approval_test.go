@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -34,8 +36,55 @@ func TestRealCLIConvApprovalCard(t *testing.T) {
 			modelStopWriteClaudeConfig(t, testHome, r.ws)
 			r.permissionMode = "default"
 		}
+		// 钩子经本机 socket 接住确认框，需要真的端点与会话身份。
+		link := &RelayLink{sup: r.sup, ctx: r.sup.ctx, cfg: r.sup.cfg, log: zap.NewNop(), remote: newRemoteInitiator()}
+		endpoint, err := startMCPEndpoint(r.sup.ctx, link, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.sup.SetMCPEndpoint(endpoint.socketPath, r.sup.daemonBin)
+		r.sup.SetMCPIdentities(endpoint.identities)
 	})
 	runRealCLIConvApprovalCard(t, r)
+
+	// 允许后命令执行；不作答时终端按 1 可用、卡收起。
+	for _, answer := range []string{"card", "terminal"} {
+		waitRealIdle(t, r, 60*time.Second)
+		gone := filepath.Join(r.ws, "before", answer+".txt")
+		if err := os.WriteFile(gone, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		prompt := "Run exactly this one shell command and nothing else, then say done: cd " + filepath.Join(r.ws, "sub") + " && cd " + r.ws + " && rm -rf before/" + answer + ".txt"
+		if res := r.deliver("approval-"+answer, prompt, 60*time.Second); res.Outcome != wire.DeliverWritten {
+			t.Fatalf("提示词没写进去：%+v\n%s", res, r.screen())
+		}
+		var card wire.ConvItem
+		find := func(state string) func() bool {
+			return func() bool {
+				for _, item := range r.ps.conversationSnapshot(wire.ConvSnapshotRequest{SessionID: r.sid}).Items {
+					if item.Kind == wire.ConvKindWaiting && strings.Contains(item.Detail, answer+".txt") && item.State == state {
+						card = item
+						return true
+					}
+				}
+				return false
+			}
+		}
+		if !realCLIWait(t, r.ps, 120*time.Second, 300*time.Millisecond, find(wire.ConvWaitOpen)) || !strings.HasPrefix(card.MenuID, wire.ConvPermissionMenuPrefix) {
+			t.Fatalf("应是授权钩子接住的卡：%+v\n%s", card, r.screen())
+		}
+		if answer == "card" {
+			r.sup.SelectTermMenu(wire.TermMenuSelect{SessionID: r.sid, MenuID: card.MenuID, OptionIndex: 0, RequestID: "allow-permission"})
+		} else if _, err := r.ps.backend().Write([]byte("1")); err != nil {
+			t.Fatal(err)
+		}
+		if !realCLIWait(t, r.ps, 90*time.Second, 300*time.Millisecond, find(wire.ConvWaitAnswered)) {
+			t.Fatalf("卡一直没收：%+v\n%s", card, r.screen())
+		}
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("允许之后命令应已执行：%v", err)
+		}
+	}
 }
 
 func runRealCLIConvApprovalCard(t *testing.T, r *realDeliveryRig) {

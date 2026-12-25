@@ -145,6 +145,10 @@ type ptySession struct {
 	convWaitID            string                                // 当前开着的审批卡（菜单编号）
 	convWaitGone          time.Time                             // 菜单从屏幕上消失的起点，等记录给结果的宽限从这里算
 	convWaitTimer         bool                                  // 宽限到点的重算已排（持 convMu）
+	permWait              *permissionWait                       // 授权钩子正接着的确认（持 convMu，conv_permission_wait.go）
+	permHeld              atomic.Bool                           // permWait 非空（屏幕菜单探测免锁读）
+	permDropMu            sync.Mutex                            // 叶子锁，只护 permDrop
+	permDrop              []string                              // 作答或收卡后才到、要整条丢弃的 blocked 事件号
 	ask                   *askCard                              // 当前开着的提问卡（持 convMu）；终态只来自记录（conv_ask_card.go）
 	askEnded              map[string]*askCard                   // 已到终态的提问卡，留 requestId 回执供重放（持 convMu）
 	askOpen               atomic.Bool                           // 有一张开着的提问卡（deliveryBlocked 免锁读）
@@ -430,6 +434,7 @@ func (s *ptySession) Run() {
 	reader := s.finalizeCodexPanels()
 	endStep("panels_done")
 	s.convProcessExited() // 最后一批记录已读完：没收尾的轮记为已结束
+	s.releasePermission()
 	s.finishRecords(reader)
 	endStep("turns_closed")
 	if !s.sup.drainTUIOutcomesBeforeSessionDone(s.sessionID) {
@@ -1665,7 +1670,7 @@ func (s *ptySession) maybeDetectMenu() {
 }
 
 func (s *ptySession) detectMenuScreen(data []byte) {
-	if s.tty.menuDetect == nil || !s.sup.menuDetectEnabled() {
+	if s.tty.menuDetect == nil || !s.sup.menuDetectEnabled() || s.permHeld.Load() {
 		return
 	}
 	if data == nil {
@@ -1731,6 +1736,9 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 		// 校验与最后的写入共用 convMu，卡片被收起之后不会再有点选漏过去。
 		s.convMu.Lock()
 		defer s.convMu.Unlock()
+		if s.permWait != nil {
+			return &menuSelectError{code: wire.MenuReasonChanged, msg: "菜单已变更，点选作废"}
+		}
 		m, ok = s.detectConversationMenu(s.conversationScreen())
 	} else {
 		tail := s.menuScreen()
@@ -1757,24 +1765,28 @@ func (s *ptySession) selectPlain(menuID string, optIndex int) error {
 	if optIndex < 0 || optIndex >= len(m.options) {
 		return &menuSelectError{code: wire.MenuReasonOutOfRange, msg: "点选越界"}
 	}
-	opt := m.options[optIndex]
-	var seq []byte
-	if opt.key != "" { // 编号菜单：数字 + 回车（最稳，design-spec c）
-		seq = append([]byte(opt.key), '\r')
-	} else { // 箭头高亮菜单：算高亮→目标步数，方向键 + 回车
-		delta := optIndex - m.highlightIndex
-		down, up := []byte{0x1b, '[', 'B'}, []byte{0x1b, '[', 'A'}
-		for i := 0; i < delta; i++ {
-			seq = append(seq, down...)
-		}
-		for i := 0; i < -delta; i++ {
-			seq = append(seq, up...)
-		}
-		seq = append(seq, '\r')
-	}
+	seq := menuKeys(m, optIndex)
 	s.noteInput()                    // 菜单点选=用户输入
 	_, err := s.backend().Write(seq) // 与 WriteInput 同口径，经 backend 写 PTY
 	return err
+}
+
+// menuKeys 是在菜单 m 上选第 optIndex 项要按的键。
+func menuKeys(m detectedMenu, optIndex int) []byte {
+	if key := m.options[optIndex].key; key != "" { // 编号菜单：数字 + 回车（最稳，design-spec c）
+		return append([]byte(key), '\r')
+	}
+	// 箭头高亮菜单：算高亮→目标步数，方向键 + 回车
+	var seq []byte
+	delta := optIndex - m.highlightIndex
+	down, up := []byte{0x1b, '[', 'B'}, []byte{0x1b, '[', 'A'}
+	for i := 0; i < delta; i++ {
+		seq = append(seq, down...)
+	}
+	for i := 0; i < -delta; i++ {
+		seq = append(seq, up...)
+	}
+	return append(seq, '\r')
 }
 
 // Stop 中断当前 turn（进程存活、可续）：向 PTY 写该 vendor 的 TUI 原生中断键。
@@ -1819,6 +1831,7 @@ func (s *ptySession) Close() error {
 		s.closed.Store(true)
 		s.stopArm.Store(nil)
 		s.stopAITitle() // 停 ai-title 去抖 timer，防会话结束后回调空转
+		s.releasePermission()
 		// 不在这里停 codex panel tailer：Close 只负责促使 PTY EOF/Wait，Run 随后会同步 final scan +
 		// join。若此处先关 tailer，kill 边界最后落盘的 subagent 终态会永久漏读。
 		s.restartMu.Lock()
@@ -1841,6 +1854,7 @@ func (s *ptySession) Close() error {
 func (s *ptySession) ForceKill() error {
 	s.closed.Store(true)
 	s.closeOnce.Do(func() {}) // 抢占 once，防随后 Close 再发冗余 SIGTERM；但 be.ForceKill 无论 once 是否已被 Close 消费都必发
+	s.releasePermission()
 	s.restartMu.Lock()
 	defer s.restartMu.Unlock()
 	return s.backend().ForceKill()
