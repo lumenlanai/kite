@@ -212,7 +212,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照事实写，�
   page.unmount()
   await mounted('/kite/v1.6.0', over)
   await vi.advanceTimersByTimeAsync(50)
-  expect(at('home-title').text()).toBe('正在做')
+  expect([at('home-title').text(), under('v1.6.0')]).toEqual(['正在做', '正在做'])
   page.unmount()
   await mounted('/kite/v2.1.0/journey/v1.6.0', over)
   await vi.advanceTimersByTimeAsync(50)

@@ -14,7 +14,7 @@ const near = computed(() => {
   const year = [...list].reverse().find((s) => s.date)?.date?.slice(0, 4)
   // 排在当前版本后面的才是「接下来」，更早的只说还没开始
   const planned = (i: number) => t(from + i > now ? 'delivery.journey.next' : 'delivery.journey.planned')
-  return list.map((s, i) => ({ ...s, back: at - from - i, under: s.state === 'planned' ? planned(i) : !s.date ? '' : s.date.startsWith(year!) ? when(s.date, 'day') : when(s.date, 'short') }))
+  return list.map((s, i) => ({ ...s, back: at - from - i, under: s.state === 'planned' ? planned(i) : !s.date ? (s.state === 'active' && !s.now ? t('delivery.journey.active') : '') : s.date.startsWith(year!) ? when(s.date, 'day') : when(s.date, 'short') }))
 })
 const seen = (s: Stop) => s.version === props.version || s.fixes.some((f) => f.version === props.version)
 </script>
