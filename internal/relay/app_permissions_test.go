@@ -59,13 +59,27 @@ func TestAppPermissions(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, code, body)
 	mcpCheck.NotContains(t, body, "secrets")
 
-	// The table opens these read-only tools and nothing else.
+	for protocol, block := range map[string]string{"1.3": decl(`["self:*"]`, `["ops_view"]`), "1.4": decl(`["self:*"]`, `["ops_act"]`)} {
+		_, body := inspect(protocol, described, block)
+		mcpCheck.True(t, strings.Contains(body, "app.permissions"), block, body)
+	}
+
+	// No permission opens a tool that changes plugins, permissions or
+	// authorization, and only operating connected services opens a write.
 	opened := map[string][]string{}
 	for _, permission := range appPermissionTable {
-		opened[permission.id] = permission.tools
+		for _, tool := range permission.tools {
+			for _, never := range []string{"kite_install_plugin", "kite_upgrade_plugin", "kite_set_plugin_state",
+				"kite_uninstall_plugin", "kite_set_plugin_connection", "kite_set_ops_policy"} {
+				mcpCheck.True(t, tool != never, permission.id, tool)
+			}
+		}
+		if permission.id != "ops_view" && permission.id != "ops_act" {
+			opened[permission.id] = permission.tools
+		}
 	}
 	mcpCheck.Equal(t, map[string][]string{"conversations": {"kite_get_linked_work", "kite_read_conversation"},
-		"action_files": {"kite_list_action_files"}}, opened)
+		"action_files": {"kite_list_action_files"}, "flow_runs": nil}, opened)
 
 	publish := func(source, name, version, permissions string) {
 		serveSignedAddonFixture(t, app, source, version, `,"description":{"en":"Peek","zh":"看看"}`,
@@ -75,7 +89,9 @@ func TestAppPermissions(t *testing.T) {
 	// Nothing is linked: the session and action named are out of reach, and the
 	// linked work of an empty key is empty.
 	unlinked := map[string]gin.H{"kite_get_linked_work": {"key": "links:none"},
-		"kite_read_conversation": {"sessionId": "s-mcp-fixture"}, "kite_list_action_files": {"actionId": "tk_none"}}
+		"kite_read_conversation": {"sessionId": "s-mcp-fixture"}, "kite_list_action_files": {"actionId": "tk_none"},
+		"kite_get_ops_overview": {"scope": "user"}, "kite_test_ops_connection": {"serviceId": "svc_none"},
+		"kite_set_ops_policy": {"serviceId": "svc_none"}}
 	call := func(web relaytest.Client, id, tool string) wire.AppCallReply {
 		reply := web.Request(http.MethodPost, "/v1/apps/"+id+"/calls", gin.H{"view": "main", "name": tool, "arguments": unlinked[tool], "idempotencyKey": ""})
 		var out wire.AppCallReply
@@ -134,6 +150,105 @@ func TestAppPermissions(t *testing.T) {
 		}
 		return result
 	}
+
+	// Connected services are asked for the same way by an application that ships
+	// with the product and by anyone else's.
+	ops := func(id, sight, change string) {
+		t.Helper()
+		mcpCheck.Equal(t, sight, call(alice, id, "kite_get_ops_overview").Code, "view")
+		got := call(alice, id, "kite_test_ops_connection").Code
+		if change == refused {
+			mcpCheck.Equal(t, refused, got, "operate")
+		} else {
+			mcpCheck.True(t, got != refused && got != undeclared, "operate", got)
+		}
+		mcpCheck.Equal(t, undeclared, call(alice, id, "kite_set_ops_policy").Code, "permissions are never an app's to change")
+	}
+	installed := func(name string) string {
+		reply := alice.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": name})
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, name, reply.Body.String())
+		return installAddonFixture(t, app, router, "alice", addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: name}).InstallID
+	}
+	opsApp := addonFixtureOptions{name: "opsown", prefix: "opsown", protocol: "1.4", servers: `{}`, tools: `{}`, views: views,
+		app: decl(`["kite:kite_get_plugin"]`, `["ops_view","ops_act"]`), assets: map[string][]byte{"skills/opsown/SKILL.md": []byte("# Ops")}}
+	for _, source := range []string{"builtin", "third_party"} {
+		var id string
+		if source == "builtin" {
+			// The signed fixture names its key after the version, so each needs its own.
+			serveSignedAddonFixture(t, app, source, "1.5.0", described, opsApp)
+			id = installed(opsApp.name)
+		} else {
+			opsApp.name, opsApp.prefix = "opsother", "opsother"
+			opsApp.assets = map[string][]byte{"skills/opsother/SKILL.md": []byte("# Ops")}
+			origin := serveAddonFixture(t, app, "1.0.0", described, nil, opsApp)
+			id = installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, opsApp.name)).InstallID
+		}
+		ops(id, refused, refused)
+		choose(alice, id, gin.H{"ops_act": "allow"})
+		ops(id, refused, refused)
+		choose(alice, id, gin.H{"ops_view": "allow", "ops_act": "deny"})
+		ops(id, "", refused)
+		choose(alice, id, gin.H{"ops_act": "allow"})
+		ops(id, "", "allowed")
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
+	}
+	// An operations app installed before these permissions keeps what it could
+	// do once upgraded, and the user can take it back.
+	serveSignedAddonFixture(t, app, "builtin", "1.6.0", "", addonFixtureOptions{name: "ops", prefix: "opsui", protocol: "1.1",
+		servers: `{}`, tools: `{}`, views: views, app: `,"requires":[],"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main",
+			"uses":["category:ops","kite:kite_get_ops_overview","kite:kite_set_ops_policy","kite:kite_test_ops_connection"]}`})
+	old := installed("ops")
+	mcpCheck.Equal(t, "ops_view:pending ops_act:pending ", states(alice, old))
+	ops(old, refused, refused)
+	migration, err := migrationFS.ReadFile("migrations/0374_ops_app_permissions.sql")
+	mcpCheck.NoError(t, err)
+	for _, statement := range splitSQLStatements(string(migration)) {
+		_, err := app.addons.db.Exec(statement)
+		mcpCheck.NoError(t, err)
+	}
+	mcpCheck.Equal(t, "ops_view:allowed ops_act:allowed ", states(alice, old))
+	ops(old, "", "allowed")
+	t.Run("taking a permission back withdraws what waits for the user", func(t *testing.T) {
+		serveSignedAddonFixture(t, app, "official", "1.7.0", "", addonFixtureOptions{name: "opsfix", prefix: "opsfix",
+			category: "ops", tools: `{"ask":{"label":{"en":"Ask"}}}`})
+		installed("opsfix")
+		client := app.mcp.upstream.outbound.client
+		upstream, sent := client.Transport, 0
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			sent++
+			return upstream.RoundTrip(req)
+		})
+		defer func() { client.Transport = upstream }()
+		waiting := func(key string) (out wire.AppCallReply) {
+			reply := alice.Request(http.MethodPost, "/v1/apps/"+old+"/calls", gin.H{"view": "main", "name": "opsfix_ask", "arguments": gin.H{}, "idempotencyKey": key})
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
+			mcpCheck.Equal(t, "needs_confirmation", out.Status, reply.Body.String())
+			return out
+		}
+		first := waiting("revoked")
+		sent = 0
+		choose(alice, old, gin.H{"ops_view": "deny"})
+		stale := alice.Request(http.MethodPost, "/v1/ops/calls/"+first.CallID+"/confirm", gin.H{"previewHash": first.Decision.Preview.PreviewHash})
+		mcpCheck.True(t, strings.Contains(stale.Body.String(), "ops_call_settled"), stale.Body.String())
+		mcpCheck.Equal(t, 0, sent, "a withdrawn call reached the service")
+		var got wire.AppCallReply
+		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, "/v1/apps/"+old+"/calls/"+first.CallID, nil).Body.Bytes(), &got))
+		mcpCheck.Equal(t, wire.AppErrCallRejected, got.Code)
+		mcpCheck.Equal(t, decisionWithdrawn, cardOf(first.Decision.DecisionIDs[0]).Status)
+		choose(alice, old, gin.H{"ops_view": "allow"})
+		second := waiting("disabled")
+		_, err := app.setAddonState(t.Context(), "user-alice", old, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, decisionWithdrawn, cardOf(second.Decision.DecisionIDs[0]).Status)
+		_, err = app.setAddonState(t.Context(), "user-alice", old, "active", nil)
+		mcpCheck.NoError(t, err)
+		choose(alice, old, gin.H{"ops_view": "deny"})
+	})
+	ops(old, refused, refused)
+	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", old, "web"))
 
 	// A computer packs the folder application.
 	folder := seedOwnedMachine(app, "user-alice", "m-peek-folder", "")
