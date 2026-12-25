@@ -5,6 +5,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
 import { limitFrames } from '../apps/frameLimit'
+import { announceFlowRun } from '../apps/flowRuns'
 import { appsApi } from '../api/apps'
 import { answerDecision } from '../api/decisions'
 import { pluginsApi } from '../api/plugins'
@@ -327,6 +328,10 @@ describe('应用宿主', () => {
     const pushed = app.inbox.filter((m) => m.method === 'ui/notifications/host-context-changed')
     const changed = pushed[pushed.length - 1]
     expect((changed.params!['com.lumenlan.kite/route'] as { query: unknown }).query).toEqual({ q: 'y' })
+    // 运行更新：只把服务端列了这个应用的那一次交给它
+    for (const id of ['ad_else', 'ad_ops']) announceFlowRun({ runId: id, rev: 2, state: 'paused', installs: [id] })
+    await settle(() => { vi.advanceTimersByTime(60); return app.inbox.some((m) => m.params?.runs) })
+    expect(app.inbox.filter((m) => m.params?.runs).pop()!.params!.runs).toEqual([{ runId: 'ad_ops', rev: 2, state: 'paused' }])
     // 走端口的第二次 load：端口关了，再发的消息没有任何回应
     frame.dispatchEvent(new Event('load'))
     await flushPromises()

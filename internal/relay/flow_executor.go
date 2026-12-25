@@ -75,6 +75,7 @@ func (a *App) flowStore() flowStore {
 		} else {
 			a.flow.store = newMemFlowStore()
 		}
+		a.flow.store = flowPublishing{flowStore: a.flow.store, app: a}
 		a.flow.owner, a.flow.driving, a.flow.client = uuid.NewString(), map[string]flowDriving{}, newFlowCheckClient()
 	})
 	return a.flow.store

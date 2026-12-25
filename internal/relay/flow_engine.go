@@ -17,26 +17,10 @@ func flowRefusal(code string) *flows.Error {
 	return &flows.Error{FlowErrorResponse: wire.FlowErrorResponse{Code: code}}
 }
 
-func (a *App) flowRunView(ctx context.Context, owner, runID string) (wire.FlowRun, error) {
-	store := a.flowStore()
-	run, steps, err := store.get(ctx, owner, runID)
-	if errors.Is(err, errFlowMissing) {
-		return wire.FlowRun{}, flowRefusal(wire.FlowErrNotFound)
-	}
-	if err != nil {
-		return wire.FlowRun{}, err
-	}
-	next, err := store.lastSeq(ctx, runID)
-	if err != nil {
-		return wire.FlowRun{}, err
-	}
-	return flowView(run, steps, next)
-}
-
 // repeatedRequest answers a request key seen before: the same request gets the
 // run it made, a different one is refused.
-func (a *App) repeatedRequest(ctx context.Context, owner, runID string, in wire.RequestRun) (wire.FlowRun, error) {
-	view, err := a.flowRunView(ctx, owner, runID)
+func (a *App) repeatedRequest(ctx context.Context, who flows.Caller, runID string, in wire.RequestRun) (wire.FlowRun, error) {
+	view, err := a.flowReadRun(ctx, who, runID, true)
 	if err != nil {
 		return view, err
 	}
@@ -44,6 +28,7 @@ func (a *App) repeatedRequest(ctx context.Context, owner, runID string, in wire.
 		!maps.Equal(view.Plan.Inputs, in.Inputs) || in.NotifySession != "" && view.NotifySession != in.NotifySession {
 		return wire.FlowRun{}, flowRefusal("idempotency_conflict")
 	}
+	view.Plan = nil
 	return view, nil
 }
 
@@ -58,7 +43,7 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	}
 	store := a.flowStore()
 	if id, err := store.byKey(ctx, who.Owner, in.IdempotencyKey); err == nil {
-		return a.repeatedRequest(ctx, who.Owner, id, in)
+		return a.repeatedRequest(ctx, who, id, in)
 	} else if !errors.Is(err, errFlowMissing) {
 		return none, err
 	}
@@ -83,6 +68,7 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 	if frozen.Plan.PlanDigest != in.PlanDigest {
 		return none, flowRefusal(wire.FlowErrPlanStale)
 	}
+	frozen.RequestedBy = flowRequester(who)
 	run, steps, events, err := newFlowRun(who.Owner, frozen, in.IdempotencyKey, notify, a.flowNow())
 	if err != nil {
 		return none, err
@@ -93,18 +79,18 @@ func (a *App) flowRequest(ctx context.Context, who flows.Caller, in wire.Request
 		if err != nil {
 			return none, err
 		}
-		return a.repeatedRequest(ctx, who.Owner, id, in)
+		return a.repeatedRequest(ctx, who, id, in)
 	case errors.Is(err, errFlowSlotTaken):
-		return none, a.flowSlotTaken(ctx, run)
+		return none, a.flowSlotTaken(ctx, who, run)
 	case err != nil:
 		return none, err
 	}
 	a.kickSA(flowRunsJob)
-	return a.flowRunView(ctx, who.Owner, run.ID)
+	return a.flowReadRun(ctx, who, run.ID, false)
 }
 
 // flowSlotTaken refuses a second run and says which one is in the way.
-func (a *App) flowSlotTaken(ctx context.Context, wanted flowRun) error {
+func (a *App) flowSlotTaken(ctx context.Context, who flows.Caller, wanted flowRun) error {
 	refused := flowRefusal(wire.FlowErrRunActive)
 	id, err := a.flowStore().active(ctx, wanted.Owner, wanted.ProductID, wanted.Kind)
 	if errors.Is(err, errFlowMissing) {
@@ -113,7 +99,11 @@ func (a *App) flowSlotTaken(ctx context.Context, wanted flowRun) error {
 	if err != nil {
 		return err
 	}
-	view, err := a.flowRunView(ctx, wanted.Owner, id)
+	view, err := a.flowReadRun(ctx, who, id, false)
+	var hidden *flows.Error
+	if errors.As(err, &hidden) && hidden.Code == wire.FlowErrNotFound {
+		return refused // another application's run
+	}
 	if err != nil {
 		return err
 	}
@@ -160,7 +150,7 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 			t.endNow(wire.FlowRunRejected)
 		case approve && t.run.ConfirmedBy == owner, !approve && t.run.State == wire.FlowRunRejected:
 		default:
-			return t.ended(wire.FlowErrRunEnded)
+			return t.ended(flows.CallerWeb, wire.FlowErrRunEnded)
 		}
 		return nil
 	})
@@ -171,34 +161,38 @@ func (a *App) decideFlowRun(ctx context.Context, owner, runID, planDigest string
 		return wire.FlowRun{}, err
 	}
 	a.kickSA(flowRunsJob)
-	return a.flowRunView(ctx, owner, runID)
+	return a.flowReadRun(ctx, flowWebCaller(owner), runID, false)
 }
 
 // ended refuses with the run's present state and what may be done with it.
-func (t *flowTx) ended(code string) *flows.Error {
+func (t *flowTx) ended(kind flows.CallerKind, code string) *flows.Error {
 	refused := flowRefusal(code)
 	rev := t.run.Rev
-	refused.State, refused.Rev, refused.Actions = t.run.State, &rev, flowActions(t.frozen, t.run, t.steps)
+	refused.State, refused.Rev, refused.Actions = t.run.State, &rev, flowActionsFor(kind, t.frozen, t.run, t.steps)
 	return refused
 }
 
 // flowControl pauses, resumes or stops a run at the revision the caller saw.
 func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action string, expectedRev int64) (wire.FlowRun, error) {
-	err := a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
+	scope, err := a.flowReadScope(ctx, who)
+	if err != nil {
+		return wire.FlowRun{}, err
+	}
+	err = a.flowStore().update(ctx, runID, a.flowNow(), func(t *flowTx) error {
 		switch {
-		case t.run.Owner != who.Owner:
+		// An application controls its own runs only: another's it may at most read.
+		case t.run.Owner != who.Owner || who.Kind == flows.CallerApp && t.frozen.App != scope.app:
 			return flowRefusal(wire.FlowErrNotFound)
 		case t.run.Rev != expectedRev:
-			return t.ended(wire.FlowErrRevConflict)
+			return t.ended(who.Kind, wire.FlowErrRevConflict)
 		case flowRunEnded(t.run.State):
-			return t.ended(wire.FlowErrRunEnded)
-		case action == wire.FlowActionResume && who.Kind != flows.CallerWeb &&
-			t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonByUser:
-			refused := t.ended(wire.FlowErrUserOnly)
-			refused.Actions = slices.DeleteFunc(refused.Actions, func(a string) bool { return a == wire.FlowActionResume })
-			return refused
-		case !slices.Contains(flowActions(t.frozen, t.run, t.steps), action):
-			return t.ended(wire.FlowErrActionNotAllowed)
+			return t.ended(who.Kind, wire.FlowErrRunEnded)
+		case !slices.Contains(flowActionsFor(who.Kind, t.frozen, t.run, t.steps), action):
+			// What only the user may do is told apart from what nobody may.
+			if slices.Contains(flowActions(t.frozen, t.run, t.steps), action) {
+				return t.ended(who.Kind, wire.FlowErrUserOnly)
+			}
+			return t.ended(who.Kind, wire.FlowErrActionNotAllowed)
 		}
 		reason := wire.FlowReasonByUser
 		if who.Kind != flows.CallerWeb {
@@ -228,5 +222,5 @@ func (a *App) flowControl(ctx context.Context, who flows.Caller, runID, action s
 		return wire.FlowRun{}, err
 	}
 	a.kickSA(flowRunsJob)
-	return a.flowRunView(ctx, who.Owner, runID)
+	return a.flowReadRun(ctx, who, runID, false)
 }

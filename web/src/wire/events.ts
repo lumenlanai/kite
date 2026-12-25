@@ -264,6 +264,8 @@ export type WireType =
   | 'action.attention'
   // 受控工作流行动刚落过库（relay → web，只推给 owner）：{runId, status, version}，面板据此回源。
   | 'workflow.updated'
+  // 发布或验收环境的一次运行有更新（relay → web，只推给 owner）：FlowRunEvent，内容一律重取。
+  | 'flow.run'
   // 接管其他机（relay → web）：agent 主动请求接入待审批（红点乐观 +1）/ 接入被收回·到期·断开（拆 PiP）。
   | 'attach.pending-new'
   | 'attach.closed'

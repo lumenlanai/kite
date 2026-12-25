@@ -17,6 +17,7 @@ func TestFlowRunLifecycle(t *testing.T) {
 	t.Run("another process takes over without sending twice", flowTakeoverCases)
 	t.Run("one run at a time, its pauses and its deadlines", flowSlotCases)
 	t.Run("checks and holds without a database", flowWaitingStepCases)
+	t.Run("who reads a run and who is told it changed", flowReadCases)
 }
 
 func testFlowSettle(t *testing.T) {

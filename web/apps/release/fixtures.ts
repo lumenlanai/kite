@@ -82,7 +82,7 @@ function run(state: FlowRunState, patch: Partial<FlowRun> = {}, stepState: FlowS
   const environment = plan.flowId === environmentFlow.flowId
   return {
     runId: `run_${state}`, flowId: plan.flowId, app: 'release', product, kind: environment ? 'environment' : 'release',
-    versionLabel: plan.inputs.version, state, rev: 5, startedAt: at(-6), plan,
+    versionLabel: plan.inputs.version, state, rev: 5, startedAt: at(-6), by: { kind: 'me', name: '' }, ready: false, plan,
     steps: stepViews(plan, current, stepState), spentEstimate: cny(0), deadline: at(54), eventsNext: 3, actions: [],
     ...patch,
   }

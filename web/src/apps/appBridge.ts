@@ -9,6 +9,7 @@ import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
 import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
 import { AppApiError, type appsApi } from '../api/apps'
 import { isHostReservedQuery } from '../router/hostQuery'
+import type { FlowRunEvent } from '../wire/flows'
 
 export type BridgeStatus = 'ready' | 'left' | 'no_response'
 export type ConfirmOutcome = 'settled' | 'deferred'
@@ -21,6 +22,10 @@ interface HostContextInput {
   size: { width: number; height: number }
   /** 只给自带应用：每台服务器现在开着几个终端会话（键是服务器编号）。 */
   terminals?: Record<string, number>
+  /** 这个应用看得到的运行里，打开之后有过更新的。 */
+  runs?: Omit<FlowRunEvent, 'installs'>[]
+  /** 连接断过几次又接上：变了就说明可能漏过更新。 */
+  runsSync?: number
 }
 
 interface BridgeOptions {
@@ -146,6 +151,8 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
       ...(canSaveState && viewState !== undefined ? { viewState } : {}),
       'com.lumenlan.kite/route': c.route,
       ...(c.terminals ? { 'com.lumenlan.kite/terminals': c.terminals } : {}),
+      ...(c.runs ? { runs: c.runs } : {}),
+      ...(c.runsSync ? { runsSync: c.runsSync } : {}),
     }
   }
 
