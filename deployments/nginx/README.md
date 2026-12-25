@@ -15,6 +15,39 @@ nginx 做的转发：`/solo-auth/` 原样转给 relay，使用站点的 Secure �
 
 默认使用 [Kite GitHub Release 工作流](../../.github/workflows/release.yml) 发布的电脑端程序：在 relay 中设置 `KITE_RELAY_DAEMON_RELEASE_BASE=https://github.com/lumenlanai/kite/releases`，`KITE_RELAY_DAEMON_VERSION` 填要使用的标签。再设 `KITE_RELAY_DAEMON_AUTOUPDATE=1`，已接入的电脑会自动更新到这个标签；以后改标签并重启 relay 即可让电脑更新。自己编译的电脑端程序不会自动更新。仓库不能匿名下载时，按 [部署指引](../agent-setup.md) 第 4.1 节自建下载点（连同 `manifest.json` 与 `manifest.json.sig` 一起放）。
 
+## 远程查看页面（可选）
+
+开通后，智能体请你看的调试页可以在网页的「调试」里直接打开；没开通时，「调试」页会提示还打不开。
+
+1. 准备一个专用的域名，例如 `debug.example.com`，把 `*.debug.example.com` 解析到这台机器，并申请覆盖 `*.debug.example.com` 的通配证书。
+2. 在 nginx 里为它加一个站点，把所有请求转给 relay。这一段放在 `nginx.conf` 的站点旁边，沿用其中的 `kite_solo_relay` 与 `$kite_solo_connection`：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name *.debug.example.com;
+    ssl_certificate     /etc/nginx/certs/debug.pem;
+    ssl_certificate_key /etc/nginx/certs/debug.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location / {
+        proxy_pass http://kite_solo_relay;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $kite_solo_connection;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        client_max_body_size 64m;
+    }
+}
+```
+
+3. 在 relay 中设置 `KITE_RELAY_TUNNEL_DOMAIN=debug.example.com`（不带 `*.`），重启 relay，并重新加载 nginx。
+
 # Deploying the web entry with nginx (English)
 
 One HTTPS domain serves the web app, the relay API and the WebSocket, behind nginx.
@@ -29,3 +62,11 @@ One HTTPS domain serves the web app, the relay API and the WebSocket, behind ngi
 What nginx forwards: `/solo-auth/` goes to the relay unchanged, using the site's Secure session cookie and `X-CSRF-Token`; `/api/` maps to the relay's `/v1/`; the web WebSocket is `/ws/v1/web/connect`; `/install` and `/install.ps1` are the daemon install scripts.
 
 Use the desktop programs published by the [Kite GitHub Release workflow](../../.github/workflows/release.yml) by default: set `KITE_RELAY_DAEMON_RELEASE_BASE=https://github.com/lumenlanai/kite/releases` on the relay and set `KITE_RELAY_DAEMON_VERSION` to the tag to use. Also set `KITE_RELAY_DAEMON_AUTOUPDATE=1` and connected computers update themselves to that tag; to update them later, change the tag and restart the relay. Programs you build yourself do not update themselves. If the repository cannot be downloaded without signing in, host the files yourself as described in section 4.1 of the [deployment guide](../agent-setup.md), including `manifest.json` and `manifest.json.sig`.
+
+## Remote page viewing (optional)
+
+Once this is on, debug pages your agents ask you to look at open straight from Debug in the web app. Until then, Debug says they can't be opened yet.
+
+1. Pick a dedicated domain such as `debug.example.com`, point `*.debug.example.com` at this machine, and get a wildcard certificate that covers `*.debug.example.com`.
+2. Add an nginx site for it that forwards every request to the relay. Use the `server` block shown in the Chinese section above, next to the site in `nginx.conf`; it reuses `kite_solo_relay` and `$kite_solo_connection` from that file.
+3. Set `KITE_RELAY_TUNNEL_DOMAIN=debug.example.com` on the relay (without `*.`), restart the relay, and reload nginx.

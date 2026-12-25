@@ -4,7 +4,9 @@
 // 兼容地址 ?section=pending 会打开授权管理，并显示「等你决定」中的授权请求。
 import { computed, onMounted, ref } from 'vue'
 import { useFitViewportHeight } from '../composables/useFitViewportHeight'
+import { useNarrowDetail } from '../composables/useNarrowDetail'
 import { useRoute } from 'vue-router'
+import BackToList from '../components/common/BackToList.vue'
 import AuthzView from './AuthzView.vue'
 import AuditView from './AuditView.vue'
 import { useRouteDialogsStore } from '../stores/routeDialogs'
@@ -28,6 +30,12 @@ const shellEl = ref<HTMLElement | null>(null)
 useFitViewportHeight(shellEl)
 const route = useRoute()
 const sel = ref<Sel>(initialSel(route.query))
+// 带着去向进来的（旧地址、通知）直接看那一项；从导航进来先看列表。
+const { detail, showDetail, backToList } = useNarrowDetail(shellEl, !!route.query.section)
+function pick(v: Sel) {
+  sel.value = v
+  showDetail()
+}
 const dialogs = useRouteDialogsStore()
 onMounted(() => {
   if (route.query.section === 'pending') dialogs.open('waiting')
@@ -49,25 +57,25 @@ const title = computed(() => {
 </script>
 
 <template>
-  <div ref="shellEl" class="wb-shell" data-testid="security-view">
+  <div ref="shellEl" class="wb-shell wb-drill" :class="{ 'in-detail': detail }" data-testid="security-view">
     <aside class="wb-list">
       <div v-rail class="wb-list-scroll">
         <div class="wb-rail-head"><b>{{ t('topbar.tab.security') }}</b><span>{{ t('sec.rail.sub') }}</span></div>
         <p class="wb-group">{{ t('sec.group.authz') }}</p>
-        <button type="button" class="wb-item" :class="{ on: sel === 'manage' }" data-testid="sec-manage" @click="sel = 'manage'">
+        <button type="button" class="wb-item" :class="{ on: sel === 'manage' }" data-testid="sec-manage" @click="pick('manage')">
           <span class="wb-item-name"><b>{{ t('sec.item.manage') }}</b></span>
         </button>
         <p class="wb-group">{{ t('sec.group.audit') }}</p>
         <button
           v-for="a in AUDIT" :key="a.key" type="button" class="wb-item" :class="{ on: sel === `audit:${a.key}` }"
-          :data-testid="`sec-audit-${a.key || 'all'}`" @click="sel = `audit:${a.key}`"
+          :data-testid="`sec-audit-${a.key || 'all'}`" @click="pick(`audit:${a.key}`)"
         >
           <span class="wb-item-name"><b>{{ t(a.label) }}</b></span>
         </button>
       </div>
     </aside>
     <section class="wb-main sh-main">
-      <header class="wb-main-head"><h2 data-testid="sec-title">{{ title }}</h2></header>
+      <header class="wb-main-head"><BackToList @click="backToList" /><h2 data-testid="sec-title">{{ title }}</h2></header>
       <div :key="isAudit ? 'audit' : 'authz'" class="sh-body">
         <AuditView v-if="isAudit" embedded :category="auditCategory" />
         <AuthzView v-else embedded />
