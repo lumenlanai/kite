@@ -550,6 +550,24 @@ func warnRetiredActionUsageConfig(log *zap.Logger) {
 // safe because every admitted daemon is at least this release.
 const daemonMinVersionFloor = "v0.49.0"
 
+// loadInstallPublicKey reads the key a site that builds the computer programs itself
+// signs them with. A file that cannot be used stops the relay rather than falling back
+// to the built-in key.
+func loadInstallPublicKey(path string) (ed25519.PublicKey, error) {
+	if path = strings.TrimSpace(path); path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	var key ed25519.PublicKey
+	if err == nil {
+		key, err = release.ParsePublicKeyPEM(raw)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE %q must be a readable Ed25519 public key in PEM form: %w", path, err)
+	}
+	return key, nil
+}
+
 func LoadConfig(edition ext.Edition) (*Config, error) {
 	// Retired names must fail before any other startup validation, including when
 	// the replacement is also configured. Never echo configuration values.
@@ -877,16 +895,8 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	if err := checkDaemonMinVersion(cfg); err != nil {
 		return nil, err
 	}
-	// A site that builds the computer programs itself names its own public key. A file
-	// that cannot be used stops the relay rather than falling back to the built-in key.
-	if path := strings.TrimSpace(env("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE", "")); path != "" {
-		raw, err := os.ReadFile(path)
-		if err == nil {
-			cfg.InstallPublicKey, err = release.ParsePublicKeyPEM(raw)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE %q must be a readable Ed25519 public key in PEM form: %w", path, err)
-		}
+	if cfg.InstallPublicKey, err = loadInstallPublicKey(env("KITE_RELAY_INSTALL_PUBLIC_KEY_FILE", "")); err != nil {
+		return nil, err
 	}
 	if v := cfg.DaemonManualVersion; v != "" {
 		if _, err := release.Compare(v, v); err != nil || release.Baseline(v) != v {
