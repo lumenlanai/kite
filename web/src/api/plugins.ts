@@ -17,7 +17,7 @@ import type { MCPServiceInput, MCPToolInput } from './mcpServices'
 import { opsApi, type OpsCallResult } from './ops'
 
 export type { PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing, PluginRunOn, PluginSource, PluginTool, PluginView }
-export interface PluginCatalogPage { items: PluginListing[]; nextCursor?: string; /** 这个云鸢没有设置插件目录 */ unconfigured?: boolean }
+export interface PluginCatalogPage { items: PluginListing[]; nextCursor?: string; unconfigured?: boolean }
 export type PluginState = PluginView['state']
 export type PluginCredentialState = PluginView['credentialState']
 export type PluginCategory = 'ops' | 'product' | 'other'
