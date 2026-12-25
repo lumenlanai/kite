@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math/big"
 	"slices"
-	"time"
 
 	"github.com/lumenlanai/kite/internal/relay/flows"
 	"github.com/lumenlanai/kite/kit/agenttext"
@@ -218,13 +217,6 @@ func (t *flowTx) closeCard(id, status, answer string) {
 	if t.run.DecisionID == id {
 		t.run.DecisionID = ""
 	}
-}
-
-// resolveFlowCardTx ends a run's card if it is still open.
-func resolveFlowCardTx(ctx context.Context, tx *sql.Tx, id, status, answer, by, via string, at time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=?, resolved_by=?, resolved_via=?, resolved_at=?
-		WHERE id=? AND status='pending'`, status, sql.NullString{String: answer, Valid: answer != ""}, by, via, at, id)
-	return err
 }
 
 // announceFlowCards tells open pages about the run cards a change put up or

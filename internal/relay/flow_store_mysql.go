@@ -300,6 +300,9 @@ func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 		if err := voidOwnerFlowCalls(ctx, tx, owner); err != nil {
 			return err
 		}
+		if err := purgeFlowCardsTx(ctx, tx, owner); err != nil {
+			return err
+		}
 		if err := deleteByID(ctx, tx, ids, deleteFlowEvents, deleteFlowSteps, deleteFlowRuns); err != nil {
 			return err
 		}
@@ -307,7 +310,6 @@ func (s mysqlFlowStore) purgeOwner(ctx context.Context, owner string) error {
 			"DELETE FROM app_flow_versions WHERE flow_id IN (SELECT id FROM app_flows WHERE owner=?)",
 			"DELETE FROM app_flows WHERE owner=?",
 			"DELETE FROM app_flow_grants WHERE owner=?",
-			`DELETE FROM agent_decisions WHERE owner=? AND id LIKE 'fr\_%'`,
 		} {
 			if _, err := tx.ExecContext(ctx, query, owner); err != nil {
 				return err

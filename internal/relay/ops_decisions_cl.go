@@ -254,3 +254,16 @@ func opsDecisionArgs(ids []string) []any {
 	}
 	return out
 }
+
+// resolveFlowCardTx ends a run's card if it is still open.
+func resolveFlowCardTx(ctx context.Context, tx *sql.Tx, id, status, answer, by, via string, at time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=?, resolved_by=?, resolved_via=?, resolved_at=?
+		WHERE id=? AND status='pending'`, status, sql.NullString{String: answer, Valid: answer != ""}, by, via, at, id)
+	return err
+}
+
+// purgeFlowCardsTx drops the run cards of a user whose runs are being removed.
+func purgeFlowCardsTx(ctx context.Context, tx *sql.Tx, owner string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM agent_decisions WHERE owner=? AND id LIKE 'fr\_%'`, owner)
+	return err
+}
