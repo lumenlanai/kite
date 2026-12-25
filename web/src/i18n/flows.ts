@@ -1,4 +1,4 @@
-// 发布步骤与验收环境：请求被拒时说给用户的话（一个码一句）、确认卡、「允许智能体自己开始」弹框。
+// 发布步骤与验收环境：请求被拒时说给用户的话（一个码一句）、确认卡、「允许智能体自己开始」弹框、停下后由本人处理的弹框。
 export const flowsZh = {
   'flow.err.invalid': '步骤填写有问题，改好后再保存',
   'flow.err.versionConflict': '步骤刚被改过，请重新打开',
@@ -120,6 +120,21 @@ export const flowsZh = {
   'flow.grant.state.revoked': '已关掉',
   'flow.grant.added': '已允许',
   'flow.grant.removed': '已关掉',
+  'flow.settle.title.release': '{what} 的发布',
+  'flow.settle.title.environment': '{what} 的验收环境',
+  'flow.settle.state.awaiting_approval': '等你确认',
+  'flow.settle.state.paused': '这一次已暂停',
+  'flow.settle.why': '原因',
+  'flow.settle.next': '下一步',
+  'flow.settle.step': '步骤',
+  'flow.settle.left': '没清理掉',
+  'flow.settle.on': '操作内容',
+  'flow.settle.at': '第 {n} 步，共 {total} 步',
+  'flow.settle.act.applied': '已经生效',
+  'flow.settle.act.not_applied': '没有生效',
+  'flow.settle.act.handled': '我已处理',
+  'flow.settle.act.console_checked': '我已在控制台确认',
+  'flow.settle.act.retry': '重试',
 }
 
 export const flowsEn: Record<keyof typeof flowsZh, string> = {
@@ -243,4 +258,19 @@ export const flowsEn: Record<keyof typeof flowsZh, string> = {
   'flow.grant.state.revoked': 'Turned off',
   'flow.grant.added': 'Allowed',
   'flow.grant.removed': 'Turned off',
+  'flow.settle.title.release': 'Release of {what}',
+  'flow.settle.title.environment': 'Test environment for {what}',
+  'flow.settle.state.awaiting_approval': 'Waiting for you',
+  'flow.settle.state.paused': 'This run is paused',
+  'flow.settle.why': 'Reason',
+  'flow.settle.next': 'Next',
+  'flow.settle.step': 'Step',
+  'flow.settle.left': 'Not cleaned up',
+  'flow.settle.on': 'What it does',
+  'flow.settle.at': 'Step {n} of {total}',
+  'flow.settle.act.applied': 'It did',
+  'flow.settle.act.not_applied': 'It didn’t',
+  'flow.settle.act.handled': 'I’ve handled it',
+  'flow.settle.act.console_checked': 'I’ve checked in the console',
+  'flow.settle.act.retry': 'Try again',
 }

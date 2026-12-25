@@ -213,7 +213,7 @@ try {
       }
       // flow：点下去被拒，提示浮在上面；弹框填错时说明贴在输入框下面浮着。
       const parts = () => page.evaluate(() => [...document.querySelectorAll('.dc, .dc *, .apd-box, .apd-box *')].filter((e) => !e.closest('.fg-bad')).map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map((n) => Math.round(n)).join() }).join('|'))
-      for (const [name, button, seen] of [['release-offline', 'flow-card-yes', '.toast'], ['grant-refused', 'flow-grant-allow', '.toast'], ['grant-bad', 'flow-grant-allow', '.fg-bad']]) {
+      for (const [name, button, seen] of [['release-offline', 'flow-card-yes', '.toast'], ['grant-refused', 'flow-grant-allow', '.toast'], ['grant-bad', 'flow-grant-allow', '.fg-bad'], ['settle-failed', 'flow-settle-applied', '.toast']]) {
         await page.goto(sceneUrl('flow', lang.name, theme, { case: name }))
         await page.locator(`[data-testid="${button}"]:enabled`).waitFor({ timeout: 30000 })
         await page.waitForTimeout(300)
@@ -246,6 +246,18 @@ try {
         await page.waitForTimeout(300)
         check(!hidden && !await cut() && before === await parts(), `${tag} flow/${name} ${width}: 有行或按钮没完整显示（${hidden}），或展开后挪了位置`)
         if (more) await page.screenshot({ path: path.join(out, `${tag}-card-${name}-${width}-open.png`) })
+      }
+      // 处理弹框：换成最新状态后，弹框和还在的按钮都在原处；没有横向溢出，按钮都在框里。
+      const kept = () => page.evaluate(() => [...document.querySelectorAll('.apd-box, .fs-judge *, [data-testid="flow-settle-close"]')].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map((n) => Math.round(n)).join() }).join('|'))
+      for (const width of [1500, 390]) for (const name of ['settle-conflict', 'settle-cleanup', 'settle-console', 'settle-none']) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.goto(sceneUrl('flow', lang.name, theme, { case: name }))
+        await page.locator('[data-testid="flow-settle-close"]').waitFor({ timeout: 30000 })
+        const before = await kept()
+        if (name === 'settle-conflict') { await page.locator('[data-testid="flow-settle-applied"]:enabled').click(); await page.locator('.toast').first().waitFor({ timeout: 10000 }) }
+        const wide = await page.evaluate(() => [...document.querySelectorAll('.apd-box, .fs-body, .fs-acts, .fs-acts button')].some((e) => e.scrollWidth > e.clientWidth + 1))
+        check(!wide && before === await kept(), `${tag} flow/${name} ${width}: 横向溢出，或换内容后按钮挪了位置`)
+        await page.screenshot({ path: path.join(out, `${tag}-${name}-${width}.png`) })
       }
       check(consoleErrors.length === 0, `${tag}: 控制台有报错 ${JSON.stringify(consoleErrors.slice(0, 3))}`)
       results.push({ tag, approvalCards: cards.length, briefCards: briefs.length, brief: { folded: folded?.card, opened: opened?.card }, flows })

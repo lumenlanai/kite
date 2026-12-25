@@ -134,6 +134,8 @@ export interface FlowRunCurrent {
   index: number
   total: number
   actions: FlowAction[]
+  /** The user can do something on the web that the reader cannot. */
+  needsUser: boolean
   releaseAt?: string
   address?: string
 }
@@ -149,6 +151,8 @@ export interface FlowRun extends FlowRunSummary {
   notifySession?: string
   decisionId?: string
   actions: FlowAction[]
+  /** As in FlowRunCurrent. */
+  needsUser: boolean
 }
 export interface FlowStepView {
   stepId: string

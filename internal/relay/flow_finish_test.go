@@ -220,6 +220,10 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	mcpCheck.True(t, view.Current.Reason != nil && slices.ContainsFunc(view.Steps, func(s wire.FlowStepView) bool {
 		return s.StepID == "flaky" && s.Reason != nil
 	}), view.Steps)
+	// Only a reader who cannot do it is told that the user can.
+	agents, err := app.flowReadRun(ctx, flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, false)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, []bool{false, false, true, true}, []bool{view.NeedsUser, view.Current.NeedsUser, agents.NeedsUser, agents.Current.NeedsUser})
 	mcpCheck.Equal(t, wire.FlowErrRunActive, again("write-out").Error())
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
 	// Retries on their own stay quiet; failing after the user's retry is told.

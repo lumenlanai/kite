@@ -88,7 +88,7 @@ function run(state: FlowRunState, patch: Partial<SampleRun> = {}, stepState: Flo
   return {
     runId: `run_${state}`, flowId: plan.flowId, app: 'release', product, kind: environment ? 'environment' : 'release',
     versionLabel: plan.inputs.version, state, rev: 5, startedAt: at(-6), by: { kind: 'me', name: '' }, ready: false, plan,
-    steps: stepViews(plan, current, stepState), spentEstimate: cny(0), deadline: at(54), eventsNext: 3, actions: [],
+    steps: stepViews(plan, current, stepState), spentEstimate: cny(0), deadline: at(54), eventsNext: 3, actions: [], needsUser: false,
     ...patch,
   }
 }
