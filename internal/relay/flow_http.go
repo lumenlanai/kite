@@ -9,18 +9,18 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// The routes of release flows and test environments. Each one checks who is
-// asking and then answers that the feature is not available yet: the engine
-// behind them is not wired in.
+// The routes of release flows and test environments. Those of runs and grants
+// check who is asking and then answer that the feature is not available yet:
+// the engine behind them is not wired in.
 func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	if a.cfg.opsOff || a.cfg.mcpServicesOff {
 		return
 	}
 	read, write := a.flowStub(false), a.flowStub(true)
-	web.GET("/flows", read)
-	web.POST("/flows", write)
-	web.GET("/flows/:id", read)
-	web.POST("/flows/:id/preview", write)
+	web.GET("/flows", a.getFlows)
+	web.POST("/flows", a.postFlow)
+	web.GET("/flows/:id", a.getFlow)
+	web.POST("/flows/:id/preview", a.postFlowPreview)
 	web.GET("/flow-runs", read)
 	web.POST("/flow-runs", write)
 	web.GET("/flow-runs/:id", read)
