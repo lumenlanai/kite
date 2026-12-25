@@ -549,6 +549,14 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 		case sessiontools.EventSessionResumed:
 			stateKey = "notice.member.state.resumed"
 		case sessiontools.EventSessionStatus:
+			if text("source") == turnErrorSource {
+				if reason := turnErrorReason(loc, text("summary"), text("code")); reason != "" {
+					state = agenttext.T(loc, "notice.member.state.turn_failed_reason", agenttext.P{"reason": reason})
+				} else {
+					state = agenttext.T(loc, "notice.member.state.turn_failed", nil)
+				}
+				break
+			}
 			selfReported = true
 			switch text("state") {
 			case sessiontools.StatusDelivered:

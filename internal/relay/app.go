@@ -162,6 +162,7 @@ type App struct {
 	deliveryWaiters    deliveryWaiterSet
 	deliveryReceipts   deliveryReceiptQueue
 	interruptEndedAt   sync.Map // session ID → most recent native turn end observed by this relay
+	stopRequested      sync.Map // session ID → 最近一次被叫停的那一轮代际
 	// leadSweepMu / leadSweepCursor：领队结算维护扫描的键集游标（跨轮保留，见 reconcileActionLeadSettlements）。
 	leadSweepMu     sync.Mutex
 	leadSweepCursor string
@@ -2934,7 +2935,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		// 执行智能体这一轮停了：不论它有没有交报告，领队都该被叫醒去看一眼，而不是等满超时。
 		// 事件本身幂等，已交报告的那一轮领队也只是多收到一条「它停了」的事实。
 		a.emitWorkerTurnIdle(sess, ev.Generation)
-		if err := a.storeLoopTurnDone(frameCtx, sess, ev.Generation, ev.Message, ev.ModelStop, turnDoneSucceeded(ev), ev.Background...); err != nil {
+		if err := a.storeLoopTurnDone(frameCtx, sess, ev.Generation, ev); err != nil {
 			a.log.Warn("turn policy persistence failed", zap.Error(err))
 		}
 		if ev.ModelStop != nil {
@@ -6289,6 +6290,10 @@ func (a *App) stopSessionAs(actor, srcIP, ua, sessionID, auditExtra string) stri
 	f, err := wire.NewFrame(wire.TypeSessionStop, wire.SessionStop{SessionID: sessionID})
 	if err != nil {
 		return "internal"
+	}
+	// 记下叫停的是哪一轮：这一轮以什么方式收尾都不算报错停下。
+	if s, ok := a.sessions.Get(sessionID); ok && s.PhaseGeneration != "" {
+		a.stopRequested.Store(sessionID, s.PhaseGeneration)
 	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditSessionStop, MachineID: machineID, SessionID: sessionID, Actor: actor,

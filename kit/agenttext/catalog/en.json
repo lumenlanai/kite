@@ -428,6 +428,8 @@
   "notice.member.state.ruling_return_failed": "the ruling did not reach the submitter; the host needs to handle it ({code})",
   "notice.member.state.self_reported_suffix": " (its own words)",
   "notice.member.state.timer_exhausted": "its timer ({note}) has used all {count} wakes and stopped; it may still be waiting on something, please take a look",
+  "notice.member.state.turn_failed": "stopped on an error",
+  "notice.member.state.turn_failed_reason": "stopped on an error: {reason}",
   "notice.member.state.updated": "updated its status",
   "notice.member.unknown_lane": "a member lane",
   "notice.member.unknown_title": "a dispatched conversation",
