@@ -1311,6 +1311,16 @@
   },
   {
     "set": "core",
+    "name": "0372_app_flows.sql",
+    "sha256": "615f753e3887898cfa8cf463cc51b0d289dd97f5861b505a9899fd524650161f"
+  },
+  {
+    "set": "core",
+    "name": "0373_flow_links.sql",
+    "sha256": "3316faede340ecb5dee7d9903c3d31810e019cf5d698f97f5a48e18fea8a5e28"
+  },
+  {
+    "set": "core",
     "name": "0374_ops_app_permissions.sql",
     "sha256": "0396400dbce8bc793ccb1772f5e47c44038eb8897c55f3bdaeb182f8238b23fe"
   }

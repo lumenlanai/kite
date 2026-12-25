@@ -75,7 +75,7 @@ type AgentDecisionStore interface {
 	ResolveDecision(ctx context.Context, owner, id, status, answer, by, via string, at time.Time) (AgentDecision, bool, error)
 	// MarkDecisionDelivered 记下已结束的待决项在发问会话里送到了哪儿（只记第一次）。
 	MarkDecisionDelivered(ctx context.Context, owner, id, via string, at time.Time) error
-	// DueDecisions 列出到期仍在等的待决项（过期清扫用）。
+	// DueDecisions 列出到期仍在等的待决项（过期清扫用）。运行确认卡不在内，由引擎连同运行一起到期。
 	DueDecisions(ctx context.Context, now time.Time, limit int) ([]AgentDecision, error)
 	// ListTaskDecisions 列出发问会话属于某条行动的待决项（任何状态，最新的在前；牵线 J2：主持换人后答复要跟着走）。
 	ListTaskDecisions(ctx context.Context, owner, taskID string, limit int) ([]AgentDecision, error)
@@ -251,7 +251,7 @@ func (s *memAgentDecisionStore) DueDecisions(_ context.Context, now time.Time, l
 	defer s.mu.RUnlock()
 	out := []AgentDecision{}
 	for _, d := range s.rows {
-		if d.pending() && d.ExpiresAt != nil && !d.ExpiresAt.After(now) {
+		if d.pending() && !isFlowRunRef(d.ID) && d.ExpiresAt != nil && !d.ExpiresAt.After(now) {
 			out = append(out, cloneDecision(d))
 		}
 	}
@@ -609,8 +609,8 @@ func (s *mysqlAgentDecisionStore) DueDecisions(ctx context.Context, now time.Tim
 		limit = 200
 	}
 	return s.queryDecisions(ctx, `SELECT `+agentDecisionColumns+` FROM agent_decisions
-		WHERE status=? AND expires_at IS NOT NULL AND expires_at<=? ORDER BY expires_at LIMIT ?`,
-		decisionPending, now.UTC(), limit)
+		WHERE status=? AND expires_at IS NOT NULL AND expires_at<=? AND id NOT LIKE ? ORDER BY expires_at LIMIT ?`,
+		decisionPending, now.UTC(), flowRunCardPattern, limit)
 }
 
 func dossierExpandCardsQ(ctx context.Context, q dossierSQLQuery, owner, taskID string) ([]AgentDecision, error) {

@@ -7,10 +7,12 @@ import { accountOptions } from '@lumenlanai/kite-web/hooks'
 // 只在此一处维护「码 → 文案」，各 API helper 统一经 humanizeError 出消息，避免每处各写各的映射漂移。
 import { t } from '../i18n'
 import type { MessageKey } from '../i18n/messages'
+import { FLOW_ERRORS } from './flowErrors'
 import { parseJsonObject } from '../util/jsonObject'
 
 // 已知裸码 → i18n key。新增后端码时**只**在这里加一行（并补 messages.ts 的 error.* 文案）。
 const CODE_KEYS: Record<string, MessageKey> = {
+  ...FLOW_ERRORS,
   custom_agent_invalid: 'agentCustom.err.invalid',
   custom_agent_name_taken: 'agentCustom.err.nameTaken',
   custom_agent_bin_not_found: 'agentCustom.err.binNotFound',

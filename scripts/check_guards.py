@@ -44,6 +44,7 @@ from scripts.guards import (  # noqa: E402
     g_t1_transitions,
     g_w1_core_imports,
     g_w2_code_texts,
+    g_w3_flow_codes,
     g_yn1_codex_no_screen_busy,
 )
 from scripts.guards.core import (  # noqa: E402
@@ -87,6 +88,7 @@ GATES: list[Gate] = [
     g_q7_schedule.GATE,
     g_q8.GATE,
     g_w2_code_texts.GATE,
+    g_w3_flow_codes.GATE,
     g_l1_backend_text.GATE,
     g_rl1_real_cli_layout.GATE,
     g_yn1_codex_no_screen_busy.GATE,

@@ -46,7 +46,8 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 	const tag = "v0.43.0-rc.1"
 	const changedAsset = "kite-daemon-linux-amd64"
 	for _, name := range []string{"success", "wrong key", "missing key", "missing asset", "extra asset", "wrong sums digest", "changed asset",
-		"release-v2", "missing server", "changed server", "duplicate server checksum", "extra server checksum", "no desktop fallback"} {
+		"release-v3", "missing server", "changed server", "duplicate server checksum", "extra server checksum", "no desktop fallback",
+		"missing launcher", "changed launcher", "unsummed launcher"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(name string, data []byte) {
@@ -62,18 +63,27 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 				assets[asset] = fmt.Sprintf("%x", sha256.Sum256(content))
 			}
 			const server = "kite-server-linux-amd64.tar.gz"
+			const launcher = "kite-launcher-windows-arm64.exe"
 			set := "desktop"
 			switch name {
-			case "release-v2", "missing server", "changed server", "duplicate server checksum", "extra server checksum", "no desktop fallback":
-				set = "release-v2"
+			case "release-v3", "missing server", "changed server", "duplicate server checksum", "extra server checksum", "no desktop fallback",
+				"missing launcher", "changed launcher", "unsummed launcher":
+				set = "release-v3"
+				for _, asset := range []string{"kite-launcher-linux-amd64", "kite-launcher-linux-arm64", "kite-launcher-darwin-amd64", "kite-launcher-darwin-arm64", "kite-launcher-windows-amd64.exe", launcher} {
+					write(asset, []byte(asset))
+					assets[asset] = fmt.Sprintf("%x", sha256.Sum256([]byte(asset)))
+				}
 				if name != "no desktop fallback" {
 					write(server, []byte(server))
 					assets[server] = fmt.Sprintf("%x", sha256.Sum256([]byte(server)))
 				}
 			}
 			sums := release.SHA256SUMS(assets)
-			if set == "release-v2" {
+			if set == "desktop" {
 				sums = append(sums, fmt.Appendf(nil, "%064x  kite-launcher-linux-amd64\n", 1)...)
+			}
+			if name == "unsummed launcher" {
+				sums = []byte(strings.Replace(string(sums), assets[launcher]+"  "+launcher+"\n", "", 1))
 			}
 			switch name {
 			case "duplicate server checksum":
@@ -99,6 +109,12 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 				digest = strings.Repeat("0", 64)
 			case "changed asset":
 				write(changedAsset, []byte("Kite"+changedAsset[4:]))
+			case "changed launcher":
+				write(launcher, []byte(launcher+"!"))
+			case "missing launcher":
+				if err := os.Remove(filepath.Join(dir, launcher)); err != nil {
+					t.Fatal(err)
+				}
 			case "changed server":
 				write(server, []byte(server+"!"))
 			case "missing server":
@@ -126,7 +142,7 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 				}
 			}
 			err := run([]string{"sign", "-assets", set, "-dist", dir, "-version", tag, "-sums", filepath.Join(dir, "SHA256SUMS"), "-sums-sha256", digest}, getenv, publicKey)
-			if name != "success" && name != "release-v2" {
+			if name != "success" && name != "release-v3" {
 				checkError(err)
 				for _, artifact := range []string{manifestFile, signatureFile} {
 					if _, err := os.Stat(filepath.Join(dir, artifact)); !errors.Is(err, os.ErrNotExist) {
@@ -139,7 +155,7 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 				t.Fatal(err)
 			}
 			verify := []string{"verify", "-assets", set, "-dist", dir, "-version", tag}
-			if set == "release-v2" {
+			if set == "release-v3" {
 				checkError(run([]string{"verify", "-assets", "desktop", "-dist", dir, "-version", tag}, getenv, publicKey))
 			}
 			if err := run(verify, func(string) string { t.Fatal("verify read the environment"); return "" }, publicKey); err != nil {
@@ -156,8 +172,8 @@ func TestSignWritesVerifiableManifest(t *testing.T) {
 	}
 }
 
-// Run the workflow's actual packaging step against built-file fixtures so CI
-// checks the archive and sign input without creating a tag or signing a release.
+// Run the workflow's actual packaging and signing steps against built-file
+// fixtures, without creating a tag or using the release signing key.
 func TestReleaseWorkflowPackagesSignedDistribution(t *testing.T) {
 	read := func(path string) []byte {
 		t.Helper()
@@ -177,7 +193,9 @@ func TestReleaseWorkflowPackagesSignedDistribution(t *testing.T) {
 		}
 	}
 	workflow := struct {
-		Jobs map[string]struct{ Steps []struct{ ID, Run string } }
+		Jobs map[string]struct {
+			Steps []struct{ ID, Name, Run string }
+		}
 	}{}
 	if err := yaml.Unmarshal(read("../../.github/workflows/release.yml"), &workflow); err != nil {
 		t.Fatal(err)
@@ -275,27 +293,69 @@ exec /usr/bin/git -C "$KITE_PACK_SOURCE" "$@"
 	if len(want) != 0 {
 		t.Fatalf("archive missing required paths: %v", want)
 	}
-	// The sign job downloads only the assets in scope, plus the original SHA256SUMS.
-	launchers, err := filepath.Glob(dir + "/kite-launcher-*")
-	if err != nil || len(launchers) != 6 {
-		t.Fatalf("launcher count %d: %v", len(launchers), err)
-	}
-	for _, name := range launchers {
-		if err := os.Remove(name); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// The sign job's own steps run against a stand-in draft release. Its signer
+	// records the arguments, which are replayed here with the development key.
+	write(work+"/bin/gh", []byte(`#!/usr/bin/env bash
+set -eu
+case "$2" in
+view) echo true ;;
+download)
+  shift 3
+  patterns=()
+  while (($#)); do
+    if [[ "$1" == -p ]]; then patterns+=("$2"); else [[ "$1" == -D ]]; dest="$2"; fi
+    shift 2
+  done
+  mkdir -p "$dest"
+  for pattern in "${patterns[@]}"; do cp "$KITE_DRAFT"/$pattern "$dest/"; done ;;
+upload) shift 4; cp "$@" "$KITE_DRAFT/" ;;
+*) exit 1 ;;
+esac
+`), 0755)
+	write(work+"/releasesign", []byte(`#!/usr/bin/env bash
+printf '%s\n' "$@" > "$RUNNER_TEMP/releasesign.args"
+`), 0755)
 	pub := read("../../lib/release/testdata/release_signing_pubkey.pem")
 	private := read("../../lib/release/testdata/DEV_ONLY_signing_key.pem")
 	getenv := func(string) string { return string(private) }
-	if err := run([]string{"sign", "-assets", "release-v2", "-dist", dir, "-version", tag, "-sums", sumsFile, "-sums-sha256", sumsSHA}, getenv, pub); err != nil {
-		t.Fatal(err)
+	var replayed []string
+	for _, step := range workflow.Jobs["sign"].Steps {
+		if step.Run == "" || step.Name == "Build the release signer" || step.Name == "Publish verified release" {
+			continue
+		}
+		cmd := exec.CommandContext(t.Context(), "bash", "-eo", "pipefail", "-c", step.Run)
+		cmd.Env = append(os.Environ(), "PATH="+work+"/bin:"+os.Getenv("PATH"),
+			"KITE_DRAFT="+dir, "RUNNER_TEMP="+work, "RELEASE_TAG="+tag, "SUMS_SHA256="+sumsSHA)
+		if result, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", step.Name, err, result)
+		}
+		raw, err := os.ReadFile(work + "/releasesign.args")
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if err := run(args, getenv, pub); err != nil {
+			t.Fatalf("%s: %v", step.Name, err)
+		}
+		replayed = append(replayed, args[0]+" "+args[2])
+		if err := os.Remove(work + "/releasesign.args"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(replayed, ", "); got != "sign release-v3, verify release-v3" {
+		t.Fatalf("signer calls = %q", got)
 	}
 	manifest, err := release.ParseManifest(read(dir + "/manifest.json"))
-	if err != nil || len(manifest.Artifacts) != 7 {
+	if err != nil || len(manifest.Artifacts) != 13 {
 		t.Fatalf("signed assets %#v: %v", manifest, err)
 	}
-	if err := run([]string{"verify", "-assets", "release-v2", "-dist", dir, "-version", tag}, getenv, pub); err != nil {
-		t.Fatal(err)
+	for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64.exe", "windows-arm64.exe"} {
+		name := "kite-launcher-" + platform
+		if err := manifest.VerifyArtifact(name, fmt.Sprintf("%x", sha256.Sum256(read(dir+"/"+name)))); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

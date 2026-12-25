@@ -19,6 +19,14 @@ export interface AppCallReply {
   callId?: string
   decision?: OpsNeedsConfirmation
   code?: string
+  detail?: AppCallDetail
+}
+export interface AppCallDetail {
+  source: 'plugin' | 'kite'
+  message: string
+  field?: string
+  reason?: string
+  vendorCode?: string
 }
 export interface OpsNeedsConfirmation {
   status: 'needs_confirmation'
