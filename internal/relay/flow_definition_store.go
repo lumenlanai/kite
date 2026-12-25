@@ -154,12 +154,17 @@ func (s flowDefStore) save(ctx context.Context, f flowRow, base int, v flowVersi
 	return err
 }
 
-const flowSummaryColumns = "r.id,r.flow_id,f.app,f.product_id,f.product_name,r.kind,r.version_label,r.state,r.code,r.rev,r.started_at_ms,r.finished_at_ms"
+const flowSummaryColumns = "r.id,r.flow_id,f.app,f.product_id,f.product_name,r.kind,r.version_label,r.state,r.code,r.rev,r.started_at_ms,r.finished_at_ms," +
+	"JSON_EXTRACT(r.plan,'$.requestedBy')"
 
 func scanFlowRunSummary(row interface{ Scan(...any) error }) (wire.FlowRunSummary, error) {
 	var r wire.FlowRunSummary
 	var started, finished sql.NullInt64
-	err := row.Scan(&r.RunID, &r.FlowID, &r.App, &r.Product.ID, &r.Product.Name, &r.Kind, &r.VersionLabel, &r.State, &r.Code, &r.Rev, &started, &finished)
+	var by []byte
+	err := row.Scan(&r.RunID, &r.FlowID, &r.App, &r.Product.ID, &r.Product.Name, &r.Kind, &r.VersionLabel, &r.State, &r.Code, &r.Rev, &started, &finished, &by)
+	if err == nil && by != nil {
+		err = json.Unmarshal(by, &r.By)
+	}
 	r.StartedAt, r.FinishedAt = flowTime(started.Int64), flowTime(finished.Int64)
 	return r, err
 }

@@ -54,6 +54,11 @@ describe('kite-app-ui', () => {
     expect([root.getAttribute('data-theme'), root.getAttribute('lang'), app.theme, app.locale]).toEqual(['light', 'en-US', 'light', 'en-US'])
     expect(root.style.getPropertyValue('--color-text-primary')).toBe('#222222')
     expect(routes).toEqual(['/x?a=1', '/y?'])
+    // 运行更新：只报版本变新的；连接断过叫一次重取
+    const heard: unknown[] = []
+    app.onRuns((runs, resync) => heard.push([runs.length, resync]))
+    for (const patch of [{ runs: [{ runId: 'rn_1', rev: 2, state: 'running' }] }, { theme: 'light', runsSync: 1 }]) push(APP_RPC_METHODS.hostContextChanged, patch)
+    expect(heard).toEqual([[1, false], [0, true]])
     await app.back({ path: '/list' })
     expect(link.request).toHaveBeenLastCalledWith('kite/back', { fallback: { path: '/list', query: {} } })
     const detail = { source: 'plugin', message: '不能这样写' }

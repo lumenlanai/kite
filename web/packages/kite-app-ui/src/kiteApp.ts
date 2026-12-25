@@ -24,7 +24,18 @@ export interface HostContext {
   styles?: { variables?: Record<string, string> }
   viewState?: unknown
   containerDimensions?: { width?: number; height?: number }
+  /** 这个应用看得到的运行里，打开之后有过更新的。只说「第几版了」，内容自己重取。 */
+  runs?: RunUpdate[]
+  /** 变了就说明和云鸢的连接断过：开着的内容都重取一次。 */
+  runsSync?: number
   [key: string]: unknown
+}
+
+export interface RunUpdate {
+  runId: string
+  rev: number
+  state: string
+  stepId?: string
 }
 
 export interface HostInit {
@@ -182,6 +193,8 @@ export interface KiteApp {
   back(fallback: { path: string; query?: Record<string, string> }): Promise<void>
   onRoute(handler: (route: KiteRoute) => void): () => void
   onHostContext(handler: (ctx: HostContext) => void): () => void
+  /** 运行有更新时叫一声：runs 是版本变新了的那些；resync 为真时连接断过，开着的内容都重取。 */
+  onRuns(handler: (runs: RunUpdate[], resync: boolean) => void): () => void
   /** 打开宿主的界面；宿主弹框关上后返回，changed 为真表示里面改动了数据（应用据此重读）。 */
   hostOpen(target: HostTarget, params?: Record<string, unknown>): Promise<{ changed: boolean }>
   saveState(state: unknown): Promise<void>
@@ -205,12 +218,23 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     route = { path: next.path || '/', query: { ...next.query } }
     for (const handler of routeHandlers) handler(route)
   }
+  const runHandlers = new Set<(runs: RunUpdate[], resync: boolean) => void>()
+  const revs = new Map<string, number>()
+  let synced = 0
+  function takeRuns() {
+    const newer = (ctx.runs ?? []).filter((run) => run.rev > (revs.get(run.runId) ?? -1))
+    for (const run of newer) revs.set(run.runId, run.rev)
+    const resync = (ctx.runsSync ?? 0) > synced
+    synced = ctx.runsSync ?? synced
+    if (newer.length || resync) for (const handler of runHandlers) handler(newer, resync)
+  }
   host.onNotification((method, params) => {
     if (method !== METHODS.hostContextChanged || !params) return
     const patch = params as HostContext
     ctx = { ...ctx, ...patch, styles: { variables: { ...ctx.styles?.variables, ...patch.styles?.variables } } }
     applyHostContext(ctx)
     for (const handler of ctxHandlers) handler(ctx)
+    takeRuns()
     if (patch[ROUTE_KEY]) setRoute(patch[ROUTE_KEY] as KiteRoute)
   })
 
@@ -220,6 +244,7 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       const init = raw as Partial<HostInit>
       ctx = init.hostContext ?? {}
       applyHostContext(ctx)
+      takeRuns()
       host.notify(METHODS.initialized)
       setRoute(ctx[ROUTE_KEY] as KiteRoute | undefined)
       return { ...init, hostContext: ctx, viewState: ctx.viewState ?? null } as HostInit
@@ -260,6 +285,10 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     onHostContext(handler) {
       ctxHandlers.add(handler)
       return () => ctxHandlers.delete(handler)
+    },
+    onRuns(handler) {
+      runHandlers.add(handler)
+      return () => runHandlers.delete(handler)
     },
     async hostOpen(target, params) {
       const reply = (await host.request(METHODS.hostOpen, { target, ...params })) as { changed?: unknown } | undefined

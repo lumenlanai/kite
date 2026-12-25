@@ -1,7 +1,7 @@
 // Release flows and test environments. Mirrors wire/flows.go field by field.
 import type { LocalText, Money, OpsActor, OpsPreview } from './events'
 
-export interface FlowRunEvent { runId: string; rev: number; state: FlowRunState; stepId?: string }
+export interface FlowRunEvent { runId: string; rev: number; state: FlowRunState; stepId?: string; installs?: string[]; missed?: boolean }
 
 export type FlowKind = 'release' | 'environment'
 export type FlowStepKind = 'tool' | 'entry' | 'check' | 'hold' | 'confirm'
@@ -119,9 +119,26 @@ export interface FlowRunSummary {
   rev: number
   startedAt?: string
   finishedAt?: string
+  by: OpsActor
+  ready: boolean
+  current?: FlowRunCurrent
+}
+export interface FlowRunCurrent {
+  stepId: string
+  label: LocalText
+  kind: FlowStepKind
+  state: FlowStepState
+  code?: FlowReason
+  reason?: LocalText
+  next?: LocalText
+  index: number
+  total: number
+  actions: FlowAction[]
+  releaseAt?: string
+  address?: string
 }
 export interface FlowRun extends FlowRunSummary {
-  plan: FlowPlan
+  plan?: FlowPlan
   steps: FlowStepView[]
   outcome?: string
   spentEstimate: Money
@@ -164,7 +181,7 @@ export interface FlowGrant {
 export interface FlowPage { flows: Flow[]; next?: string }
 export interface FlowDetail { flow: Flow; current: FlowVersion; diff?: FlowDiff }
 export interface FlowRunPage { runs: FlowRunSummary[]; next?: string }
-export interface FlowEventPage { events: FlowEvent[]; next: number }
+export interface FlowEventPage { events: FlowEvent[]; next: number; more: boolean }
 export interface FlowGrantList { grants: FlowGrant[] }
 
 export interface SaveFlow {

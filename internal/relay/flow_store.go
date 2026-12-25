@@ -40,6 +40,10 @@ type flowStore interface {
 	// due lists unleased runs with something to move.
 	due(ctx context.Context, now int64, limit int) ([]string, error)
 	lastSeq(ctx context.Context, runID string) (int64, error)
+	// list returns an account's runs, newest first.
+	list(ctx context.Context, owner string, q flowRunQuery) ([]flowRun, error)
+	// events returns part of a run's log, oldest first, and whether there is more.
+	events(ctx context.Context, runID string, q flowEventQuery) ([]wire.FlowEvent, bool, error)
 	// postpone puts off an unleased run without reading its plan.
 	postpone(ctx context.Context, runID string, now, until int64) error
 	purgeOwner(ctx context.Context, owner string) error

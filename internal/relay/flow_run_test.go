@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -451,4 +453,117 @@ func flowWaitingStepCases(t *testing.T) {
 	_, err = app.flow.client.Get(private.URL) // as when a name resolves there
 	mcpCheck.ErrorIs(t, err, errFlowCheckAddress)
 	mcpCheck.Equal(t, int32(0), reached.Load())
+}
+
+func flowReadCases(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	mcpCheck.NoError(t, app.flowStore().purgeOwner(t.Context(), "user-alice"))
+	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
+	first := flowTestToolStep("one")
+	first.Tool.Plugin = "ghost-plugin" // nobody knows its name
+	flowTestPlanner(app, map[string]wire.FlowDefinition{"read": flowTestDefinition("read", first, flowTestToolStep("two"))})
+	install := func(name string) string {
+		origin := serveAddonFixture(t, app, "1.0.0", `,"description":{"en":"Runs","zh":"运行"}`, nil, addonFixtureOptions{name: name, prefix: name,
+			protocol: "1.4", servers: `{}`, tools: `{}`, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html>")},
+			app: `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main",
+				"uses":["kite:kite_get_plugin"],"permissions":["flow_runs"]}`, assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# Runs")}})
+		return installAddonFixture(t, app, router, "alice", previewAddonFixture(t, router, origin, name)).InstallID
+	}
+	own, other := install("release"), install("watcher")
+	otherApp := flows.Caller{Kind: flows.CallerApp, Owner: "user-alice", InstallID: other}
+	// Another application's request leaves nothing behind.
+	_, err := app.flowRequest(t.Context(), otherApp, flowTestRequest("read"))
+	mcpCheck.Equal(t, wire.FlowErrNotFound, err.Error())
+	_, err = app.flowStore().byKey(t.Context(), "user-alice", "key-read")
+	mcpCheck.ErrorIs(t, err, errFlowMissing)
+	mine, theirs := fakeWebConn("user-alice", false), fakeWebConn("user-bob", false)
+	mine.userWeb, theirs.userWeb = true, true
+	app.hub.addWeb(mine)
+	app.hub.addWeb(theirs)
+	told := func() (last wire.FlowRunEvent) {
+		app.flow.wg.Wait()
+		for _, frame := range collectDaemonFrames(mine) {
+			if frame.Type == wire.TypeFlowRun {
+				var event wire.FlowRunEvent
+				mcpCheck.NoError(t, frame.Decode(&event))
+				last = event
+			}
+		}
+		return last
+	}
+	id := flowTestApprove(t, app, "read")
+	flowTickOnce(t, app) // no plugins: the run pauses at its first step
+	run, _ := flowTestRead(t, app, id)
+	event := told()
+	mcpCheck.Equal(t, []any{id, run.Rev, wire.FlowRunPaused, "one"}, []any{event.RunID, event.Rev, event.State, event.StepID})
+	mcpCheck.Equal(t, []string{own}, event.Installs)
+	mcpCheck.Equal(t, 0, len(collectDaemonFrames(theirs)))
+
+	web := relaytestHTTP(router, "alice")
+	list := web.Request(http.MethodGet, "/v1/flow-runs?active=true&productId=read", nil).Body.String()
+	mcpCheck.True(t, strings.Contains(list, `"index":1,"total":2`) && strings.Contains(list, `"by":{"kind":"agent"`), list)
+	mcpCheck.True(t, strings.Contains(list, id) && !strings.Contains(list, `"steps"`) && !strings.Contains(list, `"plan"`), list)
+	one := web.Request(http.MethodGet, "/v1/flow-runs/"+id, nil).Body.String()
+	mcpCheck.True(t, strings.Contains(one, `"en":"The service isn’t available right now"`) && !strings.Contains(one, `"plan"`), one)
+	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/flow-runs/"+id+"?plan=1", nil).Body.String(), `"planDigest"`)
+	mcpCheck.Equal(t, http.StatusNotFound, relaytestHTTP(router, "bob").Request(http.MethodGet, "/v1/flow-runs/"+id, nil).Code)
+
+	ownApp := flows.Caller{Kind: flows.CallerApp, Owner: "user-alice", InstallID: own}
+	view, err := app.flowReadRun(t.Context(), ownApp, id, false)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, []string{wire.FlowActionResume, wire.FlowActionStop}, view.Actions)
+	_, err = app.flowReadRun(t.Context(), otherApp, id, false)
+	mcpCheck.Equal(t, wire.FlowErrNotFound, err.Error())
+	mcpCheck.NoError(t, app.setAppPermissions(t.Context(), "user-alice", other, map[string]string{"flow_runs": "allow"}))
+	view, err = app.flowReadRun(t.Context(), otherApp, id, false)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, []string{}, view.Actions)
+	_, err = app.flowControl(t.Context(), otherApp, id, wire.FlowActionStop, run.Rev)
+	mcpCheck.Equal(t, wire.FlowErrNotFound, err.Error())
+	// The user's own pause offers an agent no way to lift it.
+	paused, err := app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionResume, run.Rev)
+	mcpCheck.NoError(t, err)
+	paused, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionPause, paused.Rev)
+	mcpCheck.NoError(t, err)
+	view, err = app.flowReadRun(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, false)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, []string{wire.FlowActionStop}, view.Actions)
+	mcpCheck.ElementsMatch(t, []string{own, other}, told().Installs)
+
+	// Who may see it cannot be read: the page is told to fetch again, nothing else.
+	rename := func(from, to string) {
+		_, err := app.addons.db.ExecContext(context.Background(), "RENAME TABLE "+from+" TO "+to)
+		mcpCheck.NoError(t, err)
+	}
+	rename("addon_installs", "addon_installs_flow_fixture")
+	restore := sync.OnceFunc(func() { rename("addon_installs_flow_fixture", "addon_installs") })
+	t.Cleanup(restore)
+	mcpCheck.NoError(t, app.flowStore().update(t.Context(), id, app.flowNow(), func(flow *flowTx) error {
+		flow.log("two", "unheard")
+		return nil
+	}))
+	mcpCheck.Equal(t, wire.FlowRunEvent{Missed: true}, told())
+	restore()
+
+	// One step's lines, the last of them first, then back and forward again.
+	read := func(query string) (page wire.FlowEventPage, seqs []int64) {
+		reply := web.Request(http.MethodGet, "/v1/flow-runs/"+id+"/events?stepId=one&limit=1"+query, nil)
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &page))
+		for _, line := range page.Events {
+			seqs = append(seqs, line.Seq)
+		}
+		return page, seqs
+	}
+	mcpCheck.NoError(t, app.flowStore().update(t.Context(), id, app.flowNow(), func(flow *flowTx) error {
+		flow.log("one", "first")
+		flow.log("two", "elsewhere")
+		flow.log("one", "second")
+		return nil
+	}))
+	last, tail := read("")
+	mcpCheck.Equal(t, []any{"second", true}, []any{last.Events[0].Text, last.More})
+	earlier, _ := read("&before=" + strconv.FormatInt(tail[0], 10))
+	mcpCheck.Equal(t, []any{"first", false}, []any{earlier.Events[0].Text, earlier.More})
+	next, _ := read("&after=" + strconv.FormatInt(earlier.Events[0].Seq, 10))
+	mcpCheck.Equal(t, []any{"second", false, last.Next}, []any{next.Events[0].Text, next.More, next.Next})
 }

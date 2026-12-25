@@ -21,7 +21,7 @@ export interface RunSteps extends RunBrief { steps: FlowStepView[] }
 /** 产品的一个用途（发布或验收环境）和它最近的一次；run 空着是还没有过。 */
 export interface Slot { flowId: string; kind: FlowKind; run?: RunBrief }
 export interface ProductNow { product: FlowProduct; slots: Slot[] }
-export interface PastRun extends FlowRunSummary { by?: { mine: boolean; name: string } }
+export type PastRun = FlowRunSummary
 /** more：往这次取的方向上还有没有；next：下次从哪一行之后续读。 */
 export interface OutputPage { events: FlowEvent[]; next: number; more: boolean }
 export interface FlowContent { version: FlowVersion; diff?: FlowDiff }

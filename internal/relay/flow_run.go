@@ -30,6 +30,8 @@ type flowFrozen struct {
 	// tools the checks before the run used.
 	Steps     []flowFrozenStep `json:"steps"`
 	Preflight []flowFrozenStep `json:"preflight,omitempty"`
+	// RequestedBy is who asked for the run.
+	RequestedBy wire.OpsActor `json:"requestedBy"`
 }
 
 func (f flowFrozen) versionLabel() string {
@@ -316,7 +318,7 @@ func flowTime(ms int64) string {
 func flowSummary(frozen flowFrozen, run flowRun) wire.FlowRunSummary {
 	return wire.FlowRunSummary{RunID: run.ID, FlowID: run.FlowID, App: frozen.App, Product: frozen.Definition.Product,
 		Kind: run.Kind, VersionLabel: run.VersionLabel, State: run.State, Code: run.Code, Rev: run.Rev,
-		StartedAt: flowTime(run.StartedAt), FinishedAt: flowTime(run.FinishedAt)}
+		StartedAt: flowTime(run.StartedAt), FinishedAt: flowTime(run.FinishedAt), By: frozen.RequestedBy}
 }
 
 // flowView is the run as its readers see it. eventsNext is the newest log line.
@@ -325,7 +327,7 @@ func flowView(run flowRun, steps []flowRunStep, eventsNext int64) (wire.FlowRun,
 	if err := json.Unmarshal([]byte(run.Plan), &frozen); err != nil {
 		return wire.FlowRun{}, err
 	}
-	view := wire.FlowRun{FlowRunSummary: flowSummary(frozen, run), Plan: frozen.Plan, Steps: []wire.FlowStepView{},
+	view := wire.FlowRun{FlowRunSummary: flowSummary(frozen, run), Plan: &frozen.Plan, Steps: []wire.FlowStepView{},
 		Outcome: run.Outcome, SpentEstimate: wire.Money{Currency: run.Currency}, Deadline: flowTime(run.DeadlineAt),
 		ReleaseAt: flowTime(run.ReleaseAt), EventsNext: eventsNext, NotifySession: run.NotifySession,
 		DecisionID: run.DecisionID, Actions: flowActions(frozen, run, steps)}
