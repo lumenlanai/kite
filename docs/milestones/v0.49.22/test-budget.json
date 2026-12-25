@@ -8,6 +8,13 @@
       "maxNetTestLines": 780,
       "reason": "确认卡由授权钩子作答是全新路径，用例起真实钩子进程、走真实本机 socket 的公用支架，设计估算未计入。作答、没接住回原路径、只答一次且结果如实各一个函数，另一个函数钉系统与版本开关；缺菜单帧时的权限、真机用例和网页提示扩在已有用例里。另有一个画面夹具。关停不互等、别人的框不撤销收卡、放手后补算各补一行断言。"
     },
+    "SUBAGENT": {
+      "newFunctions": 1,
+      "maxNewFunctions": 1,
+      "netTestLines": 95,
+      "maxNetTestLines": 120,
+      "reason": "前台子任务运行中可打开：守护进程扩在已有过程请求用例里（一个写文件小闭包），网页加一条找不到后自动再取的用例。返工加卡住即停与重新同步后进度恢复两处断言。"
+    },
     "OPENCODE_LEFTOVER": {
       "newFunctions": 1,
       "maxNewFunctions": 1,
