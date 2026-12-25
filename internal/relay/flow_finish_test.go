@@ -99,8 +99,8 @@ func (v *flowVendor) read(context.Context, flowRun, flowFrozen, wire.FlowTool, [
 }
 
 // Stopping, waiting for what left, cleanup and the deadlines, with MySQL.
-func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor, answer func(gin.H, string)) {
-	vendor := func(unread bool) { answer(gin.H{"status": "unknown", "notCreated": !unread}, "") }
+func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor, plugin func(gin.H, string)) {
+	vendor := func(unread bool) { plugin(gin.H{"status": "unknown", "notCreated": !unread}, "") }
 	ctx := t.Context()
 	mcpCheck.NoError(t, app.flowStore().purgeOwner(ctx, "user-alice"))
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
@@ -344,7 +344,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	clock.pass(flowProbeSettle)
 	turn(2)
 	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionApplied)
-	answer(gin.H{}, "timeout")
+	plugin(gin.H{}, "timeout")
 	clock.pass(flowSendWindow)
 	turn(2)
 	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
@@ -361,7 +361,7 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 		Hold: &wire.FlowHold{MaxMinutes: 5, While: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ok", Equals: json.RawMessage(`{"$from":"point.ok"}`)}}}))
 	v.unknown = "point"
 	turn(2)
-	answer(gin.H{"status": "unknown", "result": gin.H{"created": []gin.H{{"kind": "server", "id": "a"}}}}, "")
+	plugin(gin.H{"status": "unknown", "result": gin.H{"created": []gin.H{{"kind": "server", "id": "a"}}}}, "")
 	clock.pass(flowSendWindow + flowProbeSettle)
 	turn(2)
 	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
