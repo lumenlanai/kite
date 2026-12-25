@@ -33,7 +33,7 @@ func run(args []string, getenv func(string) string, trustedPEM []byte) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dist := flags.String("dist", "", "release assets directory")
 	version := flags.String("version", "", "release tag")
-	assets := flags.String("assets", string(releasedist.DesktopAssets), "desktop or release-v2")
+	assets := flags.String("assets", string(releasedist.DesktopAssets), "desktop or release-v3")
 	var sums, sumsSHA256 string
 	if args[0] == "sign" {
 		flags.StringVar(&sums, "sums", "", "build SHA256SUMS file")
