@@ -124,7 +124,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	script := func(mode string) wire.FlowStep {
 		return wire.FlowStep{ID: "notes", Label: wire.LocalText{ZH: "脚本", EN: "Script"}, Kind: wire.FlowStepEntry, TimeoutSec: 60,
 			Entry: &wire.FlowEntry{Machine: "m-mcp-fixture", Entry: "shop", Mode: mode,
-				Args: json.RawMessage(`{"version":{"$join":["v",{"$input":"version"}]}}`),
+				Args:   json.RawMessage(`{"version":{"$join":["v",{"$input":"version"}]}}`),
 				Script: wire.FlowScript{Path: "release.sh", Commit: "0123456789012345678901234567890123456789", SHA256: sha256Hex([]byte(body))}}}
 	}
 

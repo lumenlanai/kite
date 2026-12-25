@@ -51,10 +51,10 @@ type flowFrozenStep struct {
 	Cap        *wire.Money           `json:"cap,omitempty"`
 	MaxMinutes int                   `json:"maxMinutes,omitempty"`
 	Deletes    []wire.OpsPreviewItem `json:"deletes,omitempty"`
+	Script     *wire.FlowScript      `json:"script,omitempty"`
 
 	// DeleteLimit is what the flow says a step may delete.
 	DeleteLimit *wire.FlowDeletes `json:"deleteLimit,omitempty"`
-	Script     *wire.FlowScript      `json:"script,omitempty"`
 }
 
 // readFlowFrozen reads app_flow_runs.plan back for the checks made before a
