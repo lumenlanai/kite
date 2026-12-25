@@ -148,6 +148,7 @@ func (a *App) withdrawOpsDecisionTx(ctx context.Context, decisionID, callID, act
 	ctx = context.WithoutCancel(ctx)
 	if settled {
 		a.logOpsCallToAction(ctx, call)
+		a.warnFlowWake(ctx, call)
 	}
 	if len(changed) != 0 {
 		a.emitOpsSettlement(ctx, call.ID, changed...)
@@ -206,6 +207,7 @@ func (a *App) postWithdrawnOpsCalls(ctx context.Context, calls []opsCall) {
 	for _, call := range calls {
 		a.logOpsCallToAction(ctx, call)
 		a.emitOpsSettlement(ctx, call.ID)
+		a.warnFlowWake(ctx, call)
 	}
 }
 
