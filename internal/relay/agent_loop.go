@@ -170,6 +170,9 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	if strings.HasPrefix(d.ID, "bk_") {
 		v.Kind = "bot_result"
 	}
+	if isFlowRunRef(d.ID) {
+		v.Kind = decisionKindFlowRun
+	}
 	if json.Valid([]byte(d.Context)) {
 		switch {
 		case strings.HasPrefix(d.ID, customAgentDecisionPrefix):
@@ -505,8 +508,8 @@ func (a *App) restorePendingDecisions(ctx context.Context) {
 		return
 	}
 	for _, d := range list {
-		if isPermissionAskRef(d.ID) {
-			continue // 不是对话里的提问卡：只在「等你决定」里答
+		if isPermissionAskRef(d.ID) || isFlowRunRef(d.ID) {
+			continue // 不是对话里的提问卡：只在「等你决定」里处理
 		}
 		agent := ""
 		if s, ok := a.sessions.Get(d.SessionID); ok {
@@ -1104,6 +1107,10 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 		}
 		if jsonx.DecodeStrict(raw, &p) != nil || p.DecisionID == "" || len(p.DecisionID) > 160 {
 			return nil, errors.New("invalid_arguments")
+		}
+		if isFlowRunRef(p.DecisionID) {
+			// 要撤掉确认卡就停止那次运行。
+			return nil, errors.New(wire.FlowErrUserOnly)
 		}
 		if isViewRef(p.DecisionID) {
 			return a.viewToolWithdraw(ctx, c, p.DecisionID)
