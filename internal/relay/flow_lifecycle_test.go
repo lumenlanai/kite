@@ -85,6 +85,8 @@ func flowTestVendor(app *App, answer func(tool string, args gin.H, request []byt
 		switch reply.broken {
 		case "denied":
 			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+		case "deadline":
+			return nil, context.DeadlineExceeded
 		case "timeout":
 			return nil, http.ErrHandlerTimeout
 		case "disconnect":
