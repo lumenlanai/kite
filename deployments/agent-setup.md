@@ -128,7 +128,7 @@ The relay's [shell installer](../internal/relay/installtmpl/install.sh.tmpl) and
 - `<KITE_RELAY_DAEMON_RELEASE_BASE>/download/<version>/<file>` when `KITE_RELAY_DAEMON_VERSION` is set to `<version>`, or
 - `<KITE_RELAY_DAEMON_RELEASE_BASE>/download/<latest tag>/<file>` when it is not. The relay reads the latest tag from `<KITE_RELAY_DAEMON_RELEASE_BASE>/latest/download/manifest.json`.
 
-Before it installs anything, the script checks both files against the release's signed manifest. The relay must be able to download that manifest and its signature from the same address. If it cannot verify them, or a file does not match, the script says why and installs nothing. Only programs from Kite's signed releases pass this check; programs you build yourself are refused. Kite releases older than v0.54.0 do not list `kite-launcher` in the manifest, so they cannot be installed this way.
+Before it installs anything, the script checks both files against the release's signed manifest. The relay must be able to download that manifest and its signature from the same address. If it cannot verify them, or a file does not match, the script says why and installs nothing. Only programs from Kite's signed releases pass this check; programs you build yourself are refused. A release whose manifest does not list `kite-launcher` cannot be installed this way; choose a newer one.
 
 `<os>` is `linux` or `darwin` and `<arch>` is `amd64` or `arm64` for the shell script. If `KITE_RELAY_DAEMON_RELEASE_BASE` is empty, the script stops and says so.
 
@@ -159,7 +159,7 @@ If the command says it has expired or was already used, ask the user to generate
 
 With `KITE_RELAY_DAEMON_AUTOUPDATE=1`, connected computers update themselves: change `KITE_RELAY_DAEMON_VERSION` to a newer tag (and, when you host the files yourself, put that tag's files in place first), then restart the relay. A computer waits while its conversations are working. Computers that the site marks "Update manually" were connected with an older install command and do not update themselves. Generate a new command on the site and run it on that computer once. It only updates the programs and keeps the computer connected, so no new authorization is needed; after that the computer updates itself.
 
-When you upgrade the server, also change `KITE_RELAY_DAEMON_VERSION` to the computer program version you want new computers to install (v0.54.0 or later) and, when you host the files yourself, put that tag's files in place first. A relay still pinned to an older version makes the install command stop and ask for an administrator.
+When you upgrade the server, also change `KITE_RELAY_DAEMON_VERSION` to the computer program version you want new computers to install (a release whose manifest lists both `kite-daemon` and `kite-launcher`) and, when you host the files yourself, put that tag's files in place first. A relay still pinned to an older version makes the install command stop and ask for an administrator.
 
 If the computer was connected before but no longer shows up, or stays offline (for example after it was removed from the site, or the site's database was rebuilt), run `kite-daemon logout` on that computer first, then run a newly generated command.
 
