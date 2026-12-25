@@ -2,9 +2,6 @@ package relay
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
 	"math/big"
 	"slices"
 	"time"
@@ -40,29 +37,15 @@ func (a *App) flowSpent(ctx context.Context, r flowSnapshot) (int64, error) {
 		if step.Tool == nil || step.Tool.MaxMinutes == 0 || row.CallID == "" {
 			continue
 		}
-		var status string
-		var sent sql.NullInt64
-		var preview, created []byte
-		db := a.sqlDB()
-		if db == nil {
-			return 0, nil // without the database no call was ever sent
-		}
-		err := db.QueryRowContext(ctx, "SELECT status,flow_sent_at_ms,preview_json,flow_created FROM ops_calls WHERE id=? AND via='flow'", row.CallID).
-			Scan(&status, &sent, &preview, &created)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+		call, err := a.readFlowQuote(ctx, row.CallID)
 		if err != nil {
 			return 0, err
 		}
-		var made []flowCreated
-		_ = json.Unmarshal(created, &made)
 		// Nothing runs that was never sent, failed, or was looked for and not there.
-		if !sent.Valid || len(made) == 0 && (status == "failed" || slices.Contains(book.Absent, step.ID)) {
+		if call.sentAt == 0 || !call.built && (call.status == "failed" || slices.Contains(book.Absent, step.ID)) {
 			continue
 		}
-		var shown opsStoredPreview
-		if json.Unmarshal(preview, &shown) != nil || shown.Quote == nil || shown.Quote.Unit.Currency != r.run.Currency {
+		if call.quote == nil || call.quote.Unit.Currency != r.run.Currency {
 			continue
 		}
 		until := a.flowNow()
@@ -72,7 +55,7 @@ func (a *App) flowSpent(ctx context.Context, r flowSnapshot) (int64, error) {
 		if at, released := flowReleased(r.frozen.Definition, r.run.Outcome, r.steps, step.ID); released {
 			until = min(until, at)
 		}
-		spent := new(big.Int).Mul(big.NewInt(shown.Quote.Unit.AmountMinor), big.NewInt(max(until-sent.Int64, 0)))
+		spent := new(big.Int).Mul(big.NewInt(call.quote.Unit.AmountMinor), big.NewInt(max(until-call.sentAt, 0)))
 		total.Add(total, flowRoundUp(new(big.Rat).SetFrac(spent, big.NewInt(time.Hour.Milliseconds()))))
 	}
 	if !total.IsInt64() {
