@@ -572,7 +572,10 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
     ['candidate', { ...one, kite_get_app_data: only({}) }],
     ['environment', { ...one, kite_get_app_data: only(typed), flicker_get_briefing: () => ({ milestone: 'ms_1', version: 'v1.8.0', plans: { draft: null, effective: { versionId: 'pv_1', state: 'effective', digest: 'd' } } }) }],
   ]) await run(over, full, async (page, F, tag) => {
-    await F.locator(T('delivery-main')).click()
+    // 填地址是旁边的次按钮，主按钮去「发布」；两个按钮并排也要放得下
+    await F.locator(T('delivery-main')).waitFor()
+    if (name === 'environment') await deliveryChecks(page, F, tag, 'environment-home')
+    await F.locator(name === 'environment' ? '.dh-acts button >> nth=0' : T('delivery-main')).click()
     await F.locator(T('k-dialog')).waitFor({ timeout: 10_000 })
     await deliveryChecks(page, F, tag, name, true)
   })
