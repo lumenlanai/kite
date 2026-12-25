@@ -289,15 +289,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				launchModel = id
 			}
 		}
-		var patch []dshPatchEntry
-		if hasLaunch {
-			patch = []dshPatchEntry{dshACPLaunchEntry(launchProvider, launchModel)}
-		}
-		if keyResult.Identity.Source == "key" {
-			patch = append(patch, dshSavedKeyPatch(headlessSelectionSource{ctx: startCtx, vendor: meta.vendor, dir: cmd.Dir, env: cmd.Env,
-				extraArgs: spec.ExtraArgs, profile: "acp", savedKey: true, launch: &managed.launch})...)
-		}
-		if len(patch) > 0 {
+		if patch := dshACPPatch(startCtx, cmd, meta.vendor, spec.ExtraArgs, &managed.launch, keyResult.Identity.Source == "key", hasLaunch, launchProvider, launchModel); len(patch) > 0 {
 			var args []string
 			args, cleanupPatch, err = stageDSHPatch("", patch)
 			if err != nil {

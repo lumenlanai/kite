@@ -412,7 +412,7 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				notify(wire.DeliverWritten, "")
 				done := func() {
 					f := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{
-						SessionID: phaseTestSID, RunID: s.RunID, Generation: gen, Code: code,
+						SessionID: phaseTestSID, Generation: gen, Code: code,
 					})
 					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "M1", SessionID: phaseTestSID, DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
 						t.Fatal(err)

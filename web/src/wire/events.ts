@@ -3544,8 +3544,7 @@ export interface TermDelivered {
   failedAttachments?: AttachmentFailure[]
   generation?: string
   notSubmitted?: boolean
-  erased?: boolean
-  turnDoneFollows?: boolean
+  erased?: boolean; turnDoneFollows?: boolean
   returnedToStaged?: boolean
   attempt?: number
   via?: 'pty' | 'queue' | 'acp'

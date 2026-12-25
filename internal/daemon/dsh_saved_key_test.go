@@ -159,14 +159,13 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 			if done.Code != wire.DSRErrorAgentQuotaExhausted || !receipt.TurnDoneFollows {
 				t.Fatalf("余额不足没有写明: code=%s turnDoneFollows=%v", done.Code, receipt.TurnDoneFollows)
 			}
-			link := newRemoteTestLink(sup.cfg)
-			link.runtimeKeys, link.sup = sup.runtimeKeys, sup
+			link := &RelayLink{cfg: sup.cfg, log: zap.NewNop(), ctx: t.Context(), remote: newRemoteInitiator(), runtimeKeys: sup.runtimeKeys, sup: sup}
 			if resp := link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "one-" + string(source), Agent: "deepseek", Prompt: "hi", KeySource: source, KeyVersion: version}); resp.Error != "" {
 				t.Fatalf("一次性运行失败: %s %s", resp.ErrorCode, resp.Error)
 			}
 			check("一次性运行")
 			launch, _ := resolveManagedLaunch("deepseek-harness")
-			link.probeReadinessCatalog(t.Context(), launch, runtimePlan(source, version)) // 假运行包没有模型目录，只看它收到什么
+			_, _ = link.probeReadinessCatalog(t.Context(), launch, runtimePlan(source, version)) // 假运行包没有模型目录，只看它收到什么
 			check("模型目录探测")
 		})
 	}

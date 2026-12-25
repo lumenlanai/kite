@@ -96,7 +96,7 @@ func (s *runtimeKeys) EnvFor(ctx context.Context, vendor string, base []string, 
 		plan = plans[0]
 	}
 	keyEnv := spec.KeyEnv
-	if spec.Agent == "deepseek-harness" {
+	if isSelfRuntime(wire.VendorOf(vendor)) {
 		keyEnv = dshSavedKeyEnv
 	}
 	return s.environment(ctx, base, purpose, plan, keyEnv)

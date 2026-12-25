@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"gopkg.in/yaml.v3"
@@ -38,6 +40,18 @@ func dshACPLaunchEntry(provider, model string) dshPatchEntry {
 // dshSavedKeyEnv 是云鸢保存的 DeepSeek 钥匙交给 DSH 时用的变量名。DSH 先查自己的登录文件、再查启动环境：
 // 沿用 DEEPSEEK_API_KEY 时，登录文件里的同名项会盖住保存的这把。
 const dshSavedKeyEnv = "KITE_DEEPSEEK_API_KEY"
+
+// dshACPPatch 是一次对话启动要叠加的全部配置：选定的模型，以及保存钥匙来源下的专用变量名。
+func dshACPPatch(ctx context.Context, cmd *exec.Cmd, vendor string, extraArgs []string, launch *managedLaunch, savedKey, selected bool, provider, model string) (patch []dshPatchEntry) {
+	if selected {
+		patch = []dshPatchEntry{dshACPLaunchEntry(provider, model)}
+	}
+	if savedKey {
+		patch = append(patch, dshSavedKeyPatch(headlessSelectionSource{ctx: ctx, vendor: vendor, dir: cmd.Dir, env: cmd.Env,
+			extraArgs: extraArgs, profile: "acp", savedKey: true, launch: launch})...)
+	}
+	return patch
+}
 
 // dshSavedKeyPatch 把读 DeepSeek 钥匙的三个插件指到 dshSavedKeyEnv。补丁会整项替换 config，所以先带上现有配置；
 // 读不到配置时只写变量名。明文 apiKey 一项去掉：它优先于变量名，也不能落进补丁文件。
