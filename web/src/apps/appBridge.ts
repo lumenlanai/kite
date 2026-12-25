@@ -36,6 +36,8 @@ interface BridgeOptions {
   /** 宿主画浮层确认卡，用户处理（或「稍后」）后返回。 */
   confirm: (decision: OpsNeedsConfirmation) => Promise<ConfirmOutcome>
   navigate: (path: string, query: Record<string, string>, replace: boolean) => void
+  /** 退回应用里的上一处；没有上一处时换成给出的地址，不多出一条历史，也不离开应用。 */
+  back: (path: string, query: Record<string, string>) => void
   /** 打开宿主自己的界面；目标或参数不对返回 null，这个应用不能用时以 AppApiError 拒绝，否则给出「有没有改动」。 */
   hostOpen: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null
   /** 浮层确认「将打开 {host}」；用户点打开才返回 true。 */
@@ -57,7 +59,7 @@ export interface AppBridge {
 }
 
 /** 应用内子路径：以 / 开头，不含 ? # \ 与控制字符，不含 //；逐段解码后不能是 .、..，也不能含 / 。 */
-function cleanSubpath(path: string): boolean {
+export function cleanSubpath(path: string): boolean {
   if (!path.startsWith('/') || path.includes('//') || /[?#\\\u0000-\u001f\u007f]/.test(path)) return false
   for (const seg of path.slice(1).split('/')) {
     if (seg === '') continue
@@ -209,7 +211,8 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
         case APP_RPC_METHODS.toolsList: reply(id, { tools: o.tools().map((t) => ({ ...t, inputSchema: { type: 'object' } })) }); return
         case APP_RPC_METHODS.openLink: reply(id, await openLink(params)); return
         case APP_RPC_METHODS.setViewState: reply(id, await setViewState(params)); return
-        case APP_RPC_METHODS.navigate: navigate(params); reply(id, {}); return
+        case APP_RPC_METHODS.navigate: o.navigate(...placeOf(params), params.replace === true); reply(id, {}); return
+        case APP_RPC_METHODS.back: o.back(...placeOf(params.fallback)); reply(id, {}); return
         case APP_RPC_METHODS.hostOpen: reply(id, await hostOpen(params)); return
         default: fail(id, -32601, 'method_not_found', o.errorText('method_not_found'))
       }
@@ -245,7 +248,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     const why = (got.result as { structuredContent?: { permission?: unknown; serviceId?: unknown; risk?: unknown } } | undefined)?.structuredContent
     const permission = code === APP_ERROR_CODES.permissionRequired ? why?.permission : undefined
     if (code === APP_ERROR_CODES.opsNotAllowed && typeof why?.serviceId === 'string' && why.risk !== 'read') o.policyOff(why.serviceId, why.risk as OpsRisk)
-    throw failure(code, typeof permission === 'string' ? { permission } : {})
+    throw failure(code, { ...(typeof permission === 'string' ? { permission } : {}), ...(got.detail ? { detail: got.detail } : {}) })
   }
 
   // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。
@@ -299,17 +302,19 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     return {}
   }
 
-  function navigate(params: Record<string, unknown>) {
-    const path = typeof params.path === 'string' ? params.path : ''
+  /** 应用要去的地方：路径不干净、带了宿主保留的参数，都整次拒绝。 */
+  function placeOf(to: unknown): [string, Record<string, string>] {
+    const { path: raw, query: asked } = (to ?? {}) as Record<string, unknown>
+    const path = typeof raw === 'string' ? raw : ''
     const invalid = () => new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
     if (!cleanSubpath(path)) throw invalid()
     const query: Record<string, string> = {}
-    for (const [k, v] of Object.entries((params.query ?? {}) as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries((asked ?? {}) as Record<string, unknown>)) {
       // 宿主用来打开自己界面的参数（设置、等你决定、插件深链等）应用不能带：带了整次导航拒绝。
       if (isHostReservedQuery(k)) throw invalid()
       if (typeof v === 'string') query[k] = v
     }
-    o.navigate(path, query, params.replace === true)
+    return [path, query]
   }
 
   async function hostOpen(params: Record<string, unknown>) {

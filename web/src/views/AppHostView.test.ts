@@ -22,7 +22,7 @@ import { dismissToast, useToasts } from '../composables/useToast'
 // 之后一切消息只走宿主转移给它的那个端口。
 vi.mock('../api/apps', async (orig) => ({
   ...(await orig<typeof import('../api/apps')>()),
-  appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), putLinks: vi.fn() },
+  appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), getLinks: vi.fn(), putLinks: vi.fn() },
 }))
 // 框架能打开的地址由真浏览器拦，在 e2e/app-host-geometry.mjs 里验
 vi.mock('../apps/frameLimit', () => ({ limitFrames: vi.fn(async () => true) }))
@@ -101,7 +101,7 @@ beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)
-  for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState, api.putLinks]) m.mockReset()
+  for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState, api.getLinks, api.putLinks]) m.mockReset()
   answered.mockReset()
   answered.mockResolvedValue(null)
   api.getState.mockResolvedValue({ state: null, maxBytes: 65536 })
@@ -279,6 +279,11 @@ describe('应用宿主', () => {
     api.call.mockResolvedValue({ status: 'done', result: { n: 1 } })
     app.call(5)
     expect((await app.reply(5)).result).toEqual({ n: 1 })
+    // 没收的原因原样带给应用
+    const detail = { source: 'plugin' as const, message: '第二条不能这样写', field: 'items[1]' }
+    api.call.mockResolvedValue({ status: 'failed', code: 'invalid_params', detail })
+    app.call(7)
+    expect((await app.reply(7)).error).toMatchObject({ code: -32008, data: { toolCode: 'invalid_params', detail } })
     // kite/navigate：宿主用来开自己界面的参数（设置、等你决定、插件深链等）与不干净的路径一律拒绝（-32602），路由不动
     const nav = async (id: number, params: Record<string, unknown>) => { app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/navigate', params }); return (await app.reply(id)).error?.code }
     const refused: Record<string, unknown>[] = [
@@ -295,6 +300,24 @@ describe('应用宿主', () => {
     expect(router.currentRoute.value.fullPath).toBe('/apps/ops')
     expect(await nav(120, { path: '/nodes', query: { q: 'x' } })).toBeUndefined()
     expect(router.currentRoute.value.fullPath).toBe('/apps/ops/nodes?q=x')
+    // kite/back：有上一处就退回去，连点只退一步；没有上一处就换成给出的地址，不多出一条历史
+    const push = vi.spyOn(router, 'push')
+    const goBack = (id: number, path: string, query = {}) => app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/back', params: { fallback: { path, query } } })
+    const leave = vi.spyOn(router, 'back').mockImplementation(() => {}) // 浏览器后退要过一会儿才到
+    goBack(121, '/x')
+    goBack(122, '/x')
+    await app.reply(122)
+    expect(leave).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.fullPath).toBe('/apps/ops/nodes?q=x')
+    leave.mockRestore()
+    router.back()
+    await settle(() => router.currentRoute.value.fullPath === '/apps/ops')
+    goBack(123, '/x', { q: 'z' })
+    await settle(() => router.currentRoute.value.fullPath === '/apps/ops/x?q=z')
+    goBack(124, '/x', { settings: 'storage' })
+    expect((await app.reply(124)).error?.code).toBe(-32602)
+    expect(push).not.toHaveBeenCalled()
+    push.mockRestore()
     // 地址上有宿主保留参数时，下发给应用的路由里不带它们
     await router.push('/apps/ops/nodes?settings=plugins&plugin=p1&q=y')
     await settle(() => {
@@ -311,7 +334,7 @@ describe('应用宿主', () => {
     await new Promise<void>((r) => setImmediate(r))
     await new Promise<void>((r) => setImmediate(r))
     expect(app.inbox.some((m) => m.id === 6)).toBe(false)
-    expect(api.call).toHaveBeenCalledTimes(1)
+    expect(api.call).toHaveBeenCalledTimes(2)
   })
 
   it('要用到的插件没准备好：逐项写原因与下一步，好了自己打开；缺一项权限说清是哪一项，应用只能打开自己的权限', async () => {
@@ -448,6 +471,20 @@ describe('应用宿主', () => {
     for (const [target, params] of [['settings', {}], ['session', { sessionId: 's_1', force: true }], ['session.new', { ...start, sessionId: 's_1' }], ['session.new', { ...start, key: 'plan-1' }]] as const)
       expect((await ask(target, params)).error?.code).toBe(-32602)
 
+    // 打开另一个应用：只限清单里列出的；装着就去那里，没装就去插件页，应用收到的一样
+    const { app: own } = plugin() as { app: object }
+    const list = [plugin({ ...third('denied'), app: { ...own, canOpen: ['board', 'notes'] } }), plugin({ installId: 'ad_board', name: 'board' }), plugin({ installId: 'ad_mail', name: 'mail' })]
+    useAppsStore().setPlugins(list)
+    expect((await ask('app.open', { app: 'mail' })).error?.data?.code).toBe('app_not_allowed')
+    for (const more of [{ path: 'x' }, { path: `/${'a'.repeat(512)}` }, { query: { a: 1 } }, { query: Object.fromEntries([...'abcdefghi'].map((k) => [k, ''])) }, { installId: 'ad_board' }])
+      expect((await ask('app.open', { app: 'board', ...more })).error?.code).toBe(-32602)
+    expect(push).not.toHaveBeenCalled()
+    expect((await ask('app.open', { app: 'board', path: '/a/b', query: { q: '1', settings: 'storage' } })).result).toEqual({ changed: false })
+    expect((await ask('app.open', { app: 'notes' })).result).toEqual({ changed: false })
+    expect(push.mock.calls.map((c) => c[0])).toEqual([{ path: '/apps/board/a/b', query: { q: '1' } }, { path: '/apps/ops', query: { settings: 'plugins', add: 'install', plugin: 'notes' } }])
+    push.mockClear()
+    useAppsStore().setPlugins([plugin(third('denied'))])
+
     // 打得开与打不开，应用收到的一样；打不开时用户看到一句提示
     vi.mocked(getTaskRecord).mockImplementation(async (task) => { if (task !== 't_1') throw new Error('not_found'); return {} as never })
     vi.mocked(readDoc).mockImplementation(async (_t, path) => { if (path !== 'a/plan.md') throw new Error('not_found'); return { version: 3, size: 12 } as never })
@@ -480,7 +517,7 @@ describe('应用宿主', () => {
 
     // 选择框：给一个多选一条、取消一个，只发这两处；没动过的不发
     api.putLinks.mockClear()
-    api.putLinks.mockResolvedValue({ sessions: [{ id: 's_1', covers: ['R1'] }, { id: 's_2' }, { id: 's_3', covers: ['R2'] }] })
+    api.getLinks.mockResolvedValue({ sessions: [{ id: 's_1', covers: ['R1'] }, { id: 's_2' }, { id: 's_3', covers: ['R2'] }] })
     send('link.pick', { installId: 'ad_other', key: 'links:plan-1', options: [{ code: 'R1', text: '导出' }, { code: 'R2', text: '筛选' }] })
     await click('app-link-covers-s_1')
     await settle(() => q('app-link-reqs'))
@@ -489,8 +526,8 @@ describe('应用宿主', () => {
     q('app-link-row-s_2')!.querySelector('input')!.click()
     await click('app-link-save')
     expect((await app.reply(id)).result).toEqual({ changed: true })
+    expect(api.getLinks.mock.calls).toEqual([['ad_ops', 'links:plan-1']])
     expect(api.putLinks.mock.calls).toEqual([
-      ['ad_ops', { key: 'links:plan-1', add: {}, remove: {} }],
       ['ad_ops', { key: 'links:plan-1', add: { sessions: [{ id: 's_1', covers: ['R2'] }], actions: [] }, remove: { sessions: [{ id: 's_2' }], actions: [] } }],
     ])
   })

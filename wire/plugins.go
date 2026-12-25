@@ -217,6 +217,7 @@ type PluginApp struct {
 	NavDefault   string          `json:"navDefault"`             // shown | hidden
 	Uses         []string        `json:"uses"`                   // 展开前的选择器，原样
 	Opens        string          `json:"opens"`                  // "/apps/<name>"，网页直接用
+	CanOpen      []string        `json:"canOpen,omitempty"`      // 清单 app.opens：这个应用能打开的其它应用
 	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
 }
 
