@@ -206,6 +206,7 @@ func (t *flowTx) finish(outcome, code string) error {
 		}
 		row.State, row.FinishedAt = wire.FlowStepSkipped, t.now
 	}
+	t.setBook(flowBook{Since: t.now, Reason: code})
 	t.log("", "finishing:"+outcome)
 	return nil
 }
@@ -235,7 +236,10 @@ func (t *flowTx) conclude() error {
 func (t *flowTx) failStep(step wire.FlowStep, row *flowRunStep, code string) error {
 	row.State, row.Code, row.FinishedAt = wire.FlowStepFailed, code, t.now
 	t.log(row.StepID, "failed:"+code)
-	if step.OnFail == "undo" || step.OnFail == "finish" {
+	switch step.OnFail {
+	case "undo":
+		return t.finish(wire.FlowRunUndone, code)
+	case "finish":
 		return t.finish(wire.FlowRunFailed, code)
 	}
 	if t.run.State == wire.FlowRunPaused {
@@ -264,6 +268,19 @@ func flowActions(frozen flowFrozen, run flowRun, steps []flowRunStep) []string {
 			return []string{wire.FlowActionStop}
 		}
 		return []string{wire.FlowActionResume, wire.FlowActionStop}
+	case wire.FlowRunFinishing, wire.FlowRunCleanupFailed:
+		actions := []string{}
+		if run.State == wire.FlowRunCleanupFailed {
+			actions = append(actions, wire.FlowActionRetry)
+			// A server nobody has found cannot be waved through.
+			if len(readFlowBook(steps).Open) == 0 {
+				actions = append(actions, wire.FlowActionHandled)
+			}
+		}
+		if run.Code == wire.FlowReasonVendorUnreachable {
+			actions = append(actions, wire.FlowActionConsoleChecked)
+		}
+		return actions
 	}
 	return []string{}
 }

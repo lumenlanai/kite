@@ -187,7 +187,7 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 
 // due is flowDue as a query.
 func (s mysqlFlowStore) due(ctx context.Context, now int64, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM app_flow_runs WHERE state IN ('awaiting_approval','running','paused')
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM app_flow_runs WHERE state IN ('awaiting_approval','running','paused','finishing','cleanup_failed')
 		AND (lease_until_ms IS NULL OR lease_until_ms<=?)
 		AND (state<>'awaiting_approval' OR created_at_ms<=?)
 		ORDER BY COALESCE(lease_until_ms,0),id LIMIT ?`,

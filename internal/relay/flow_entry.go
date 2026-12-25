@@ -180,7 +180,8 @@ func (j flowRunJobs) whileOpen(ctx context.Context, job flowJobStep, change flow
 func (j flowRunJobs) MarkFlowJobDispatched(ctx context.Context, job flowJobStep) error {
 	marked := false
 	err := j.whileOpen(ctx, job, func(t *flowTx, _ wire.FlowStep, row *flowRunStep) error {
-		if t.run.State != wire.FlowRunRunning {
+		// Stopping forbids a first send of the run's own steps, not of its cleanup.
+		if t.run.State != wire.FlowRunRunning && (!flowCleaning(t.run.State) || row.Group == wire.FlowGroupSteps) {
 			return nil
 		}
 		mark := flowMark(*row)

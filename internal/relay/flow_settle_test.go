@@ -24,10 +24,10 @@ func testFlowSettle(t *testing.T) {
 	app, router, _ := setupMCP(t)
 	ctx := t.Context()
 	const member = "user-alice"
-	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"reconcileTool":"finish",
+	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"reconcileTool":"finish","description":{"en":"Fixture","zh":"夹具"},
 		"credentials":{"type":"token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
-		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{category: "ops", tools: `{
-		"provision":{"risk":"cost","previewTool":"plan","reconcilable":true,"label":{"en":"Create"}},
+		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{category: "ops", protocol: "1.3", tools: `{
+		"provision":{"risk":"cost","creates":["server"],"previewTool":"plan","reconcilable":true,"label":{"en":"Create"}},
 		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},
 		"finish":{"risk":"read","internal":true,"label":{"en":"Reconcile"}}}`})
 	add := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
@@ -245,4 +245,8 @@ func testFlowSettle(t *testing.T) {
 		mcpCheck.NoError(t, err)
 	}
 	expect(late, "succeeded", "", one, "")
+
+	flowFinishCases(t, app, &flowVendor{app: app, svc: svc, tool: tool}, func(down bool) {
+		finish, broken = gin.H{"status": "unknown"}, map[bool]string{true: "disconnect"}[down]
+	})
 }

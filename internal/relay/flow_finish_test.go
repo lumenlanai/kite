@@ -1,0 +1,229 @@
+package relay
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/internal/relay/flows"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// flowVendor stands in for the plugins of an environment: one server and one
+// domain. A tool step is named after its risk. Replies go through settleFlowCall.
+type flowVendor struct {
+	app                      *App
+	svc                      mcpService
+	tool                     mcpCatalogTool
+	sent                     []string
+	ip                       string
+	lost, unknown, fail, ask string            // step ids
+	skew                     time.Duration     // of the release time read back; negative: none
+	calls                    map[string]string // the last call id of each step
+	release                  int64             // asked for by the last create
+	card                     AgentDecision
+}
+
+func (v *flowVendor) call(_ context.Context, run flowRun, _ flowFrozen, step wire.FlowStep, _ []flowRunStep) (opsCall, string, error) {
+	call := newOpsCall(run.Owner, "", "", "flow", json.RawMessage(`{}`))
+	call.setTool(v.svc, v.tool, json.RawMessage(`{}`))
+	call.Risk, call.AddonVersion = step.Tool.Name, "1.0.0"
+	return call, "", nil
+}
+
+func (v *flowVendor) prepare(ctx context.Context, run flowRun, _ flowFrozen, step wire.FlowStep, callID string) (flowSend, string, error) {
+	call, err := v.app.opsCalls().get(ctx, callID)
+	if err != nil {
+		return flowSend{}, "", err
+	}
+	if err := v.app.retainAddonOpsArguments(ctx, &call, v.svc, json.RawMessage(`{}`)); err != nil {
+		return flowSend{}, "", err
+	}
+	if step.ID == v.ask { // someone else has to agree first
+		v.card = AgentDecision{ID: opsDecisionPrefix + callID, Owner: run.Owner, Question: "?", Options: []string{"confirm"}, Context: "{}",
+			Status: decisionPending, Persistent: true, CreatedAt: time.Now().UTC()}
+		err = v.app.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "UPDATE ops_calls SET status='awaiting_confirmation' WHERE id=?", callID); err != nil {
+				return err
+			}
+			return insertOpsDecision(ctx, tx, v.card, callID)
+		})
+	}
+	send := flowSend{argsCT: call.ArgsCT}
+	if step.Tool.MaxMinutes > 0 {
+		v.release = v.app.flowNow() + int64(step.Tool.MaxMinutes)*time.Minute.Milliseconds()
+		send.releaseAt = v.release
+	}
+	send.send = func(ctx context.Context, _ int64) error {
+		v.sent, v.calls[step.ID] = append(v.sent, step.ID), callID
+		if step.ID == v.lost {
+			return context.DeadlineExceeded // still out: nothing is recorded
+		}
+		return v.answer(context.WithoutCancel(ctx), callID, step.ID)
+	}
+	return send, "", err
+}
+
+func (v *flowVendor) answer(ctx context.Context, callID, step string) error {
+	if step == v.unknown {
+		return v.app.settleFlowCall(ctx, callID, nil, http.ErrHandlerTimeout)
+	}
+	body := gin.H{}
+	if step == "boot" {
+		body = gin.H{"id": "i-1", "created": []gin.H{{"kind": "server", "id": "i-1"}}}
+		if v.skew >= 0 {
+			body["releaseAt"] = flowMoment(v.release).Add(v.skew).Format(time.RFC3339)
+		}
+	}
+	v.ip = cmp.Or(map[string]string{"point": "new", "back": "home"}[step], v.ip)
+	raw, err := json.Marshal(gin.H{"content": []gin.H{}, "structuredContent": body, "isError": step == v.fail})
+	if err != nil {
+		return err
+	}
+	return v.app.settleFlowCall(ctx, callID, raw, nil)
+}
+
+func (v *flowVendor) read(context.Context, flowRun, flowFrozen, wire.FlowTool, []flowRunStep) (json.RawMessage, string, error) {
+	raw, err := json.Marshal(gin.H{"ip": v.ip})
+	return raw, "", err
+}
+
+// Stopping, waiting for what left, cleanup and the deadlines, with MySQL.
+func flowFinishCases(t *testing.T, app *App, v *flowVendor, vendor func(down bool)) {
+	ctx := t.Context()
+	mcpCheck.NoError(t, app.flowStore().purgeOwner(ctx, "user-alice"))
+	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
+	clock := &flowTestClock{}
+	clock.use(app)
+	app.flow.tools = v
+	tool := func(id, risk string) wire.FlowStep {
+		return wire.FlowStep{ID: id, Kind: wire.FlowStepTool, TimeoutSec: 60, Tool: &wire.FlowTool{Name: risk}}
+	}
+	boot, release := tool("boot", "cost"), tool("release", "delete")
+	boot.Tool.Cap, boot.Tool.MaxMinutes = &wire.Money{AmountMinor: 100, Currency: "CNY"}, 30
+	release.Tool.Deletes, release.Tool.Args = &wire.FlowDeletes{Kinds: []string{"server"}, Max: 1}, json.RawMessage(`{"id":{"$from":"boot.id"}}`)
+	env := flowTestDefinition("env", boot, tool("point", "write"),
+		wire.FlowStep{ID: "open", Kind: wire.FlowStepHold, TimeoutSec: 7200, Hold: &wire.FlowHold{MaxMinutes: 360}})
+	env.Kind = wire.FlowKindEnvironment
+	env.Always = []wire.FlowStep{tool("flaky", "write"), tool("back", "write"), {ID: "home", Kind: wire.FlowStepCheck, TimeoutSec: 600,
+		Check: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ip", Equals: json.RawMessage(`"home"`), EverySec: 10}}, release}
+	defs := map[string]wire.FlowDefinition{}
+	flowTestPlanner(app, defs)
+
+	var id string
+	start := func(name string, def wire.FlowDefinition) {
+		t.Helper()
+		def.Product.ID = name
+		defs[name] = def
+		text, err := json.Marshal(def)
+		mcpCheck.NoError(t, err)
+		_, err = app.opsCalls().db.ExecContext(ctx, "REPLACE INTO app_flow_versions (flow_id,version,digest,definition,author,created_at_ms) VALUES (?,1,'d',?,'{}',0)", name, text)
+		mcpCheck.NoError(t, err)
+		v.sent, v.ip, v.lost, v.unknown, v.fail, v.ask, v.skew, v.calls = nil, "home", "", "", "", "", 0, map[string]string{}
+		id = flowTestApprove(t, app, name)
+	}
+	turn := func(times int) flowRun {
+		t.Helper()
+		for range times {
+			clock.pass(11 * time.Second)
+			flowTickOnce(t, app)
+		}
+		run, _ := flowTestRead(t, app, id)
+		return run
+	}
+	control := func(kind flows.CallerKind, action string) error {
+		t.Helper()
+		run, _ := flowTestRead(t, app, id)
+		_, err := app.flowControl(ctx, flows.Caller{Kind: kind, Owner: "user-alice"}, id, action, run.Rev)
+		return err
+	}
+	landed := func(run flowRun, state string, sent ...string) {
+		t.Helper()
+		mcpCheck.Equal(t, state, run.State)
+		mcpCheck.NotEqual(t, int64(0), run.FinishedAt)
+		mcpCheck.Equal(t, sent, v.sent)
+	}
+	again := func(name string) error {
+		request := flowTestRequest(name)
+		request.IdempotencyKey += "-again"
+		_, err := app.flowRequest(ctx, flowWebCaller("user-alice"), request)
+		return err
+	}
+
+	// A release time that is missing, or over a minute late, ends the run at once.
+	for name, skew := range map[string]time.Duration{"unread": -1, "late": 2 * time.Minute} {
+		start(name, env)
+		v.skew = skew
+		run := turn(3)
+		landed(run, wire.FlowRunFailed, "boot", "flaky", "back", "release")
+		mcpCheck.Equal(t, wire.FlowReasonCheckMismatch, run.Code)
+	}
+
+	// Stopped with a write out: cleanup waits for it, so the domain ends at home.
+	// The first cleanup step fails and the rest still run.
+	start("write-out", env)
+	v.lost, v.fail = "point", "flaky"
+	turn(2)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	mcpCheck.Equal(t, wire.FlowRunFinishing, turn(2).State)
+	mcpCheck.Equal(t, []string{"boot", "point"}, v.sent)
+	mcpCheck.NoError(t, v.answer(ctx, v.calls["point"], "point"))
+	run := turn(3)
+	mcpCheck.Equal(t, []string{wire.FlowRunCleanupFailed, "home"}, []string{run.State, v.ip})
+	mcpCheck.Equal(t, []string{"boot", "point", "flaky", "back", "release"}, v.sent)
+	mcpCheck.Equal(t, wire.FlowErrRunActive, again("write-out").Error())
+	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
+	v.fail = ""
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
+	landed(turn(2), wire.FlowRunStopped, "boot", "point", "flaky", "back", "release", "flaky")
+
+	// A call waiting for another approver is taken back with its card, not waited for.
+	start("asking", env)
+	v.ask = "point"
+	turn(2)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	landed(turn(3), wire.FlowRunStopped, "boot", "flaky", "back", "release")
+	card, _, err := app.decisions.GetDecision(ctx, "user-alice", v.card.ID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, decisionWithdrawn, card.Status)
+
+	// Stopped while the server is being created: the late one is released.
+	start("boot-out", env)
+	v.lost = "boot"
+	turn(1)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	turn(2)
+	mcpCheck.Equal(t, []string{"boot"}, v.sent)
+	mcpCheck.NoError(t, v.answer(ctx, v.calls["boot"], "boot"))
+	landed(turn(3), wire.FlowRunStopped, "boot", "flaky", "back", "release")
+
+	// An unknown create holds the slot until the release time has passed and the
+	// vendor, once it can be read, has no such server.
+	start("unknown", env)
+	v.unknown = "boot"
+	turn(2)
+	vendor(false)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	run = turn(3)
+	mcpCheck.Equal(t, []string{wire.FlowRunFinishing, wire.FlowReasonResultUnknown}, []string{run.State, run.Code})
+	mcpCheck.Equal(t, wire.FlowErrRunActive, again("unknown").Error())
+	vendor(true)
+	clock.pass(40 * time.Minute)
+	mcpCheck.Equal(t, wire.FlowReasonVendorUnreachable, turn(2).Code)
+	vendor(false)
+	clock.pass(flowProbeLate)
+	landed(turn(2), wire.FlowRunStopped, "boot", "flaky", "back")
+	mcpCheck.NoError(t, again("unknown"))
+
+	// Back up only after the release time: straight to cleanup.
+	start("outage", env)
+	turn(2)
+	clock.pass(3 * time.Hour)
+	landed(turn(3), wire.FlowRunSucceeded, "boot", "point", "flaky", "back", "release")
+}
