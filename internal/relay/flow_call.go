@@ -202,3 +202,20 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 	}
 	return t.failStep(step, row, code)
 }
+
+// lockFlowResultTx locks a flow call and returns what is known about it.
+func lockFlowResultTx(ctx context.Context, tx *sql.Tx, callID string) (status string, created []flowCreated, err error) {
+	var raw []byte
+	err = tx.QueryRowContext(ctx, "SELECT status,flow_created FROM ops_calls WHERE id=? AND via='flow' FOR UPDATE", callID).Scan(&status, &raw)
+	if err != nil {
+		return "", nil, err
+	}
+	_ = json.Unmarshal(raw, &created)
+	return status, created, nil
+}
+
+// failFlowCallTx settles a call as failed and drops its arguments.
+func failFlowCallTx(ctx context.Context, tx *sql.Tx, callID, code string, now int64) error {
+	_, err := tx.ExecContext(ctx, "UPDATE ops_calls SET status='failed',code=?,args_ct=NULL,finished_at_ms=? WHERE id=?", code, now, callID)
+	return err
+}

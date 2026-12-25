@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -179,14 +178,10 @@ func (t *flowTx) stillUnknown(kind flows.CallerKind, step wire.FlowStep, row *fl
 	if t.db == nil {
 		return errFlowNoCalls
 	}
-	var status string
-	var raw []byte
-	err := t.db.QueryRowContext(t.ctx, "SELECT status,flow_created FROM ops_calls WHERE id=? AND via='flow' FOR UPDATE", row.CallID).Scan(&status, &raw)
+	status, created, err := lockFlowResultTx(t.ctx, t.db, row.CallID)
 	if err != nil {
 		return err
 	}
-	var created []flowCreated
-	_ = json.Unmarshal(raw, &created)
 	if status != "unknown" || again && flowSpends(t.frozen, step) && len(created) != 0 {
 		return t.ended(kind, wire.FlowErrActionNotAllowed)
 	}
@@ -201,8 +196,7 @@ func (t *flowTx) redo(kind flows.CallerKind, step wire.FlowStep, row *flowRunSte
 		return err
 	}
 	if row.State == wire.FlowStepUnknown && row.CallID != "" {
-		if _, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET status='failed',code=?,args_ct=NULL,finished_at_ms=? WHERE id=?",
-			flowNotApplied, t.now, row.CallID); err != nil {
+		if err := failFlowCallTx(t.ctx, t.db, row.CallID, flowNotApplied, t.now); err != nil {
 			return err
 		}
 		t.release(step)
@@ -344,8 +338,7 @@ func (t *flowTx) closeUndo(book *flowBook, status, answer, by, via string) error
 		return errFlowNoCalls
 	}
 	id := book.Undo.Card
-	if _, err := t.db.ExecContext(t.ctx, `UPDATE agent_decisions SET status=?, answer=?, resolved_by=?, resolved_via=?, resolved_at=?
-		WHERE id=? AND status='pending'`, status, sql.NullString{String: answer, Valid: answer != ""}, by, via, flowMoment(t.now), id); err != nil {
+	if err := resolveFlowCardTx(t.ctx, t.db, id, status, answer, by, via, flowMoment(t.now)); err != nil {
 		return err
 	}
 	book.Undo = nil
