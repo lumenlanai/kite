@@ -53,9 +53,11 @@ type flowBook struct {
 	// those of agents and applications and those made on their own. Redone lists
 	// the steps put back for another attempt, Made the spending steps that were
 	// carried out and still failed.
-	Retried  map[string]int  `json:"retried,omitempty"`
-	Redone   map[string]bool `json:"redone,omitempty"`
-	Made     map[string]bool `json:"made,omitempty"`
+	Retried map[string]int  `json:"retried,omitempty"`
+	Redone  map[string]bool `json:"redone,omitempty"`
+	Made    map[string]bool `json:"made,omitempty"`
+	// Judge lists the unknown writes and deletes the user may now judge.
+	Judge    map[string]bool `json:"judge,omitempty"`
 	Undo     *flowUndoAsk    `json:"undo,omitempty"`
 	Answered *flowUndoAnswer `json:"answered,omitempty"`
 }
@@ -125,10 +127,15 @@ func flowStepValues(step wire.FlowStep) (values []json.RawMessage) {
 		values = append(values, step.Tool.Args)
 	case step.Entry != nil:
 		values = append(values, step.Entry.Args)
-	case step.Check != nil:
-		values = append(values, step.Check.Equals)
-		if step.Check.Tool != nil {
-			values = append(values, step.Check.Tool.Args)
+	}
+	check := step.Check
+	if step.Hold != nil {
+		check = step.Hold.While
+	}
+	if check != nil {
+		values = append(values, check.Equals)
+		if check.Tool != nil {
+			values = append(values, check.Tool.Args)
 		}
 	}
 	return values
@@ -443,8 +450,19 @@ func (p *cleanPass) probe(open []flowOpenServer) (*flowWait, error) {
 		}
 		answered, present := p.a.probeFlowServer(p.ctx, server.callID)
 		next, err := p.move(func(t *flowTx, book *flowBook) error {
-			t.noteProbe(book, server.id, answered, present)
-			if answered && !present && t.now >= server.gone {
+			if book.Probed == nil {
+				book.Probed, book.Seen = map[string]int64{}, map[string]bool{}
+			}
+			book.Probed[server.id] = t.now
+			delete(book.Seen, server.id)
+			if !answered {
+				return nil
+			}
+			if book.Seen == nil {
+				book.Seen = map[string]bool{}
+			}
+			book.Seen[server.id] = present
+			if !present && t.now >= server.gone {
 				book.Absent = append(book.Absent, server.id)
 				t.log(server.id, "server_absent")
 			}

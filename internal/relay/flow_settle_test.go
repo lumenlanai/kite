@@ -221,7 +221,7 @@ func testFlowSettle(t *testing.T) {
 	}
 	expect(late, "succeeded", "", one, "")
 
-	flowFinishCases(t, app, relaytestHTTP(router, "alice"), &flowVendor{app: app, svc: svc, tool: tool}, func(unread bool) {
-		finish, broken = gin.H{"status": "unknown", "notCreated": !unread}, ""
+	flowFinishCases(t, app, relaytestHTTP(router, "alice"), &flowVendor{app: app, svc: svc, tool: tool}, func(reply gin.H, how string) {
+		finish, broken = reply, how
 	})
 }

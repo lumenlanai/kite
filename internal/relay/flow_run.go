@@ -218,8 +218,7 @@ func (t *flowTx) finish(outcome, code string) error {
 	if err := t.closeUndo(&book, decisionWithdrawn, "", decisionByHost, "web"); err != nil {
 		return err
 	}
-	// The cleanup looks for itself.
-	book.Since, book.Reason, book.Probed, book.Seen = t.now, code, nil, nil
+	book.Since, book.Reason = t.now, code
 	t.setBook(book)
 	t.log("", "finishing:"+outcome)
 	return nil
@@ -256,10 +255,7 @@ func (t *flowTx) failStep(step wire.FlowStep, row *flowRunStep, code string) err
 	case "finish":
 		return t.finish(wire.FlowRunFailed, code)
 	}
-	if t.run.State == wire.FlowRunPaused {
-		t.run.Code = code
-	}
-	t.pause(code)
+	t.halt(code)
 	return nil
 }
 

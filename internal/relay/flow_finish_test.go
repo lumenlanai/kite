@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -98,7 +99,8 @@ func (v *flowVendor) read(context.Context, flowRun, flowFrozen, wire.FlowTool, [
 }
 
 // Stopping, waiting for what left, cleanup and the deadlines, with MySQL.
-func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor, vendor func(unread bool)) {
+func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor, answer func(gin.H, string)) {
+	vendor := func(unread bool) { answer(gin.H{"status": "unknown", "notCreated": !unread}, "") }
 	ctx := t.Context()
 	mcpCheck.NoError(t, app.flowStore().purgeOwner(ctx, "user-alice"))
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
@@ -175,6 +177,12 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 			mcpCheck.Equal(t, 1, told())
 		}
 		over(run, state, sent...)
+	}
+	refused := func(code string, kind flows.CallerKind, actions ...string) {
+		t.Helper()
+		for _, action := range actions {
+			mcpCheck.Equal(t, code, fmt.Sprint(control(kind, action)), action)
+		}
 	}
 	again := func(name string) error {
 		request := flowTestRequest(name)
@@ -308,42 +316,57 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRetry))
 	over(turn(3), wire.FlowRunSucceeded, "point", "point", "point")
 
-	// A create with an unknown result is never made again. Once the vendor was
-	// read and had no server, the user may say so: one reservation, not two.
+	// A create with an unknown result is never made again, also after the
+	// vendor said it has no server: the run can only be stopped and cleaned up.
 	start("lost-boot", env)
 	v.unknown = "boot"
 	turn(2)
-	for _, action := range []string{wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied} {
-		mcpCheck.Equal(t, wire.FlowErrActionNotAllowed, control(flows.CallerWeb, action).Error(), action)
-	}
 	vendor(false)
-	clock.pass(flowProbeSettle)
+	clock.pass(flowSendWindow + flowProbeSettle)
 	turn(2)
-	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionNotApplied).Error())
-	lost := v.calls["boot"]
-	v.unknown = ""
-	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionNotApplied))
-	run = turn(3)
-	old, err := app.readFlowCall(ctx, lost)
-	mcpCheck.NoError(t, err)
-	mcpCheck.Equal(t, []any{"failed", int64(100)}, []any{old.status, run.ReservedMinor})
-	mcpCheck.Equal(t, []string{"boot", "boot", "point"}, v.sent)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	turn(2)
+	clock.pass(40 * time.Minute)
+	over(turn(3), wire.FlowRunStopped, "boot", "flaky", "back")
 
 	// Ending the hold early closes an environment as a success.
+	start("early", env)
+	turn(3)
 	mcpCheck.NoError(t, control(flows.CallerAgent, wire.FlowActionEndHold))
-	over(turn(6), wire.FlowRunSucceeded, "boot", "boot", "point", "flaky", "back", "release")
+	landed(turn(6), wire.FlowRunSucceeded, "boot", "point", "flaky", "back", "release")
 
-	// An unknown write is the user's to judge.
+	// An unknown write is the user's to judge, once the engine had an answer read
+	// after the call could no longer be on its way. No answer is not one.
 	start("unsure", flowTestDefinition("unsure", tool("point", "write")))
 	v.unknown = "point"
 	turn(2)
-	// The engine looks it up first; only then is it offered.
-	mcpCheck.Equal(t, wire.FlowErrActionNotAllowed, control(flows.CallerWeb, wire.FlowActionApplied).Error())
 	clock.pass(flowProbeSettle)
 	turn(2)
-	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionApplied)
+	answer(gin.H{}, "timeout")
+	clock.pass(flowSendWindow)
+	turn(2)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	vendor(false)
+	clock.pass(flowProbeEvery)
+	turn(2)
+	refused(wire.FlowErrUserOnly, flows.CallerAgent, wire.FlowActionRetry)
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionApplied))
 	over(turn(2), wire.FlowRunSucceeded, "point")
+
+	// Once something was seen to be made it is not made again, and a result a
+	// later hold reads cannot be taken as given.
+	start("made", flowTestDefinition("made", tool("point", "write"), wire.FlowStep{ID: "watch", Kind: wire.FlowStepHold, TimeoutSec: 600,
+		Hold: &wire.FlowHold{MaxMinutes: 5, While: &wire.FlowCheck{Tool: &wire.FlowTool{}, Path: "ok", Equals: json.RawMessage(`{"$from":"point.ok"}`)}}}))
+	v.unknown = "point"
+	turn(2)
+	answer(gin.H{"status": "unknown", "result": gin.H{"created": []gin.H{{"kind": "server", "id": "a"}}}}, "")
+	clock.pass(flowSendWindow + flowProbeSettle)
+	turn(2)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionStop))
+	over(turn(3), wire.FlowRunStopped, "point")
 
 	// An agent only asks to roll back: the run goes on until the user agrees,
 	// and a run that ends first takes the card back.

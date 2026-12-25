@@ -358,7 +358,11 @@ func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait
 		case result.status == "running":
 			return soon, nil
 		case result.status == "unknown" && row.State == wire.FlowStepUnknown:
-			return soon, a.probeStopped(ctx, runID, epoch, frozen, steps, step, row, now)
+			// Something since seen to have been made is written on the step.
+			if flowMade(result.created) && !flowMade(row.Created) {
+				return a.settleStep(ctx, runID, epoch, row, result)
+			}
+			return soon, a.reconcileStopped(ctx, runID, epoch, frozen, steps, step, row, now)
 		}
 		return a.settleStep(ctx, runID, epoch, row, result)
 	case wire.FlowRunRunning:

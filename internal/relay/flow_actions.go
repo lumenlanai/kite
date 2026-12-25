@@ -82,16 +82,25 @@ func flowReadLater(def wire.FlowDefinition, id string) bool {
 	})
 }
 
+// flowMade reports whether a call is known to have made something.
+func flowMade(raw json.RawMessage) bool {
+	var created []flowCreated
+	_ = json.Unmarshal(raw, &created)
+	return len(created) != 0
+}
+
 // flowStoppedActions are the ways past a step that failed or whose result is
-// unknown. What spends is never made again while it may have made something.
+// unknown. Nothing is made again once it is seen to have made something, and
+// what spends never is after an unknown result.
 func flowStoppedActions(frozen flowFrozen, step wire.FlowStep, row flowRunStep, book flowBook) (actions []string) {
 	spends := flowSpends(frozen, step)
 	unknown := row.State == wire.FlowStepUnknown
 	// A write or a delete is first looked up by the engine itself.
-	if unknown && !spends && row.CallID != "" && book.Probed[step.ID] == 0 {
+	if unknown && !spends && row.CallID != "" && !book.Judge[step.ID] {
 		return nil
 	}
-	if !spends || !unknown && !book.Made[step.ID] {
+	redo := !flowMade(row.Created) && (!spends || !unknown && !book.Made[step.ID])
+	if redo {
 		actions = append(actions, wire.FlowActionRetry)
 	}
 	if !unknown {
@@ -100,8 +109,7 @@ func flowStoppedActions(frozen flowFrozen, step wire.FlowStep, row flowRunStep, 
 	if !flowReadLater(frozen.Definition, step.ID) {
 		actions = append(actions, wire.FlowActionApplied)
 	}
-	// For what spends, only after the vendor was read and had no such server.
-	if present, answered := book.Seen[step.ID]; !spends || answered && !present {
+	if redo {
 		actions = append(actions, wire.FlowActionNotApplied)
 	}
 	return actions
@@ -142,11 +150,11 @@ func (t *flowTx) flowAct(kind flows.CallerKind, action, question string) error {
 			}
 			book.Retried[step.ID]++
 		}
-		return t.redo(kind, step, row, book)
+		return t.redo(kind, row, book)
 	case wire.FlowActionNotApplied:
-		return t.redo(kind, step, row, readFlowBook(t.steps))
+		return t.redo(kind, row, readFlowBook(t.steps))
 	case wire.FlowActionApplied:
-		if err := t.stillUnknown(kind, step, row, false); err != nil {
+		if err := t.stillUnknown(kind, row, false); err != nil {
 			return err
 		}
 		t.doneStep(row, "")
@@ -171,12 +179,11 @@ func (t *flowTx) flowAct(kind flows.CallerKind, action, question string) error {
 	return nil
 }
 
-// stillUnknown locks the call of a step judged unknown and makes sure nothing
-// has been found out since. A step without a call, a script, has nothing to
-// look at. When the step is to be made again, a server the vendor has since
-// named stands in the way.
-func (t *flowTx) stillUnknown(kind flows.CallerKind, step wire.FlowStep, row *flowRunStep, again bool) error {
-	if row.State != wire.FlowStepUnknown || row.CallID == "" {
+// stillUnknown locks a step's call and makes sure it still allows the action:
+// a step judged unknown has not been settled since, and one to be made again
+// has not been seen to make anything. A script has no call to look at.
+func (t *flowTx) stillUnknown(kind flows.CallerKind, row *flowRunStep, again bool) error {
+	if row.CallID == "" || !again && row.State != wire.FlowStepUnknown {
 		return nil
 	}
 	if t.db == nil {
@@ -186,24 +193,22 @@ func (t *flowTx) stillUnknown(kind flows.CallerKind, step wire.FlowStep, row *fl
 	if err != nil {
 		return err
 	}
-	if status != "unknown" || again && flowSpends(t.frozen, step) && len(created) != 0 {
+	if row.State == wire.FlowStepUnknown && status != "unknown" || again && len(created) != 0 {
 		return t.ended(kind, wire.FlowErrActionNotAllowed)
 	}
 	return nil
 }
 
-// redo puts a stopped step back so it is checked, priced and sent afresh. An
-// unknown call is settled here as not applied, and what it reserved is given
-// back with it, once: a failed one gave it back when it failed.
-func (t *flowTx) redo(kind flows.CallerKind, step wire.FlowStep, row *flowRunStep, book flowBook) error {
-	if err := t.stillUnknown(kind, step, row, true); err != nil {
+// redo puts a stopped step back so it is checked, priced and sent afresh. The
+// unknown call of a write or a delete is settled here as not applied.
+func (t *flowTx) redo(kind flows.CallerKind, row *flowRunStep, book flowBook) error {
+	if err := t.stillUnknown(kind, row, true); err != nil {
 		return err
 	}
 	if row.State == wire.FlowStepUnknown && row.CallID != "" {
 		if err := failFlowCallTx(t.ctx, t.db, row.CallID, flowNotApplied, t.now); err != nil {
 			return err
 		}
-		t.release(step)
 	}
 	t.resetStep(row, &book)
 	t.setBook(book)
@@ -222,7 +227,7 @@ func (t *flowTx) resetStep(row *flowRunStep, book *flowBook) {
 	}
 	book.Redone[row.StepID] = true
 	delete(book.Probed, row.StepID)
-	delete(book.Seen, row.StepID)
+	delete(book.Judge, row.StepID)
 	t.log(row.StepID, "retry")
 }
 
@@ -244,51 +249,72 @@ func (t *flowTx) autoRetry(step wire.FlowStep, row *flowRunStep) bool {
 	return true
 }
 
-// noteProbe writes down what the vendor said about a step's server.
-func (t *flowTx) noteProbe(book *flowBook, stepID string, answered, present bool) {
-	if book.Probed == nil {
-		book.Probed = map[string]int64{}
-	}
-	book.Probed[stepID] = t.now
-	if !answered {
-		delete(book.Seen, stepID)
-		return
-	}
-	if book.Seen == nil {
-		book.Seen = map[string]bool{}
-	}
-	book.Seen[stepID] = present
-}
-
-// probeStopped reconciles the call of a step a run waits at because its result
-// is unknown. An answer settles the call. Without one the user is left to judge:
-// a write or a delete after one try, a spending step once the vendor was read
-// and had no server.
-func (a *App) probeStopped(ctx context.Context, runID string, epoch int64, frozen flowFrozen, steps []flowRunStep,
+// reconcileStopped looks up the call of a write or a delete whose result is
+// unknown, before the user is left to judge it. Only what is read once the call
+// can no longer be on its way counts. A plugin that gives no answer is asked
+// again until the reconcile window is over.
+func (a *App) reconcileStopped(ctx context.Context, runID string, epoch int64, frozen flowFrozen, steps []flowRunStep,
 	step wire.FlowStep, row flowRunStep, now int64) error {
-	last := readFlowBook(steps).Probed[step.ID]
-	if row.CallID == "" || now < row.StartedAt+flowProbeSettle.Milliseconds() ||
-		last != 0 && (!flowSpends(frozen, step) || now < last+flowProbeEvery.Milliseconds()) {
+	book := readFlowBook(steps)
+	if row.CallID == "" || flowSpends(frozen, step) || book.Judge[step.ID] {
 		return nil
 	}
-	answered, present := a.probeFlowServer(ctx, row.CallID)
+	if last := book.Probed[step.ID]; last != 0 && now < last+flowProbeEvery.Milliseconds() {
+		return nil
+	}
+	call, err := a.opsCalls().get(ctx, row.CallID)
+	if err != nil || now < call.FlowSentAt+(flowSendWindow+flowProbeSettle).Milliseconds() {
+		return err
+	}
+	answered, reconcilable := a.lookUpFlowCall(ctx, call)
+	judge := answered || !reconcilable || now >= call.FlowSentAt+opsReconcileWindow.Milliseconds()
 	return a.moveFlow(ctx, runID, epoch, func(t *flowTx) error {
 		if seen := t.row(row.Group, row.StepID); seen == nil || seen.CallID != row.CallID || seen.State != wire.FlowStepUnknown {
 			return nil
 		}
 		book := readFlowBook(t.steps)
-		before, known := book.Seen[step.ID]
-		t.noteProbe(&book, step.ID, answered, present)
+		if book.Probed == nil {
+			book.Probed = map[string]int64{}
+		}
+		book.Probed[step.ID] = t.now
+		if judge {
+			if book.Judge == nil {
+				book.Judge = map[string]bool{}
+			}
+			book.Judge[step.ID] = true
+		}
 		t.setBook(book)
 		// A line in the log, so open pages fetch the new actions.
 		switch {
-		case !flowSpends(frozen, step):
+		case answered:
 			t.log(step.ID, "reconciled")
-		case answered && !present && (!known || before):
-			t.log(step.ID, "server_absent")
+		case judge:
+			t.log(step.ID, "unanswered")
 		}
 		return nil
 	})
+}
+
+// lookUpFlowCall asks the plugin what became of a call and records the answer.
+// It reports reconcilable false when there is nothing that can be asked.
+func (a *App) lookUpFlowCall(ctx context.Context, call opsCall) (answered, reconcilable bool) {
+	svc, err := a.mcp.store.getService(ctx, call.ServiceID)
+	if err != nil {
+		return false, true
+	}
+	if svc.AddonInstallID == "" {
+		return false, false
+	}
+	install, definition, err := a.addonOpsDefinition(ctx, svc, call.Tool)
+	if err != nil {
+		return false, true
+	}
+	// A plugin updated since the call was made is not asked about it.
+	if !definition.Reconcilable || install.Version != call.AddonVersion {
+		return false, false
+	}
+	reply, ok := a.askAddonReconcile(ctx, svc, install, call)
+	return ok && a.settleFlowReconcile(ctx, call.ID, reply.Status, reply.Result, reply.NotCreated), true
 }
 
 // flowUndoQuestion is what the card asks, in the owner's language.
@@ -392,17 +418,26 @@ func (a *App) decideFlowUndo(ctx context.Context, owner, runID, digest string, a
 		if approve {
 			answer = "confirm"
 		}
+		ask := book.Undo
+		book.Answered = &flowUndoAnswer{digest, approve}
+		t.lookAtOnce()
+		if approve {
+			// finish voids calls; the card is changed after them, in lock order.
+			book.Undo = nil
+			t.setBook(book)
+			if err := t.finish(wire.FlowRunUndone, wire.FlowReasonByUser); err != nil {
+				return err
+			}
+			book = readFlowBook(t.steps)
+			book.Undo = ask
+		} else {
+			t.log("", "undo_rejected")
+		}
 		if err := t.closeUndo(&book, decisionAnswered, answer, decisionByUser, "web"); err != nil {
 			return err
 		}
-		book.Answered = &flowUndoAnswer{digest, approve}
 		t.setBook(book)
-		t.lookAtOnce()
-		if !approve {
-			t.log("", "undo_rejected")
-			return nil
-		}
-		return t.finish(wire.FlowRunUndone, wire.FlowReasonByUser)
+		return nil
 	})
 	if errors.Is(err, errFlowMissing) {
 		err = flowRefusal(wire.FlowErrNotFound)
