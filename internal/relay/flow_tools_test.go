@@ -391,27 +391,28 @@ func TestFlowPreapproval(t *testing.T) {
 		mcpCheck.NoError(t, app.sqlDB().QueryRowContext(ctx, "SELECT used_runs FROM app_flow_grants WHERE id=?", grant.GrantID).Scan(&n))
 		return n
 	}
-	asked := func(name string, in wire.RequestRun) {
+	askedAgain := func(name string, in wire.RequestRun) {
 		t.Helper()
 		run := ask(in)
 		mcpCheck.Equal(t, wire.FlowRunAwaitingApproval, run.State, name)
 		decide(run, false)
 	}
-	asked("another input", input(flow, "1.1.0", "west"))
-	asked("a version outside the range", input(flow, "2.0.0", "east"))
+	askedAgain("another input", input(flow, "1.1.0", "west"))
+	askedAgain("a version outside the range", input(flow, "2.0.0", "east"))
 	hourly = 100 // within the flow's limit, over the grant's
-	asked("dearer than the grant", input(flow, "1.1.0", "east"))
+	askedAgain("dearer than the grant", input(flow, "1.1.0", "east"))
 	hourly = 20
 	in := input(flow, "1.1.0", "east")
 	var plan wire.FlowPlan
 	post("/v1/flows/"+flow+"/preview", wire.RunInput{Inputs: in.Inputs}, &plan)
 	mcpCheck.True(t, plan.GrantMatched, "the preview says the grant covers it")
 	started := ask(in)
-	mcpCheck.Equal(t, []string{wire.FlowRunRunning, "user-alice"}, []string{started.State, started.ConfirmedBy})
+	row, _ := flowTestRead(t, app, started.RunID)
+	mcpCheck.Equal(t, []string{wire.FlowRunRunning, "user-alice"}, []string{started.State, row.ConfirmedBy})
 	mcpCheck.Equal(t, started.RunID, ask(in).RunID)
 	mcpCheck.Equal(t, 1, used(), "a repeated request takes no second use")
 	finish(started.RunID)
-	asked("the same version again", input(flow, "1.1.0", "east"))
+	askedAgain("the same version again", input(flow, "1.1.0", "east"))
 
 	// Two requests for the last use start one run. The count is read under the
 	// grant's lock, so a use being taken elsewhere is waited for.
@@ -468,15 +469,15 @@ func TestFlowPreapproval(t *testing.T) {
 	still, _ := flowTestRead(t, app, active)
 	mcpCheck.Equal(t, wire.FlowRunRunning, still.State)
 	finish(active)
-	asked("revoked", input(flow, "1.3.0", "east"))
+	askedAgain("revoked", input(flow, "1.3.0", "east"))
 
 	// An expired grant, a newer flow and an updated plugin all ask again.
 	_, grant, _ = grants(web, terms)
 	clock.pass(7 * 24 * time.Hour)
-	asked("expired", input(flow, "1.3.0", "east"))
+	askedAgain("expired", input(flow, "1.3.0", "east"))
 	_, grant, _ = grants(web, terms)
 	post("/v1/flows", wire.SaveFlow{FlowID: flow, BaseVersion: 1, App: "release", Name: "granted", Definition: definition("granted", "older", "")}, &saving)
-	asked("a newer flow", input(flow, "1.3.0", "east"))
+	askedAgain("a newer flow", input(flow, "1.3.0", "east"))
 	_, _, refusedGrant = grants(web, terms)
 	mcpCheck.Equal(t, wire.FlowErrGrantUnavailable, refusedGrant.Code, "the run is of an older flow")
 	again := ask(input(flow, "1.3.0", "east"))
@@ -486,7 +487,7 @@ func TestFlowPreapproval(t *testing.T) {
 	code, grant, _ = grants(web, terms)
 	mcpCheck.Equal(t, http.StatusOK, code)
 	upgrade()
-	asked("an updated plugin", input(flow, "1.4.0", "east"))
+	askedAgain("an updated plugin", input(flow, "1.4.0", "east"))
 
 	// A run that was confirmed and then overtaken does not start.
 	waiting := ask(input(flow, "1.5.0", "east"))

@@ -327,7 +327,7 @@ func (t *flowTx) decideConfirm(digest string, approve bool) (bool, error) {
 		}
 		return true, t.ended(wire.FlowErrRunEnded)
 	}
-	step, row, mark, ok := t.waitingConfirm()
+	_, row, mark, ok := t.waitingConfirm()
 	if !ok || mark.Digest != digest {
 		return true, t.ended(wire.FlowErrPlanStale)
 	}

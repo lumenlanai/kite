@@ -327,9 +327,9 @@ func flowSlotCases(t *testing.T) {
 		return run, card, body.PlanDigest
 	}
 	run, card, digest := held("goes")
-	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerUser, Owner: "user-alice"}, run.ID, wire.FlowActionResume, run.Rev)
-	mcpCheck.Error(t, err, "only the card goes past a confirm step")
-	mcpCheck.False(t, app.resolveSessionReview("user-alice", mustFrame(t, wire.TypeReviewResponse, wire.ReviewResponse{ReqID: card.ID, Decision: "confirm"}), "web"))
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerWeb, Owner: "user-alice"}, run.ID, wire.FlowActionResume, run.Rev)
+	mcpCheck.ErrorContains(t, err, wire.FlowErrActionNotAllowed, "only the card goes past a confirm step")
+	mcpCheck.False(t, app.resolveSessionReview("user-alice", mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: card.ID, Answer: "confirm"}), "web"))
 	post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest, Approve: true}, http.StatusOK)
 	post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest, Approve: true}, http.StatusOK)
 	_, steps = flowTestRead(t, app, run.ID)
