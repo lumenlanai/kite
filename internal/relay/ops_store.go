@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,19 +53,25 @@ type opsCall struct {
 	ArgsCT                                            []byte
 	retainArgs                                        bool
 	CreatedAt, DecidedAt, FinishedAt, ExpiresAt       int64
+	// Set on flow calls only: the run, the lease generation that may send it and
+	// when it was sent.
+	FlowRunID             string
+	FlowEpoch, FlowSentAt int64
 }
 
-const opsCallColumns = "id,owner,member,scope,scope_id,service_id,tool,risk,session_id,action_id,via,args_sha,idem_key,preview_hash,preview_json,approver_kind,status,code,result_json,args_ct,created_at_ms,decided_at_ms,decided_by,finished_at_ms,expires_at_ms,addon_version,app_install_id"
+const opsCallColumns = "id,owner,member,scope,scope_id,service_id,tool,risk,session_id,action_id,via,args_sha,idem_key,preview_hash,preview_json,approver_kind,status,code,result_json,args_ct,created_at_ms,decided_at_ms,decided_by,finished_at_ms,expires_at_ms,addon_version,app_install_id,flow_run_id,flow_epoch,flow_sent_at_ms"
 
 func scanOpsCall(row interface{ Scan(...any) error }) (opsCall, error) {
 	var call opsCall
 	var session, action, idem, hash, kind, code, decider, addonVersion sql.NullString
 	var appInstallID sql.NullString
-	var decided, finished, expires sql.NullInt64
+	var decided, finished, expires, sent sql.NullInt64
 	var preview, result []byte
 	err := row.Scan(&call.ID, &call.Owner, &call.Member, &call.Scope, &call.ScopeID, &call.ServiceID, &call.Tool, &call.Risk,
 		&session, &action, &call.Via, &call.ArgsSHA, &idem, &hash, &preview, &kind, &call.Status, &code, &result, &call.ArgsCT,
-		&call.CreatedAt, &decided, &decider, &finished, &expires, &addonVersion, &appInstallID)
+		&call.CreatedAt, &decided, &decider, &finished, &expires, &addonVersion, &appInstallID,
+		&call.FlowRunID, &call.FlowEpoch, &sent)
+	call.FlowSentAt = sent.Int64
 	call.AddonVersion, call.AppInstallID = addonVersion.String, appInstallID.String
 	call.SessionID, call.ActionID, call.IdemKey, call.PreviewHash = session.String, action.String, idem.String, hash.String
 	call.ApproverKind, call.Code, call.DecidedBy = kind.String, code.String, decider.String
@@ -116,12 +123,46 @@ func (s mcpStore) deleteOpsCalls(ctx context.Context, selectIDs string, args ...
 }
 
 func insertOpsCall(ctx context.Context, db mcpSQLWriter, call opsCall) error {
-	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(27)+")",
+	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(30)+")",
 		call.ID, call.Owner, call.Member, call.Scope, call.ScopeID, call.ServiceID, call.Tool, call.Risk,
 		mcpNullableString(call.SessionID), mcpNullableString(call.ActionID), call.Via, call.ArgsSHA, mcpNullableString(call.IdemKey),
 		mcpNullableString(call.PreviewHash), []byte(call.Preview), mcpNullableString(call.ApproverKind), call.Status, mcpNullableString(call.Code),
 		[]byte(call.Result), call.ArgsCT, call.CreatedAt, nil, nil, opsTimestamp(call.FinishedAt), opsTimestamp(call.ExpiresAt), mcpNullableString(call.AddonVersion),
-		call.AppInstallID)
+		call.AppInstallID, call.FlowRunID, call.FlowEpoch, opsTimestamp(call.FlowSentAt))
+	return err
+}
+
+// addFlowCreatedTx merges what a result says it created into a locked flow call.
+// Nothing already known is dropped and nothing is listed twice.
+func addFlowCreatedTx(ctx context.Context, tx *sql.Tx, id string, created []flowCreated) error {
+	if len(created) == 0 {
+		return nil
+	}
+	var stored []byte
+	if err := tx.QueryRowContext(ctx, "SELECT flow_created FROM ops_calls WHERE id=?", id).Scan(&stored); err != nil {
+		return err
+	}
+	var all []flowCreated
+	if len(stored) > 0 {
+		if err := json.Unmarshal(stored, &all); err != nil {
+			return err
+		}
+	}
+	for _, item := range created {
+		if !slices.Contains(all, item) {
+			all = append(all, item)
+		}
+	}
+	body, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE ops_calls SET flow_created=? WHERE id=?", body, id)
+	return err
+}
+
+func setFlowOutputTx(ctx context.Context, tx *sql.Tx, id string, output []byte) error {
+	_, err := tx.ExecContext(ctx, "UPDATE ops_calls SET flow_output=? WHERE id=?", output, id)
 	return err
 }
 
@@ -164,10 +205,11 @@ func opsAppCallMatches(existing, call opsCall) bool {
 // not for non-application sources. A different key only joins a call still in
 // flight: a settled call is never handed back as the result of a new request.
 // Application calls never join cards across keys and never share cards with
-// agent or web calls, so this query excludes application rows.
+// agent or web calls, so this query excludes application rows. Nothing joins a
+// flow call either: the run that sends it owns it.
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL AND app_install_id=''
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL AND app_install_id='' AND via<>'flow'
 		AND (idem_key=? OR (created_at_ms>=? AND status IN ('awaiting_confirmation','confirmed','running')
 			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,

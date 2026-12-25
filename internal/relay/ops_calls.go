@@ -764,13 +764,14 @@ func (a *App) runOpsTool(ctx context.Context, call opsCall, svc mcpService, tool
 	defer cancel()
 	credential, binding, err := a.credentialFor(ctx, svc, call.Member, 0)
 	if err != nil {
-		return nil, err
+		return nil, flowUnsent(call, err)
 	}
 	defer credential.Ops.Close()
 	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
 	if err != nil {
 		var problem addonProblem
-		if errors.As(err, &problem) && (problem.Next != "" || problem.Relay) {
+		// A flow call keeps every answer: a failed one may still name what it made.
+		if call.Via == "flow" || errors.As(err, &problem) && (problem.Next != "" || problem.Relay) {
 			return result, err // the explanation belongs in the record of the call
 		}
 		return nil, err
@@ -783,6 +784,9 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 		var preview opsStoredPreview
 		_ = json.Unmarshal(call.Preview, &preview)
 		result, err := a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.addonFrozenPreview())
+		if call.Via == "flow" {
+			return result, err // the permission guide would replace what the plugin returned
+		}
 		return a.explainMissingPermission(ctx, svc, binding, en, result, err)
 	}
 	if call.Risk != "read" {
@@ -815,17 +819,26 @@ func (a *App) recordOpsOutcome(ctx context.Context, call *opsCall, result json.R
 	call.Result = result
 	override, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if call.AddonVersion != "" && len(call.ArgsCT) != 0 && (call.Status == "succeeded" || call.Status == "unknown") {
-		if service, err := a.mcp.store.getService(override, call.ServiceID); err == nil && service.AddonInstallID != "" {
-			install, definition, err := a.addonOpsDefinition(override, service, call.Tool)
-			call.retainArgs = err == nil && install.Version == call.AddonVersion && definition.Reconcilable
-		}
-	}
+	call.retainArgs = a.opsRetainsArgs(override, *call, call.Status)
 	if err := a.opsCalls().receipt(override, *call, from); err != nil {
 		return err
 	}
 	a.logOpsCallToAction(override, *call)
 	return nil
+}
+
+// opsRetainsArgs reports whether a call keeps its sealed arguments so that
+// reconciliation can read them.
+func (a *App) opsRetainsArgs(ctx context.Context, call opsCall, status string) bool {
+	if call.AddonVersion == "" || len(call.ArgsCT) == 0 || status != "succeeded" && status != "unknown" {
+		return false
+	}
+	service, err := a.mcp.store.getService(ctx, call.ServiceID)
+	if err != nil || service.AddonInstallID == "" {
+		return false
+	}
+	install, definition, err := a.addonOpsDefinition(ctx, service, call.Tool)
+	return err == nil && install.Version == call.AddonVersion && definition.Reconcilable
 }
 
 func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash string, reject bool) (opsCall, error) {
@@ -1044,7 +1057,7 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 		ServerQuote: approved.ServerQuote}
 	prepared, err := hooks.PrepareOpsInternal(ctx, call.ID, input)
 	if err != nil {
-		return nil, opsHookError(opsFailureCode(err))
+		return nil, flowUnsent(call, opsHookError(opsFailureCode(err)))
 	}
 	defer clear(prepared)
 	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, prepared, false, credential, binding)
@@ -1228,13 +1241,20 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls WHERE
 		(status='awaiting_confirmation' AND expires_at_ms<=?) OR
 		(? AND status='awaiting_confirmation' AND expires_at_ms>? AND `+opsHasNoPendingCards+`) OR
-		(status IN ('confirmed','running') AND COALESCE(decided_at_ms,created_at_ms)<=?)
+		(via<>'flow' AND status IN ('confirmed','running') AND COALESCE(decided_at_ms,created_at_ms)<=?) OR
+		(via='flow' AND status='running' AND COALESCE(flow_sent_at_ms,created_at_ms)<=?)
 		ORDER BY created_at_ms,id LIMIT 100`,
-		opsSweeperExpiry(now, a.opsEnabled()), a.opsEnabled(), now.UnixMilli(), max(now.Add(-opsRunTTL).UnixMilli(), startup.UnixMilli()))
+		opsSweeperExpiry(now, a.opsEnabled()), a.opsEnabled(), now.UnixMilli(), max(now.Add(-opsRunTTL).UnixMilli(), startup.UnixMilli()),
+		now.Add(-opsRunTTL).UnixMilli())
 	calls, err := mcpRows(rows, err, scanOpsCall)
 	if err == nil {
 		for _, call := range calls {
 			previous := call.Status
+			// A confirmed flow call was never sent and stays for the executor.
+			if call.Via == "flow" && previous == "running" {
+				_ = a.settleFlowCall(ctx, call.ID, nil, addonProblem{Code: "ops_outcome_unknown"})
+				continue
+			}
 			if previous == "awaiting_confirmation" && call.ExpiresAt > now.UnixMilli() {
 				_, _, _ = a.withdrawOpsDecisionTx(ctx, "", call.ID, "", "", nil)
 				continue
@@ -1258,7 +1278,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 		a.reconcileOpsCalls(ctx, now)
 	}
 	_, _ = store.db.ExecContext(ctx, `UPDATE ops_calls SET args_ct=NULL
-		WHERE status IN ('unknown','succeeded') AND args_ct IS NOT NULL AND finished_at_ms<?`, now.Add(-opsReconcileWindow).UnixMilli())
+		WHERE status IN ('unknown','succeeded') AND args_ct IS NOT NULL AND finished_at_ms<? AND NOT `+flowCostRunOpenSQL, now.Add(-opsReconcileWindow).UnixMilli())
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
@@ -1313,7 +1333,8 @@ const opsReconcileWindow = time.Hour
 func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 	store := a.opsCalls()
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE finished_at_ms>=? AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL))
+		WHERE (finished_at_ms>=? OR status='unknown' AND `+flowCostRunOpenSQL+`)
+		AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL))
 		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-opsReconcileWindow).UnixMilli())
 	unknown, err := mcpRows(rows, err, scanOpsCall)
 	if err != nil {
