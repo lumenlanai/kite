@@ -179,7 +179,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	// 190 minutes: ¥0.20 an hour, the disk, and 3 Mbps flat out at ¥0.50 a GB.
 	plan, codes := preview()
 	cny := func(amount int64) wire.Money { return wire.Money{AmountMinor: amount, Currency: "CNY"} }
-	mcpCheck.Empty(t, codes)
+	mcpCheck.Len(t, codes, 0)
 	mcpCheck.Equal(t, []wire.Money{cny(331), cny(64), cny(31), cny(236)},
 		[]wire.Money{plan.Cap.Total, plan.Cap.Compute, plan.Cap.Disk, plan.Cap.Traffic})
 	mcpCheck.Equal(t, 3, len(plan.Asks), "boot, point and drop each need a yes")
@@ -240,9 +240,9 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		gin.H{"policy": gin.H{"read": "direct", "write": "ask", "cost": "off", "delete": "ask", "unrated": "ask"}, "idempotencyKey": "no-cost"})
 	mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
 	_, codes = preview()
-	mcpCheck.Contains(t, codes, wire.FlowReasonPolicyDenied)
+	mcpCheck.True(t, slices.Contains(codes, wire.FlowReasonPolicyDenied), codes)
 	_, err = app.setAddonState(ctx, "user-alice", service.AddonInstallID, "disabled", nil)
 	mcpCheck.NoError(t, err)
 	_, codes = preview()
-	mcpCheck.Contains(t, codes, wire.FlowReasonDependencyBlocked)
+	mcpCheck.True(t, slices.Contains(codes, wire.FlowReasonDependencyBlocked), codes)
 }

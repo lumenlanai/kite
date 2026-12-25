@@ -215,7 +215,9 @@ func (a *App) flowDependencies(ctx context.Context, owner string, def wire.FlowD
 		}
 		needs[i].Tools = append(needs[i].Tools, tool.Name)
 	}
-	states, _, err := a.dependencyStatesFrom(ctx, owner, &addon.Manifest{Dependencies: needs}, 0)
+	manifest := &addon.Manifest{}
+	manifest.Dependencies = needs
+	states, _, err := a.dependencyStatesFrom(ctx, owner, manifest, 0)
 	out := map[string]wire.PluginDependency{}
 	for _, state := range states {
 		out[state.Plugin] = state
