@@ -80,9 +80,9 @@ func TestFlowPreapproval(t *testing.T) {
 	})
 
 	const (
-		boot   = `{"id":"%s","label":{"en":"Boot"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"boot","args":{"autoReleaseAt":{"$releaseAt":true}},"cap":{"amountMinor":500,"currency":"CNY"},"maxMinutes":180}}`
-		drop   = `{"id":"%s","label":{"en":"Delete"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"drop","args":{"id":{"$from":"boot.id"}},"deletes":{"kinds":[%s],"max":8}}}`
-		report = `{"id":"report","label":{"en":"Report"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"report"}}`
+		boot   = `{"id":"%s","label":{"zh":"开机","en":"Boot"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"boot","args":{"autoReleaseAt":{"$releaseAt":true}},"cap":{"amountMinor":500,"currency":"CNY"},"maxMinutes":180}}`
+		drop   = `{"id":"%s","label":{"zh":"删除","en":"Delete"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"drop","args":{"id":{"$from":"boot.id"}},"deletes":{"kinds":[%s],"max":8}}}`
+		report = `{"id":"report","label":{"zh":"查看","en":"Report"},"kind":"tool","timeoutSec":60,"tool":{"plugin":"mosaic","name":"report"}}`
 		all    = `"server","disk","ip","snapshot","security_group"`
 	)
 	first := fmt.Sprintf(boot, "boot")
