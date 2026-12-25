@@ -102,9 +102,9 @@ func flowPath(value any, path string) (any, bool) {
 	return value, true
 }
 
-// flowValue resolves a literal, {"$input": id}, {"$from": "step.path"} or
+// flowResolve resolves a literal, {"$input": id}, {"$from": "step.path"} or
 // {"$join": [...]} against the frozen inputs and what earlier steps returned.
-func flowValue(value any, inputs map[string]string, steps []flowRunStep) (any, error) {
+func flowResolve(value any, inputs map[string]string, steps []flowRunStep) (any, error) {
 	object, ok := value.(map[string]any)
 	if !ok || len(object) != 1 {
 		return value, nil
@@ -136,7 +136,7 @@ func flowValue(value any, inputs map[string]string, steps []flowRunStep) (any, e
 	if parts, ok := object["$join"].([]any); ok {
 		var joined strings.Builder
 		for _, part := range parts {
-			resolved, err := flowValue(part, inputs, steps)
+			resolved, err := flowResolve(part, inputs, steps)
 			if err != nil {
 				return nil, err
 			}
@@ -199,7 +199,7 @@ func (a *App) runFlowCheck(ctx context.Context, run flowRun, frozen flowFrozen, 
 	if err != nil {
 		return flowReading{}, err
 	}
-	if want, err = flowValue(want, frozen.Plan.Inputs, steps); err != nil {
+	if want, err = flowResolve(want, frozen.Plan.Inputs, steps); err != nil {
 		return flowReading{}, err
 	}
 	got, ok := flowPath(body, check.Path)
