@@ -694,9 +694,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			return unread
 		}
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
-		first := releaseReads.Load()
+		readsBefore := releaseReads.Load()
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
-		mcpCheck.Equal(t, first, releaseReads.Load(), "a release already read was read again")
+		mcpCheck.Equal(t, readsBefore, releaseReads.Load(), "a release already read was read again")
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)
