@@ -19,8 +19,8 @@ type flowPublishing struct {
 	app *App
 }
 
-func (s flowPublishing) create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent) error {
-	err := s.flowStore.create(ctx, run, steps, events)
+func (s flowPublishing) create(ctx context.Context, run flowRun, steps []flowRunStep, events []wire.FlowEvent, before, after func(*sql.Tx) error) error {
+	err := s.flowStore.create(ctx, run, steps, events, before, after)
 	if err == nil {
 		s.app.announceFlowRun(run.ID, run.Owner)
 	}
