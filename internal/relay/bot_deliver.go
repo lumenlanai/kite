@@ -46,7 +46,7 @@ const (
 	botReasonResultSecretLike = "result_secret_like"
 )
 
-// botResultRetry：暂时出错时一共写三次，间隔 0.5 秒、2 秒；只重写文件，不重跑智能体。
+// botResultRetry：一共写三次（间隔 0.5 秒、2 秒），只重写文件，不重跑智能体。
 var botResultRetry = schedule.RetryPolicy{MaxAttempts: 3, InitialInterval: 500 * time.Millisecond, Multiplier: 4}
 
 // 智能体写完之后，保存与落库不随调用方取消（否则重启会把写完的运行当掉线重跑），各自限时。
@@ -102,13 +102,12 @@ func (a *App) writeBotResult(caller context.Context, run botRunRow, text string)
 	return "/v1/bots/" + url.PathEscape(run.BotID) + "/runs/" + url.PathEscape(run.RunID) + "/result", nil
 }
 
-// botResultErrorKind 把错误归成日志里可以放心记的几类。
 func botResultErrorKind(err error) string {
 	var path *fs.PathError
 	var link *os.LinkError
 	var network net.Error
 	switch {
-	case errors.As(err, &path), errors.As(err, &link):
+	case errors.As(err, &path), errors.As(err, &link): // 日志里可以放心记的归类
 		return "disk"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
 		return "timeout"
@@ -124,8 +123,7 @@ func botResultRetryable(err error) bool {
 	var response minio.ErrorResponse
 	if errors.As(err, &response) && response.StatusCode >= http.StatusBadRequest && response.StatusCode < http.StatusInternalServerError {
 		switch response.Code { // 与 minio 自己认作可重试的错误码一致
-		case "RequestError", "RequestTimeout", "Throttling", "ThrottlingException", "RequestLimitExceeded", "RequestThrottled",
-			"InternalError", "ExpiredToken", "ExpiredTokenException", "SlowDown", "SlowDownWrite", "SlowDownRead":
+		case "RequestError", "RequestTimeout", "Throttling", "ThrottlingException", "RequestLimitExceeded", "RequestThrottled", "InternalError", "ExpiredToken", "ExpiredTokenException", "SlowDown", "SlowDownWrite", "SlowDownRead":
 			return true
 		}
 		return response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests

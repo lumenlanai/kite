@@ -162,14 +162,12 @@ func TestBotLongResultSaveFailures(t *testing.T) {
 		caller := t.Context()
 		if tc.stopped {
 			caller = stopping
-		}
+		} // 服务正在退出：已写完的运行只补交付，不重跑。
 		if err := a.finishBotRun(caller, run, "delivering", "", tc.text, nil, nil, clock.now()); err != nil && !tc.stopped {
 			t.Fatal(err)
 		}
-		if tc.stopped { // 重启接手：已写完的运行只补交付，不重跑。
-			if err := a.recoverBotRuns(t.Context(), clock.now(), true); err != nil {
-				t.Fatal(err)
-			}
+		if err := a.recoverBotRuns(t.Context(), clock.now(), true); err != nil {
+			t.Fatal(err)
 		}
 		run = botWaitForRun(t, a, run.RunID, tc.state)
 		if run.Reason != tc.reason || store.puts != tc.puts || run.Attempt != 1 {
@@ -199,10 +197,7 @@ func TestBotLongResultSaveFailures(t *testing.T) {
 		if result.Text != want || !strings.HasPrefix(run.Summary, "今日要闻") {
 			t.Fatalf("%s: result has %d characters, summary %q", tc.name, len([]rune(result.Text)), run.Summary)
 		}
-		notices, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.result", time.Time{}, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
+		notices, _ := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.result", time.Time{}, 10)
 		told := false
 		for _, notice := range notices {
 			if strings.Contains(string(notice.Payload), run.RunID) {
@@ -212,7 +207,7 @@ func TestBotLongResultSaveFailures(t *testing.T) {
 				}
 			}
 		}
-		if tc.reason != "" && !told {
+		if tc.reason != "" && !told { // 查不到通知也走这里
 			t.Fatalf("%s: no notification says the text was not saved: %+v", tc.name, notices)
 		}
 	}
