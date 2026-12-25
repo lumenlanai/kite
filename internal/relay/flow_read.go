@@ -77,15 +77,15 @@ func flowActionsFor(kind flows.CallerKind, frozen flowFrozen, run flowRun, steps
 	return actions
 }
 
-// flowReading is one run with what the reader needs to present it.
-type flowReading struct {
+// flowSnapshot is one run with what the reader needs to present it.
+type flowSnapshot struct {
 	run    flowRun
 	frozen flowFrozen
 	steps  []flowRunStep
 }
 
-func (a *App) flowLoad(ctx context.Context, owner string, scope flowRunScope, runID string) (flowReading, error) {
-	var out flowReading
+func (a *App) flowLoad(ctx context.Context, owner string, scope flowRunScope, runID string) (flowSnapshot, error) {
+	var out flowSnapshot
 	var err error
 	out.run, out.steps, err = a.flowStore().get(ctx, owner, runID)
 	// An empty owner reads any account's run, which no reader may.
@@ -147,7 +147,7 @@ func (a *App) flowReadRun(ctx context.Context, who flows.Caller, runID string, w
 }
 
 // flowStanding fills in what a summary says about a run that has not ended.
-func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowReading, out *wire.FlowRunSummary) {
+func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapshot, out *wire.FlowRunSummary) {
 	all := r.frozen.Definition.Steps
 	if flowRunEnded(r.run.State) || len(all) == 0 {
 		return
@@ -179,7 +179,7 @@ func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowReadin
 // flowWords says in the user's words why a step stopped and, where there is
 // something to do besides the run's actions, what. A pause someone asked for
 // needs neither.
-func (a *App) flowWords(ctx context.Context, r flowReading, step wire.FlowStep, code string) (reason, next *wire.LocalText) {
+func (a *App) flowWords(ctx context.Context, r flowSnapshot, step wire.FlowStep, code string) (reason, next *wire.LocalText) {
 	switch code {
 	case "", wire.FlowReasonByUser, wire.FlowReasonByAgent:
 		return nil, nil
@@ -277,7 +277,7 @@ func (a *App) flowListRuns(ctx context.Context, who flows.Caller, q flowRunQuery
 		page.Next = strconv.FormatInt(runs[size-1].CreatedAt, 10) + ":" + runs[size-1].ID
 	}
 	for _, run := range runs {
-		r := flowReading{run: run}
+		r := flowSnapshot{run: run}
 		if err := json.Unmarshal([]byte(run.Plan), &r.frozen); err != nil {
 			return page, err
 		}
