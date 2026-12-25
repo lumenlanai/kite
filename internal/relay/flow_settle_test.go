@@ -1,9 +1,7 @@
 package relay
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -46,37 +44,12 @@ func testFlowSettle(t *testing.T) {
 	var failed bool
 	var broken string
 	asked := map[string]int{}
-	client := app.mcp.upstream.outbound.client
-	prior := client.Transport
-	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		raw, err := io.ReadAll(req.Body)
-		if err != nil {
-			return nil, err
+	flowTestVendor(app, func(tool string, _ gin.H, _ []byte) any {
+		asked[tool]++
+		if tool == "finish" {
+			return flowTestReply{data: finish, broken: broken}
 		}
-		var request struct {
-			Method string
-			Params struct{ Name string }
-		}
-		if err := json.Unmarshal(raw, &request); err != nil || request.Method != "tools/call" {
-			req.Body = io.NopCloser(bytes.NewReader(raw))
-			return prior.RoundTrip(req)
-		}
-		asked[request.Params.Name]++
-		data, isError := provision, failed
-		if request.Params.Name == "finish" {
-			data, isError = finish, false
-		}
-		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{}, "structuredContent": data, "isError": isError}})
-		switch {
-		case broken == "timeout":
-			return nil, http.ErrHandlerTimeout
-		case broken == "disconnect":
-			return nil, io.ErrUnexpectedEOF
-		case broken == "garbled":
-			body = body[:len(body)/2]
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
-			Header: http.Header{"Content-Type": {"application/json"}}}, err
+		return flowTestReply{data: provision, isError: failed, broken: broken}
 	})
 
 	svc, tool, err := app.authorizeOpsTool(ctx, member, service.ID, "provision", true)
