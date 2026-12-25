@@ -23,6 +23,7 @@ vi.mock('../api/machinePurposes', async (orig) => ({ ...(await orig<typeof impor
 vi.mock('../api/sshServers', async (orig) => ({ ...(await orig<typeof import('../api/sshServers')>()), listSSHServers: async () => { throw new Error('404') } }))
 
 import MachineHubView from './MachineHubView.vue'
+import ActionDevicesTab from '../components/agentloop/ActionDevicesTab.vue'
 
 const pc = (id: string, over: Partial<Machine> = {}) =>
   ({ id, hostname: id, displayName: id, os: 'linux', online: true, owned: true, shellAllowed: true, shellEnabled: true, pending: 0, agents: [], ...over }) as Machine
@@ -212,5 +213,17 @@ it('收起再打开保留同一标签和画面，结束一个或一批以回执�
   expect(dock.tabs).toHaveLength(0)
   expect(dock.open).toBe(false)
   dock.reset()
+  w.unmount()
+})
+
+it('会话的「设备」页签写出完整版本号，候选版后缀不裁掉', async () => {
+  const device = { id: 'ok', displayName: 'ok', online: true, daemonVersion: 'v0.53.0-rc2', agents: [], sessions: [{ id: 's1', title: '写代码', agent: 'codex', role: 'member' }] }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ actionId: 't1', devices: [device] }), { status: 200 })))
+  const pinia = createPinia()
+  const fleet = useFleetStore(pinia)
+  fleet.machines = [pc('ok', { daemonVersion: 'v0.53.0-rc2' })]
+  fleet.sessions = [{ id: 's1', machineId: 'ok', title: '写代码', agent: 'codex', running: true, state: 'idle' }] as unknown as Session[]
+  const w = mount(ActionDevicesTab, { props: { taskId: 't1' }, global: { plugins: [pinia] } })
+  await vi.waitFor(() => expect(w.get('[data-testid="adt-state"]').text()).toContain('云鸢 0.53.0-rc2'))
   w.unmount()
 })
