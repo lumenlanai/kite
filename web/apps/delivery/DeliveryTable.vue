@@ -14,7 +14,7 @@ import { lt, t } from './i18n'
 import { useList } from './scroll'
 import { actLabel } from './steps'
 import type { DeliveryAct, DeliveryFile, DeliveryFix, DeliveryOpen, DeliveryPlace, DeliveryRound, DeliveryVersion, OutputKind, Page } from './types'
-import { blind, covers, current, doing, lost, madeText, met, moveOf, pullTone, releasedText, reqTone, roundName, roundTone, staleAt, statusOf, total, type RequirementStatus } from './work'
+import { blind, covers, current, doing, ended, lost, madeText, met, moveOf, pullTone, releasedText, reqTone, roundName, roundTone, staleAt, statusOf, total, type RequirementStatus } from './work'
 
 const props = defineProps<{ version: DeliveryVersion; place: DeliveryPlace; page: Exclude<Page, 'sessions'>; busy?: boolean }>()
 const emit = defineEmits<{ back: []; swap: [p: Partial<DeliveryPlace>]; pick: [id: string]; go: [p: Page]; act: [a: DeliveryAct]; open: [x: DeliveryOpen] }>()
@@ -39,7 +39,7 @@ const line = computed(() => {
   const x = v.value
   if (x.loading || gone.value) return ''
   if (props.page === 'reqs') return total(x) ? t('delivery.reqs.metOf', { a: met(x), b: total(x) }) : ''
-  return x.releasedAt ? releasedText(x) : x.candidate ? t('delivery.head.candidate', { c: x.candidate, at: lt(x.candidateAt) }).replace(/ · $/, '') : ''
+  return ended(x) ? releasedText(x) : x.candidate ? t('delivery.head.candidate', { c: x.candidate, at: lt(x.candidateAt) }).replace(/ · $/, '') : ''
 })
 const REQ: RequirementStatus[] = ['waiting', 'working', 'paused', 'unmatched', 'none', 'met', 'handed']
 const FIX: DeliveryFix['status'][] = ['unrecorded', 'recorded', 'fixed']

@@ -148,6 +148,8 @@ describe('运维确认卡同意只点一次', () => {
       [ended('succeeded'), '这项操作已执行成功'],
       [ended('failed', 'mcp_credential_gone'), '没有执行成功：凭据已删除或不能用了，请换一份凭据'],
       [ended('failed', 'mcp_upstream_timeout'), '没有执行成功：对方没有及时回应，请稍后再试'],
+      [ended('failed', 'plugin_dependency_unavailable'), '没有执行成功：插件目录里没有能用的版本，还装不了。请到「全部」里看看有没有要用到的插件，或联系提供这个应用的人。'],
+      [ended('failed', 'plugin_prefix_taken'), '没有执行成功：这个插件的名称已被占用：可能是你装过的插件或服务在用，也可能是官方插件保留的名称。请先卸载占用它的那一项，或到「全部」里安装官方的那一个。'],
       [ended('unknown', 'connect_outcome_unknown'), '操作可能已经执行，请先核对，再决定要不要重做。'],
       [ended('expired', 'ops_call_expired'), '请求已过期，没有执行'],
       [ended('rejected', 'ops_call_withdrawn'), '请求已撤回。'],

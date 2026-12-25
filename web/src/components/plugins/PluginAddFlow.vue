@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { locale, t, type MessageKey } from '../../i18n'
 import { lt, opsList } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
+import { pluginErrorText } from '../../api/pluginErrors'
 import { PluginApiError, pluginsApi, type PluginInspectInput, type PluginInstallPreview, type PluginListing, type PluginMachine, type PluginRunOn, type PluginView } from '../../api/plugins'
 import type { PluginDependency, PluginPermissionChoices, PluginStep } from '../../wire/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
@@ -174,7 +175,7 @@ function settle(steps: PluginStep[]) {
   // 后面的可选项也可能没装上，停下来的是必需的那一项；都装好了就是应用自己没装上。
   const bad = steps.find((s) => s.status === 'failed' && !deps.value.some((d) => d.plugin === s.plugin && d.optional))
   const dep = deps.value.find((d) => d.plugin === bad?.plugin)
-  const why = ['plugin_dependency_unavailable', 'plugin_dependency_nested', 'plugin_unavailable'].includes(bad?.code ?? '') ? t(`apps.install.stoppedWhy.${bad!.code}` as MessageKey) : ''
+  const why = pluginErrorText(bad?.code ?? '')
   const done = Object.values(next).filter((x) => x === 'done').length
   pluginSay([why, t('apps.install.stopped', { done, name: lt(dep?.name ?? preview.value!.listing.displayName) })].join(why && locale.value === 'en' ? ' ' : ''), 'error')
 }

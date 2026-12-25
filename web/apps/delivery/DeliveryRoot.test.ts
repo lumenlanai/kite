@@ -118,6 +118,13 @@ it('读不到、没有允许、没有地方可去：照实说，不猜下一步�
   expect(page.findAll('[data-testid="home-entry"]')).toHaveLength(4)
   page.unmount()
 
+  // 一个版本都还没有：读完就说读完，不一直占着位
+  page.unmount()
+  await mounted('/kite', { robin_list_milestones: plugin({ items: [] }), flicker_get_briefing: plugin({ plans: {} }), github_list_tags: plugin([]), github_list_releases: plugin([]) })
+  expect(at('delivery-home').attributes('aria-busy')).toBe('false')
+  expect(page.findAll('.delivery-bone')).toHaveLength(0)
+  page.unmount()
+
   const denied = new KiteAppError('需要允许', 'app_permission_required', -32004, { permission: 'conversations' })
   const app = await mounted('/kite', { kite_get_linked_work: denied })
   expect(page.findAll('[data-testid="home-entry"]')).toHaveLength(4)
@@ -160,6 +167,34 @@ it('刷新：看不见时不取，回来立即补上；首页不取里层才用�
   // 一直开着也不会取到里层的内容
   await vi.advanceTimersByTimeAsync(10 * 60_000)
   expect(calls.filter((x) => /read_conversation|action_files|pull_requests|release_by_tag/.test(x))).toEqual([])
+})
+
+it('只有发布过的才写「已发布」：比最新版旧的照里程碑的状态写，首页、来时路、历程和发布那一段一致', async () => {
+  const milestone = (id: string, v: string, status: string) => ({ id, name: `${v} · 某一版`, status, criteria: { total: 2, met: 1, handedOff: 0 } })
+  const release = (tag: string) => ({ tag_name: tag, published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false })
+  // 最近一页只有新的，v1.5.0 的发布记录要往前翻才有
+  const recent = [release('v2.0.0'), ...Array.from({ length: 63 }, (_, i) => ({ ...release(`v1.0.1-rc${i}`), prerelease: true }))]
+  const over = {
+    robin_list_milestones: plugin({ items: [
+      milestone('m5', 'v1.5', 'closed'), milestone('m6', 'v1.6', 'planned'), milestone('m7', 'v1.7', 'suspended'), milestone('m8', 'v1.8', 'closed'), milestone('m1', 'v2.0', 'closed'), milestone('m2', 'v2.1', 'active'),
+    ] }),
+    github_list_releases: ({ page: n = 1 }: Args) => plugin(n === 1 ? recent : [release('v1.5.0')]),
+  }
+  const want: [string, string, string][] = [['v1.5.0', '已发布', '发布'], ['v1.6.0', '还没开始', '还没开始'], ['v1.7.0', '已暂停', '还没开始'], ['v1.8.0', '已完成', '没有发布记录'], ['v2.0.0', '已发布', '发布']]
+  for (const [v, state, stage] of want) {
+    page?.unmount()
+    await mounted(`/kite/${v}`, over)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(at('home-title').text(), v).toBe(state)
+    expect(at('home-sub').text(), v).toBe('已有更新的版本')
+    expect(at('delivery-home').attributes('data-mood'), v).toBe(['已发布', '已完成'].includes(state) ? 'done' : 'plain')
+    expect(page.find('.dr-stage[data-at="3"]').text(), v).toContain(stage)
+    expect(page.findAll('[data-testid="trail-stop"]').map((x) => x.attributes('aria-label')!).find((x) => x.startsWith(v)), v).toContain(`，${state}`)
+    page.unmount()
+    await mounted(`/kite/v2.1.0/journey/${v}`, over)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(page.find('[data-testid="journey-stop"] .k-tag').text(), v).toBe(state)
+  }
 })
 
 // ── 会写的来源：真的记下写入，断言看最后留下什么 ──

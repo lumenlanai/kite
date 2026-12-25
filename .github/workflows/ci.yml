@@ -368,9 +368,9 @@ jobs:
       PW_VERSION: '1.61.0'
       GATES: ${{ matrix.gates }}
     # 按实测单门耗时（秒，两轮取整）均衡分片，每片约 280 秒的门 + 约 85 秒的装环境：
-    #   1: admin-decision 207 + install-steps 40 + agent-caps 29 + timezone-next-run（另需构建服务端）
+    #   1: admin-decision 207 + install-steps 40 + agent-caps 29 + timezone-next-run + app-host 150（另需构建服务端）
     #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22 + ui18 36
-    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + decision-card 35 + app-host 150
+    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + decision-card 35
     #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24 + history-record 143
     # 新增几何门时按它的实测耗时放进最轻的一片。
     strategy:
@@ -378,11 +378,11 @@ jobs:
       matrix:
         include:
           - shard: 1
-            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry timezone-next-run
+            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry timezone-next-run app-host-geometry
           - shard: 2
             gates: ops-connect-credential-geometry agent-quota-geometry ops-policy-geometry new-work-failure-geometry ui18-geometry
           - shard: 3
-            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry decision-card-geometry app-host-geometry
+            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry decision-card-geometry
           - shard: 4
             gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry history-record-geometry
     steps:

@@ -624,7 +624,7 @@ func (f *deliveryFakes) serve(req *http.Request) (*http.Response, error) {
 // testDeliveryWalkthrough takes a version from nothing to released and on to
 // its fix version, choosing every step from the table in the shipped Skill.
 func testDeliveryWalkthrough(t *testing.T) {
-	app, _, daemon := setupMCP(t)
+	app, router, daemon := setupMCP(t)
 	pg := &MySQLStore{db: app.storage.db, log: zap.NewNop(), ctx: context.Background()}
 	app.tasks, app.dossier = NewMysqlAgentTaskStore(pg), NewMysqlActionDossierStore(pg)
 	shipped := func(name string) []byte {
@@ -658,6 +658,25 @@ func testDeliveryWalkthrough(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		awaitNamedAddon(t, app, "user-alice", name)
 	}
+
+	// A plugin that is not installed goes by its name, whether the directory
+	// does not list it or cannot be read.
+	delivery, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "delivery")
+	mcpCheck.NoError(t, err)
+	shows := func(state string) {
+		t.Helper()
+		reply := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/plugins/"+delivery.ID, nil)
+		var view wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))
+		mcpCheck.True(t, len(view.Dependencies) == 3, reply.Body.String())
+		mcpCheck.Equal(t, state, view.Dependencies[2].State)
+		mcpCheck.Equal(t, wire.LocalText{ZH: "GitHub", EN: "GitHub"}, view.Dependencies[2].Name)
+	}
+	shows("not_in_catalog")
+	index, indexURL := app.addons.catalog.index, app.cfg.addonIndexURL
+	app.addons.catalog.index, app.cfg.addonIndexURL = nil, "https://directory.invalid/index.json"
+	shows("missing")
+	app.addons.catalog.index, app.cfg.addonIndexURL = index, indexURL
 
 	sid := "s-mcp-fixture"
 	start := func(id string) {

@@ -198,8 +198,8 @@ watch(() => props.one, redraw)
   <div class="ro" :class="{ 'is-up': up, 'is-first': first }">
     <div ref="box" class="ro-box" role="listbox" tabindex="0" :aria-orientation="up ? 'vertical' : 'horizontal'" :aria-label="t('delivery.journey')" :aria-activedescendant="`stop-${main}`" data-testid="journey-scroll" @scroll.passive="read" @pointerdown="down" @pointermove="drag" @pointerup="drop" @pointerleave="drop" @click.capture="hit" @keydown="key">
       <div class="ro-long" :style="up ? { height: `${extent}px` } : { width: `${extent}px` }">
-        <div v-for="y in years.filter(near)" :key="y.key" class="ro-year" :data-key="y.key" :style="reach(y.from, y.to)" aria-hidden="true"><b>{{ y.key === 'next' ? t('delivery.journey.next') : y.key }}</b></div>
-        <div v-for="m in posts.filter(near)" :key="m.key" class="ro-month" :style="{ ...reach(m.from, m.from), ...(up ? {} : { height: `${size.h - across(m.from - 0.5) - 14}px` }) }" aria-hidden="true"><span>{{ when(`${m.key}-01`, 'month') }}</span></div>
+        <div v-for="y in years.filter(near)" :key="`${y.key}@${y.from}`" class="ro-year" :data-key="y.key" :style="reach(y.from, y.to)" aria-hidden="true"><b>{{ y.key === 'next' ? t('delivery.journey.next') : y.key }}</b></div>
+        <div v-for="m in posts.filter(near)" :key="`${m.key}@${m.from}`" class="ro-month" :style="{ ...reach(m.from, m.from), ...(up ? {} : { height: `${size.h - across(m.from - 0.5) - 14}px` }) }" aria-hidden="true"><span>{{ when(`${m.key}-01`, 'month') }}</span></div>
         <canvas ref="paper" aria-hidden="true"></canvas>
         <div v-for="{ s, i } in shown" :id="`stop-${s.id}`" :key="s.id" class="ro-stop" role="option" data-stop :data-id="s.id" :data-state="s.state" :class="{ 'is-on': s.id === main, 'is-now': s.now }" :style="{ ...spot(i), '--late': `${first ? late(i) : 0}ms` }" :aria-selected="s.id === main" :aria-setsize="stops.length" :aria-posinset="i + 1" :aria-label="spoken(s)" data-testid="journey-main" @click="emit('pick', s.id)">
           <DeliveryMark :stop="s" />

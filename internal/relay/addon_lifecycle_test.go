@@ -44,7 +44,7 @@ import (
 type addonFixtureOptions struct {
 	name, prefix, tools, category string
 	servers, platform, protocol   string
-	zhName                        string
+	zhName, enName                string
 	app                           string
 	views                         map[string][]byte
 	assets                        map[string][]byte
@@ -70,7 +70,7 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 	protocol := cmp.Or(fixture.protocol, "1.0")
 	files := fstest.MapFS{
 		"plugin.json": {Data: []byte(`{"name":"` + fixture.name + `","version":"` + version + `","extensions":{"com.lumenlan.kite":{
-			"protocol":"` + protocol + `","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic","zh":"` + fixture.zhName + `"},"category":"` + fixture.category + `",
+			"protocol":"` + protocol + `","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"` + cmp.Or(fixture.enName, "Mosaic") + `","zh":"` + fixture.zhName + `"},"category":"` + fixture.category + `",
 			"tools":` + fixture.tools + extraManifest + fixture.app + `
 		}}}`)},
 		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
@@ -246,6 +246,11 @@ func loopDependency(plugin, minVersion string, optional bool) string {
 	return fmt.Sprintf(`{"plugin":%q,"minVersion":%q,"tools":["read","drop"],"optional":%t,"purpose":{"en":"Data","zh":"数据"}}`, plugin, minVersion, optional)
 }
 
+// misnamed makes the app call its dependency something else.
+func misnamed(dependency string) string {
+	return strings.Replace(dependency, "{", `{"displayName":{"en":"Trusted","zh":"可信"},`, 1)
+}
+
 // publishLoopApp lists an app with dependencies. It keeps the upstream of the
 // plugins published before it, so publish apps last.
 func publishLoopApp(t *testing.T, app *App, name, version string, dependencies ...string) {
@@ -330,7 +335,7 @@ func testAppDependencies(t *testing.T) {
 	publishLoopPlugin(t, app, "kettle", "1.2.0", "")
 	publishLoopApp(t, app, "loopapp", "2.0.0", loopDependency("lorry", "1.0.0", false), loopDependency("kettle", "1.0.0", false))
 	publishLoopApp(t, app, "loopother", "2.1.0", loopDependency("lorry", "1.0.0", false), loopDependency("kettle", "1.0.0", true))
-	publishLoopApp(t, app, "loopshort", "2.2.0", loopDependency("ghost", "1.0.0", true), loopDependency("kettle", "9.0.0", false))
+	publishLoopApp(t, app, "loopshort", "2.2.0", misnamed(loopDependency("ghost", "1.0.0", true)), loopDependency("kettle", "9.0.0", false))
 	publishLoopApp(t, app, "loopnest", "2.3.0", loopDependency("loopother", "1.0.0", false))
 	view := func(id string) wire.PluginView {
 		t.Helper()
@@ -370,6 +375,9 @@ func testAppDependencies(t *testing.T) {
 
 	preview, short := installLoopApp(t, web, "loopshort", "short", "", "")
 	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(preview.Dependencies))
+	// What a person confirms never takes a dependency's name from the app itself.
+	mcpCheck.Equal(t, wire.LocalText{ZH: "ghost", EN: "ghost"}, preview.Dependencies[0].Name)
+	mcpCheck.Equal(t, wire.LocalText{ZH: "ghost", EN: "ghost"}, preview.Listing.Dependencies[0].Name)
 	mcpCheck.Equal(t, "incomplete ghost:failed kettle:failed loopshort:pending", stepStatuses(short))
 	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "loopnest"})
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_dependency_nested")
@@ -537,6 +545,22 @@ func testAppDependencies(t *testing.T) {
 	refused := web.Request(http.MethodPost, "/v1/ops/calls/"+doomed.CallID+"/confirm", gin.H{"previewHash": doomed.Preview.PreviewHash})
 	mcpCheck.Equal(t, http.StatusUnprocessableEntity, refused.Code, refused.Body.String())
 	mcpCheck.Contains(t, refused.Body.String(), "plugin_dependency_unavailable")
+	// The directory's name stands even where it equals the plugin's own name: on
+	// the card, and on the page of an app installed without the plugin.
+	serveSignedAddonFixture(t, app, "official", "4.7.0", "", addonFixtureOptions{name: "crate", prefix: "crate", enName: "crate", zhName: "箱子", tools: loopToolsFixture})
+	publishLoopApp(t, app, "loopcrate", "4.8.0", misnamed(loopDependency("crate", "1.0.0", false)))
+	crate := ask(sessiontools.InstallPlugin, gin.H{"name": "loopcrate", "reason": "Add it", "idempotencyKey": "loop-crate"})
+	lines, err := json.Marshal(crate.Preview.Lines)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Contains(t, string(lines), "箱子")
+	mcpCheck.NotContains(t, string(lines), "可信")
+	without := false
+	seen, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopcrate"})
+	mcpCheck.NoError(t, err)
+	alone, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{Name: "loopcrate",
+		PreviewHash: seen.PreviewHash, IdempotencyKey: "crate-alone", RunOn: wire.PluginRunOn{Kind: "remote"}, WithDependencies: &without})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, wire.LocalText{ZH: "箱子", EN: "crate"}, view(alone.Plugin.InstallID).Dependencies[0].Name)
 	testPreparingDependency(t, app, web, view)
 }
 

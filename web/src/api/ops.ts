@@ -10,6 +10,7 @@
 //   GET    /v1/servers/:id/release-preview · POST /v1/servers/:id/release · POST /v1/servers/:id/keep-waiting
 // relay 只回码不回文案：这里只往外抛 OpsApiError(code)，给人看的话由 opsErrorText 按码查，认不得的码走兜底。
 import { accessToken } from '@lumenlanai/kite-web/auth'
+import { PLUGIN_ERRORS } from './pluginErrors'
 import { t, type MessageKey } from '../i18n'
 import type { OpsCallView, OpsCallsPage, OpsCatalogEntry, OpsConnection, OpsOverview, OpsPolicy, OpsReleasePreview, OpsResources, OpsWriteMode } from '../wire/events'
 import { newKey } from '../util/idempotencyKey'
@@ -49,7 +50,7 @@ const BY_CODE: Record<string, MessageKey> = {
   connect_outcome_unknown: 'ops.err.mayHaveRun',
   mcp_upstream_timeout: 'ops.err.timeout',
   mcp_upstream_unreachable: 'ops.err.unreachable',
-  plugin_unavailable: 'ops.err.pluginUnavailable',
+  ...PLUGIN_ERRORS,
   ops_needs_presence: 'ops.err.needsPresence',
   ops_needs_you: 'ops.err.needsPresence',
   ops_credential_unusable: 'ops.add.credentialUnusableNote',

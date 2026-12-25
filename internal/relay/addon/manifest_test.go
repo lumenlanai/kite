@@ -218,6 +218,7 @@ func checkComposedContract(t *testing.T) {
 		{dep + "tools", `"list_items"`, `"get_item"`},
 		{dep + "tools", `"list_items",`, many(64, `"t%d",`)},
 		{dep + "purpose", `"Read items"`, `"` + long + `"`},
+		{dep + "displayName", `"minVersion"`, `"displayName":{"en":"Tracker"},"minVersion"`},
 		{"forwards.local", `"forwards":{"main"`, `"forwards":{"local"`},
 		{"forwards.main.tool", `"call_tool"`, `""`},
 		{"forwards.main.tool", `"call_tool"`, `"` + long + `"`},

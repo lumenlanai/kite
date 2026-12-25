@@ -92,6 +92,7 @@ watch(nothingWaiting, (empty) => {
 const showError = computed(() => decisions.loadFailed && !decisions.loading)
 
 // 弹出与收起都有过渡（插单：决策卡的弹出和关闭要有动效）。收起时先挂上 closing 播放离场，等它真的播完再卸载；
+// 离场一开始就退出模态：模态的 <dialog> 会让整页不可点，播动画那一会儿点导航会没反应。之后只是一层点不到的画面。
 // 系统要求减少动态效果时 CSS 不给离场动画，getAnimations() 为空，直接关——不靠计时器猜动画多长。
 const stageEl = ref<HTMLElement | null>(null)
 const closing = ref(false)
@@ -103,11 +104,18 @@ async function close() {
     return
   }
   closing.value = true
+  const seq = dialogs.openSeq
+  dialogEl.value?.close()
+  dialogEl.value?.setAttribute('open', '')
   await nextTick()
   const leaving = stage.getAnimations()
   await Promise.all(leaving.map((a) => a.finished.catch(() => undefined)))
   closing.value = false
-  dialogs.close()
+  // 离场还没播完又点开了：重新弹出，不跟着关掉。
+  if (dialogs.active === 'waiting' && dialogs.openSeq !== seq) {
+    dialogEl.value?.close()
+    dialogEl.value?.showModal()
+  } else dialogs.close()
 }
 
 // 答复后的结果（用户 2026-10-05 要求弹框里有反馈）：卡片在点下去的那一刻就收起（失败会放回并提示），
@@ -179,9 +187,13 @@ watch(
   },
 )
 
+let recheck: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
-  // 连接一建立就会拉；直接打开时补一次，免得空等。
-  if (!decisions.loaded && !decisions.loading) void decisions.load()
+  // 打开时总对一次，开着时隔一会儿再对一次：别处处理掉的、新来的，就算推送漏了也会跟上。
+  if (!decisions.loading) void decisions.load()
+  recheck = setInterval(() => {
+    if (document.visibilityState === 'visible' && !decisions.loading && !decisions.loadFailed) void decisions.load()
+  }, 10_000)
   const el = dialogEl.value
   // happy-dom / 老浏览器没有 showModal：退回 open 属性，至少内容可见、可关。
   if (el && typeof el.showModal === 'function') {
@@ -190,6 +202,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearTimeout(autoCloseTimer)
+  clearInterval(recheck)
   const el = dialogEl.value
   if (el?.open && typeof el.close === 'function') el.close()
 })
@@ -336,6 +349,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
       ref="dialogEl"
       class="wd"
       :class="{ closing, 'wd-keyboard': keyboardNavigation }"
+      :inert="closing || undefined"
       aria-labelledby="waiting-dialog-title"
       data-testid="waiting-dialog"
       @cancel.prevent="close"
@@ -465,7 +479,21 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
 .wd.closing .wd-stage {
   animation: kite-pop-out 0.18s cubic-bezier(0.4, 0, 1, 1) both;
 }
-.wd.closing::backdrop {
+/* 收起时已不是模态，浏览器的遮罩随之没了：由这一层接着淡出，整层点不到。 */
+.wd.closing {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  height: fit-content;
+  pointer-events: none;
+}
+.wd.closing::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--float-scrim);
+  backdrop-filter: blur(var(--float-scrim-blur));
   animation: kite-fade-out 0.18s ease-in both;
 }
 .wd-stage {
@@ -481,7 +509,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
   .wd::backdrop,
   .wd-stage,
   .wd.closing .wd-stage,
-  .wd.closing::backdrop {
+  .wd.closing::before {
     animation: none;
   }
 }

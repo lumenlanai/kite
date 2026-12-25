@@ -18,8 +18,11 @@ export function depAct(d: PluginDependency): DepAct | null {
   return act && (act === 'install' || d.installId) ? act : null
 }
 
+/** 插件目录此刻的样子：读得到、没设置、读不到。读不到时不说成「目录里没有」。 */
+export type CatalogState = 'ok' | 'none' | 'down'
 /** 现在是什么情况，一句话。 */
-export function depReason(d: PluginDependency, updateFirst = false): string {
+export function depReason(d: PluginDependency, updateFirst = false, catalog: CatalogState = 'ok'): string {
+  if (d.state === 'not_in_catalog' && catalog !== 'ok') return t(catalog === 'none' ? 'apps.dep.state.noCatalog' : 'apps.dep.state.catalogDown')
   if (updateFirst) return t('apps.dep.state.update_first')
   if (d.state === 'machine_offline' && !d.machineName) return t('apps.dep.state.machineGone')
   return t(`apps.dep.state.${d.state}` as MessageKey, { machine: d.machineName ?? '', list: opsList((d.missingTools ?? []).map(lt)) })

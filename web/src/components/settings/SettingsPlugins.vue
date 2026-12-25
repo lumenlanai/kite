@@ -4,7 +4,7 @@
 // 详情与流程顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签（搜索词、已取到的页与滚动位置不变）。
 // 设置本身就是一层弹框，这里不再叠第二层（选凭据、更换密钥的那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
 // 「关闭」照旧在最右。每个视图只有一个滚动体，提示一律浮层。状态、操作与深链在 ../plugins/usePluginsHub.ts。
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
@@ -26,14 +26,16 @@ import { usePluginsHub } from '../plugins/usePluginsHub'
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error']; vaultChanged: [] }>()
 const ui = useSettingsUiStore()
 const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close(), onVault: () => emit('vaultChanged') })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
 const { keys, editing, replacing, opening } = key
 hub.mount()
-const catalog = usePluginCatalog(query, findCat)
+const catalog = usePluginCatalog(query, findCat, list)
 
 /** 当前是不是流程视图（主操作在设置弹框底栏）。 */
 const inFlow = computed(() => view.value.v !== 'detail')
 const overview = computed(() => !inFlow.value && !sel.value)
+// 回到列表页、换页签：悄悄重读一次，在别处或半路装上的也对得上。
+watch([overview, tab], ([on]) => { if (on) void refresh() })
 /** 面包屑的第二段：选中项的名字；没有选中项的流程写流程名。 */
 const crumb = computed(() => {
   const v = view.value

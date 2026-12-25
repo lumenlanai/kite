@@ -7,6 +7,10 @@
 // 运维左栏与「安全」页侧栏逐项一致；宿主切换主题后应用跟着变、底色与宿主一致；第三方应用常驻细条高 28、自带应用没有；
 // 框架只给 allow-scripts；应用区撑满视口余下的高度；顶栏有「运维」且在核心页之后；无横向溢出、无脚本错误、无漏文案键、不混语言。
 // 顶栏右侧：手机宽度只有「等你决定」、通知、设置，桌面宽度与团队版不变。
+// 产品交付：同一个框架里换上它的界面，走首页、历程、正在做、要求、交付物、验收与各弹框，长名称与空数据各一遍：
+// 不横向溢出、同时只有一条竖滚动条、文字不互相压住、按钮不被截断、弹框在视口内、不漏文案键。
+// 应用框架只能打开应用自己的界面；请求晚到一点的应用照常打开。
+// 「等你决定」关掉后紧接着点导航，第一下就要生效。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -16,14 +20,17 @@ const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwri
 const base = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '')
 const out = path.resolve(process.env.GATE_OUT || 'app-host-gate')
 await mkdir(out, { recursive: true })
-const opsHtml = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../apps/ops/dist/index.html'), 'utf8').catch(() => '')
-if (!opsHtml) { console.log('缺少 apps/ops/dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
+const built = (app) => readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), `../apps/${app}/dist/index.html`), 'utf8').catch(() => '')
+const [opsHtml, deliveryHtml] = await Promise.all([built('ops'), built('delivery')])
+if (!opsHtml || !deliveryHtml) { console.log('缺少 apps/ops 或 apps/delivery 的 dist/index.html：先在 web/ 下运行 pnpm build:apps'); process.exit(1) }
 
 const failures = []
 let checks = 0
 let stage = '启动'
 const at = (s) => { stage = s; console.log(`· ${s}`) }
-const check = (ok, msg) => (checks++, ok || failures.push(msg))
+// 失败当场也打一行：整片超时被砍时，日志里仍看得到原因
+const fail = (msg) => { failures.push(msg); console.log(`  ✗ ${msg}`) }
+const check = (ok, msg) => (checks++, ok || fail(msg))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const near = (a, b) => a.length === b.length && a.every((x, i) => (typeof x === 'number' && typeof b[i] === 'number' ? Math.abs(x - b[i]) <= 0.5 : x === b[i]))
 const watchdog = setTimeout(async () => {
@@ -105,28 +112,32 @@ const railMetrics = (scope, S) => scope.locator('body').evaluate((_, S) => {
   }
 }, S)
 
-async function session(size, theme, lang, url, body) {
+async function session(size, theme, lang, url, body, own) { // own：换上哪份界面、怎样回它的工具调用
   const tag = `${size}/${theme}/${lang}${url.split('?')[0]}${/case=[\w-]+/.exec(url) ?? ''}`
   const ctx = await browser.newContext({ viewport: SIZES[size], locale: LANGS[lang], colorScheme: theme })
   await ctx.addInitScript(([th, lg]) => { try { localStorage.setItem('kite.theme', th); localStorage.setItem('kite.lang', lg) } catch { /* 无存储时按浏览器设置 */ } }, [theme, lang])
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
+  const noise = []
+  page.on('console', (m) => { if (m.type() === 'error') noise.push(m.text()) })
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
   const calls = []
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: `/v1/apps/views/${/ad_relcal/.test(r.request().url()) ? 'third' : 'ops'}`, expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
-  await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: r.request().url().endsWith('/third') ? THIRD_HTML : opsHtml }))
+  await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: own?.html ?? (r.request().url().endsWith('/third') ? THIRD_HTML : opsHtml) }))
+  if (own?.elsewhere) await page.route('https://elsewhere.example/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: own.elsewhere }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
   const links = { reply: {}, fail: false }
   await page.route('**/apps/*/links', (r) => r.fulfill(links.fail ? { status: 500, body: '{}' } : json(links.reply)))
   await page.route('**/apps/*/calls/*', (r) => r.fulfill(json(NEEDS)))
-  await page.route('**/apps/*/calls', (r) => { const { name } = r.request().postDataJSON(); calls.push(name); return r.fulfill(json(replyTo(name))) })
+  await page.route('**/apps/*/calls', (r) => { const { name, arguments: args } = r.request().postDataJSON(); calls.push(name); return r.fulfill(json((own?.reply ?? replyTo)(name, args ?? {}))) })
   try {
     await page.goto(`${base}${url}`, { waitUntil: 'load' })
     if (url.startsWith('/apps/')) await page.locator(T('app-frame')).waitFor({ state: 'attached', timeout: 60_000 })
     await body(page, tag, { calls, links })
   } catch (e) {
-    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
+    const notice = await page.locator(T('app-notice')).textContent({ timeout: 500 }).catch(() => '')
+    fail(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}；${notice}；调过 ${calls.slice(0, 12)}；控制台 ${noise.slice(0, 5).join(' | ').slice(0, 600)}`)
     await page.screenshot({ path: path.join(out, `error-${/case=([\w-]+)/.exec(url)?.[1] ?? ''}${size}-${theme}-${lang}.png`) }).catch(() => undefined)
   }
   check(errors.length === 0, `${tag} 页面有脚本错误：${errors.join(' | ')}`)
@@ -361,6 +372,187 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
     })
   }
 })))
+
+// ── 产品交付 ──
+const LONG = '跨团队结算与对账的导出要保留筛选条件、排序方式和当前页码，换语言之后也不能丢 KeepFiltersAndOrderingAcrossEveryExportedReport'
+const ago = (days) => new Date(Date.now() - days * 86400_000).toISOString()
+const list = (n, f) => Array.from({ length: n }, (_, i) => f(i))
+const COUNTS = { running: 0, waiting: 0, stalled: 0, offline: 0, inactive: 0, blockedLanes: 0 }
+const product = (over = {}) => ({ id: 'kite', name: '灵澜跨境结算与对账平台 Settlement Platform', robinProjectId: 'prj_1', flickerProject: 'kite', repo: 'acme/settlement-platform', candidatePattern: 'v*-rc*', releasePattern: 'v*', environmentUrl: 'https://test.example.com', ...over })
+const settled = (id, v, status) => ({ id, name: `${v} · ${LONG}`, status, criteria: { total: 12, met: 7, handedOff: 2 } })
+const round = (id, n) => ({ runId: id, buildDigest: 'c2', sourceCommit: 'c2', state: 'concluded', total: n, submitted: n, outstanding: 0, startedAt: ago(2), verdict: { verdict: 'failed', redlineBreached: true, failedItems: ['i0', 'i1', 'i2', 'i3'], breachedItems: ['i0'] },
+  items: list(n, (i) => ({ itemId: `i${i}`, criterionId: `C${i + 1}`, statement: `${i + 1}. ${LONG}`, redline: i % 2 === 0, verifyStage: 'pre_release', status: i < 4 ? 'failed' : 'passed', evidenceCount: 3 })) })
+const linkedWork = (args, full) => ({
+  counts: full ? { ...COUNTS, running: 9, waiting: 3 } : COUNTS, unmatchedByRole: {}, attentionTotal: full ? 6 : 0, attentionMore: false, unavailableSources: [], observedAt: now(),
+  attention: full ? list(6, (i) => ({ kind: 'todo', title: `${i + 1}. ${LONG}`, at: ago(1), actionId: `tk_${i}` })) : [],
+  ...(args.view === 'sessions' ? { sessions: full ? list(24, (i) => ({ sessionId: `s${i}`, title: `${i + 1} ${LONG}`, agent: 'claude', machineName: '办公室里那台很长名字的工作站 workstation-very-long-name', roles: [['dev', 'plan', 'accept'][i % 3]], covers: [`C${i + 1}`], state: ['running', 'waiting', 'offline'][i % 3], since: ago(1), summary: LONG })) : [] } : {}),
+  ...(args.view === 'covers' ? { covers: [], pulls: full ? list(8, (i) => ({ repo: 'acme/settlement-platform', number: i + 1, covers: [`C${i + 1}`] })) : [] } : {}),
+  ...(args.view === 'cover' ? { lanes: full ? list(3, (i) => ({ actionId: 'tk_1', status: 'done', reportDoc: `报告/${i + 1} ${LONG}.md` })) : [] } : {}),
+})
+/** 产品交付调的工具，逐个回：full 是长名称的一套，其余是空的一套；over 换掉其中几项。 */
+const deliveryReply = (full, over = {}) => (name, args) => {
+  const all = {
+    kite_get_app_data: () => ({ app: 'delivery', version: 1, values: { products: full ? [product(), product({ id: 'b', name: LONG.slice(0, 40), robinProjectId: 'prj_2' })] : [product({ name: 'Kite' })] }, links: { actions: full ? [{ id: 'tk_1' }] : [], sessions: [] } }),
+    kite_get_linked_work: () => linkedWork(args, full),
+    kite_read_conversation: () => ({ sessionId: args.sessionId, lastSeq: 9, items: list(9, (i) => ({ id: `${i}`, seq: i, kind: i % 2 ? 'action' : 'text', text: LONG, summary: { desc: LONG } })) }),
+    kite_list_action_files: () => ({ folders: full ? list(3, (i) => ({ name: `${i + 1} ${LONG}`, path: `d${i}`, count: 120, bytes: 9e6 })) : [], files: full ? list(12, (i) => ({ name: `${i + 1} ${LONG}.md`, path: `f${i}.md`, bytes: 4096, updatedAt: ago(3), version: 1 })) : [] }),
+    robin_list_projects: () => ({ items: full ? list(6, (i) => ({ project: { id: `prj_${i + 1}`, name: `${i + 1} ${LONG}`, repo: { owner: 'acme', name: 'settlement-platform' } } })) : [] }),
+    robin_list_milestones: () => ({ items: full ? [...list(9, (i) => settled(`m${i}`, `v1.${i}`, i === 8 ? 'active' : i === 3 ? 'planned' : i === 4 ? 'suspended' : 'closed')), ...list(12, (i) => settled(`f${i}`, `v1.1.${i + 1}`, 'closed')), settled('m9', 'v1.9', 'planned'), settled('mx', 'v1.2', 'abandoned')] : [] }),
+    robin_get_milestone: () => ({ goal: LONG.slice(0, 70), closeCriteria: list(24, (i) => ({ code: `C${i + 1}`, text: `${i + 1}. ${LONG}`, met: i < 9, confirmedAt: i < 9 ? ago(i) : undefined })) }),
+    robin_list_plan_items: () => ({ items: full ? list(3, (i) => ({ id: `p${i}`, title: `${i + 1}. ${LONG}`, status: 'todo', acceptance: [{ text: LONG }], origin: { kind: 'xunzhi', ref: 'https://example.com/runs/run_1 old' } })) : [] }),
+    flicker_list_projects: () => ({ projects: full ? list(6, (i) => ({ project: `p${i}`, projectName: `${i + 1} ${LONG}` })) : [] }),
+    flicker_get_briefing: () => (full ? { milestone: 'ms_1', version: 'v1.8.0', plans: { draft: null, effective: { versionId: 'pv_1', state: 'effective', digest: 'd' } }, round: round('run_1', 24) } : { plans: {} }),
+    flicker_get_round: () => round(args.runId, 24),
+    flicker_list_rounds: () => ({ rounds: full ? list(14, (i) => round(`run_${i + 1}`, 24)) : [] }),
+    flicker_get_plan: () => ({ entries: [] }),
+    github_list_tags: () => (full ? [{ name: 'v1.8.0-rc2', sha: 'c2' }, { name: 'v1.8.0-rc1', sha: 'c1' }] : []),
+    github_list_releases: () => (full && args.page === 1 ? [{ tag_name: 'v1.8.0-rc2', published_at: ago(1), prerelease: true }, ...[0, 1, 2, 5, 6, 7].map((i) => ({ tag_name: `v1.${i}.0`, published_at: ago(300 - i * 40) })), ...list(12, (i) => ({ tag_name: `v1.1.${i + 1}`, published_at: ago(250 - i) }))] : []),
+    github_list_pull_requests: () => (full && args.page === 1 ? list(20, (i) => ({ number: i + 1, title: LONG, state: i % 2 ? 'open' : 'closed', merged_at: i % 2 ? null : ago(i), html_url: 'https://example.com', updated_at: ago(i) })) : []),
+    github_get_release_by_tag: () => ({ assets: full ? list(14, (i) => ({ id: i, name: `settlement-platform_${LONG.slice(-48)}_${i}_linux_amd64.tar.gz`, size: 9e7, browser_download_url: 'https://example.com' })) : [] }),
+    ...over,
+  }
+  return text(all[name]?.() ?? {})
+}
+/** 应用自己这一屏：open 时只看弹框里面。 */
+const look = (F, open) => F.locator('body').evaluate((_, open) => {
+  const root = document.querySelector(open ? '[data-testid="k-dialog"]' : '.delivery-root')
+  const css = (e) => getComputedStyle(e)
+  const all = [...root.querySelectorAll('*')].filter((e) => e.getClientRects().length)
+  const doc = document.scrollingElement
+  const bars = [root, ...all].filter((e) => /auto|scroll/.test(css(e).overflowY) && e.scrollHeight > e.clientHeight + 1).map((e) => e.className)
+  if (!open && doc.scrollHeight > innerHeight + 1 && !/hidden|clip/.test(css(doc).overflowY)) bars.push('html')
+  // 每段文字露出来的那一块：被外层裁掉的不算
+  const shown = (e) => {
+    const range = document.createRange()
+    const texts = [...e.childNodes].filter((n) => n.nodeType === 3 && n.nodeValue.trim())
+    if (!texts.length) return null
+    range.setStartBefore(texts[0]); range.setEndAfter(texts[texts.length - 1])
+    const b = range.getBoundingClientRect(), box = { l: b.left, t: b.top, r: b.right, b: b.bottom }
+    // 逐行、按字的高度算：行距和换行后空着的那一截不算压住
+    const half = parseFloat(css(e).fontSize) / 2
+    const lines = texts.flatMap((n) => { range.selectNodeContents(n); return [...range.getClientRects()] }).map((r) => ({ l: r.left, r: r.right, t: (r.top + r.bottom) / 2 - half, b: (r.top + r.bottom) / 2 + half }))
+    for (let n = e; n && n !== document.documentElement; n = n.parentElement) {
+      const s = css(n)
+      if (s.opacity === '0' || s.visibility === 'hidden' || n.matches('.ro-year, .delivery-still, .delivery-ghost')) return null
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') { const c = n.getBoundingClientRect(); box.l = Math.max(box.l, c.left); box.t = Math.max(box.t, c.top); box.r = Math.min(box.r, c.right); box.b = Math.min(box.b, c.bottom) }
+    }
+    return box.r - box.l > 1 && box.b - box.t > 1 ? { e, box, layer: e.closest('[popover]'), lines: lines.map((r) => ({ l: Math.max(r.l, box.l), r: Math.min(r.r, box.r), t: Math.max(r.t, box.t), b: Math.min(r.b, box.b) })), text: e.textContent.trim().slice(0, 24) } : null
+  }
+  const words = all.map(shown).filter(Boolean)
+  const over = []
+  words.forEach((a, i) => words.slice(i + 1).forEach((b) => {
+    if (a.e.contains(b.e) || b.e.contains(a.e) || a.layer !== b.layer) return // 展开的清单本来就盖在表单上
+    if (a.lines.some((x) => b.lines.some((y) => Math.min(x.r, y.r) - Math.max(x.l, y.l) > 2 && Math.min(x.b, y.b) - Math.max(x.t, y.t) > 3))) over.push(`${a.text} ⨯ ${b.text}`)
+  }))
+  const r = root.getBoundingClientRect()
+  return {
+    wide: doc.scrollWidth - innerWidth, bars, over: over.slice(0, 6),
+    out: words.filter((w) => w.box.l < -0.5 || w.box.r > innerWidth + 0.5).map((w) => w.text).slice(0, 6),
+    cut: all.filter((e) => e.matches('button, .k-tag') && !e.closest('.ro, .dt') && e.scrollWidth > e.clientWidth + 1 && css(e).textOverflow !== 'ellipsis').map((e) => e.textContent.trim().slice(0, 24)).slice(0, 6),
+    outside: open && (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) ? [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight] : null,
+    leak: /\b(?:delivery|common)\.[a-z][A-Za-z]*(?:\.[A-Za-z0-9_]+)*\b/.exec(root.innerText)?.[0],
+  }
+}, open)
+async function deliveryChecks(page, F, tag, name, open = false) {
+  await F.locator('.delivery-bone').first().waitFor({ state: 'detached', timeout: 15_000 })
+  await page.waitForTimeout(open ? 250 : 500)
+  const x = await look(F, open)
+  await page.screenshot({ path: path.join(out, `delivery-${name}-${tag.split('/').slice(0, 3).join('-')}.png`) })
+  check(x.wide <= 0 && !x.out.length && (await overflowOf(page)) <= 0, `${tag} ${name} 横向溢出 ${x.wide}px，伸出去的：${x.out.join(' | ')}`)
+  check(x.bars.length <= 1, `${tag} ${name} 同时有 ${x.bars.length} 条竖滚动条：${x.bars.join(' | ')}`)
+  check(!x.over.length, `${tag} ${name} 文字互相压住：${x.over.join(' | ')}`)
+  check(!x.cut.length, `${tag} ${name} 按钮或标签的字被截断：${x.cut.join(' | ')}`)
+  check(!x.outside, `${tag} ${name} 弹框超出视口：${JSON.stringify(x.outside)}`)
+  check(!x.leak, `${tag} ${name} 漏文案键：${x.leak}`)
+}
+const PLACES = { home: '', older: '/kite/v1.3.0', journey: '/kite/v1.8.0/journey', stop: '/kite/v1.8.0/journey/v1.1.0', sessions: '/kite/v1.8.0/sessions', session: '/kite/v1.8.0/sessions/s0', reqs: '/kite/v1.8.0/reqs', req: '/kite/v1.8.0/reqs/C1', fixes: '/kite/v1.8.0/reqs?view=fixes', output: '/kite/v1.8.0/output', packages: '/kite/v1.8.0/output?kind=packages', files: '/kite/v1.8.0/output?kind=files', accept: '/kite/v1.8.0/accept', history: '/kite/v1.8.0/accept?view=history', round: '/kite/v1.8.0/accept/run_2' }
+const LAYER = { sessions: 'delivery-sessions', session: 'delivery-output', req: 'delivery-detail', round: 'delivery-layer' }
+const APP = '/apps/release-calendar'
+at('产品交付')
+await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme, lang]) => {
+  const run = (over, full, body) => session(size, theme, lang, `${APP}?mock=1&apps=1`, async (page, tag) => {
+    const F = page.frameLocator(T('app-frame'))
+    await F.locator(T('delivery-home')).waitFor({ timeout: 25_000 })
+    await body(page, F, tag)
+  }, { html: deliveryHtml, reply: deliveryReply(full, over) })
+  const goto = (page, to) => page.evaluate((to) => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(to), `${APP}${to}${to.includes('?') ? '&' : '?'}mock=1&apps=1`)
+  const close = async (F) => { await F.locator(T('k-dialog-close')).click(); await F.locator(T('k-dialog')).waitFor({ state: 'detached' }) }
+  const menu = async (F, sel) => { await F.locator(T('delivery-menu')).click(); await F.locator(sel).click() }
+
+  for (const full of [true, false]) await run({}, full, async (page, F, tag) => {
+    const kind = full ? 'long' : 'empty'
+    for (const [name, to] of Object.entries(PLACES)) {
+      if (!full && ['older', 'stop', 'session', 'req', 'round'].includes(name)) continue // 空数据里没有这一条可以点进去
+      if (name !== 'home') {
+        await goto(page, full ? to : to.replace('/kite/v1.8.0', '/kite/-'))
+        await F.locator(T(name === 'older' ? 'home-title' : name === 'journey' || name === 'stop' ? 'delivery-journey' : LAYER[name] ?? 'delivery-table')).first().waitFor({ timeout: 10_000 })
+      }
+      await deliveryChecks(page, F, tag, `${kind}-${name}`)
+    }
+    await goto(page, '')
+    await F.locator(T('delivery-home')).waitFor()
+    await menu(F, T('delivery-settings'))
+    await deliveryChecks(page, F, tag, `${kind}-settings`, true)
+    await F.locator(T('k-picker')).first().click()
+    await deliveryChecks(page, F, tag, `${kind}-settings-pick`, true)
+    await page.keyboard.press('Escape')
+    if (await F.locator(T('k-dialog')).count()) await close(F)
+    if (size === 'desktop') await F.locator(T('delivery-add')).click()
+    else await menu(F, '.delivery-menu .delivery-narrowonly >> nth=0')
+    await deliveryChecks(page, F, tag, `${kind}-add`, true)
+    await close(F)
+    if (!full) return
+    await F.locator(T('home-more')).click()
+    await deliveryChecks(page, F, tag, 'waiting', true)
+  })
+  // 一个产品都没有；有没过的要记；只差候选版本；只差验收环境
+  await run({ kite_get_app_data: () => ({ app: 'delivery', version: 1, values: {} }) }, false, (page, F, tag) => deliveryChecks(page, F, tag, 'none'))
+  const one = { robin_list_milestones: () => ({ items: [settled('m8', 'v1.8', 'active')] }), robin_get_milestone: () => ({ closeCriteria: [{ code: 'C1', text: LONG, met: true, confirmedAt: ago(1) }] }) }
+  const typed = { 'round:kite:v1.8.0': { candidate: 'v1.8.0-rc2', commit: 'c2' } }
+  const only = (rest) => () => ({ app: 'delivery', version: 1, values: { products: [product({ repo: undefined, environmentUrl: undefined })], ...rest }, links: {} })
+  for (const [name, over, full = false] of [
+    ['fixes', { kite_get_linked_work: () => linkedWork({}, false), robin_list_plan_items: () => ({ items: [] }) }, true],
+    ['candidate', { ...one, kite_get_app_data: only({}) }],
+    ['environment', { ...one, kite_get_app_data: only(typed), flicker_get_briefing: () => ({ milestone: 'ms_1', version: 'v1.8.0', plans: { draft: null, effective: { versionId: 'pv_1', state: 'effective', digest: 'd' } } }) }],
+  ]) await run(over, full, async (page, F, tag) => {
+    await F.locator(T('delivery-main')).click()
+    await F.locator(T('k-dialog')).waitFor({ timeout: 10_000 })
+    await deliveryChecks(page, F, tag, name, true)
+  })
+})))
+
+// 应用框架只能打开应用自己的界面；请求比加载完成晚到一点的应用照常打开。
+at('应用框架')
+const ELSEWHERE = 'https://elsewhere.example/'
+await Promise.all([
+  session('desktop', 'light', 'zh', '/apps/release-calendar?mock=1&apps=1', async (page, tag, { calls }) => {
+    await page.waitForTimeout(5000)
+    check(!calls.length && await page.locator(T('app-notice')).count() === 1, `${tag} 应用框架打开了别的地址，还调了工具：${calls}`)
+  }, { html: `<script>location.href = '${ELSEWHERE}'</script>`, elsewhere: THIRD_HTML.replace("ports[0]; port.onmessage", "ports[0]; setTimeout(() => document.getElementById('go').click(), 500); port.onmessage") }),
+  session('desktop', 'light', 'zh', '/apps/release-calendar?mock=1&apps=1', async (page, tag, { calls }) => {
+    await page.locator('.ah-loading').waitFor({ state: 'detached', timeout: 10_000 })
+    await page.frameLocator(T('app-frame')).locator('#go').click()
+    await page.waitForTimeout(500)
+    check(calls.includes('list_entries') && !(await page.locator(T('app-notice')).count()), `${tag} 请求晚到一点的应用没有打开`)
+  }, { html: THIRD_HTML.replace("parent.postMessage({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {} }, '*')", "addEventListener('load', () => setTimeout(() => parent.postMessage({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {} }, '*'), 200))") }),
+])
+
+at('关掉「等你决定」接着点导航')
+await session('desktop', 'light', 'zh', '/?mock=1', async (page, tag) => {
+  await page.locator(T('topbar-waiting')).waitFor({ timeout: 60_000 })
+  await store(page, 'session', (s) => { s.menuOf = () => null })
+  const nav = page.locator(T('nav-authz')).first()
+  const [to, spot] = [await nav.evaluate((e) => (e.closest('a') ?? e.querySelector('a')).getAttribute('href')), await nav.boundingBox()]
+  await page.locator(T('topbar-waiting')).click()
+  await page.locator(T('waiting-dialog')).waitFor({ timeout: 10_000 })
+  await page.waitForTimeout(500)
+  // 按坐标点：不等按钮「可点」，和人手一样
+  await page.locator(T('waiting-dialog-close')).click()
+  await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2)
+  await page.waitForTimeout(800)
+  check(new URL(page.url()).pathname === to.split('?')[0], `${tag} 关掉「等你决定」后第一下点导航没有生效：还在 ${page.url()}，应到 ${to}`)
+  check(await page.locator(T('waiting-dialog')).count() === 0, `${tag} 「等你决定」没有关掉`)
+})
 
 // 手机宽度的顶栏右侧：只有「等你决定」（有事才出现）、通知、设置；桌面宽度与团队版的整排不变。
 const seen = (page, sel) => page.locator(sel).evaluateAll((els) => els.filter((e) => e.getClientRects().length).map((e) => {

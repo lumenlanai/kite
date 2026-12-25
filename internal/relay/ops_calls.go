@@ -931,6 +931,8 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		return call, mcpFailure("ops_call_settled", "")
 	}
 	call.Status, call.DecidedBy, call.DecidedAt = status, actor, now
+	// 答复这一刻就让其它打开着的页面收起这张卡：执行可能要很久，不等它跑完。
+	a.eachOpsCard(ctx, call.ID, a.broadcastDecision)
 	defer a.emitOpsSettlement(context.WithoutCancel(ctx), call.ID)
 	if reject {
 		call.FinishedAt = now
@@ -1056,8 +1058,9 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	return settled, nil
 }
 
-func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...string) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+// eachOpsCard 逐张取这次调用的卡此刻的样子。
+func (a *App) eachOpsCard(ctx context.Context, callID string, each func(owner string, d AgentDecision)) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	rows, err := a.opsCalls().db.QueryContext(ctx, "SELECT decision_id,approver FROM ops_call_decisions WHERE call_id=?", callID)
 	type ownerCard struct{ id, owner string }
@@ -1070,24 +1073,31 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...s
 		return
 	}
 	for _, card := range cards {
-		if len(changed) != 0 && !slices.Contains(changed, card.id) {
-			continue
-		}
-		d, found, err := a.decisions.GetDecision(ctx, card.owner, card.id)
-		if err == nil && found {
-			event := "answered"
-			if d.Status == decisionWithdrawn {
-				event = "withdrawn"
-				a.broadcastDecision(card.owner, d)
-			} else if d.Status == decisionExpired {
-				event = "expired"
-			}
-			a.emitDecisionEvent(card.owner, d, event)
-			if d.Status != decisionPending {
-				a.deliverDecisionToAsker(d) // 调用还没有结局时什么都不送
-			}
+		if d, found, err := a.decisions.GetDecision(ctx, card.owner, card.id); err == nil && found {
+			each(card.owner, d)
 		}
 	}
+}
+
+func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...string) {
+	a.eachOpsCard(ctx, callID, func(owner string, d AgentDecision) {
+		if len(changed) != 0 && !slices.Contains(changed, d.ID) {
+			return
+		}
+		event := "answered"
+		switch d.Status {
+		case decisionWithdrawn:
+			event = "withdrawn"
+			a.broadcastDecision(owner, d)
+		case decisionExpired:
+			event = "expired"
+			a.broadcastDecision(owner, d)
+		}
+		a.emitDecisionEvent(owner, d, event)
+		if d.Status != decisionPending {
+			a.deliverDecisionToAsker(d) // 调用还没有结局时什么都不送
+		}
+	})
 }
 
 type opsInternalHost struct{ app *App }

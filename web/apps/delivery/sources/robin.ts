@@ -8,13 +8,12 @@ import { pages, read, Unsaved, write, type Caller } from './kite'
 const text = (s = ''): LocalText => ({ zh: s, en: s })
 
 export interface Milestone {
-  id: string; version: string; name: LocalText; status: DeliveryMilestone['status']
+  id: string; version: string; name: LocalText; status: Exclude<DeliveryMilestone['status'], 'released'>
   /** 还没做完、也没放弃 */
   open: boolean
   met: number; total: number; handedOff: number
 }
-interface RawMilestone { id: string; name: string; status: 'planned' | 'active' | 'suspended' | 'closed' | 'abandoned'; criteria?: { total: number; met: number; handedOff: number } }
-const STATUS = { planned: 'planned', active: 'active', suspended: 'planned', closed: 'released', abandoned: 'abandoned' } as const
+interface RawMilestone { id: string; name: string; status: Milestone['status']; criteria?: { total: number; met: number; handedOff: number } }
 const RANK = { active: 0, planned: 1, suspended: 1, closed: 2, abandoned: 3 }
 
 /** 全部里程碑；名称开头没有版本号的不算一版，同一版本号有几条时取还在做的那条。 */
@@ -26,7 +25,7 @@ export async function milestones(app: Caller, projectId: string): Promise<Milest
     if (!version || (m.status !== 'abandoned' && seen.has(version))) return []
     if (m.status !== 'abandoned') seen.add(version)
     const c = m.criteria ?? { total: 0, met: 0, handedOff: 0 }
-    return [{ id: m.id, version, name: text(m.name), status: STATUS[m.status], open: m.status !== 'closed' && m.status !== 'abandoned', ...c }]
+    return [{ id: m.id, version, name: text(m.name), status: m.status, open: m.status !== 'closed' && m.status !== 'abandoned', ...c }]
   })
 }
 

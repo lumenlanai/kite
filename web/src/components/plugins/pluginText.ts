@@ -4,6 +4,7 @@
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
+import { pluginErrorText } from '../../api/pluginErrors'
 import { isContentUpdate, PluginApiError, type PluginView } from '../../api/plugins'
 import type { PluginConnectMethod } from '../../wire/plugins'
 import { useWebCapsStore } from '../../stores/webCaps'
@@ -31,8 +32,8 @@ export const canMoveRun = (p: PluginView) => !p.fromMachineId || awayFromFolder(
 export function siteText(key: string, p: Pick<PluginView, 'displayName' | 'name'> & { permissions: Pick<PluginView['permissions'], 'connectSite'> }, more?: TParams): string {
   return tight(pt(key, { site: p.permissions.connectSite ? lt(p.permissions.connectSite) : pname(p), name: pname(p), ...more }))
 }
-/** 拼进名称后，两个汉字之间不留空格。 */
-export const tight = (s: string) => (locale.value === 'en' ? s : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1'))
+/** 拼进名称后，两个汉字之间不留空格；对方名称自己就以「账号」结尾时不重复。 */
+export const tight = (s: string) => (locale.value === 'en' ? s.replace(/\b(account) account\b/gi, '$1') : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1').replace(/账号账号/g, '账号')) // i18n-allow: 只用来认出重复的「账号」，不显示
 
 // ── 连接账号 ──
 type Recipient = PluginConnectMethod['recipients'][number]
@@ -98,7 +99,7 @@ export function connectTodo(p: PluginView): { need: string; short: string; act: 
 export function failureText(e: unknown): string {
   if (!(e instanceof PluginApiError)) return ''
   if (e.code === 'plugin_protocol_unsupported') return e.needCore ? pt('plugins.fail.needCore', { v: e.needCore.replace(/^v/, '') }) : pt('plugins.fail.needLatest')
-  if (e.field !== 'url') return ''
+  if (e.field !== 'url') return pluginErrorText(e.code)
   if (e.code === 'mcp_upstream_cert_untrusted') return pt('plugins.fail.url.cert')
   if (e.code === 'mcp_upstream_unreachable' || e.code === 'mcp_upstream_timeout') return pt('plugins.fail.url.unreachable')
   if (e.code === 'mcp_upstream_bad_status') return pt('plugins.fail.url.status', { status: e.reason })
