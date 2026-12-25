@@ -337,11 +337,8 @@ type Machine struct {
 	// web 机群视图琥珀徽标提示 + 指引检查重复安装。平静后干净接入时撤。
 	DualInstanceSuspect bool        `json:"dualInstanceSuspect,omitempty"`
 	UpgradeDetail       string      `json:"upgradeDetail,omitempty"`
-	// UpgradeFailure says why the last update did not go through while
-	// UpgradeStatus is "failed": "download", "verify", "permission", "selfcheck"
-	// or "other". UpgradeRetryAt is when it is tried again by itself, if it is.
-	UpgradeFailure      string      `json:"upgradeFailure,omitempty"`
-	UpgradeRetryAt      *time.Time  `json:"upgradeRetryAt,omitempty"`
+	UpgradeFailure      string      `json:"upgradeFailure,omitempty"` // while "failed": download, verify, permission, selfcheck or other
+	UpgradeRetryAt      *time.Time  `json:"upgradeRetryAt,omitempty"` // when it is tried again by itself, if it is
 	Workspace           string      `json:"workspace,omitempty"`
 	Agents              []AgentInfo `json:"agents"`
 	CustomAgentsRev     *int64      `json:"customAgentsRev,omitempty"`
