@@ -1,5 +1,6 @@
 // 一次运行给人看的样子：状态叫什么、什么语气、停下的原因、能点哪些按钮。
-import type { FlowAction, FlowReason, FlowRunSummary, FlowStepState } from '../../src/wire/flows'
+import type { FlowAction, FlowEvent, FlowReason, FlowRunSummary, FlowStepState } from '../../src/wire/flows'
+import { KiteAppError } from '../../packages/kite-app-ui/src'
 import { clock, lt, t, type MessageKey } from './i18n'
 import type { RunBrief } from './types'
 import alert from './icons/alert.svg'
@@ -43,36 +44,47 @@ export const money = (m: { amountMinor: number; currency: string }) => {
   return m.currency === 'CNY' ? `¥${v}` : m.currency === 'USD' ? `$${v}` : `${v} ${m.currency}`
 }
 
-const NAMED: Partial<Record<FlowReason, MessageKey>> = {
-  plugin_changed: 'release.name.service', dependency_blocked: 'release.name.service', machine_offline: 'release.name.machine',
-  resource_lost: 'release.name.vendor', vendor_unreachable: 'release.name.vendor', release_overdue: 'release.name.vendor',
-}
-/** 停下的原因；这些原因里服务端给的是名字，其余给的是对方的原话。 */
-function reasonOf(code: FlowReason, r: RunBrief): string {
-  const said = lt(r.step?.reason)
-  const named = NAMED[code]
-  if (named) return t(`release.reason.${code}`, { name: said || t(named), time: clock(r.releaseAt) })
-  const text = t(`release.reason.${code}`)
-  return said && text ? `${text}\n${said}` : text || said
-}
+/** 停下的原因和下一步，都是服务端给的整句。被收回时的下一步是按钮，不再写一遍。 */
+const reasonOf = (r: RunBrief) => [lt(r.step?.reason), r.code === 'resource_lost' ? '' : lt(r.step?.next)].filter(Boolean).join('\n')
 /** 状态下面的那句话；没有要说的就空着，位置照留。 */
 export function noteOf(r: RunBrief): string {
-  if (isOpen(r)) return t('release.note.open', { time: clock(r.releaseAt), amount: money(r.spentEstimate) })
+  if (isOpen(r)) {
+    const note = r.releaseAt ? t('release.note.open', { time: clock(r.releaseAt) }) : ''
+    return note && r.spentEstimate.amountMinor > 0 ? t('release.note.spent', { note, amount: money(r.spentEstimate) }) : note
+  }
   if (r.state === 'stale') return t('release.note.stale')
   if (asksNow(r)) return ''
-  if (r.state === 'cleanup_failed') return lt(r.step?.next) || lt(r.step?.reason) || t(`release.note.left.${r.kind}`)
+  if (r.state === 'cleanup_failed') return reasonOf(r) || t(`release.note.left.${r.kind}`)
   if (r.state === 'finishing') {
     if (r.code === 'result_unknown') return r.releaseAt && +new Date(r.releaseAt) > Date.now() ? t('release.note.maybeOn', { time: clock(r.releaseAt) }) : t('release.note.checkingOff')
-    if (r.code) return reasonOf(r.code, r)
+    if (r.code) return reasonOf(r)
     return r.outcome === 'stopped' && r.step?.state === 'running' ? t('release.note.waiting', { step: lt(r.step.label) }) : ''
   }
-  if (r.state === 'paused' && r.code === 'result_unknown' && !r.actions.includes('applied')) return t('release.note.checkingOn')
-  return r.code && (r.state === 'paused' || r.state === 'failed') ? reasonOf(r.code, r) : ''
+  return r.state === 'paused' || r.state === 'failed' ? reasonOf(r) : ''
+}
+/** 输出里的一行：原样的输出直接显示，进展写成一句话；对用户没有意义的不显示。 */
+export function lineOf(e: FlowEvent): string {
+  if (e.level === 'omitted') return t('release.line.omitted')
+  if (e.level !== 'state') return e.text
+  const what = e.text.split(':')[0]
+  if (what === 'retry' || what === 'again') return t('release.line.again')
+  return ['running', 'done', 'failed', 'unknown', 'skipped'].includes(what) ? t(`release.step.${what as FlowStepState}`) : ''
 }
 
-const ORDER: FlowAction[] = ['request_undo', 'applied', 'not_applied', 'console_checked', 'handled', 'pause', 'resume', 'retry', 'end_hold', 'stop']
-/** 能点的按钮，「停止」总在最右。环境开着时「现在关闭」就是停止，不并排放两个。 */
-export const buttonsOf = (r: RunBrief) => ORDER.filter((a) => r.actions.includes(a) && !(a === 'stop' && r.actions.includes('end_hold')))
+const NO: Record<string, MessageKey> = {
+  flow_rev_conflict: 'release.no.changed', flow_action_not_allowed: 'release.no.changed', flow_run_ended: 'release.no.changed',
+  flow_not_found: 'release.no.gone', flow_unavailable: 'release.no.unavailable', flow_invalid: 'release.start.invalid', more_inputs: 'release.start.more',
+  app_disabled: 'release.no.off', app_not_found: 'release.no.off', app_permission_required: 'release.no.allowed', app_not_allowed: 'release.no.allowed', app_tool_undeclared: 'release.no.allowed',
+  app_unavailable: 'release.no.reach', app_store_down: 'release.no.reach', app_rate_limited: 'release.no.often',
+}
+export const codeOf = (e: unknown): string => (e instanceof KiteAppError ? (e.data as { toolCode?: string } | undefined)?.toolCode ?? e.code : '')
+/** 为什么没成：认得的写清楚，其余用给出的那一句。 */
+export const sayOf = (e: unknown, other: MessageKey): string => t(NO[codeOf(e)] ?? other)
+
+/** 只能由本人做的那几种不在这里，由云鸢的弹框来做。 */
+const ORDER = ['request_undo', 'pause', 'resume', 'retry', 'end_hold', 'stop'] as const satisfies readonly FlowAction[]
+/** 能点的按钮，「停止」总在最右。环境开着时只留「现在关闭」，它就是停止；这时没有可暂停的。 */
+export const buttonsOf = (r: RunBrief) => ORDER.filter((a) => r.actions.includes(a) && !(r.actions.includes('end_hold') && (a === 'stop' || a === 'pause')))
 
 /** 一步现在的样子：这一次停着时，做到一半的那步也是停着的。 */
 export type Look = FlowStepState | 'paused' | 'halted'

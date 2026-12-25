@@ -1,5 +1,5 @@
 // 把四个来源读到的事实拼成界面要的样子。这里只拼、不下结论：是哪一步由 facts.ts 判定，什么时候取由 poll.ts 决定。
-import { computed, ref, type Ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { toast, type KiteApp } from '../../packages/kite-app-ui/src'
 import { currentRound, judge, lastRound, pending, pickVersion, type Candidate, type Facts, type Round } from './facts'
 import { both, lt, t } from './i18n'
@@ -20,6 +20,11 @@ type Setting = kite.ProductSetting
 
 export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: DeliveryPlace) => void) {
   const picking = ref(false)
+  // 运行有更新：一连几次并成一次
+  const moved = ref(0)
+  let wait: ReturnType<typeof setTimeout> | undefined
+  const unwatch = app.onRuns(() => { wait ??= setTimeout(() => { wait = undefined; moved.value++ }, 3 * SEC) })
+  onBeforeUnmount(() => { unwatch(); clearTimeout(wait) })
   const poll = usePoll<kite.Why>(wants, (e) => (e instanceof kite.Unread ? e.why : 'failed'), (w) => w === 'sessions' || w === 'files' || w === 'absent')
   const { slots } = poll
   const get = <T>(key: string) => slots[key]?.value as T | undefined
@@ -35,7 +40,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
   const K = { ms: (p: Setting) => `${robinAt(p)}/list`, one: (p: Setting, id: string) => `${robinAt(p)}/one/${id}`, rec: (p: Setting, id: string) => `${robinAt(p)}/recorded/${id}`, fixed: (p: Setting, round: string) => `${robinAt(p)}/repaired/${round}`,
     acc: (p: Setting) => `${flickerAt(p)}/now`, round: (p: Setting, id: string) => `${flickerAt(p)}/round/${id}`, plan: (p: Setting) => `${flickerAt(p)}/plan`, rounds: (p: Setting) => `${flickerAt(p)}/rounds`,
     tags: (p: Setting) => `${githubAt(p)}/tags`, rel: (p: Setting) => `${githubAt(p)}/releases`, old: (p: Setting) => `${githubAt(p)}/history`, pulls: (p: Setting, v: string) => `${githubAt(p)}/pulls/${v}`, packs: (p: Setting, tag: string) => `${githubAt(p)}/packages/${tag}`,
-    work: (id: string) => `kite/${id}/work`, sess: (id: string) => `kite/${id}/sessions`, links: (id: string) => `kite/${id}/links`, covers: (id: string) => `kite/${id}/covers`, reports: (id: string, r: string) => `kite/${id}/reports/${r}`, files: (id: string, dir: string) => `kite/${id}/files/${dir}`, out: (s: string) => `kite/output/${s}` }
+    work: (id: string) => `kite/${id}/work`, sess: (id: string) => `kite/${id}/sessions`, links: (id: string) => `kite/${id}/links`, covers: (id: string) => `kite/${id}/covers`, reports: (id: string, r: string) => `kite/${id}/reports/${r}`, env: (p: Setting) => `kite/${p.id}/environments`, files: (id: string, dir: string) => `kite/${id}/files/${dir}`, out: (s: string) => `kite/output/${s}` }
   const milestones = (p: Setting) => get<robin.Milestone[]>(K.ms(p))
   const milestoneOf = (p: Setting, v: string) => milestones(p)?.find((m) => m.version === v && m.status !== 'abandoned')
   /** 最近一页随时更新，更早的只在需要时读：两份合起来，同一个标签以最近一页为准 */
@@ -46,6 +51,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
   const acceptanceOf = (p: Setting, v: string) => { const a = get<flicker.Acceptance>(K.acc(p)); return a?.version === v ? a : undefined }
   const candidatePattern = (p: Setting) => p.candidatePattern || 'v*-rc*'
 
+  /** 用户填的优先；没填时用「发布」里开着的那一个 */
+  const environmentOf = (p: Setting, v: string) => p.environmentUrl || setup.value?.rounds[`${p.id}:${v}`]?.environmentUrl
   /** 候选：标签里序号最大的，和用户填的，取更新的一个；是同一个时，用户填的提交和构建更准。 */
   function candidateOf(p: Setting, v: string): Candidate | undefined {
     const tag = github.candidateOf(get<github.Tag[]>(K.tags(p)) ?? [], candidatePattern(p), v), typed = setup.value?.rounds[`${p.id}:${v}`]
@@ -64,7 +71,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
       released: out ? { commit: get<github.Tag[]>(K.tags(p))?.find((x) => x.name === out.tag)?.commit } : m?.status === 'closed' ? {} : undefined,
       plan: a?.plan ?? 'none', rounds: last ? [last] : [], fixFirst: setup.value?.rounds[`${p.id}:${v}`]?.fixFirst,
       recorded: last ? last.bad.filter((id) => all || known.some((x) => robin.cites(x.ref, last.id, id))) : [],
-      environment: !!p.environmentUrl, sameSession: !!get<kite.Links>(K.links(`${p.id}:${v}`))?.sameSession,
+      environment: !!environmentOf(p, v), sameSession: !!get<kite.Links>(K.links(`${p.id}:${v}`))?.sameSession,
     }
   }
   const older = (p: Setting): Want => ({ key: K.old(p), gap: 5 * MIN, run: () => github.releases(app, p.repo!, p.releasePattern || 'v*', candidatePattern(p), true) })
@@ -178,12 +185,34 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     if (p) {
       const base = core(p)
       out.push(...base, ...(viewing.value ? pageWants(p, viewing.value) : []))
+      // 开着的验收环境：进来取一次，之后有更新才取；读不到不影响这一页
+      if (mapped(p)) out.push({ key: K.env(p), gap: Infinity, mark: String(moved.value), run: () => kite.environments(app, p.id) })
       // 正在看的到齐了再读别的
       if (settled(base) && (viewing.value || !mapped(p))) for (const x of list.value) if (x.id !== p.id) out.push(...glance(x))
     }
     if (picking.value) out.push({ key: 'choices/robin', gap: Infinity, run: () => robin.projects(app) }, { key: 'choices/flicker', gap: Infinity, run: () => flicker.projects(app) })
     return [...new Map(out.map((w) => [w.key, w])).values()]
   }
+
+  // ── 「发布」里开着的验收环境：地址记到那一版，关闭后清掉；用户填过地址就不写 ──
+  let keeping = false, again = false
+  async function keep() {
+    again = true
+    if (keeping) return
+    keeping = true
+    try {
+      while (again) {
+        again = false
+        const p = here.value, on = p && get<kite.Environment[]>(K.env(p)), now = setup.value
+        if (!p || !on || !now || slots[K.env(p)].why) continue
+        let stored = now.stored
+        for (const [id, { environmentRun: run }] of Object.entries(now.rounds)) if (run && id.startsWith(`${p.id}:`) && !on.some((x) => x.run === run) && await kite.closed(app, run)) stored = await kite.saveEnvironment(app, stored, id, run)
+        if (!p.environmentUrl) for (const x of on) if (now.rounds[x.id]?.environmentRun !== x.run || now.rounds[x.id].environmentUrl !== x.url) stored = await kite.saveEnvironment(app, stored, x.id, x.run, x.url)
+        if (stored !== now.stored) poll.set('settings', kite.settingsOf(stored))
+      }
+    } catch { /* 下次有更新再记 */ } finally { keeping = false }
+  }
+  watch(() => [setup.value?.stored.version, here.value && slots[K.env(here.value)]?.at], () => void keep())
 
   // ── 拼成界面要的样子 ──
   /** 每个来源读到了没有：一点内容都没有是 true，还有旧内容就写明是什么时候的。 */
@@ -361,7 +390,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     if (act === 'release') return say('dev', t('delivery.start.release', who), line('accepted', f.candidate?.name), line('commit', now?.commit ?? f.candidate?.commit), t('delivery.start.ask'))
     // 其余都是验收：发布过的验正式版那一份，没发布的验当前候选；开发对话里说过什么一概不带
     const out = f.released && release(p, v), lacking = act === 'supplement' ? now?.items.filter((i) => i.status === 'unknown') ?? [] : []
-    return say('accept', t('delivery.start.accept', who), line('candidate', out ? out.tag : f.candidate?.name), line('commit', f.released ? f.released.commit : f.candidate?.commit), line('build', f.released ? undefined : f.candidate?.build), line('environment', p.environmentUrl),
+    return say('accept', t('delivery.start.accept', who), line('candidate', out ? out.tag : f.candidate?.name), line('commit', f.released ? f.released.commit : f.candidate?.commit), line('build', f.released ? undefined : f.candidate?.build), line('environment', environmentOf(p, v)),
       act === 'reaccept' ? t('delivery.start.again') : '', ...(lacking.length ? [t('delivery.start.lacking'), ...rows(lacking.map((i) => lt(i.title)))] : []), t('delivery.start.guide'))
   }
   /** 主按钮按下之后做什么。能打开弹框的由界面自己打开，不到这里。 */
@@ -384,6 +413,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
         toast(t('delivery.toast.fixFirst'))
         return void await poll.refresh(true)
       }
+      if (x === 'openEnvironment') return void await kite.goRelease(app, p.id, 'environment', f.candidate?.name ?? v)
+      if (x === 'release' && await kite.releasedThere(app, p.id)) return void await kite.goRelease(app, p.id, 'release', v)
       let begin = x
       if (x === 'openSession') {
         const role = ROLE[STEPS[judge(f)].phase]

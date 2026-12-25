@@ -1,15 +1,17 @@
 <script setup lang="ts">
 // 一步的输出：打开时看最后一段，往上翻再取更早的；停在底部时新的行自动跟上，翻上去看时不拽回来。
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { KDialog, KFailed } from '../../packages/kite-app-ui/src'
 import { t } from './i18n'
 import { onUpdate } from './live'
 import type { Output } from './output'
 import type { ReleaseSource } from './types'
+import { lineOf, sayOf } from './view'
 
 const props = defineProps<{ title: string; runId: string; stepId: string; source: ReleaseSource; output: Output }>()
 const emit = defineEmits<{ close: [] }>()
 const log = props.output.log(props.runId, props.stepId)
+const lines = computed(() => log.events.map((e) => ({ ...e, text: lineOf(e) })).filter((e) => e.text))
 const box = ref<HTMLElement>()
 let bottom = true, height = 0
 const read = () => props.output.read(props.runId, props.stepId)
@@ -37,9 +39,9 @@ onUpdate(props.source, (e) => e.runId === props.runId, read)
   <div class="release-wide">
     <KDialog open :title="title" :close-label="t('release.close')" @close="emit('close')">
       <div ref="box" class="release-log" tabindex="0" data-testid="release-log" @scroll.passive="scrolled">
-        <KFailed v-if="log.failed" :message="t('release.failed')" :retry-label="t('release.reload')" @retry="read()" />
-        <span v-else-if="!log.events.length" class="k-dim">{{ t(log.ready ? 'release.none.output' : 'release.loading') }}</span>
-        <div v-for="e in log.events" v-else :key="e.seq" class="release-line" :data-level="e.level">{{ e.text }}</div>
+        <KFailed v-if="log.failed" :message="sayOf(log.failed, 'release.failed')" :retry-label="t('release.reload')" @retry="read()" />
+        <span v-else-if="!lines.length" class="k-dim">{{ t(log.ready ? 'release.none.output' : 'release.loading') }}</span>
+        <div v-for="e in lines" v-else :key="e.seq" class="release-line" :data-level="e.level">{{ e.text }}</div>
       </div>
     </KDialog>
   </div>

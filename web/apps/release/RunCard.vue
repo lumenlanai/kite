@@ -1,16 +1,16 @@
 <script setup lang="ts">
 // 一次运行的卡片：结果、正在做的那一步、一句说明、能点的按钮。各行高度都固定，状态变了只在原位换内容。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { KButton, toast } from '../../packages/kite-app-ui/src'
-import type { FlowAction, FlowKind, FlowStepView } from '../../src/wire/flows'
+import type { FlowAction, FlowKind } from '../../src/wire/flows'
 import { lt, stamp, t } from './i18n'
 import StepBar from './StepBar.vue'
 import StepMark from './StepMark.vue'
 import type { ReleaseSource, RunBrief } from './types'
-import { buttonsOf, hasCard, lasted, lookOf, noteOf, stateOf } from './view'
+import { buttonsOf, hasCard, lasted, lookOf, noteOf, sayOf, stateOf } from './view'
 
-const props = defineProps<{ run?: RunBrief; kind: FlowKind; source: ReleaseSource; /** 在产品页里：带「全部步骤」和「查看输出」 */ links?: boolean; /** 已经取过的全部步骤 */ steps?: FlowStepView[] }>()
-const emit = defineEmits<{ steps: []; output: [stepId: string]; visit: [url: string]; reopen: []; card: [runId: string] }>()
+const props = defineProps<{ run?: RunBrief; kind: FlowKind; source: ReleaseSource; /** 在产品页里：带「全部步骤」和「查看输出」 */ links?: boolean }>()
+const emit = defineEmits<{ steps: []; output: [stepId: string]; visit: [url: string]; reopen: []; settle: [runId: string]; card: [runId: string]; /** 这一次可能变了，要重取 */ changed: [] }>()
 
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
@@ -21,29 +21,14 @@ const state = computed(() => props.run && stateOf(props.run))
 const took = computed(() => { const r = props.run; const x = r && lasted(r.startedAt, r.finishedAt ?? now.value); return x ? t('release.took', { time: x }) : '' })
 const note = computed(() => (props.run ? noteOf(props.run) : ''))
 const buttons = computed(() => (props.run ? buttonsOf(props.run) : []))
-// 摘要里只有正在做的一步：前面的都做完了，后面的还没开始。名称等看进度条时才取。
-const got = ref<{ runId: string; rev: number; steps: FlowStepView[] }>()
-const known = computed(() => props.steps ?? (got.value?.runId === props.run?.runId ? got.value?.steps : undefined))
-const looks = computed(() => {
-  const r = props.run
-  if (!r) return []
-  const steps = props.steps ?? (got.value?.rev === r.rev ? known.value : undefined)
-  return Array.from({ length: r.stepCount }, (_, i) => lookOf(steps?.[i]?.state ?? (i < r.stepAt - 1 ? 'done' : i === r.stepAt - 1 ? r.step?.state ?? 'pending' : 'pending'), r))
-})
-let asking = false
-async function names() {
-  const r = props.run
-  if (!r || asking || props.steps || (known.value && got.value?.rev === r.rev)) return
-  asking = true
-  try { const { runId, rev, steps } = await props.source.run(r.runId); got.value = { runId, rev, steps } } catch { /* 先显示第几步，再看时重取 */ } finally { asking = false }
-}
-// 在收尾里：摘要说不出前面各步做到哪，进度条要的结果得取一次
-watch(() => props.run && !props.run.stepAt && props.run.rev, (at) => { if (at) void names() }, { immediate: true })
+const looks = computed(() => { const r = props.run; return r ? r.steps.slice(0, r.stepCount).map((s) => lookOf(s.state, r)) : [] })
 const busy = ref(false)
 async function act(action: FlowAction) {
   if (busy.value || !props.run) return
   busy.value = true
-  try { await props.source.control(props.run, action) } catch { toast(t('release.act.failed'), { tone: 'bad' }) } finally { busy.value = false }
+  try { await props.source.control(props.run, action) } catch (e) { toast(sayOf(e, 'release.act.failed'), { tone: 'bad' }) } finally { busy.value = false }
+  // 被挡回多半是这里看到的已经旧了：重取，由用户看过再点，不替他再发一次
+  emit('changed')
 }
 </script>
 
@@ -57,7 +42,7 @@ async function act(action: FlowAction) {
         <span class="rc-took">{{ took }}</span>
       </template>
     </header>
-    <StepBar v-if="run" class="rc-bar" :looks="looks" :names="known?.map((x) => lt(x.label))" :at="run.stepAt" @ask="names()" />
+    <StepBar v-if="run" class="rc-bar" :looks="looks" :names="run.steps.map((x) => lt(x.label))" :at="run.stepAt" />
     <div class="rc-step">
       <template v-if="run?.step">
         <StepMark :look="lookOf(run.step.state, run)" />
@@ -72,10 +57,11 @@ async function act(action: FlowAction) {
       <KButton size="sm" data-testid="release-steps" @click="emit('steps')">{{ t('release.steps') }}</KButton>
       <KButton size="sm" data-testid="release-output" :disabled="!run.step?.attempt" @click="run.step && emit('output', run.step.stepId)">{{ t('release.output') }}</KButton>
     </span>
-    <span v-if="run" class="rc-acts" :class="{ 'is-three': buttons.length + Number(hasCard(run)) > 2 }" data-testid="release-actions">
+    <span v-if="run" class="rc-acts" :class="{ 'is-three': buttons.length + Number(hasCard(run)) + Number(!!run.needsUser) > 2 }" data-testid="release-actions">
       <KButton v-if="hasCard(run)" size="sm" variant="primary" data-testid="release-card-open" @click="emit('card', run.runId)">{{ t('release.confirm') }}</KButton>
+      <KButton v-if="run.needsUser" size="sm" variant="primary" data-testid="release-settle" @click="emit('settle', run.runId)">{{ t('release.settle') }}</KButton>
       <KButton v-if="run.address && run.state === 'running'" size="sm" variant="primary" @click="emit('visit', run.address)">{{ t('release.open') }}</KButton>
-      <KButton v-if="run.code === 'resource_lost' && links" size="sm" @click="emit('reopen')">{{ t('release.reopen') }}</KButton>
+      <KButton v-if="run.code === 'resource_lost' && links" size="sm" @click="emit('reopen')">{{ lt(run.step?.next) || t('release.reopen') }}</KButton>
       <KButton v-for="a in buttons" :key="a" size="sm" :data-act="a" :disabled="busy" @click="act(a)">{{ t(`release.act.${a}`) }}</KButton>
     </span>
   </section>
@@ -112,7 +98,6 @@ async function act(action: FlowAction) {
   .rc-links, .rc-acts { display: grid; grid-template-columns: 1fr 1fr; justify-self: stretch; }
   .rc-acts.is-three { grid-template-columns: repeat(3, 1fr); }
   .rc-acts :deep(.k-btn:only-child) { grid-column: 2; }
-  .rc-acts :deep(.k-btn[data-act='console_checked']:only-child) { grid-column: 1 / -1; }
   .rc-links :deep(.k-btn), .rc-acts :deep(.k-btn) { min-width: 0; padding-inline: 6px; }
 }
 </style>

@@ -5,10 +5,9 @@ import { t } from './i18n'
 import { STEP, type Look } from './view'
 
 const props = defineProps<{ looks: Look[]; names?: string[]; at: number }>()
-const emit = defineEmits<{ ask: [] }>()
 const bar = ref<HTMLElement>()
 const on = ref(-1)
-function show(i: number) { on.value = Math.min(props.looks.length - 1, Math.max(0, i)); emit('ask') }
+function show(i: number) { on.value = Math.min(props.looks.length - 1, Math.max(0, i)) }
 function point(e: PointerEvent) {
   const box = bar.value?.getBoundingClientRect()
   if (box?.width) show(Math.floor(((e.clientX - box.left) / box.width) * props.looks.length))

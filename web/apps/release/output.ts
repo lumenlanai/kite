@@ -4,7 +4,7 @@ import { shallowReactive } from 'vue'
 import type { FlowEvent } from '../../src/wire/flows'
 import type { ReleaseSource } from './types'
 
-export interface Log { events: FlowEvent[]; next: number; earlier: boolean; ready: boolean; failed: boolean; busy: boolean }
+export interface Log { events: FlowEvent[]; next: number; earlier: boolean; ready: boolean; /** 没读到的原因 */ failed?: unknown; busy: boolean }
 
 export function createOutput(source: ReleaseSource) {
   const logs = new Map<string, Log>()
@@ -13,7 +13,7 @@ export function createOutput(source: ReleaseSource) {
     const key = `${runId}/${stepId}`
     const old = logs.get(key)
     if (old) return old
-    const fresh = shallowReactive<Log>({ events: [], next: 0, earlier: false, ready: false, failed: false, busy: false })
+    const fresh = shallowReactive<Log>({ events: [], next: 0, earlier: false, ready: false, busy: false })
     logs.set(key, fresh)
     return fresh
   }
@@ -33,8 +33,8 @@ export function createOutput(source: ReleaseSource) {
           l.next = Math.max(l.next, p.next)
         }
       }
-      l.failed = false
-    } catch { l.failed = !l.ready } finally { l.busy = false }
+      l.failed = undefined
+    } catch (e) { l.failed = l.ready ? undefined : e } finally { l.busy = false }
     if (again.delete(l)) await read(runId, stepId)
   }
   async function earlier(runId: string, stepId: string): Promise<void> {

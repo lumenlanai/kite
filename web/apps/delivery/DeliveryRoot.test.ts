@@ -78,12 +78,13 @@ const answers = (): Record<string, unknown> => ({
   github_list_releases: plugin([{ tag_name: 'v1.0.0', published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false }]),
 })
 let calls: string[] = []
+let ran = () => {}
 type Args = Record<string, any>
 const mounted = async (path: string, over: Record<string, unknown> = {}) => {
   const replies = { ...answers(), ...over }
   calls = []
   const app = {
-    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, back: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {},
+    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, back: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {}, onRuns: (on: () => void) => { ran = on; return () => {} },
     hostOpen: vi.fn(async () => ({ changed: false })), openLink: vi.fn(async () => {}),
     callTool: async (name: string, args: Args = {}) => {
       calls.push(name)
@@ -157,7 +158,7 @@ it('刷新：看不见时不取，回来立即补上；首页不取里层才用�
   await mounted('/kite')
   expect(at('home-title').text()).toBe('顺利')
   expect([...calls].sort()).toEqual([
-    'flicker_get_briefing', 'flicker_get_round', 'github_list_releases', 'github_list_tags', 'kite_get_app_data', 'kite_get_linked_work', 'robin_get_milestone', 'robin_list_milestones',
+    'flicker_get_briefing', 'flicker_get_round', 'github_list_releases', 'github_list_tags', 'kite_get_app_data', 'kite_get_linked_work', 'kite_list_flow_runs', 'robin_get_milestone', 'robin_list_milestones',
   ])
   hidden = true
   document.dispatchEvent(new Event('visibilitychange'))
@@ -317,6 +318,41 @@ it('主按钮：验收另开对话，确认和复核只去网页，提交不一�
     await press('delivery-main')
     expect(app.hostOpen.mock.calls).toEqual([['session.new', expect.objectContaining({ role: 'accept', prefill: expect.stringContaining('提交：c9') })]])
   }
+})
+
+it('验收环境与发布：开着时记下地址，关闭后清掉，填过的地址不动；发布过的去「发布」', async () => {
+  const w = world({ round: { outstanding: 1, submitted: 1 } }), url = 'https://env.example.com', key = 'round:kite:v1.0.0'
+  const live = { runId: 'rn_1', versionLabel: '1.0.0-rc1', state: 'running', current: { kind: 'hold', address: url } }
+  let state = 'running', released = false
+  const over = { kite_list_flow_runs: ({ kind }: Args) => own({ runs: kind === 'release' ? (released ? [{}] : []) : state === 'running' ? [live] : [] }), kite_get_flow_run: () => own({ run: { ...live, state } }) }
+  await mounted('/kite', { ...sources(w), ...over })
+  expect(w.values).toEqual(world().values)
+  delete w.values.products[0].environmentUrl
+  page.unmount()
+  // 没有允许看运行：和从前一样，自己填或另开
+  const app = await mounted('/kite', { ...sources(w), kite_list_flow_runs: own({ runs: [] }) })
+  expect(buttons()).toEqual(expect.arrayContaining(['打开验收环境', '填写地址']))
+  await press('delivery-main')
+  expect(app.hostOpen.mock.calls).toEqual([['app.open', { app: 'release', path: '/kite', query: { start: 'environment', version: '1.0.0-rc1' } }]])
+  page.unmount()
+  await mounted('/kite', { ...sources(w), ...over })
+  expect(w.values[key]).toMatchObject({ environmentUrl: url, environmentRun: 'rn_1' })
+  expect(buttons()).not.toContain('打开验收环境')
+  state = 'finishing'
+  ran()
+  await vi.advanceTimersByTimeAsync(5000)
+  await settle()
+  expect(w.values).not.toHaveProperty(key)
+  expect(buttons()).toContain('打开验收环境')
+  w.round = { state: 'concluded', verdict: { verdict: 'passed', redlineBreached: false } }
+  const went: unknown[] = []
+  for (released of [false, true]) {
+    page.unmount()
+    const one = await mounted('/kite', { ...sources(w), ...over })
+    await press('delivery-main')
+    went.push(one.hostOpen.mock.calls[0].slice(0, 1), (one.hostOpen.mock.calls as unknown as [string, Args][])[0][1].query)
+  }
+  expect(went).toEqual([['session.new'], undefined, ['app.open'], { start: 'release', version: '1.0.0' }])
 })
 
 it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进当前里程碑；重复点、没收到回应都只有一份', async () => {

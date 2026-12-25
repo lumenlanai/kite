@@ -9,7 +9,7 @@
 // 顶栏右侧：手机宽度只有「等你决定」、通知、设置，桌面宽度与团队版不变。
 // 产品交付：同一个框架里换上它的界面，走首页、历程、正在做、要求、交付物、验收与各弹框，长名称与空数据各一遍：
 // 不横向溢出、同时只有一条竖滚动条、文字不互相压住、按钮不被截断、弹框在视口内、不漏文案键。
-// 发布：用它自带的示例数据走三层页面与弹框，同样的检查；停下、恢复、提示出现前后卡片与历史各行不挪位。
+// 发布：由 apps/release/sample.ts 按真实返回的样子作答，走三层页面与弹框，同样的检查；停下、恢复、提示出现前后卡片与历史各行不挪位。
 // 顶部的提示浮在导航上：不挡点击，鼠标停在上面也到时间消失，前后顶栏与应用区不动。
 // 应用框架只能打开应用自己的界面；请求晚到一点的应用照常打开。
 // 「等你决定」关掉后紧接着点导航，第一下就要生效。
@@ -132,7 +132,7 @@ async function session(size, theme, lang, url, body, own) { // own：换上哪�
   const links = { reply: {}, fail: false }
   await page.route('**/apps/*/links*', (r) => r.fulfill(links.fail ? { status: 500, body: '{}' } : json(links.reply)))
   await page.route('**/apps/*/calls/*', (r) => r.fulfill(json(NEEDS)))
-  await page.route('**/apps/*/calls', (r) => { const { name, arguments: args } = r.request().postDataJSON(); calls.push(name); return r.fulfill(json((own?.reply ?? replyTo)(name, args ?? {}))) })
+  await page.route('**/apps/*/calls', (r) => { const { name, arguments: args } = r.request().postDataJSON(); calls.push(name); return Promise.resolve((own?.reply ?? replyTo)(name, args ?? {}, page)).then((x) => r.fulfill(json(x))) })
   try {
     await page.goto(`${base}${url}`, { waitUntil: 'load' })
     if (url.startsWith('/apps/')) await page.locator(T('app-frame')).waitFor({ state: 'attached', timeout: 60_000 })
@@ -578,7 +578,9 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
   })
 })))
 
-// ── 发布 ── 用应用自带的示例数据：三层页面与弹框；停下、恢复与提示出现前后，卡片和历史各行都不挪位。
+// ── 发布 ── 示例扮演云鸢作答：三层页面与弹框；停下、恢复与提示出现前后，卡片和历史各行都不挪位。
+check(!releaseHtml.includes('示例产品'), '发布应用的正式产物里带着示例数据')
+const releaseReply = (name, args, page) => page.evaluate(async ([name, args]) => (window.__sample ??= (await import('/apps/release/sample.ts')).sampleHost()).answer(name, args), [name, args])
 at('发布')
 await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]) => session(size, theme, lang, `${APP}?mock=1&apps=1`, async (page, tag) => {
   const F = page.frameLocator(T('app-frame'))
@@ -646,7 +648,7 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]
   await F.locator('.release-line >> nth=79').waitFor({ timeout: 10_000 })
   const [log, kept] = [await F.locator(T('release-log')).boundingBox(), await F.locator('.release-line').filter({ hasText: text }).first().boundingBox()]
   check(kept.y >= log.y - 1 && kept.y < log.y + 60, `${tag} 往上取更早的输出后，正在看的那一行跳走了：${JSON.stringify([log, kept])}`)
-}, { html: releaseHtml }))))
+}, { html: releaseHtml, reply: releaseReply }))))
 
 // 应用框架只能打开应用自己的界面；请求比加载完成晚到一点的应用照常打开。
 at('应用框架')
