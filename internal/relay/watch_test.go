@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/internal/relay/flows"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -280,6 +281,74 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 			}
 		})
 	}
+	t.Run("流程停下的通报只说一次，不算等待项", func(t *testing.T) {
+		r := newWatchRig(t, "s-watch-flow")
+		r.app.db = &MySQLStore{db: r.db} // 运行与待叫醒要落在同一个库里
+		mcpCheck.NoError(t, r.app.flowStore().purgeOwner(r.ctx, watchRigOwner))
+		t.Cleanup(func() { mcpCheck.NoError(t, r.app.flowStore().purgeOwner(context.Background(), watchRigOwner)) })
+		flowTestPlanner(r.app, map[string]wire.FlowDefinition{"notice": flowTestDefinition("notice",
+			wire.FlowStep{ID: "ask", Kind: wire.FlowStepConfirm, TimeoutSec: 60, Label: wire.LocalText{ZH: "人工核对"}},
+			wire.FlowStep{ID: "ship", Kind: wire.FlowStepTool, TimeoutSec: 60, Label: wire.LocalText{ZH: "发出新版本"}})})
+		run, err := r.app.flowRequest(r.ctx, flows.Caller{Kind: flows.CallerAgent, Owner: watchRigOwner, SessionID: r.sid}, flowTestRequest("notice"))
+		mcpCheck.NoError(t, err)
+		_, err = r.app.decideFlowRun(r.ctx, watchRigOwner, run.RunID, "digest-notice", true)
+		mcpCheck.NoError(t, err)
+		online := func(up bool) {
+			r.app.sessions.mu.Lock()
+			defer r.app.sessions.mu.Unlock()
+			s := r.app.sessions.sessions[r.sid]
+			s.Running, s.Resumable, s.EndedAt = up, !up, nil
+			if !up {
+				at := r.now
+				s.EndedAt = &at
+			}
+		}
+		control := func(action string) {
+			t.Helper()
+			current, _, err := r.app.flowStore().get(r.ctx, watchRigOwner, run.RunID)
+			mcpCheck.NoError(t, err)
+			_, err = r.app.flowControl(r.ctx, flows.Caller{Kind: flows.CallerWeb, Owner: watchRigOwner}, run.RunID, action, current.Rev)
+			mcpCheck.NoError(t, err)
+		}
+		notices := func() (n int, id, state, text string) {
+			t.Helper()
+			mcpCheck.NoError(t, r.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(delivery_id),''), COALESCE(MAX(state),''), COALESCE(MAX(text),'') FROM session_hold_wakes WHERE session_id=? AND kind='flow'`, r.sid).Scan(&n, &id, &state, &text))
+			return
+		}
+		online(false)
+		flowTickOnce(t, r.app)
+		n, id, state, text := notices()
+		if n != 1 || state != "pending" || r.delivered(t, id) {
+			t.Fatalf("对话离线时应有一条待投的通报：n=%d state=%s", n, state)
+		}
+		for _, want := range []string{"notice", "停在：人工核对", "原因：需要人来处理", "下一步：请用户查看并处理", "未执行：发出新版本"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("通报缺 %q：\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "needs_person") || strings.Contains(text, "paused") {
+			t.Fatalf("通报里出现了内部字段：\n%s", text)
+		}
+		list, err := r.w.st.loadWatchlist(r.ctx, r.sid)
+		mcpCheck.NoError(t, err)
+		if list.PendingWakes != 0 || r.app.hasHolds(r.sid) || len(r.app.holdsSummary(r.sid)) != 0 {
+			t.Fatalf("通报不算等待项：pendingWakes=%d", list.PendingWakes)
+		}
+		control(wire.FlowActionResume) // 同一步同一原因再停一次
+		flowTickOnce(t, r.app)
+		control(wire.FlowActionResume)
+		control(wire.FlowActionPause) // 用户自己暂停
+		if again, _, _, _ := notices(); again != 1 {
+			t.Fatalf("重复停下和用户自己暂停都不该再通报：%d", again)
+		}
+		online(true)
+		r.now = r.now.Add(time.Minute)
+		_, err = r.w.redeliver(r.ctx)
+		mcpCheck.NoError(t, err)
+		if n, _, state, _ = notices(); n != 1 || state != wakeHandled || !r.delivered(t, id) {
+			t.Fatalf("恢复后应补到：n=%d state=%s", n, state)
+		}
+	})
 	t.Run("对话结束与补投", func(t *testing.T) {
 		r := newWatchRig(t, "s-watch-end")
 		r.app.sessions.endHook = r.app.watchOnSessionEnded

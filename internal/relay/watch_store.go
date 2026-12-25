@@ -21,6 +21,8 @@ const (
 	watchWakeKindWatch = "watch"
 	watchWakeKindStep  = "step"
 	watchWakeKindTimer = "timer"
+	// flow 是发布流程的通报：只借叫醒的投递，不算等待项。
+	watchWakeKindFlow = "flow"
 
 	wakeHandled = "handled"
 	wakeSkipped = "skipped"
@@ -135,11 +137,7 @@ func (s *watchStore) inSessionTx(ctx context.Context, sid string, fn func(tx *sq
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var id string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=? FOR UPDATE`, sid).Scan(&id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errWatchSessionGone
-		}
+	if err := lockSessionRow(ctx, tx, sid); err != nil {
 		return err
 	}
 	changed, err := fn(tx)
@@ -147,21 +145,43 @@ func (s *watchStore) inSessionTx(ctx context.Context, sid string, fn func(tx *sq
 		return err
 	}
 	if changed {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET holds_rev=holds_rev+1 WHERE id=?`, sid); err != nil {
+		if err := bumpHoldsRev(ctx, tx, sid); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// hasHolds：此刻有没有等待项（未结观察含 paused / pending 待叫醒行 / active 定时器）。读库一次；库不可用按没有处理。
+// lockSessionRow 锁住对话行：等待项事务里它排在所有别的行锁之前。
+func lockSessionRow(ctx context.Context, tx *sql.Tx, sid string) error {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=? FOR UPDATE`, sid).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errWatchSessionGone
+	}
+	return err
+}
+
+func bumpHoldsRev(ctx context.Context, tx *sql.Tx, sid string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET holds_rev=holds_rev+1 WHERE id=?`, sid)
+	return err
+}
+
+// flowWakes 回一次运行已经写了几条通报，以及这个送达编号是否已在其中。
+func flowWakes(ctx context.Context, tx *sql.Tx, sid, runID, deliveryID string) (total, same int, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(delivery_id=?),0) FROM session_hold_wakes WHERE session_id=? AND kind='flow' AND ref_id=?`,
+		deliveryID, sid, runID).Scan(&total, &same)
+	return
+}
+
+// hasHolds：此刻有没有等待项（未结观察含 paused / pending 待叫醒行，流程通报除外 / active 定时器）。读库一次；库不可用按没有处理。
 func (s *watchStore) hasHolds(ctx context.Context, sid string) bool {
 	if s == nil || s.db == nil || sid == "" {
 		return false
 	}
 	var held bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_watches WHERE session_id=? AND state IN ('starting','running','paused'))
-		OR EXISTS(SELECT 1 FROM session_hold_wakes WHERE session_id=? AND state='pending')
+		OR EXISTS(SELECT 1 FROM session_hold_wakes WHERE session_id=? AND state='pending' AND kind<>'flow')
 		OR EXISTS(SELECT 1 FROM session_timers WHERE session_id=? AND state='active')`, sid, sid, sid).Scan(&held)
 	return err == nil && held
 }
@@ -170,7 +190,7 @@ func (s *watchStore) hasHolds(ctx context.Context, sid string) bool {
 func (s *watchStore) holdsCounts(ctx context.Context, sid string) (running, pendingWakes, timers int, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM session_watches WHERE session_id=? AND state IN ('starting','running','paused')),
-		(SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND state='pending'),
+		(SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND state='pending' AND kind<>'flow'),
 		(SELECT COUNT(*) FROM session_timers WHERE session_id=? AND state='active')`, sid, sid, sid).Scan(&running, &pendingWakes, &timers)
 	return
 }
@@ -220,7 +240,7 @@ func (s *watchStore) loadWatchlist(ctx context.Context, sid string) (wire.Sessio
 	if err := trows.Err(); err != nil {
 		return out, err
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND state='pending'`, sid).Scan(&out.PendingWakes)
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_hold_wakes WHERE session_id=? AND state='pending' AND kind<>'flow'`, sid).Scan(&out.PendingWakes)
 	return out, err
 }
 
@@ -330,7 +350,7 @@ func (s *watchStore) purgeSettled(ctx context.Context) (int, error) {
 func (s *watchStore) openSessionIDs(ctx context.Context, limit int) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT session_id FROM session_watches WHERE state IN ('starting','running','paused')
 		UNION SELECT session_id FROM session_timers WHERE state='active'
-		UNION SELECT session_id FROM session_hold_wakes WHERE state='pending' LIMIT ?`, limit)
+		UNION SELECT session_id FROM session_hold_wakes WHERE state='pending' AND kind<>'flow' LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
