@@ -397,5 +397,5 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	decide(answer, http.StatusConflict)
 	// The user's own request needs no card.
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionRequestUndo))
-	over(turn(3), wire.FlowRunUndone, "back")
+	over(turn(3), wire.FlowRunUndone) // nothing was changed, so nothing to undo
 }
