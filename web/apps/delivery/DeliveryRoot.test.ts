@@ -324,7 +324,7 @@ it('验收环境与发布：开着时记下地址，关闭后清掉，填过的�
   const w = world({ round: { outstanding: 1, submitted: 1 } }), url = 'https://env.example.com', key = 'round:kite:v1.0.0'
   const live = { runId: 'rn_1', versionLabel: '1.0.0-rc1', state: 'running', current: { kind: 'hold', address: url } }
   let state = 'running', released = false
-  const over = { kite_list_flow_runs: ({ kind }: Args) => own({ runs: kind === 'release' ? (released ? [{}] : []) : state === 'running' ? [live] : [] }), kite_get_flow_run: () => own({ run: { ...live, state } }) }
+  const over = { kite_list_flow_runs: ({ kind }: Args) => own({ runs: kind === 'release' ? (released ? [{}] : []) : state === 'running' ? [live] : [] }), kite_get_flow_run: () => { if (/_/.test(state)) throw refuse(state); return own({ run: { ...live, state } }) } }
   await mounted('/kite', { ...sources(w), ...over })
   expect(w.values).toEqual(world().values)
   delete w.values.products[0].environmentUrl
@@ -338,11 +338,9 @@ it('验收环境与发布：开着时记下地址，关闭后清掉，填过的�
   await mounted('/kite', { ...sources(w), ...over })
   expect(w.values[key]).toMatchObject({ environmentUrl: url, environmentRun: 'rn_1' })
   expect(buttons()).not.toContain('打开验收环境')
-  state = 'finishing'
-  ran()
-  await vi.advanceTimersByTimeAsync(5000)
-  await settle()
-  expect(w.values).not.toHaveProperty(key)
+  const turn = async (to: string) => { state = to; ran(); await vi.advanceTimersByTimeAsync(5000); await settle(); return key in w.values }
+  // 连不上时先留着；关闭了，或明确没有这一次了，就清掉
+  expect([await turn('upstream_error'), await turn('finishing'), await turn('running'), await turn('flow_not_found')]).toEqual([true, false, true, false])
   expect(buttons()).toContain('打开验收环境')
   w.round = { state: 'concluded', verdict: { verdict: 'passed', redlineBreached: false } }
   const went: unknown[] = []

@@ -90,7 +90,11 @@ export const buttonsOf = (r: RunBrief) => ORDER.filter((a) => r.actions.includes
 export type Look = FlowStepState | 'paused' | 'halted'
 export const lookOf = (state: FlowStepState, r: FlowRunSummary): Look => (state === 'running' && r.state === 'paused' ? (byHand(r.code) ? 'paused' : 'halted') : state)
 /** 还没结束：这时再开始一次只会被挡回。 */
-export const isActive = (r?: FlowRunSummary) => !!r && ['awaiting_approval', 'running', 'paused', 'finishing'].includes(r.state)
+const OVER = ['succeeded', 'failed', 'undone', 'stopped', 'rejected', 'expired', 'stale']
+export const isOver = (r: Pick<FlowRunSummary, 'state'>) => OVER.includes(r.state)
+/** 没结束就占着，不能再开始一次；有东西没清理掉也算没结束 */
+export const isActive = (r?: FlowRunSummary) => !!r && !isOver(r)
+export const busyOf = (r?: FlowRunSummary) => (r && isActive(r) ? t(r.state === 'cleanup_failed' ? 'release.busy.cleanup' : 'release.busy', { version: r.versionLabel }) : undefined)
 
 export const STEP: Record<Look, { icon: string; tone: Tone }> = {
   pending: { icon: pending, tone: 'neutral' }, running: { icon: running, tone: 'info' }, done: { icon: done, tone: 'ok' },

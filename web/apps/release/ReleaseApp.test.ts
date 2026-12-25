@@ -73,7 +73,7 @@ describe('发布应用', () => {
       ['plugin_changed', '已停下', '代码仓 更新过，需要重新确认', ['继续', '停止']],
       ['dependency_blocked', '已停下', '代码仓 现在不能用', ['继续', '停止']],
       ['target_not_owned', '已停下', '要删除的不是这次新建的，没有删除', ['停止']],
-      ['policy_denied', '已停下', '你关闭了这项权限\n改权限', ['继续', '停止']],
+      ['policy_denied', '已停下', '你关闭了这项权限\n重新打开这项权限后，点「继续」', ['继续', '停止']],
       ['machine_offline', '已停下', '工作站 不在线', ['继续', '停止']],
       ['script_mismatch', '已停下', '脚本与你确认的不一致', ['继续', '停止']],
       ['resource_lost', '正在收尾', '服务器被示例云收回了', ['重新打开']],
@@ -95,7 +95,10 @@ describe('发布应用', () => {
     expect(on.findAll('[data-testid="release-actions"] button').map((b) => b.text())).toEqual(['打开', '现在关闭'])
     // 收尾里的步骤不算第几步
     expect(on.get('[data-testid="release-card"]').text()).toContain('第 4 步，共 4 步')
-    expect((await show('/cleanup_failed')).get('[data-testid="release-card"]').text()).not.toContain('第')
+    const left = await show('/cleanup_failed')
+    expect(left.get('[data-testid="release-card"]').text()).not.toContain('第')
+    // 没清理完仍占着，不能再开始一次
+    expect(left.get('[data-start]').attributes()).toMatchObject({ disabled: '', title: '0.54.1-rc1 还没清理完' })
     const en = await show('/step_failed', recorded(), 'en-US')
     expect(en.get('[data-testid="release-card"]').text()).toContain('Stopped and needs attention')
     expect(en.get('[data-testid="release-note"]').element.textContent).toBe('This step didn’t succeed')

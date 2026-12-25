@@ -2,10 +2,9 @@
 import { KiteAppError, type KiteApp } from '../../packages/kite-app-ui/src'
 import type { FlowDetail, FlowEventPage, FlowKind, FlowPage, FlowPlan, FlowRun, FlowRunEvent, FlowRunPage, FlowRunSummary, FlowStepView, Flow } from '../../src/wire/flows'
 import type { ProductRow, ReleaseSource, RunBrief } from './types'
+import { isOver } from './view'
 
 const PAGE = 20, LINES = 50, FLOWS = 100
-const OVER = ['succeeded', 'failed', 'undone', 'stopped', 'rejected', 'expired', 'stale']
-export const isOver = (r: Pick<FlowRunSummary, 'state'>) => OVER.includes(r.state)
 
 /** 还没结束的，停在哪一步由服务端说；结束了的看没做成的那一步，没有就是最后一步。 */
 function brief(r: FlowRun): RunBrief {

@@ -132,7 +132,7 @@ export const runsByReason: Record<FlowReason, FlowRun> = {
   plugin_changed: stopped('plugin_changed', ['resume', 'stop'], {}, 'pending', 1, ['代码仓 更新过，需要重新确认', 'Code host was updated. Please confirm again']),
   dependency_blocked: stopped('dependency_blocked', ['resume', 'stop'], {}, 'pending', 1, ['代码仓 现在不能用', 'Code host isn’t available right now']),
   target_not_owned: stopped('target_not_owned', ['stop'], env, 'failed', 4, ['要删除的不是这次新建的，没有删除', 'This wasn’t created in this run, so it wasn’t deleted']),
-  policy_denied: stopped('policy_denied', ['resume', 'stop'], {}, 'pending', 1, ['你关闭了这项权限', 'You turned this permission off'], ['改权限', 'Change permission']),
+  policy_denied: stopped('policy_denied', ['resume', 'stop'], {}, 'pending', 1, ['你关闭了这项权限', 'You turned this permission off'], ['重新打开这项权限后，点「继续」', 'Turn it back on, then select Resume']),
   machine_offline: stopped('machine_offline', ['resume', 'stop'], {}, 'running', 3, ['工作站 不在线', 'Workstation is offline']),
   script_mismatch: stopped('script_mismatch', ['resume', 'stop'], {}, 'pending', 3, ['脚本与你确认的不一致', 'The script differs from the one you confirmed']),
   resource_lost: stopped('resource_lost', [], { ...env, state: 'finishing' }, 'failed', 3, ['服务器被示例云收回了', 'Example Cloud took the server back'], ['重新打开', 'Open again']),

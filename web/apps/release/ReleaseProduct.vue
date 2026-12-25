@@ -8,11 +8,10 @@ import { useBlock, usePages } from './live'
 import ReleaseStartDialog from './ReleaseStartDialog.vue'
 import RunCard from './RunCard.vue'
 import type { PastRun, ProductNow, ReleaseSource, Slot } from './types'
-import { isActive, sayOf, stateOf } from './view'
+import { busyOf, isActive, isOver, sayOf, stateOf } from './view'
 
 const props = defineProps<{ source: ReleaseSource; productId: string; /** 别处请这里开始一次：用途和版本 */ start?: FlowKind; version?: string }>()
 const emit = defineEmits<{ back: []; open: [runId: string, stepId?: string]; visit: [url: string]; card: [runId: string]; settle: [runId: string]; write: []; /** 开始的弹框关上了 */ settled: [] }>()
-const OVER = ['succeeded', 'failed', 'undone', 'stopped', 'rejected', 'expired', 'stale']
 
 const { data: now, failed, reload } = useBlock<ProductNow>(
   props.source, () => props.productId, () => props.source.now(props.productId),
@@ -20,7 +19,7 @@ const { data: now, failed, reload } = useBlock<ProductNow>(
 )
 const which = ref<'all' | FlowKind>('all')
 const kinds = computed(() => (['all', 'release', 'environment'] as const).map((key) => ({ key, label: t(key === 'all' ? 'release.all' : `release.kind.${key}`) })))
-const past = usePages<PastRun>(props.source, () => `${props.productId}/${which.value}`, (after) => props.source.history(props.productId, after, which.value === 'all' ? undefined : which.value), (r) => r.runId, (e) => OVER.includes(e.state))
+const past = usePages<PastRun>(props.source, () => `${props.productId}/${which.value}`, (after) => props.source.history(props.productId, after, which.value === 'all' ? undefined : which.value), (r) => r.runId, isOver)
 const { data: rows, failed: lost, loading } = past
 
 const starting = ref<Slot>()
@@ -40,7 +39,7 @@ const minutes = (r: PastRun) => (r.startedAt && r.finishedAt ? t('release.minute
 <template>
   <KMainHead :title="now ? now.product.name || t('release.name') : ''">
     <template #actions>
-      <KButton v-for="s in now?.slots ?? []" :key="s.kind" size="sm" :variant="s.kind === 'release' ? 'primary' : 'default'" :data-start="s.kind" :disabled="isActive(s.run)" :title="isActive(s.run) ? t('release.busy', { version: s.run!.versionLabel }) : undefined" @click="starting = s">{{ t(`release.start.${s.kind}`) }}</KButton>
+      <KButton v-for="s in now?.slots ?? []" :key="s.kind" size="sm" :variant="s.kind === 'release' ? 'primary' : 'default'" :data-start="s.kind" :disabled="isActive(s.run)" :title="busyOf(s.run)" @click="starting = s">{{ t(`release.start.${s.kind}`) }}</KButton>
     </template>
     <slot name="back" />
   </KMainHead>

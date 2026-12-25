@@ -13,7 +13,7 @@ export type Caller = Pick<KiteApp, 'callTool'>
 /** 没读到的原因：没有允许、来源没装或没连、内容没有了、其他。 */
 export type Why = 'sessions' | 'files' | 'absent' | 'gone' | 'failed'
 export class Unread extends Error {
-  constructor(readonly why: Why) { super(why) }
+  constructor(readonly why: Why, readonly code = '') { super(why) }
 }
 
 type Failure = { code?: string; data?: { permission?: string; toolCode?: string; detail?: RefusalDetail } }
@@ -29,7 +29,7 @@ function whyOf(e: unknown): Why {
 /** 调一个工具，取回结构化结果。结果前后可能夹着说明文字；内容太长被截断的一律算没读到，不拿半份内容用。 */
 export async function read<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T> {
   let result
-  try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e)) }
+  try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e), codeOf(e)) }
   if (result.isError) throw new Unread(whyOf({ code: (result.structuredContent as { code?: string } | undefined)?.code }))
   return contentOf<T>(result)
 }
@@ -179,7 +179,11 @@ export async function environments(app: Caller, product: string): Promise<Enviro
 }
 /** 开始收尾就不能再用了 */
 const isOn = (state: string) => state === 'running' || state === 'paused'
-export const closed = async (app: Caller, runId: string) => !isOn((await read<{ run: FlowRun }>(app, 'kite_get_flow_run', { runId, limit: 1 })).run.state)
+/** 明确回了没有这一次（收回了允许，或已经删掉）也算关闭；连不上之类的不算，下次再看 */
+export const closed = (app: Caller, runId: string) => read<{ run: FlowRun }>(app, 'kite_get_flow_run', { runId, limit: 1 }).then(({ run }) => !isOn(run.state), (e) => {
+  if (e instanceof Unread && e.code === 'flow_not_found') return true
+  throw e
+})
 /** 这个产品用「发布」发布过没有；没有允许看、读不到都当没有。 */
 export const releasedThere = (app: Caller, product: string) => read<FlowRunPage>(app, 'kite_list_flow_runs', { productId: product, kind: 'release', limit: 1 }).then((x) => x.runs.length > 0, () => false)
 /** 记下或清掉自动得到的地址；清的时候只清这一次运行写的，不碰用户填的。 */

@@ -143,7 +143,7 @@
   "mcp.scope.team": "团队",
   "mcp.scope.user": "我的",
   "mcp.result.hidden": "[已隐藏]",
-  "flow.next.policy_denied": "改权限",
+  "flow.next.policy_denied": "重新打开这项权限后，点「继续」",
   "flow.next.resource_lost": "重新打开",
   "flow.reason.step_failed": "这一步没有成功",
   "flow.reason.step_timed_out": "等了太久没有结果",
