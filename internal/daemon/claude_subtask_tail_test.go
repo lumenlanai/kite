@@ -182,6 +182,52 @@ func TestSubtaskProcessRequest(t *testing.T) {
 	if delta := ask(wire.ConvSubtaskRequest{Epoch: full.Epoch, SinceRev: full.Rev}); !delta.OK || !delta.Delta || len(delta.Items) != 0 {
 		t.Fatalf("nothing new since rev: %+v", delta)
 	}
+	// 前台子任务：主记录只有派出动作，回执做完才写；靠元数据里的 toolUseId 对上。
+	raw, err = os.ReadFile("../convproj/testdata/subtask/claude-foreground.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fg, lines := sources["foreground"], subtaskLines(raw)
+	dir := filepath.Join(root, "fg", "subagents")
+	write := func(name string, data []byte) {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := []byte(`{"agentType":"web-fetch","toolUseId":"` + fg.ToolUseID + `","requestShape":"foreground","finished":true}`)
+	write("agent-"+fg.TaskID+".jsonl", child)
+	write("agent-other.meta.json", []byte(`{"toolUseId":"toolu_nested"}`))
+	write("agent-"+fg.TaskID+".meta.json", meta[:len(meta)/2])
+	front := convproj.New(convproj.Options{SessionID: "s-proc", Vendor: convproj.VendorClaude})
+	front.FeedBatchNoDefer(lines[:1], time.Now().UnixMilli())
+	sess = &ptySession{sessionID: "s-proc", convProj: front}
+	sess.convSrcPath.Store(filepath.Join(root, "fg.jsonl"))
+	action = "s-proc:" + fg.ToolUseID
+	if got := ask(wire.ConvSubtaskRequest{}); got.OK || len(front.ClaudeSubtaskAgents()) != 0 {
+		t.Fatalf("partial or unmatched meta registered: %+v %v", got, front.ClaudeSubtaskAgents())
+	}
+	write("agent-"+fg.TaskID+".meta.json", meta)
+	if got := ask(wire.ConvSubtaskRequest{}); !got.OK {
+		t.Fatalf("running foreground child not openable: %+v", got)
+	}
+	// 投影重建后定时读取也能重新登记；meta 的 finished 不改状态。
+	front = convproj.New(convproj.Options{SessionID: "s-proc", Vendor: convproj.VendorClaude})
+	front.FeedBatchNoDefer(lines[:1], time.Now().UnixMilli())
+	sess.convProj = front
+	tail := &claudeTodoTailer{sess: sess, nativeTail: nativeTail{path: filepath.Join(root, "fg.jsonl")}}
+	tail.drainSubtasks(4)
+	running := *front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items[0].Subtask
+	if running.State != wire.ConvSubtaskRunning || running.Steps != 4 || len(running.Recent) != 3 {
+		t.Fatalf("running foreground progress: %+v", running)
+	}
+	front.FeedBatchNoDefer(lines[1:], time.Now().UnixMilli())
+	done := front.Snapshot(wire.ConvSnapshotRequest{Limit: 10}).Items[0].Subtask
+	if ids := front.ClaudeSubtaskAgents(); done.State != wire.ConvSubtaskDone || !reflect.DeepEqual(ids, []string{fg.TaskID}) {
+		t.Fatalf("after receipt: %+v %v", done, ids)
+	}
 	cmd := wire.ConvSubtaskRequest{SessionID: "s-proc", ActionID: "s-proc:not-a-subtask"}
 	if got := sess.subtaskProcess(cmd); got.OK || got.Reason != wire.ConvSubtaskProcessNotFound {
 		t.Fatalf("unknown action: %+v", got)

@@ -270,6 +270,49 @@ func (p *Projection) ClaudeRunningSubtasks() []string {
 	return ids
 }
 
+// ClaudeUnregisteredSubtasks 返回在跑、但还不知道 agentId 的子任务动作的 tool_use id。
+// 前台子任务的派出回执要到做完才写进主记录，这段时间只能靠子任务目录里的元数据对上。
+func (p *Projection) ClaudeUnregisteredSubtasks() map[string]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.impl.(*claudeImpl)
+	if !ok {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, id := range c.subtasks {
+		known[id] = true
+	}
+	pending := map[string]bool{}
+	for _, item := range p.st.order {
+		if item.Subtask != nil && item.Subtask.State == wire.ConvSubtaskRunning && !known[item.ID] {
+			pending[strings.TrimPrefix(item.ID, p.id(""))] = true
+		}
+	}
+	return pending
+}
+
+// RegisterClaudeSubtask 给在跑的子任务动作登记 agentId。只认主记录里现有的动作；
+// 已经登记过的动作和编号都不改挂，状态与结论仍只由主记录决定。
+func (p *Projection) RegisterClaudeSubtask(toolUseID, agentID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.impl.(*claudeImpl)
+	if !ok || c.subtasks[agentID] != "" {
+		return
+	}
+	item := p.st.get(p.id(toolUseID))
+	if item == nil || item.Subtask == nil || item.Subtask.State != wire.ConvSubtaskRunning {
+		return
+	}
+	for _, id := range c.subtasks {
+		if id == item.ID {
+			return
+		}
+	}
+	c.subtasks[agentID] = item.ID
+}
+
 // Child progress uses exactly the same classification and summary clipping as
 // formal main-thread tool actions, without adding child messages to that stream.
 func (p *Projection) ClaudeSubtaskStep(name string, input json.RawMessage) wire.ConvSubtaskStep {
