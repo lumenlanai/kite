@@ -632,7 +632,9 @@ func (a *App) auditPermissionSwitch(owner string, session Session, mode wire.Per
 var permissionNoticeDelays = []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
 
 const (
-	permissionNoticeWindow   = 3 * time.Minute
+	permissionNoticeWindow = 3 * time.Minute
+	// permissionNoticeSettle 是等「已写入」变成最终结果的总上限。
+	permissionNoticeSettle   = 10 * time.Minute
 	permissionNoticeLost     = "permission_notice_lost"
 	permissionNoticeReverted = "mode_reverted"
 )
@@ -667,6 +669,10 @@ func (a *App) queuePermissionSwitchNotice(ph *permissionSwitch, key string) {
 	d, err := a.sendPermissionNotice(ph.ctx, n, 0)
 	if err != nil {
 		a.log.Warn("换档结束后发送提示失败", zap.String("key", key), zap.Error(err))
+		// 现在就看对话有没有往下走：放行后排着的消息会开新一轮。
+		if !a.permissionNoticeMoot(n, nil) {
+			go a.alertPermissionNoticeLost(a.backgroundParent(), n)
+		}
 		return
 	}
 	go a.watchPermissionNotice(a.backgroundParent(), n, d, a.sessions.now())
@@ -688,12 +694,9 @@ func (a *App) watchPermissionNotice(ctx context.Context, n permissionNotice, d s
 	var ours []string
 	for attempt := 0; ; {
 		ours = append(ours, daemonDeliveryID(d))
-		// 一条送达最多排一小时就会结案；到这之后仍没结果就不再盯。
-		for deadline := time.Now().Add(sessionDeliveryReplayWindow + time.Minute); d.State == "pending" || d.State == "inflight"; {
-			d = a.awaitDeliverySettled(ctx, d, 5*time.Second)
-			if ctx.Err() != nil || time.Now().After(deadline) {
-				return
-			}
+		var settled bool
+		if d, settled = a.awaitPermissionNotice(ctx, d, started); !settled {
+			return
 		}
 		if deliveryAccepted(d.Outcome) || permissionNoticeWithdrawn(d.Reason) || a.permissionNoticeMoot(n, ours) {
 			return
@@ -713,8 +716,9 @@ func (a *App) watchPermissionNotice(ctx context.Context, n permissionNotice, d s
 			attempt++
 			next, err := a.sendPermissionNotice(ctx, n, attempt)
 			if err != nil {
+				// 可能已经建了记录，不再重发，直接提醒。
 				a.log.Warn("换档提示补发失败", zap.String("session", n.ph.sid), zap.Error(err))
-				continue
+				break
 			}
 			d, sent = next, true
 		}
@@ -724,6 +728,34 @@ func (a *App) watchPermissionNotice(ctx context.Context, n permissionNotice, d s
 	}
 	if ctx.Err() == nil && !a.permissionNoticeMoot(n, ours) {
 		a.alertPermissionNoticeLost(ctx, n)
+	}
+}
+
+// awaitPermissionNotice 等一次发送的最终结果。「已写入」还会变（擦掉改报没收下、配对超时改报没确认），
+// 继续等到它开的那一轮结束后再过一个配对窗口；到点仍是「已写入」按送达处理。false 表示不再盯。
+func (a *App) awaitPermissionNotice(ctx context.Context, d sessionDelivery, started time.Time) (sessionDelivery, bool) {
+	// 一条送达最多排一小时就会结案；到这之后仍没结果就不再盯。
+	giveUp := time.Now().Add(sessionDeliveryReplayWindow + time.Minute)
+	var confirmBy time.Time
+	for {
+		written := d.State == "done" && d.Outcome == wire.DeliverWritten
+		if !written && d.State != "pending" && d.State != "inflight" {
+			return d, true
+		}
+		if written {
+			now := a.sessions.now()
+			if s, ok := a.sessions.Get(d.SessionID); confirmBy.IsZero() && (!ok || s.Phase != wire.PhaseTurnRunning || s.PhaseGeneration != d.Generation) {
+				confirmBy = now.Add(wire.DeliverPairTimeout)
+			}
+			if now.Sub(started) >= permissionNoticeSettle || !confirmBy.IsZero() && !now.Before(confirmBy) {
+				return d, true
+			}
+		}
+		state, outcome := d.State, d.Outcome
+		d = a.awaitDelivery(ctx, d, time.Second, func(x sessionDelivery) bool { return x.State != state || x.Outcome != outcome })
+		if ctx.Err() != nil || time.Now().After(giveUp) {
+			return d, false
+		}
 	}
 }
 
@@ -744,7 +776,7 @@ func (a *App) waitPermissionNotice(ctx context.Context, delay time.Duration) boo
 // permissionNoticeNotTaken：这些原因确定什么都没进到对话里，可以补发。
 func permissionNoticeNotTaken(reason string) bool {
 	switch reason {
-	case wire.DeliverReasonSubmitNotTaken, "input_not_delivered", "not_delivered", "echo_mismatch", "submit_busy", "submit_queue_full", wire.DeliverReasonNotSent:
+	case wire.DeliverReasonSubmitNotTaken, wire.DeliverReasonNotSent:
 		return true
 	}
 	return false

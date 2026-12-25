@@ -754,7 +754,11 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			}
 			continue
 		}
-		if !memberPrefsAllow(prefs, row.Event.Kind) && eventDetail(row.Event)[memberTimerExhaustedExtra] == nil {
+		allowed, turnError := memberPrefsAllow(prefs, row.Event.Kind), eventDetail(row.Event)["source"] == turnErrorSource
+		if turnError { // 报错停下也是一轮结束：两项任一开着就送
+			allowed = allowed || memberPrefsAllow(prefs, sessiontools.EventSessionIdle)
+		}
+		if !allowed && eventDetail(row.Event)[memberTimerExhaustedExtra] == nil {
 			if err := a.markMemberNotice(ctx, row, "disabled"); err != nil {
 				return err
 			}
@@ -762,7 +766,8 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		}
 		a.memberQueue.noteState(row.Member, row.Event.Cursor, "pending")
 		// 合并去抖：不需要派发者马上处理的，等这阵动静静下来 3 秒再送，并成一条。
-		if !actionHost && class != sessiontools.ClassDispatcher && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
+		// 报错停下对谁都先静这一下：打断成员发新话时，旧一轮先结束、新一轮随后才开，立刻送会误报。
+		if (turnError || !actionHost && class != sessiontools.ClassDispatcher) && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
 			a.hnTrace(row, "skip_debounce")
 			continue
 		}

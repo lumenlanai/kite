@@ -242,19 +242,32 @@ func (a *App) modelStopSuppression(ctx context.Context, s Session, r modelStopRe
 	return "", nil
 }
 
-// noteStopRequested 记下叫停的是哪一轮：这一轮以什么方式收尾都不算报错停下。
-func (a *App) noteStopRequested(sid string) {
-	s, ok := a.sessions.Get(sid)
-	if !ok || s.PhaseGeneration == "" {
-		return
+// routeStop 记下叫停的是哪一轮（这一轮以什么方式收尾都不算报错停下），再下发停止；没下发成功就撤掉记录。
+// 先记后发：收尾可能比下发返回得还早。
+func (a *App) routeStop(machineID, sid string, f wire.Frame) bool {
+	var generation string
+	if s, ok := a.sessions.Get(sid); ok {
+		generation = s.PhaseGeneration
 	}
 	rt := &a.modelStopRuntime
 	rt.mu.Lock()
-	defer rt.mu.Unlock()
 	if rt.stopped == nil {
 		rt.stopped = map[string]string{}
 	}
-	rt.stopped[sid] = s.PhaseGeneration
+	previous := rt.stopped[sid]
+	if generation != "" {
+		rt.stopped[sid] = generation
+	}
+	rt.mu.Unlock()
+	if a.routeToDaemon(machineID, f) {
+		return true
+	}
+	rt.mu.Lock()
+	if rt.stopped[sid] == generation && previous != generation {
+		delete(rt.stopped, sid)
+	}
+	rt.mu.Unlock()
+	return false
 }
 
 func (a *App) stopWasRequested(sid, generation string) bool {
@@ -304,6 +317,13 @@ func (a *App) storeLoopTurnFailed(s Session, generation string, ev wire.TurnDone
 	var raw string
 	if ev.Failure != nil {
 		raw = firstNonEmptyStr(ev.Failure.Message, ev.Failure.Detail)
+		// 电脑端把原话放在 Data 里（与顶层同形的一层）；只带结构化失败时这里取不到文字，按结束码说。
+		var inner struct {
+			Message string `json:"message"`
+		}
+		if raw == "" && json.Unmarshal(ev.Failure.Data, &inner) == nil {
+			raw = inner.Message
+		}
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(firstNonEmptyStr(raw, ev.Detail)), "\n")
 	if summary := textx.SanitizeForNotify(line, 120); summary != "" {
@@ -330,6 +350,14 @@ func turnErrorReason(loc agenttext.Locale, summary, code string) string {
 		wire.DSRErrorAgentAuthFailed:         "bot.reason.agent_login_required",
 		wire.DSRErrorAgentNetworkError:       "bot.reason.agent_unreachable",
 		wire.DSRErrorAgentServiceUnavailable: "bot.reason.agent_unreachable",
+		wire.DSRErrorAgentRateLimited:        "notice.model_stop.reason.quota",
+		wire.DSRErrorAgentContextFull:        "notice.member.turn_error.context_full",
+		wire.DSRErrorAgentKeyMissing:         "notice.member.turn_error.key_missing",
+		wire.DeliverReasonKeyMissing:         "notice.member.turn_error.key_missing",
+		wire.DSRErrorAgentRequestRejected:    "notice.member.turn_error.request_rejected",
+		wire.DSRErrorAgentEmptyResponse:      "notice.member.turn_error.empty_response",
+		"max_tokens":                         "notice.member.turn_error.output_limit",
+		"refusal":                            "notice.member.turn_error.refusal",
 	}[code]
 	if key == "" {
 		return ""
@@ -1123,6 +1151,7 @@ func (a *App) dropModelStop(ctx context.Context, s Session) error {
 	a.modelStopRuntime.mu.Lock()
 	delete(a.modelStopRuntime.keyboard, s.ID)
 	delete(a.modelStopRuntime.held, s.ID)
+	delete(a.modelStopRuntime.stopped, s.ID)
 	a.modelStopRuntime.mu.Unlock()
 	owner := a.loopOwnerOf(s)
 	if owner == "" {

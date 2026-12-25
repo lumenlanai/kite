@@ -268,7 +268,10 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 		{name: "switch", notice: "secret.notice.mode_switched"},
 		{name: "revert", failures: 1, code: "switch_reverted", notice: "secret.notice.mode_reverted"},
 		{name: "ended", failures: 2, code: "switch_failed_ended"},
-		{name: "notice taken on retry", notice: "secret.notice.mode_switched", receipts: []string{"refused", wire.DeliverWritten}},
+		{name: "notice taken on retry", notice: "secret.notice.mode_switched", receipts: []string{"refused", wire.DeliverDelivered}},
+		{name: "written then refused", notice: "secret.notice.mode_switched", receipts: []string{"written+refused", wire.DeliverDelivered}},
+		{name: "written then unconfirmed", notice: "secret.notice.mode_switched", receipts: []string{"written+" + wire.DeliverNotConfirmed}, alert: true},
+		{name: "notice cannot be sent", notice: "secret.notice.mode_switched", receipts: []string{}, between: "unsupported", alert: true},
 		{name: "notice never taken", failures: 1, code: "switch_reverted", notice: "secret.notice.mode_reverted", receipts: []string{"refused", "refused", "refused", "refused"}, alert: true},
 		{name: "notice unconfirmed", notice: "secret.notice.mode_switched", receipts: []string{wire.DeliverNotConfirmed}, alert: true},
 		{name: "retry window used up", notice: "secret.notice.mode_switched", receipts: []string{"refused", "refused"}, between: "slow", alert: true},
@@ -306,7 +309,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				return true
 			}
 			if tc.receipts != nil {
-				dc.memberEventsCap, dc.termDeliverCap = true, true
+				dc.memberEventsCap, dc.termDeliverCap = true, tc.between != "unsupported"
 				seedTUISession(t, a, machine, "s-host", "codex")
 				a.sessions.NoteDispatch(sid, sessionDispatch{BySession: "s-host"})
 			}
@@ -402,7 +405,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			}
 			rows, _ := a.deliveries.list(t.Context(), "", sid, false)
 			want := ""
-			if tc.notice != "" {
+			if tc.notice != "" && tc.between != "unsupported" {
 				want = agenttext.T(agenttext.Normalize(""), tc.notice, agenttext.P{"mode": "auto", "name": ""})
 			}
 			notice := slices.IndexFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") })
@@ -427,11 +430,16 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 						t.Fatalf("send %d after ready = %+v, %v", i, send, err)
 					}
 				}
-				res := wire.TermDelivered{Generation: send.Generation, Outcome: outcome}
-				if outcome == "refused" {
-					res.Outcome, res.Reason, res.Erased = wire.DeliverFailed, wire.DeliverReasonSubmitNotTaken, true
+				for j, step := range strings.Split(outcome, "+") {
+					if j > 0 {
+						time.Sleep(300 * time.Millisecond) // 结果晚到：这时观察方早已看到「已写入」
+					}
+					res := wire.TermDelivered{Generation: send.Generation, Outcome: step}
+					if step == "refused" {
+						res.Outcome, res.Reason, res.Erased = wire.DeliverFailed, wire.DeliverReasonSubmitNotTaken, true
+					}
+					answer(res)
 				}
-				answer(res)
 			}
 			alerts := func() (host, user int) {
 				events, err := a.agentEvents.ListAgentEvents(t.Context(), owner, 0, 200)
@@ -472,7 +480,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				delays = append(delays, <-waits)
 			}
 			all := []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
-			wantWaits := len(tc.receipts) - 1
+			wantWaits := max(len(tc.receipts)-1, 0)
 			if tc.between == "turn" || tc.between == "end" {
 				wantWaits = 1
 			}
@@ -480,6 +488,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				t.Fatalf("waits = %v, want %v", delays, all[:wantWaits])
 			}
 			if tc.alert {
+				dc.termDeliverCap = true
 				if err := a.dispatchMemberNotices(t.Context()); err != nil {
 					t.Fatal(err)
 				}
