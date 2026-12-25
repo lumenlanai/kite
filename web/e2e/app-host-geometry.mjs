@@ -404,7 +404,7 @@ const deliveryReply = (full, over = {}) => (name, args) => {
     flicker_list_rounds: () => ({ rounds: full ? list(14, (i) => round(`run_${i + 1}`, 24)) : [] }),
     flicker_get_plan: () => ({ entries: [] }),
     github_list_tags: () => (full ? [{ name: 'v1.8.0-rc2', sha: 'c2' }, { name: 'v1.8.0-rc1', sha: 'c1' }] : []),
-    github_list_releases: () => (full && args.page === 1 ? [{ tag_name: 'v1.8.0-rc2', published_at: ago(1), prerelease: true }, ...list(3, (i) => ({ tag_name: `v1.${i}.0`, published_at: ago(300 - i * 40) })), ...list(12, (i) => ({ tag_name: `v1.1.${i + 1}`, published_at: ago(250 - i) }))] : []),
+    github_list_releases: () => (full && args.page === 1 ? [{ tag_name: 'v1.8.0-rc2', published_at: ago(1), prerelease: true }, ...[0, 1, 2, 5, 6, 7].map((i) => ({ tag_name: `v1.${i}.0`, published_at: ago(300 - i * 40) })), ...list(12, (i) => ({ tag_name: `v1.1.${i + 1}`, published_at: ago(250 - i) }))] : []),
     github_list_pull_requests: () => (full && args.page === 1 ? list(20, (i) => ({ number: i + 1, title: LONG, state: i % 2 ? 'open' : 'closed', merged_at: i % 2 ? null : ago(i), html_url: 'https://example.com', updated_at: ago(i) })) : []),
     github_get_release_by_tag: () => ({ assets: full ? list(14, (i) => ({ id: i, name: `settlement-platform_${LONG.slice(-48)}_${i}_linux_amd64.tar.gz`, size: 9e7, browser_download_url: 'https://example.com' })) : [] }),
     ...over,
@@ -426,18 +426,21 @@ const look = (F, open) => F.locator('body').evaluate((_, open) => {
     if (!texts.length) return null
     range.setStartBefore(texts[0]); range.setEndAfter(texts[texts.length - 1])
     const b = range.getBoundingClientRect(), box = { l: b.left, t: b.top, r: b.right, b: b.bottom }
+    // 逐行、按字的高度算：行距和换行后空着的那一截不算压住
+    const half = parseFloat(css(e).fontSize) / 2
+    const lines = texts.flatMap((n) => { range.selectNodeContents(n); return [...range.getClientRects()] }).map((r) => ({ l: r.left, r: r.right, t: (r.top + r.bottom) / 2 - half, b: (r.top + r.bottom) / 2 + half }))
     for (let n = e; n && n !== document.documentElement; n = n.parentElement) {
       const s = css(n)
       if (s.opacity === '0' || s.visibility === 'hidden' || n.matches('.ro-year, .delivery-still, .delivery-ghost')) return null
       if (s.overflowX !== 'visible' || s.overflowY !== 'visible') { const c = n.getBoundingClientRect(); box.l = Math.max(box.l, c.left); box.t = Math.max(box.t, c.top); box.r = Math.min(box.r, c.right); box.b = Math.min(box.b, c.bottom) }
     }
-    return box.r - box.l > 1 && box.b - box.t > 1 ? { e, box, text: e.textContent.trim().slice(0, 24) } : null
+    return box.r - box.l > 1 && box.b - box.t > 1 ? { e, box, layer: e.closest('[popover]'), lines: lines.map((r) => ({ l: Math.max(r.l, box.l), r: Math.min(r.r, box.r), t: Math.max(r.t, box.t), b: Math.min(r.b, box.b) })), text: e.textContent.trim().slice(0, 24) } : null
   }
   const words = all.map(shown).filter(Boolean)
   const over = []
   words.forEach((a, i) => words.slice(i + 1).forEach((b) => {
-    if (a.e.contains(b.e) || b.e.contains(a.e)) return
-    if (Math.min(a.box.r, b.box.r) - Math.max(a.box.l, b.box.l) > 2 && Math.min(a.box.b, b.box.b) - Math.max(a.box.t, b.box.t) > 3) over.push(`${a.text} ⨯ ${b.text}`)
+    if (a.e.contains(b.e) || b.e.contains(a.e) || a.layer !== b.layer) return // 展开的清单本来就盖在表单上
+    if (a.lines.some((x) => b.lines.some((y) => Math.min(x.r, y.r) - Math.max(x.l, y.l) > 2 && Math.min(x.b, y.b) - Math.max(x.t, y.t) > 3))) over.push(`${a.text} ⨯ ${b.text}`)
   }))
   const r = root.getBoundingClientRect()
   return {
@@ -499,20 +502,17 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme,
     if (!full) return
     await F.locator(T('home-more')).click()
     await deliveryChecks(page, F, tag, 'waiting', true)
-    await close(F)
-    await F.locator(T('delivery-main')).click()
-    await F.locator(T('delivery-fixes-dialog')).waitFor()
-    await deliveryChecks(page, F, tag, 'fixes', true)
   })
-  // 一个产品都没有；只差候选版本；只差验收环境
+  // 一个产品都没有；有没过的要记；只差候选版本；只差验收环境
   await run({ kite_get_app_data: () => ({ app: 'delivery', version: 1, values: {} }) }, false, (page, F, tag) => deliveryChecks(page, F, tag, 'none'))
   const one = { robin_list_milestones: () => ({ items: [settled('m8', 'v1.8', 'active')] }), robin_get_milestone: () => ({ closeCriteria: [{ code: 'C1', text: LONG, met: true, confirmedAt: ago(1) }] }) }
   const typed = { 'round:kite:v1.8.0': { candidate: 'v1.8.0-rc2', commit: 'c2' } }
   const only = (rest) => () => ({ app: 'delivery', version: 1, values: { products: [product({ repo: undefined, environmentUrl: undefined })], ...rest }, links: {} })
-  for (const [name, over] of [
+  for (const [name, over, full = false] of [
+    ['fixes', { kite_get_linked_work: () => linkedWork({}, false), robin_list_plan_items: () => ({ items: [] }) }, true],
     ['candidate', { ...one, kite_get_app_data: only({}) }],
     ['environment', { ...one, kite_get_app_data: only(typed), flicker_get_briefing: () => ({ milestone: 'ms_1', version: 'v1.8.0', plans: { draft: null, effective: { versionId: 'pv_1', state: 'effective', digest: 'd' } } }) }],
-  ]) await run(over, false, async (page, F, tag) => {
+  ]) await run(over, full, async (page, F, tag) => {
     await F.locator(T('delivery-main')).click()
     await F.locator(T('k-dialog')).waitFor({ timeout: 10_000 })
     await deliveryChecks(page, F, tag, name, true)

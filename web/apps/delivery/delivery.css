@@ -87,7 +87,10 @@ button.delivery-pickrow:hover { background: var(--k-surface-2); }
   .delivery-root .k-main { min-height: 100dvh; overflow: visible; border: 0; border-radius: 0; }
   .delivery-root .k-rail, .delivery-root .k-main-head h2, .delivery-root .delivery-wideonly { display: none; }
   .delivery-root .k-main-head { gap: 6px; padding-inline: 12px; }
-  .delivery-pick { display: inline-grid; }
+  /* 名称再长也收在这一行里，不把版本和菜单挤出去 */
+  .delivery-pick { flex: 0 1 auto; display: inline-grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+  .delivery-root .delivery-pick .k-select, .delivery-pick select { min-width: 0; max-width: 100%; }
+  .delivery-pick select { flex: 0 1 auto; text-overflow: ellipsis; }
   .delivery-narrowonly { display: block; }
   .delivery-pickrow b { white-space: normal; }
   .delivery-root .delivery-body, .delivery-page, .delivery-holder, .delivery-bones { flex: none; }

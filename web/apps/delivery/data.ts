@@ -203,7 +203,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     const id = `${p.id}:${v}`, m = milestoneOf(p, v), detail = m && get<robin.MilestoneDetail>(K.one(p, m.id)), a = acceptanceOf(p, v), shown = v === viewing.value
     const f = factsOf(p, v), step = judge(f), last = lastRound(f), now = f.released ? last : currentRound(f), out = release(p, v), latest = current.value ?? v
     const { page, id: on, folder } = place.value
-    const base = [...first(p), ...basis(p, v)], extra = shown ? [workWant(p, v), ...pageWants(p, v)] : [], some = !shown || !!(slots[K.work(id)] ?? slots[K.sess(id)])
+    const base = [...first(p), ...basis(p, v)], extra = shown && v ? [workWant(p, v), ...pageWants(p, v)] : [], /* 一个版本都没有时没有别的可读，不等 */ some = !shown || !v || !!(slots[K.work(id)] ?? slots[K.sess(id)])
     // 一个对话的输出读不到，只影响那一处；方案全文只在验收页要看，不影响判断在哪一步
     const { failed, denied } = trouble([...base, ...extra].map((w) => w.key).filter((k) => !k.startsWith('kite/output/') && (k !== K.plan(p) || page === 'accept')))
     const rest = pending(f, last), items = now ? now.items : get<Round['items']>(K.plan(p)) ?? []

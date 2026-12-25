@@ -118,6 +118,13 @@ it('读不到、没有允许、没有地方可去：照实说，不猜下一步�
   expect(page.findAll('[data-testid="home-entry"]')).toHaveLength(4)
   page.unmount()
 
+  // 一个版本都还没有：读完就说读完，不一直占着位
+  page.unmount()
+  await mounted('/kite', { robin_list_milestones: plugin({ items: [] }), flicker_get_briefing: plugin({ plans: {} }), github_list_tags: plugin([]), github_list_releases: plugin([]) })
+  expect(at('delivery-home').attributes('aria-busy')).toBe('false')
+  expect(page.findAll('.delivery-bone')).toHaveLength(0)
+  page.unmount()
+
   const denied = new KiteAppError('需要允许', 'app_permission_required', -32004, { permission: 'conversations' })
   const app = await mounted('/kite', { kite_get_linked_work: denied })
   expect(page.findAll('[data-testid="home-entry"]')).toHaveLength(4)
@@ -180,6 +187,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照里程碑的�
     await vi.advanceTimersByTimeAsync(50)
     expect(at('home-title').text(), v).toBe(state)
     expect(at('home-sub').text(), v).toBe('已有更新的版本')
+    expect(at('delivery-home').attributes('data-mood'), v).toBe(['已发布', '已完成'].includes(state) ? 'done' : 'plain')
     expect(page.find('.dr-stage[data-at="3"]').text(), v).toContain(stage)
     expect(page.findAll('[data-testid="trail-stop"]').map((x) => x.attributes('aria-label')!).find((x) => x.startsWith(v)), v).toContain(`，${state}`)
     page.unmount()
