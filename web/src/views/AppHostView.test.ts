@@ -364,8 +364,23 @@ describe('应用宿主', () => {
     expect(router.currentRoute.value.query).toEqual({ settings: 'plugins', plugin: 'ad_board', open: 'connect' })
 
     useAppsStore().setPlugins([plugin({ ...app, appState: 'limited' })])
+    // 权限一项都没选过：先问，选完保存才加载应用；先不选就留一句说明
+    await settle(() => q('app-permission-dialog'))
+    q('app-permission-later')!.click()
+    await settle(() => !q('app-permission-dialog'))
+    expect([q('app-notice')!.textContent, api.openView.mock.calls.length]).toEqual(['还没决定「运维」的权限去决定', 0])
+    q('app-notice-go')!.click()
+    await settle(() => q('app-permission-dialog'))
+    expect((q('app-permission-save') as HTMLButtonElement).disabled).toBe(true)
+    const save = vi.spyOn(pluginsApi, 'setPermissions').mockResolvedValue(plugin({ ...app, appState: 'limited', permissions: { ...sees, app: [{ ...sees.app[0], state: 'denied' }] } }))
+    vi.advanceTimersByTime(500)
+    await elapse()
+    document.querySelector<HTMLElement>('[data-v="deny"]')!.click()
+    await settle(() => !(q('app-permission-save') as HTMLButtonElement).disabled)
+    q('app-permission-save')!.click()
     await settle(() => document.querySelector('iframe'))
-    expect([q('app-not-ready'), api.openView.mock.calls.length]).toEqual([null, 1])
+    expect(save).toHaveBeenCalledExactlyOnceWith('ad_ops', { conversations: 'deny' })
+    expect([q('app-not-ready'), q('app-permission-dialog'), api.openView.mock.calls.length]).toEqual([null, null, 1])
     const win = { postMessage: vi.fn() }
     Object.defineProperty(document.querySelector('iframe')!, 'contentWindow', { value: win, configurable: true })
     const host = await handshake(win)
@@ -377,9 +392,10 @@ describe('应用宿主', () => {
     expect((await host.reply(21)).error?.data?.code).toBe('app_not_allowed')
     ask(22, 'app.permissions')
     await settle(() => q('app-permission-dialog'))
-    expect([q('app-permission-dialog')!.textContent!.includes('「运维」可以看到什么'), document.body.textContent!.includes('快点允许')]).toEqual([true, false])
+    expect([q('app-permission-dialog')!.textContent!.includes('「运维」的权限'), document.body.textContent!.includes('快点允许')]).toEqual([true, false])
     // 刚弹出来的 500 毫秒内点「允许」不算数。
-    const save = vi.spyOn(pluginsApi, 'setPermissions').mockResolvedValue(plugin({ ...app, permissions: { ...sees, app: [{ ...sees.app[0], state: 'allowed' }] } }))
+    save.mockClear()
+    save.mockResolvedValue(plugin({ ...app, permissions: { ...sees, app: [{ ...sees.app[0], state: 'allowed' }] } }))
     const allow = () => document.querySelector<HTMLElement>('[data-v="allow"]')!
     await elapse()
     allow().click()
@@ -424,9 +440,31 @@ describe('应用宿主', () => {
     expect((await ask('device', { machineId: 'm' })).result).toEqual({ changed: false })
     for (const target of ['ops.connect', 'ops.policy', 'server.join', 'server.release'])
       expect((await ask(target)).error?.data?.code).toBe('app_permission_required')
-    useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('allowed') })])
-    expect((await ask('ops.policy', { serviceId: 'svc_a' })).result).toEqual({ changed: false })
+    const policy = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
+    const cloud = (cost: string) => plugin({ installId: 'ad_cloud', serviceId: 'svc_a', name: 'cloud', category: 'ops', editable: true, displayName: { zh: '阿里云', en: 'Aliyun' }, app: undefined, policy: { ...policy, cost }, permissions: { tools: [{ name: 'make', label: { zh: '开服务器', en: 'Create' }, risk: 'cost' }], hosts: [], runOptions: [] } })
+    useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('allowed') }), cloud('ask')])
     expect((await ask('ops.policy')).error?.code).toBe(-32602)
+    // 改权限在云鸢自己的弹框里做，应用只知道有没有改
+    vi.spyOn(pluginsApi, 'get').mockRejectedValue(new Error('offline'))
+    const setPolicy = vi.spyOn(pluginsApi, 'setPolicy').mockResolvedValue(cloud('off'))
+    const change = send('ops.policy', { serviceId: 'svc_a' })
+    await settle(() => q('app-policy-dialog'))
+    vi.advanceTimersByTime(500)
+    await elapse()
+    q('ops-tier-cost')!.querySelector<HTMLElement>('[data-m="off"]')!.click()
+    await settle(() => !(q('app-policy-save') as HTMLButtonElement).disabled)
+    q('app-policy-save')!.click()
+    expect((await app.reply(change)).result).toEqual({ changed: true })
+    expect(setPolicy.mock.calls.map((c) => c[1])).toEqual([{ ...policy, cost: 'off' }])
+    // 关掉的事应用发起时：云鸢说清哪一项关了，点「改权限」打开同一个弹框；后台读取被拒不弹
+    const refusal = (risk: string) => ({ status: 'failed', code: 'ops_not_allowed', result: { structuredContent: { serviceId: 'svc_a', risk } } }) as never
+    for (const x of useToasts().items.value) dismissToast(x.id)
+    api.call.mockResolvedValueOnce(refusal('read')).mockResolvedValueOnce(refusal('cost'))
+    for (const n of [900, 901]) { app.call(n); expect((await app.reply(n)).error?.data?.code).toBe('ops_not_allowed') }
+    expect(useToasts().items.value.map((x) => [x.message, x.action?.label])).toEqual([['「阿里云」的「产生费用」权限已关闭', '改权限']])
+    useToasts().items.value[0].action!.run()
+    await click('app-policy-close')
+    await settle(() => !q('app-policy-dialog'))
     useAppsStore().setPlugins([plugin(third('denied'))])
     push.mockClear()
     const start = { prefill: '第一句话', key: 'links:plan-1', role: 'requirement', covers: ['R1'] }

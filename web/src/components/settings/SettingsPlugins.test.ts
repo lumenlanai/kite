@@ -73,6 +73,14 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     if (u.includes('plain')) return reply(400, { code: 'mcp_upstream_denied', reason: 'plaintext' })
     return reply(200, preview(String(body.name ?? 'beta')))
   }
+  const pol = /^\/ops\/connections\/([^/]+)\/policy$/.exec(p)
+  if (method === 'PATCH' && pol) {
+    if (p === holdPath) await new Promise<void>((go) => (held[p] ??= []).push(go))
+    const asked = body.policy as Json
+    if (asked.unrated === 'off') return reply(503, { code: 'internal' })
+    store.find((x) => x.serviceId === pol[1])!.policy = asked
+    return reply(200, {})
+  }
   const st = /^\/plugins\/([^/:]+):set-state$/.exec(p)
   if (method === 'POST' && st) {
     const hit = store.find((x) => x.installId === st[1])!
@@ -872,6 +880,8 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
     if (init?.method === 'DELETE') { store = store.filter((x) => p !== `/plugins/${x.installId}`); return reply(200, { removed: true, keptPlugins: [lt('看板'), lt('笔记')] }) }
     return fake(url, init)
   }))
+  const tiers = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
+  Object.assign(store[0]!, { policy: tiers, permissions: { tools: ['write', 'cost', 'delete'].map((risk) => ({ name: risk, risk, label: lt(risk) })), hosts: [], runOptions: [] } })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
   await router.push('/?settings=plugins&add=install&plugin=plan')
   const pinia = createPinia()
@@ -920,4 +930,24 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   await vi.waitFor(() => expect($(tid('plugin-confirm'))?.dataset.kind).toBe('uninstall'))
   await click(tid('plugin-confirm-go'))
   await vi.waitFor(() => expect(toasts()).toEqual(['已卸载「周计划」。仍保留：看板、笔记，可单独卸载']))
+  // 档位连点几项：前一项的回应在两次点击之间才到，也不丢；没存上的那一项退回原状并说清是哪一项，其余照存，期间都能点。
+  await router.push('/?settings=plugins&plugin=ad_a')
+  await vi.waitFor(() => expect($(tid('plugin-tabs'))).not.toBeNull())
+  $$(`${tid('plugin-tabs')} [role="tab"]`)[1]!.click()
+  await wait()
+  const off = (risk: string) => click(`${tid(`ops-tier-${risk}`)} [data-m="off"]`)
+  const chosen = () => $$(`${tid('ops-tiers')} [aria-checked="true"]`).map((x) => x.dataset.m)
+  const saved = () => store.find((x) => x.installId === 'ad_a')!.policy
+  holdPath = '/ops/connections/svc_a/policy'
+  const letGo = async () => { await vi.waitFor(() => expect(held[holdPath]?.length).toBeTruthy()); held[holdPath]!.shift()!(); await wait() }
+  await off('cost')
+  await off('delete')
+  await letGo()
+  await vi.waitFor(() => expect(saved()).toEqual({ ...tiers, cost: 'off' }))
+  await off('write')
+  await off('unrated')
+  expect([chosen(), $$(`${tid('ops-tiers')} button:disabled`).length]).toEqual([['direct', 'off', 'off', 'off', 'off'], 0])
+  for (let i = 0; i < 3; i++) await letGo()
+  await vi.waitFor(() => expect(saved()).toEqual({ ...tiers, write: 'off', cost: 'off', delete: 'off' }))
+  await vi.waitFor(() => expect([chosen(), toasts()]).toEqual([['direct', 'off', 'off', 'off', 'ask'], ['「没标级别」没改成，稍后再试']]))
 })

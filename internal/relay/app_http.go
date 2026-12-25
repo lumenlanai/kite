@@ -377,7 +377,8 @@ func (a *App) postAppCall(c *gin.Context) {
 		appTarget: &appDispatchTarget{serviceID: target.service.ID, installID: target.service.AddonInstallID, toolName: target.tool.Name},
 	}, "", "", callRaw)
 	if denied != nil {
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: appCallDeniedCode(denied), Detail: appDeniedDetail(raw, denied)})
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: appCallDeniedCode(denied), Detail: appDeniedDetail(raw, denied),
+			Result: a.appPolicyOffResult(denied, target)})
 		return
 	}
 	if confirmation != nil {

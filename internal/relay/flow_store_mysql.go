@@ -7,10 +7,14 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
 
-type mysqlFlowStore struct{ db *sql.DB }
+type mysqlFlowStore struct {
+	db  *sql.DB
+	app *App // tells a run's conversation what happened to it
+}
 
 const flowRunColumns = "id,flow_id,version,owner,product_id,kind,version_label,plan,plan_digest,state,code,outcome,rev," +
 	"lease_owner,lease_until_ms,lease_epoch,deadline_at_ms,pause_deadline_at_ms,release_at_ms,cap_minor,reserved_minor,currency," +
@@ -146,7 +150,18 @@ func (s mysqlFlowStore) jobRun(ctx context.Context, jobID string) (string, error
 }
 
 func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, change func(*flowTx) error) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	notice, err := s.noticer(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if notice.session != "" {
+		ctx = dbpolicy.WithCachePath(ctx, dbpolicy.CacheWrite)
+	}
+	var wake *wakeRow
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if err := notice.lock(ctx, tx); err != nil {
+			return err
+		}
 		run, err := scanFlowRun(tx.QueryRowContext(ctx, "SELECT "+flowRunColumns+" FROM app_flow_runs WHERE id=? FOR UPDATE", runID))
 		if err != nil {
 			return err
@@ -181,8 +196,16 @@ func (s mysqlFlowStore) update(ctx context.Context, runID string, now int64, cha
 				return err
 			}
 		}
-		return appendFlowEvents(ctx, tx, r.ID, now, t.events)
+		if err := appendFlowEvents(ctx, tx, r.ID, now, t.events); err != nil {
+			return err
+		}
+		wake, err = notice.write(ctx, tx, run.State, t)
+		return err
 	})
+	if err == nil && wake != nil {
+		s.app.watch.deliverWake(context.WithoutCancel(ctx), *wake)
+	}
+	return err
 }
 
 // due is flowDue as a query.

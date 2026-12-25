@@ -4,7 +4,14 @@
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; overscroll-behavior: none; }
 body { background: var(--k-bg); color: var(--k-text); font-family: var(--k-font); font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
-html[lang='en'] { --k-font: var(--font-sans, "Kite Quotes", "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", Inter, system-ui, sans-serif); }
+/* 英文的弯引号落到中文字体会变成全角宽，单独给这几个字符一个西文字体；宿主传来的字体清单里用的也是这个名字 */
+@font-face {
+  font-family: 'Kite Quotes';
+  font-weight: 100 900;
+  src: local('Inter'), local('Helvetica Neue'), local('Helvetica'), local('Arial'), local('Segoe UI'), local('Roboto'), local('Liberation Sans'), local('DejaVu Sans');
+  unicode-range: U+2018-201D;
+}
+html[lang^='en'] { --k-font: var(--font-sans, "Kite Quotes", "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", Inter, system-ui, sans-serif); }
 button { font: inherit; color: inherit; }
 button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--k-ring); outline-offset: 2px; }
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }

@@ -289,7 +289,10 @@ export const mockPlugins = {
   async setPermissions(id: string, choices: PluginPermissionChoices['choices']): Promise<PluginView> {
     await wait()
     const p = find(id)
-    p.permissions = { ...p.permissions, app: p.permissions.app?.map((x) => ({ ...x, state: choices[x.id] ? (choices[x.id] === 'allow' ? 'allowed' as const : 'denied' as const) : x.state })) }
+    p.permissions = { ...p.permissions, app: p.permissions.app?.map((x) => {
+      const v = x.id === 'ops_act' && choices.ops_view === 'deny' ? 'deny' : choices[x.id]
+      return v ? { ...x, state: v === 'allow' ? 'allowed' as const : 'denied' as const, fromUpgrade: undefined } : x
+    }) }
     return live(p)
   },
   async setState(id: string, state: 'active' | 'disabled', runOn?: PluginRunOn) { await wait(); const p = find(id); p.state = state; if (runOn) p.runOn = runOn; return { ...p } },
