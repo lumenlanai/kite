@@ -52,20 +52,6 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
             :meta="c.pending ? t('ops.loading') : c.billing?.monthToDate ? t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) : c.account || '—'"
           >{{ c.name }}</KRailItem>
         </template>
-        <template v-if="ops.notConnected.length || ops.catalogPartial">
-          <KRailGroup :label="t('ops.rail.group.available')" />
-          <KRailItem v-for="e in ops.notConnected" :key="e.id" :value="`catalog:${e.id}`" :selectable="false" :meta="e.unread ? t('ops.rail.unread') : lt(e.blurb) || undefined">
-            {{ lt(e.name) }}
-            <template #trail>
-              <KButton v-if="e.unread" size="sm" @click="ops.load()">{{ t('ops.line.retry') }}</KButton>
-              <KButton v-else size="sm" @click="ops.connect({ catalogId: e.id })">{{ t('ops.rail.connect') }}</KButton>
-            </template>
-          </KRailItem>
-          <KRailItem v-if="ops.catalogPartial" value="catalog-partial" :selectable="false" data-testid="ops-catalog-partial">
-            {{ t('ops.rail.partial') }}
-            <template #trail><KButton size="sm" @click="ops.load()">{{ t('ops.line.retry') }}</KButton></template>
-          </KRailItem>
-        </template>
       </KRail>
 
       <KMain>
@@ -94,12 +80,8 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
         <KFailed v-if="ops.phase === 'failed'" :message="t('ops.loadFailed')" :retry-label="t('ops.retry')" @retry="ops.load()" />
         <div v-else-if="ops.phase === 'loading'" class="ops-loading" role="status">{{ t('ops.loading') }}</div>
         <!-- 空态：一个都没连 -->
-        <KEmpty v-else-if="!ops.shown.length" :title="t('ops.empty.title')" :text="t('ops.empty.body')" data-testid="ops-empty">
-          <div class="ops-cats">
-            <button v-for="e in ops.catalog" :key="e.id" type="button" class="ops-cat" data-testid="ops-cat" @click="e.unread ? ops.load() : ops.connect({ catalogId: e.id })">
-              <b>{{ lt(e.name) }}</b><span>{{ e.unread ? t('ops.cat.unread') : lt(e.blurb) }}</span>
-            </button>
-          </div>
+        <KEmpty v-else-if="!ops.shown.length" :title="t('ops.empty.title')" data-testid="ops-empty">
+          <KButton variant="primary" size="sm" data-testid="ops-empty-add" @click="ops.connect()">{{ t('ops.add') }}</KButton>
         </KEmpty>
         <template v-else>
           <div class="ops-top">
@@ -157,8 +139,4 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
 .ops-tile-v small { font-size: 12px; font-weight: 400; color: var(--k-text-3); }
 .ops-tile-note { min-height: 20px; margin: 4px 0 0; color: var(--k-warn); font-size: 12px; }
 .ops-filter { display: inline-flex; align-items: center; gap: 6px; color: var(--k-text-3); font-size: 12px; }
-.ops-cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; width: min(640px, 100%); margin-top: 8px; }
-.ops-cat { display: flex; flex-direction: column; gap: 4px; min-height: 56px; padding: 10px 14px; border: var(--k-bw) solid var(--k-line); border-radius: 12px; background: var(--k-surface); text-align: left; cursor: pointer; }
-.ops-cat:hover { border-color: var(--k-accent-soft); }
-.ops-cat span { color: var(--k-text-3); font-size: 12px; }
 </style>

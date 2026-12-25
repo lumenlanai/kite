@@ -57,7 +57,7 @@ const CONN = {
 const PLUGIN = { installId: 'ad_cloud_a', serviceId: 'svc_cloud_a', name: 'cloud_a', toolPrefix: 'cloud_a', kind: 'package', source: 'official', version: '1.0.0', cards: [{ id: 'o-servers', position: 'ops_connection', kind: 'metric', title: L('云服务器', 'Servers') }] }
 const text = (data) => ({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } })
 const replyTo = (name, query) => ({
-  kite_get_ops_overview: { connections: [CONN], catalog: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG },
+  kite_get_ops_overview: { connections: [CONN], entries: query.includes('cloudB=1') ? [...CATALOG, CLOUD_B] : CATALOG },
   kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [PLUGIN] }, kite_list_ops_resources: CONN.resources,
   kite_list_plugin_cards: [{ id: 'o-servers', status: 'ok', data: { value: 12, unit: L('台', '') } }],
   kite_set_ops_policy: { status: 'succeeded', policy: { ...POLICY, write: 'ask' } },
@@ -147,7 +147,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(same(before, await rows()), `${tag} 各家数据到达后行的位置变了：${JSON.stringify([before, await rows()])}`)
   }, async (call) => {
     if (call.name !== 'kite_get_ops_overview') return replyTo(call.name, '')
-    if (!call.arguments?.serviceId) return { connections: listed, catalog: CATALOG }
+    if (!call.arguments?.serviceId) return { connections: listed, entries: CATALOG }
     await arrived
     return { connections: [call.arguments.serviceId === second.serviceId ? second : CONN] }
   })

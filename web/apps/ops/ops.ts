@@ -57,18 +57,17 @@ const clean = <T extends Record<string, unknown>>(o: T): T => Object.fromEntries
 
 export function useOps(app: KiteApp) {
   const conns = ref<OpsConnection[]>([])
-  const catalog = ref<OpsCatalogEntry[]>([])
-  const catalogPartial = ref(false)
+  /** 已连接各家自己的条目（来自装好的插件），不是可连接的目录。 */
+  const entries = ref<OpsCatalogEntry[]>([])
   const phase = ref<'loading' | 'ready' | 'failed'>('loading')
   const plugins = ref<PluginView[]>([])
   const busy = ref('')
 
   const call = <T>(name: string, args: Record<string, unknown> = {}) => app.callJSON<T>(name, clean(args))
-  const entryOf = (c: OpsConnection) => catalog.value.find((e) => e.id === c.catalogId)
+  const entryOf = (c: OpsConnection) => entries.value.find((e) => e.id === c.catalogId)
   const provides = (c: OpsConnection, k: OpsProvide) => !!entryOf(c)?.provides.includes(k)
   // 左栏只列提供了标准信息（费用 / 资源 / 操作记录）的服务。
   const shown = computed(() => conns.value.filter((c) => (['billing', 'resources', 'activity'] as OpsProvide[]).some((k) => provides(c, k))))
-  const notConnected = computed(() => catalog.value.filter((e) => !conns.value.some((c) => c.catalogId === e.id)))
 
   const sel = ref('all')
   const cur = computed(() => shown.value.find((c) => c.serviceId === sel.value))
@@ -204,13 +203,12 @@ export function useOps(app: KiteApp) {
       if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
     }
     try {
-      const view = await call<OpsOverview>('kite_get_ops_overview', { includeCatalog: true, probe: false, refresh: refresh || undefined })
+      const view = await call<OpsOverview>('kite_get_ops_overview', { probe: false, refresh: refresh || undefined })
       if (mine !== loadSeq) return
       const listed = view.connections ?? []
       // 重读时先留着上次读到的内容，读到新的再换。
       conns.value = listed.map((c) => (c.pending ? conns.value.find((old) => old.serviceId === c.serviceId) ?? c : c))
-      catalog.value = view.catalog ?? catalog.value
-      catalogPartial.value = !!view.catalogPartial
+      entries.value = view.entries ?? []
       phase.value = 'ready'
       settle()
       await Promise.all(listed.filter((c) => c.pending).map((c) => readOne(c.serviceId, refresh, mine)))
@@ -451,7 +449,7 @@ export function useOps(app: KiteApp) {
   }
 
   return reactive({
-    conns, catalog, catalogPartial, phase, busy, shown, notConnected, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
+    conns, phase, busy, shown, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
     curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, policyOpen, policyBusy,

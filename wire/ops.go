@@ -249,6 +249,9 @@ type OpsNeedsConfirmation struct {
 type OpsOverview struct {
 	Connections []OpsConnection   `json:"connections"`
 	Catalog     []OpsCatalogEntry `json:"catalog,omitempty"`
+	// Entries describes the connected services from their installed plugins. It
+	// comes with a list that asked no service (probe false).
+	Entries []OpsCatalogEntry `json:"entries,omitempty"`
 	// CatalogPartial says the catalog may lack services that could not be read.
 	CatalogPartial bool `json:"catalogPartial,omitempty"`
 }

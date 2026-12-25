@@ -84,6 +84,12 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 		})
 	}
 	group.Wait()
+	for i, item := range items {
+		if pick.names && view.Connections[i].Access != "not_allowed" &&
+			!slices.ContainsFunc(view.Entries, func(e wire.OpsCatalogEntry) bool { return e.ID == item.entry.ID }) {
+			view.Entries = append(view.Entries, a.opsCatalogView(item.entry))
+		}
+	}
 	for i := range view.Connections {
 		conn := &view.Connections[i]
 		if conn.Resources == nil {
@@ -528,7 +534,7 @@ func (a *App) opsTestConnection(ctx context.Context, who *mcpCaller, member, id 
 	if a.opsReadDenied(ctx, who, svc, "kite_test_ops_connection", nil) {
 		return wire.OpsConnection{}, mcpFailure("ops_not_allowed", "")
 	}
-	view := a.probeOpsConnection(ctx, member, svc, binding, entry, true)
+	view := a.probeOpsConnection(ctx, member, svc, binding, entry, true, false)
 	if view.Health == "ok" {
 		a.settleOpsConnectCards(ctx, member, svc.CatalogID)
 	}

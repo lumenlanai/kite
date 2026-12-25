@@ -193,11 +193,12 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         const credentialId = str(params.credentialId)
         const card = str(params.card)
         return (async () => {
-          const [catalog, overview] = await Promise.all([opsApi.catalog(), replaceServiceId ? opsApi.overview() : Promise.resolve([] as OpsConnection[])])
+          // 弹框先出、列表在框里取；换凭据只要这条连接本身，不向任何一家询问。
+          const overview = replaceServiceId ? await opsApi.overview({ probe: false }) : []
           const replacement = replaceServiceId ? overview.find((c) => c.serviceId === replaceServiceId) : undefined
           // 智能体建议的凭据：从那张卡的内容里取（地址里只有卡号）；没有这张卡就不预选。
           const credential = decisions.items.find((d) => d.id === card)?.opsCall?.credential
-          return show((done) => ({ kind: 'connect', catalogId: catalogId || replacement?.catalogId || '', catalog, replacement, credential: credential ?? (credentialId ? { id: credentialId, name: '', fit: 'matched' } : undefined), done }))
+          return show((done) => ({ kind: 'connect', catalogId: catalogId || replacement?.catalogId || '', replacement, credential: credential ?? (credentialId ? { id: credentialId, name: '', fit: 'matched' } : undefined), done }))
         })()
       }
       case 'server.terminal': {

@@ -61,7 +61,7 @@ const NEEDS = { status: 'needs_confirmation', callId: 'c_gate', decision: { stat
 const text = (data) => ({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } })
 const replyTo = (name) => {
   if (name === 'cloud_a_stop_server') return NEEDS
-  if (name === 'kite_get_ops_overview') return text({ connections: [CONN], catalog: CATALOG })
+  if (name === 'kite_get_ops_overview') return text({ connections: [CONN], entries: CATALOG })
   if (name === 'kite_list_ops_resources') return text(CONN.resources)
   if (name === 'kite_list_ops_calls') return text({ calls: [] })
   if (name === 'kite_list_plugins') return text({ plugins: [] })

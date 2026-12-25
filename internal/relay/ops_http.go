@@ -41,7 +41,8 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 
 func (a *App) getOpsCatalog(c *gin.Context) {
 	if _, ok := a.mcpWebActor(c, false); ok {
-		c.JSON(http.StatusOK, gin.H{"entries": a.opsViews(c.Request.Context()).entries})
+		catalog := a.opsViews(c.Request.Context())
+		c.JSON(http.StatusOK, gin.H{"entries": catalog.entries, "partial": len(catalog.unknown) > 0})
 	}
 }
 
@@ -50,7 +51,7 @@ func (a *App) getOpsOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil, opsPick{})
+	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil, opsPick{names: c.Query("probe") == "false"})
 	writeOpsReply(c, value, err)
 }
 

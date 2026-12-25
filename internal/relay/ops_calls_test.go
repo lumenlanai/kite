@@ -660,7 +660,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		// plugin that does not answer is listed as unread without costing the others.
 		stalled := make(chan struct{})
 		t.Cleanup(func() { close(stalled) })
-		var releaseReads atomic.Int32
+		var releaseReads, packageReads atomic.Int32
 		app.addons.mu.Lock()
 		index := *app.addons.catalog.index
 		slow := index.Plugins[0]
@@ -674,6 +674,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 				<-stalled
 				return nil, errors.New("fixture stalled")
 			}
+			packageReads.Add(1)
 			if path.Base(req.URL.Path) == "release.json" {
 				releaseReads.Add(1)
 			}
@@ -693,7 +694,21 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			}
 			return unread
 		}
+		// What opening the operations app asks: connected services only, described
+		// by their installed plugins, with no package downloaded.
+		opened, err := app.callOpsTool(t.Context(), mcpCaller{member: "user-alice", attended: true, via: "web"}, sessiontools.GetOpsOverview, json.RawMessage(`{"probe":false}`))
+		mcpCheck.NoError(t, err)
+		overview := opened.(wire.OpsOverview)
+		mcpCheck.Zero(t, packageReads.Load(), "opening operations downloaded a package")
+		mcpCheck.Len(t, overview.Entries, 1)
+		mcpCheck.Equal(t, "opsfixture", overview.Entries[0].ID)
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
+		mcpCheck.NotZero(t, packageReads.Load())
+		// One never read and not bundled is not listed, and the reply says so.
+		app.addonPinsForTest = []addonpins.Pin{}
+		unknown := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
+		mcpCheck.Contains(t, unknown.Body.String(), `"partial":true`)
+		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}}
 		readsBefore := releaseReads.Load()
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
 		mcpCheck.Equal(t, readsBefore, releaseReads.Load(), "a release already read was read again")

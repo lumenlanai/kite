@@ -41,7 +41,7 @@ function fakeHost(query: Record<string, string>): HostLink {
       h.tools.push({ name, args })
       const custom = h.replies[name]
       if (custom) return ok(await custom(args))
-      if (name === 'kite_get_ops_overview') return ok({ connections: h.conns, catalog: h.catalog })
+      if (name === 'kite_get_ops_overview') return ok({ connections: h.conns, entries: h.catalog })
       if (name === 'kite_list_ops_resources') return ok(h.conns.find((c) => c.serviceId === args.serviceId)?.resources ?? emptyPage)
       if (name === 'kite_list_ops_calls') return ok({ calls: [] })
       if (name === 'kite_list_plugins') return ok({ plugins: h.plugins })
@@ -336,9 +336,11 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   // 宿主弹框里连好（changed）→ 重读概况，且带上刷新。
   h.changed = true
   h.tools = []
-  await click(w, '.k-rail-item:not([data-key="all"]):not([data-key^="svc_"]) button')
-  expect(h.opens[1]).toEqual({ target: 'ops.connect', catalogId: 'b' })
-  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { includeCatalog: true, probe: false, refresh: true } }])
+  // 左栏只列已连接的：还没连的 Cloud B 不出现。
+  expect(w.findAll('.k-rail-item').some((item) => item.text().includes('Cloud B'))).toBe(false)
+  await click(w, '[data-testid="ops-add"]')
+  expect(h.opens[1]).toEqual({ target: 'ops.connect' })
+  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { probe: false, refresh: true } }])
   h.changed = false
 
   await pick(w, 'a')
@@ -357,20 +359,13 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   expect(document.querySelector('[data-testid="ops-policy-dialog"]')).toBeNull()
   w.unmount()
 
-  // 一个都没连：空态里的目录卡直接带着目录项去连接。
+  // 一个都没连：空态只有「添加服务」。
   h.conns = []
   h.opens = []
   const empty = await mountPage()
-  await click(empty, '[data-testid="ops-cat"]')
-  expect(h.opens).toEqual([{ target: 'ops.connect', catalogId: 'a' }])
-  empty.unmount()
-
-  // 资料没读到的服务照样列出，给重试，不给连接。
-  h.conns = [conn('a', 'Cloud A')]
-  h.catalog = [h.catalog[0]!, { ...entry('b', 'Cloud B', []), unread: true }]
-  const partial = await mountPage()
-  const row = partial.findAll('.k-rail-item').find((item) => item.text().includes('Cloud B'))!
-  expect([row.text().includes('暂时没读到'), row.find('button').text()]).toEqual([true, '重试'])
+  expect(empty.findAll('[data-testid="ops-empty"] button')).toHaveLength(1)
+  await click(empty, '[data-testid="ops-empty-add"]')
+  expect(h.opens).toEqual([{ target: 'ops.connect' }])
 })
 
 it('从连接卡「去连接」进来：地址里只有目录号和卡号；没连接就开连接、没连好就换原连接的凭据，连好了只说一句并试连一次', async () => {
@@ -435,7 +430,7 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
   const w = await mountPage()
   await pick(w, 'a')
   expect(h.tools.map((x) => x.name)).toEqual(expect.arrayContaining(['kite_get_ops_overview', 'kite_list_plugins', 'kite_list_ops_calls']))
-  expect(called('kite_get_ops_overview')[0].args).toEqual({ includeCatalog: true, probe: false })
+  expect(called('kite_get_ops_overview')[0].args).toEqual({ probe: false })
   w.unmount()
 
   // 一家一直不回：先列出两家的名称，回了的照常显示，没回的在原位占着，行的顺序和个数不变。
@@ -443,7 +438,7 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
   h.conns = [conn('a', 'Cloud A'), conn('b', 'Cloud B')]
   const listed = h.conns.map((c) => ({ ...c, health: '', account: '', billing: undefined, resources: undefined, pending: true }))
   h.replies.kite_get_ops_overview = (args) => {
-    if (!args.serviceId) return { connections: listed, catalog: h.catalog }
+    if (!args.serviceId) return { connections: listed, entries: h.catalog }
     return args.serviceId === 'svc_a' ? { connections: [h.conns[0]] } : new Promise(() => {})
   }
   const slow = await mountPage()
