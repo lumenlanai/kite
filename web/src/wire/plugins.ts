@@ -34,7 +34,7 @@ export interface PluginPermissions {
 
 /** 应用申请看的一样东西，以及本人的选择。 */
 export interface PluginAppPermission {
-  id: 'conversations' | 'action_files'
+  id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs'
   name: LocalText
   detail: LocalText
   state: 'pending' | 'allowed' | 'denied'
