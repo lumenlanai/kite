@@ -488,7 +488,9 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				t.Fatalf("waits = %v, want %v", delays, all[:wantWaits])
 			}
 			if tc.alert {
+				a.hub.mu.Lock() // 后台广播在读连接能力
 				dc.termDeliverCap = true
+				a.hub.mu.Unlock()
 				if err := a.dispatchMemberNotices(t.Context()); err != nil {
 					t.Fatal(err)
 				}
