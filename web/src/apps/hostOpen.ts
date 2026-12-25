@@ -19,12 +19,12 @@ import { useDecisionsStore } from '../stores/decisions'
 import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
-import type { OpsCatalogEntry, OpsConnection } from '../wire/events'
+import type { OpsConnection } from '../wire/events'
 import { codeList, linkOptions, linksKey, ownSession, plainText, type LinkOption } from './appLinks'
 
 /** 宿主弹框的当前状态；同一时刻只开一个。 */
 export type HostDialog =
-  | { kind: 'connect'; catalogId: string; catalog: OpsCatalogEntry[]; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
+  | { kind: 'connect'; catalogId: string; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
@@ -193,11 +193,12 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         const credentialId = str(params.credentialId)
         const card = str(params.card)
         return (async () => {
-          const [catalog, overview] = await Promise.all([opsApi.catalog(), replaceServiceId ? opsApi.overview() : Promise.resolve([] as OpsConnection[])])
+          // 弹框先出、列表在框里取；换凭据只要这条连接本身，不向任何一家询问。
+          const overview = replaceServiceId ? await opsApi.overview({ probe: false }) : []
           const replacement = replaceServiceId ? overview.find((c) => c.serviceId === replaceServiceId) : undefined
           // 智能体建议的凭据：从那张卡的内容里取（地址里只有卡号）；没有这张卡就不预选。
           const credential = decisions.items.find((d) => d.id === card)?.opsCall?.credential
-          return show((done) => ({ kind: 'connect', catalogId: catalogId || replacement?.catalogId || '', catalog, replacement, credential: credential ?? (credentialId ? { id: credentialId, name: '', fit: 'matched' } : undefined), done }))
+          return show((done) => ({ kind: 'connect', catalogId: catalogId || replacement?.catalogId || '', replacement, credential: credential ?? (credentialId ? { id: credentialId, name: '', fit: 'matched' } : undefined), done }))
         })()
       }
       case 'server.terminal': {

@@ -444,6 +444,31 @@ func TestBotFileAccessFromAgentTools(t *testing.T) {
 		return card.Outcome
 	}
 
+	// The conversation that asks for an automation can take the request back.
+	seedTUISession(t, a, "m-bot", "s-asker", "claude-code")
+	collectDaemonFrames(daemon)
+	inConversation := func(method string, args any) wire.ActionToolResponse {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.handleActionToolRequest("m-bot", mustFrame(t, wire.TypeActionToolRequest,
+			wire.ActionToolRequest{ReqID: "ask-" + method, SessionID: "s-asker", Method: method, Arguments: raw}))
+		var reply wire.ActionToolResponse
+		if err := groupAwaitFrame(t, daemon, wire.TypeActionToolResponse).Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	var asked receipt
+	if reply := inConversation(sessiontools.BotCreate, with(map[string]any{"idemKey": "taken-back"})); json.Unmarshal(reply.Data, &asked) != nil || asked.DecisionID == "" {
+		t.Fatalf("request from a conversation = %+v", reply)
+	}
+	if reply := inConversation(sessiontools.WithdrawDecision, map[string]any{"decisionId": asked.DecisionID}); reply.ErrorCode != "" {
+		t.Fatalf("withdrawing its own request = %+v", reply)
+	}
+
 	variant := func(id string) string { // 网页按它选「新建」还是「修改」的问法
 		t.Helper()
 		decision, found, err := a.decisions.GetDecision(t.Context(), groupTestOwner, id)

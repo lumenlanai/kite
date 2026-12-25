@@ -59,9 +59,17 @@ type upgradeFailBackoff struct {
 	failures    int
 	nextAt      time.Time
 	daemonRetry bool
+	// reasonCounted: a download failure was counted by its reason, and the
+	// daemon's report of how long it waits is still to come.
+	reasonCounted bool
+	// waitUntil is the time the last download-retry-wait report named. The
+	// daemon repeats that report while it waits.
+	waitUntil time.Time
 }
 
-func (s *daemonUpgradeScheduler) noteFailure(machineID, target string, now, daemonNext time.Time) {
+// noteFailure counts one failed attempt. A download that fails is reported
+// twice, what failed and then that the daemon waits; event tells them apart.
+func (s *daemonUpgradeScheduler) noteFailure(machineID, target, event string, now, daemonNext time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.stateLocked(machineID)
@@ -69,8 +77,17 @@ func (s *daemonUpgradeScheduler) noteFailure(machineID, target string, now, daem
 	if failure.target != target {
 		failure = upgradeFailBackoff{target: target}
 	}
-	failure.failures++
-	failure.nextAt = now.Add(min(10*time.Minute<<min(failure.failures-1, 3), time.Hour))
+	if event == "download-retry-wait" && !daemonNext.IsZero() {
+		if daemonNext.Equal(failure.waitUntil) {
+			return
+		}
+		failure.waitUntil = daemonNext
+	}
+	if event != "download-retry-wait" || !failure.reasonCounted {
+		failure.failures++
+		failure.nextAt = now.Add(min(10*time.Minute<<min(failure.failures-1, 3), time.Hour))
+	}
+	failure.reasonCounted = strings.HasSuffix(event, "-fetch-failed")
 	failure.daemonRetry = daemonNext.After(failure.nextAt)
 	if failure.daemonRetry {
 		failure.nextAt = daemonNext
@@ -951,17 +968,15 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 	}
 	target := a.manualTargetFor(machineID)
 	if target != "" && st.TargetVersion == target {
-		// Backoff counts the mapped result: a specific daemon failure such as
-		// no-write-permission is a failed attempt like the generic event names.
-		mapped, _ := upgradeStatusFromEvent(st)
+		// Backoff counts what the page is told failed, so both agree.
 		switch {
-		case st.Event == "failed" || st.Event == "rolled-back" || st.Event == "download-retry-wait" || mapped == "failed":
+		case st.Event == "rolled-back" || upgradeFailureCause(st.Event) != "":
 			var daemonNext time.Time
 			parts := strings.Fields(st.Detail)
 			if st.Event == "download-retry-wait" && len(parts) > 0 {
 				daemonNext, _ = time.Parse(time.RFC3339Nano, parts[len(parts)-1])
 			}
-			a.upgradeScheduler.noteFailure(machineID, target, now, daemonNext)
+			a.upgradeScheduler.noteFailure(machineID, target, st.Event, now, daemonNext)
 		case st.Event == wire.UpgradeEventHealthy || st.Event == "replaced":
 			a.upgradeScheduler.clearFailureBackoff(machineID)
 		}
@@ -985,9 +1000,13 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 		return
 	}
 	status, detail := upgradeStatusFromEvent(st)
-	if st.Event == "download-retry-wait" {
+	cause := upgradeFailureCause(st.Event)
+	switch {
+	case cause != "":
+	case st.Event == "expired" || st.Event == "lost" || st.Event == "skip-no-release-base":
+		// Nothing is being installed any more, and nothing failed to say.
 		a.registry.clearUpgradeStatus(machineID, detail)
-	} else {
+	default:
 		a.registry.SetUpgradeStatus(machineID, status, detail)
 	}
 	endsAttempt := st.Event != "replaced" && !isUpgradeLifecycleEvent(st.Event) && !isUpgradeProgressEvent(st.Event)
@@ -1007,6 +1026,10 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 			// poll-ok: the daemon's fallback report schedules one retry at the backoff deadline.
 			a.scheduleUpgradeRetry(machineID, a.upgradeBackoff.remaining(machineID, target, now))
 		}
+	}
+	if cause != "" {
+		// Recorded after the attempt's bookkeeping, which the retry time comes from.
+		a.registry.setUpgradeFailed(machineID, detail, cause, st.Event == "download-retry-wait", a.targetVersionFor(machineID), a.upgradeRetryAt(machineID, now))
 	}
 	unlock()
 	a.wakeUpgrade(machineID)
@@ -1093,6 +1116,57 @@ func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string)
 		// info / warn 类（如 skip-no-release-base / manifest-fetch-failed）：不覆盖徽标，仅记原因。
 		return "", st.Detail
 	}
+}
+
+// upgradeFailureCause sorts a daemon report that means the update did not go
+// through into what a person can be told; "" for every other report.
+func upgradeFailureCause(event string) string {
+	switch event {
+	case "manifest-fetch-failed", "sig-fetch-failed", "binary-fetch-failed", "download-retry-wait":
+		return "download"
+	case "signature-invalid", "artifact-mismatch", "version-mismatch", "downgrade-request", "manifest-parse-failed":
+		return "verify"
+	case "no-write-permission", "rename-failed":
+		return "permission"
+	case "self-check-failed", "too_many_open_files":
+		return "selfcheck"
+	case "failed":
+		return "other"
+	}
+	return ""
+}
+
+// upgradeRetryAt is when the relay or the daemon tries this machine's update
+// again by itself; zero when nothing is going to.
+func (a *App) upgradeRetryAt(machineID string, now time.Time) time.Time {
+	target := a.targetVersionFor(machineID)
+	if target == "" || !a.releaseHooks().RolloutOpen() {
+		return time.Time{}
+	}
+	wait := a.upgradeBackoff.remaining(machineID, target, time.Now())
+	if next := a.upgradeScheduler.failureBackoff(machineID, target).nextAt; next.Sub(now) > wait {
+		wait = next.Sub(now)
+	}
+	if wait <= 0 {
+		return time.Time{}
+	}
+	return now.Add(wait)
+}
+
+// upgradeRetryStopped reports that nothing tries this target on this machine
+// again by itself: the version is halted, or the machine marked it bad. It is
+// asked whenever a machine is read, so a time shown earlier goes away.
+func (a *App) upgradeRetryStopped(machineID, target string) bool {
+	if a.rollout.isHalted(target) {
+		return true
+	}
+	hello, ok := a.upgradeScheduler.candidate(machineID)
+	if !ok {
+		return false
+	}
+	recovery := hello.LauncherRecovery
+	return containsStr(hello.FailedVersions, target) || hello.FailedVersionReasons[target] == selfupdate.ReasonSteadyPayloadVanished ||
+		recovery != nil && recovery.Reason == selfupdate.ReasonSteadyPayloadVanished && recovery.VanishedVersion == target
 }
 
 // containsStr 判 slice 是否含某串（小工具，避免引入额外依赖）。

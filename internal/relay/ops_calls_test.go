@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +25,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -653,6 +656,88 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		appID := builtinInstall.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
+		// The connectable list leaves out the app that has nothing to connect, and a
+		// plugin that does not answer is listed as unread without costing the others.
+		stalled := make(chan struct{})
+		t.Cleanup(func() { close(stalled) })
+		var releaseReads, packageReads atomic.Int32
+		app.addons.mu.Lock()
+		index := *app.addons.catalog.index
+		slow := index.Plugins[0]
+		slow.Name, slow.Artifacts = "stalled", slices.Clone(slow.Artifacts)
+		slow.Artifacts[0].URL = "https://plugins.lumenlan.com/v1/packages/stalled/1.0.0/mosaic.zip"
+		index.Plugins = append(slices.Clone(index.Plugins), slow)
+		app.addons.catalog.index = &index
+		served := app.addons.download.Transport
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, "/stalled/") {
+				<-stalled
+				return nil, errors.New("fixture stalled")
+			}
+			packageReads.Add(1)
+			if path.Base(req.URL.Path) == "release.json" {
+				releaseReads.Add(1)
+			}
+			return served.RoundTrip(req)
+		})}
+		app.addons.mu.Unlock()
+		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}}
+		listed := func() map[string]bool {
+			t.Helper()
+			response := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
+			mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var view struct{ Entries []wire.OpsCatalogEntry }
+			mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
+			unread := map[string]bool{}
+			for _, entry := range view.Entries {
+				unread[entry.ID] = entry.Unread
+			}
+			return unread
+		}
+		// What opening the operations app asks: connected services only, described
+		// by their installed plugins, with no package downloaded.
+		opened, err := app.callOpsTool(t.Context(), mcpCaller{member: "user-alice", attended: true, via: "web"}, sessiontools.GetOpsOverview, json.RawMessage(`{"probe":false}`))
+		mcpCheck.NoError(t, err)
+		overview := opened.(wire.OpsOverview)
+		mcpCheck.Equal(t, int32(0), packageReads.Load(), "opening operations downloaded a package")
+		described := make([]string, 0, len(overview.Entries))
+		for _, entry := range overview.Entries {
+			described = append(described, entry.ID)
+		}
+		mcpCheck.True(t, slices.Contains(described, "opsfixture"), described)
+		mcpCheck.True(t, !slices.Contains(described, "ops"), "the operations app lists itself", described)
+		for _, connection := range overview.Connections {
+			mcpCheck.True(t, connection.CatalogID != "ops" && connection.Name != "Ops", "the operations app is listed as connected", connection.Name)
+		}
+		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
+		mcpCheck.True(t, packageReads.Load() > 0)
+		// One never read and not bundled is not listed, and the reply says so.
+		app.addonPinsForTest = []addonpins.Pin{}
+		unknown := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
+		mcpCheck.Contains(t, unknown.Body.String(), `"partial":true`)
+		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}, {Name: "opsfixture"}}
+		// The directory moves on and the new release cannot be read: nothing the
+		// earlier one said is given for it.
+		app.addons.mu.Lock()
+		current := app.addons.catalog.index
+		moved := *current
+		next := slow
+		next.Name, next.Version = "opsfixture", "99.0.0"
+		moved.Plugins = append(slices.Clone(current.Plugins), next)
+		app.addons.catalog.index = &moved
+		app.addons.mu.Unlock()
+		replaced := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
+		var after struct{ Entries []wire.OpsCatalogEntry }
+		mcpCheck.NoError(t, json.Unmarshal(replaced.Body.Bytes(), &after))
+		at := slices.IndexFunc(after.Entries, func(e wire.OpsCatalogEntry) bool { return e.ID == "opsfixture" })
+		mcpCheck.True(t, at >= 0 && after.Entries[at].Unread && after.Entries[at].AuthKind == "", replaced.Body.String())
+		app.addons.mu.Lock()
+		app.addons.catalog.index = current
+		app.addons.mu.Unlock()
+		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}}
+		readsBefore := releaseReads.Load()
+		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
+		mcpCheck.Equal(t, readsBefore, releaseReads.Load(), "a release already read was read again")
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)
@@ -1049,6 +1134,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		prior := client.Transport
 		defer func() { client.Transport = prior }()
 		var resourcesDenied atomic.Bool
+		var asked atomic.Int32
 		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
 			raw, err := io.ReadAll(req.Body)
 			if err != nil {
@@ -1065,6 +1151,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 				req.Body = io.NopCloser(bytes.NewReader(raw))
 				return prior.RoundTrip(req)
 			}
+			asked.Add(1)
 			data := `{"account":"Fixture"}`
 			if input.Params.Name == "list_resources" {
 				if resourcesDenied.Load() {
@@ -1088,6 +1175,21 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			return view.Connections[0]
 		}
 		before := checkHealth("ok", "")
+		// 先列名称、再按连接读：列名称时不向服务商发任何请求。
+		read := func(args string) wire.OpsConnection {
+			t.Helper()
+			value, err := app.callOpsTool(t.Context(), mcpCaller{member: "user-alice", attended: true, via: "web"}, sessiontools.GetOpsOverview, json.RawMessage(args))
+			mcpCheck.NoError(t, err)
+			view := value.(wire.OpsOverview)
+			mcpCheck.Len(t, view.Connections, 1)
+			return view.Connections[0]
+		}
+		askedBefore := asked.Load()
+		named := read(`{"probe":false,"refresh":true}`)
+		mcpCheck.Equal(t, askedBefore, asked.Load(), "listing the connections asked the service")
+		mcpCheck.True(t, named.Pending)
+		mcpCheck.Equal(t, before.Name, named.Name)
+		mcpCheck.Equal(t, "ok", read(`{"serviceId":"`+service.ServiceID+`","refresh":true}`).Health)
 		resourcesDenied.Store(true)
 		after := checkHealth("partial", "ops_permission_denied")
 		mcpCheck.Equal(t, before.Resources.Rows, after.Resources.Rows)

@@ -40,8 +40,8 @@ function fakeHost(query: Record<string, string>): HostLink {
       const args = (body.arguments ?? {}) as Record<string, unknown>
       h.tools.push({ name, args })
       const custom = h.replies[name]
-      if (custom) return ok(custom(args))
-      if (name === 'kite_get_ops_overview') return ok({ connections: h.conns, catalog: h.catalog })
+      if (custom) return ok(await custom(args))
+      if (name === 'kite_get_ops_overview') return ok({ connections: h.conns, entries: h.catalog })
       if (name === 'kite_list_ops_resources') return ok(h.conns.find((c) => c.serviceId === args.serviceId)?.resources ?? emptyPage)
       if (name === 'kite_list_ops_calls') return ok({ calls: [] })
       if (name === 'kite_list_plugins') return ok({ plugins: h.plugins })
@@ -336,9 +336,11 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   // 宿主弹框里连好（changed）→ 重读概况，且带上刷新。
   h.changed = true
   h.tools = []
-  await click(w, '.k-rail-item:not([data-key="all"]):not([data-key^="svc_"]) button')
-  expect(h.opens[1]).toEqual({ target: 'ops.connect', catalogId: 'b' })
-  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { includeCatalog: true, refresh: true } }])
+  // 左栏只列已连接的：还没连的 Cloud B 不出现。
+  expect(w.findAll('.k-rail-item').some((item) => item.text().includes('Cloud B'))).toBe(false)
+  await click(w, '[data-testid="ops-add"]')
+  expect(h.opens[1]).toEqual({ target: 'ops.connect' })
+  expect(called('kite_get_ops_overview')).toEqual([{ name: 'kite_get_ops_overview', args: { probe: false, refresh: true } }])
   h.changed = false
 
   await pick(w, 'a')
@@ -357,12 +359,13 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   expect(document.querySelector('[data-testid="ops-policy-dialog"]')).toBeNull()
   w.unmount()
 
-  // 一个都没连：空态里的目录卡直接带着目录项去连接。
+  // 一个都没连：空态只有「添加服务」。
   h.conns = []
   h.opens = []
   const empty = await mountPage()
-  await click(empty, '[data-testid="ops-cat"]')
-  expect(h.opens).toEqual([{ target: 'ops.connect', catalogId: 'a' }])
+  expect(empty.findAll('[data-testid="ops-empty"] button')).toHaveLength(1)
+  await click(empty, '[data-testid="ops-empty-add"]')
+  expect(h.opens).toEqual([{ target: 'ops.connect' }])
 })
 
 it('从连接卡「去连接」进来：地址里只有目录号和卡号；没连接就开连接、没连好就换原连接的凭据，连好了只说一句并试连一次', async () => {
@@ -427,5 +430,33 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
   const w = await mountPage()
   await pick(w, 'a')
   expect(h.tools.map((x) => x.name)).toEqual(expect.arrayContaining(['kite_get_ops_overview', 'kite_list_plugins', 'kite_list_ops_calls']))
-  expect(called('kite_get_ops_overview')[0].args).toEqual({ includeCatalog: true })
+  expect(called('kite_get_ops_overview')[0].args).toEqual({ probe: false })
+  w.unmount()
+
+  // 一家一直不回：先列出两家的名称，回了的照常显示，没回的在原位占着，行的顺序和个数不变。
+  h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity']), entry('b', 'Cloud B', ['billing', 'resources', 'activity'])]
+  h.conns = [conn('a', 'Cloud A'), conn('b', 'Cloud B')]
+  const listed = h.conns.map((c) => ({ ...c, health: '', account: '', billing: undefined, resources: undefined, pending: true }))
+  h.replies.kite_get_ops_overview = (args) => {
+    if (!args.serviceId) return { connections: listed, entries: h.catalog }
+    return args.serviceId === 'svc_a' ? { connections: [h.conns[0]] } : new Promise(() => {})
+  }
+  const slow = await mountPage()
+  const tiles = slow.findAll('[data-testid="ops-tile"]')
+  expect(tiles.map((r) => r.find('b').text())).toEqual(['Cloud A', 'Cloud B'])
+  expect(tiles[0]!.text()).toContain('¥25')
+  expect(tiles[1]!.text()).toContain('正在读取…')
+  // 重读时列表没读到：在读的那一行标成没读到，不一直转。
+  const answer = h.replies.kite_get_ops_overview!
+  h.replies.kite_get_ops_overview = () => { throw new Error('down') }
+  h.changed = true
+  await click(slow, '[data-testid="ops-add"]')
+  expect(slow.findAll('[data-testid="ops-tile"]')[1]!.text()).not.toContain('正在读取…')
+  slow.unmount()
+
+  // 地址里指的那一家不等最慢的那家。
+  h.replies.kite_get_ops_overview = answer
+  const linked = await mountPage({ service: 'svc_a' })
+  expect(linked.find('[data-testid="ops-account-line"]').exists()).toBe(true)
+  linked.unmount()
 })

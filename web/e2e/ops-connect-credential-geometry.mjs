@@ -69,7 +69,7 @@ async function session(size, theme, lang, query, frameMode, body) {
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
-  const replies = { kite_get_ops_overview: { connections: [], catalog: CATALOG }, kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [] } }
+  const replies = { kite_get_ops_overview: { connections: [] }, kite_list_ops_calls: { calls: [] }, kite_list_plugins: { plugins: [] } }
   await page.route('**/apps/*/calls', (r) => r.fulfill(json({ status: 'done', result: { content: [{ type: 'text', text: JSON.stringify(replies[r.request().postDataJSON().name] ?? {}) }] } })))
   await page.route('**/ops/overview**', (r) => r.fulfill(json({ connections: [] })))
   // 点「选择 / 新建」时弹框先建一条待绑定的连接（POST /ops/connections），关框时删掉它（DELETE /ops/connections/:id）。
@@ -88,8 +88,9 @@ async function session(size, theme, lang, query, frameMode, body) {
       const store = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('webCaps')
       if (store) store.mcpCredentialVault = true
     })
-    // 页头「添加服务」改去插件页；添加服务的弹框从空态里的目录卡进（带着这一家直接到填凭据那一步）
-    await app.locator(T('ops-cat')).first().click()
+    // 空态只有「添加服务」；弹框先出、框内取列表，选第一家到填凭据那一步
+    await app.locator(T('ops-empty-add')).click()
+    await page.locator(T('ops-cat-option')).first().click()
     await page.locator(T('ops-add-cred')).waitFor({ timeout: 20_000 })
     await body(page, tag)
   } catch (e) {
