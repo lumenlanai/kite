@@ -18,7 +18,7 @@
     "OPENCODE_LEFTOVER": {
       "newFunctions": 1,
       "maxNewFunctions": 1,
-      "netTestLines": 225,
+      "netTestLines": 228,
       "maxNetTestLines": 230,
       "reason": "没发出去的字晚到进了 OpenCode 输入框、重试被它挡住，这条路径此前没有用例走到：一个函数从送达入口走起，表驱动覆盖残留只清不写、下一轮只提交一次，空白很多的长文一次清净，读框后按键不退格，清掉的旧条目不再配对、不再认第二次，用户的字不动、Claude 回执不变；真机门在已有的 OpenCode 送达用例里加一段。"
     },
