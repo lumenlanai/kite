@@ -15,7 +15,7 @@ import (
 )
 
 // flowTestTools stands in for the plugins. A step named in holdPrepare or
-// holdSend stops there until released.
+// holdSend stops there until released, one value on release for each.
 type flowTestTools struct {
 	app                   *App
 	sends                 *atomic.Int32
@@ -146,7 +146,7 @@ func flowTakeoverCases(t *testing.T) {
 	clock.use(old, next)
 	var sends atomic.Int32
 	stalled, taking := newFlowTestTools(old, &sends), newFlowTestTools(next, &sends)
-	stalled.holdPrepare, taking.holdSend = "one", "two"
+	stalled.holdPrepare, taking.holdPrepare, taking.holdSend = "one", "one", "two"
 	flowTestPlanner(old, map[string]wire.FlowDefinition{"takeover": flowTestDefinition("takeover", flowTestToolStep("one"), flowTestToolStep("two"))})
 	id := flowTestApprove(t, old, "takeover")
 
@@ -160,14 +160,16 @@ func flowTakeoverCases(t *testing.T) {
 	flowTickOnce(t, next)
 	mcpCheck.Equal(t, int32(0), sends.Load())
 
-	// Once it lapses the next process sends the confirmed call, once.
+	// Once it lapses the next process takes the confirmed call over.
 	clock.pass(flowLeaseTTL + time.Second)
 	next.tickFlows(t.Context())
 	<-taking.held
-	mcpCheck.Equal(t, int32(2), sends.Load())
-	// The first process wakes and can no longer send.
-	close(stalled.release)
+	// The first process wakes while the call is still unsent and cannot send it.
+	stalled.release <- struct{}{}
 	old.flow.wg.Wait()
+	mcpCheck.Equal(t, int32(0), sends.Load())
+	taking.release <- struct{}{}
+	<-taking.held
 	mcpCheck.Equal(t, int32(2), sends.Load())
 
 	// A call that has left is only read by whoever takes over.
@@ -176,7 +178,7 @@ func flowTakeoverCases(t *testing.T) {
 	_, steps = flowTestRead(t, old, id)
 	mcpCheck.Equal(t, []string{"succeeded", "running"}, flowTestCalls(t, old, steps, "one", "two"))
 	// The late process still records what really happened, and moves nothing.
-	close(taking.release)
+	taking.release <- struct{}{}
 	next.flow.wg.Wait()
 	clock.pass(2 * flowTick)
 	flowTickOnce(t, old)
