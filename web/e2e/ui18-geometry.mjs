@@ -268,7 +268,7 @@ async function fits(page, label, root) {
   check(!(await overflow(page, root)), `${label}: 横向溢出`)
   await shot(page, label)
 }
-for (const view of VIEWS) {
+await Promise.all(VIEWS.map(async (view) => { // 四组同时量，一组内逐页
   const narrow = view.width === 390
   // 当前显示的是哪一栏：桌面两栏都在，手机只有一栏。
   const panes = async (page, want, label) => same(await page.evaluate(() => ['.wb-list', '.wb-main'].map((s) => !!document.querySelector(`.wb-shell > ${s}`)?.getClientRects().length)), narrow ? [want === 'list', want === 'detail'] : [true, true], `${label}: 显示的栏不对`)
@@ -378,7 +378,7 @@ for (const view of VIEWS) {
       await fits(page, `${label}-${name}`, '[data-testid="memory-toolbar"]')
     }
   })
-}
+}))
 await browser.close()
 await writeFile(path.join(out, 'assertions.json'), `${JSON.stringify({ passed: failures.length === 0, failures }, null, 2)}\n`)
 console.log(JSON.stringify({ passed: failures.length === 0, failures }, null, 2))
