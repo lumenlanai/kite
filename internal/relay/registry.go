@@ -339,7 +339,6 @@ type Machine struct {
 	UpgradeDetail       string      `json:"upgradeDetail,omitempty"`
 	UpgradeFailure      string      `json:"upgradeFailure,omitempty"` // while "failed": download, verify, permission, selfcheck or other
 	UpgradeRetryAt      *time.Time  `json:"upgradeRetryAt,omitempty"` // when it is tried again by itself, if it is
-	upgradeRetryTarget  string
 	Workspace           string      `json:"workspace,omitempty"`
 	Agents              []AgentInfo `json:"agents"`
 	CustomAgentsRev     *int64      `json:"customAgentsRev,omitempty"`
@@ -421,6 +420,9 @@ type Machine struct {
 	// SharedFrom —— 该机经分享 grant 对 grantee 可见时的来源标记（徽标「来自 138****8888」）。
 	// per-actor 视图字段（同 Owned）；owner 看自己机器 → nil。
 	SharedFrom *ShareFrom `json:"sharedFrom,omitempty"`
+
+	// upgradeRetryTarget is the version UpgradeRetryAt was worked out for.
+	upgradeRetryTarget string
 }
 
 // ShareFrom 是被分享机器对 grantee 的来源徽标信息。

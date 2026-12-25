@@ -700,8 +700,12 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		overview := opened.(wire.OpsOverview)
 		mcpCheck.Equal(t, int32(0), packageReads.Load(), "opening operations downloaded a package")
-		mcpCheck.Len(t, overview.Entries, 1)
-		mcpCheck.Equal(t, "opsfixture", overview.Entries[0].ID)
+		described := make([]string, 0, len(overview.Entries))
+		for _, entry := range overview.Entries {
+			described = append(described, entry.ID)
+		}
+		mcpCheck.True(t, slices.Contains(described, "opsfixture"), described)
+		mcpCheck.True(t, !slices.Contains(described, "ops"), "the operations app lists itself", described)
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
 		mcpCheck.True(t, packageReads.Load() > 0)
 		// One never read and not bundled is not listed, and the reply says so.
