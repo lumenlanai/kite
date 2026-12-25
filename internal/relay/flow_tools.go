@@ -21,10 +21,7 @@ import (
 // is recorded and again before it is sent. Nothing here changes anything: the
 // engine records, asks and sends.
 
-const (
-	flowSettleTries = 5
-	flowSettleWait  = 200 * time.Millisecond
-)
+const flowSettleTries = 5
 
 // Resource kinds with rules of their own when a step deletes.
 const (
@@ -186,7 +183,6 @@ type flowCheckedCall struct {
 	target   flowTool
 	shown    opsStoredPreview
 	consent  *opsStoredPreview // what the step's own card showed, once answered
-	approver []string
 }
 
 func (f flowPlugins) prepare(ctx context.Context, run flowRun, frozen flowFrozen, step wire.FlowStep, callID string) (flowSend, string, error) {
@@ -479,12 +475,11 @@ func (f flowPlugins) sender(call opsCall, stepID string, target flowTool, args j
 		// Before the result, so what tells of the failure can quote it.
 		f.a.logFlowToolError(context.WithoutCancel(ctx), call.FlowRunID, stepID, raw, callErr)
 		var err error
-		for try := range flowSettleTries {
+		for range flowSettleTries {
 			// The answer exists only here: a failed write is tried again.
 			if err = f.a.settleFlowCall(ctx, call.ID, raw, callErr); err == nil {
 				return nil
 			}
-			time.Sleep(time.Duration(try+1) * flowSettleWait)
 		}
 		return err
 	}
