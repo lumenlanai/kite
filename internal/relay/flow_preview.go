@@ -376,6 +376,7 @@ func (p *flowPreview) failed(step wire.FlowStep, target flowTarget, err error) {
 	if errors.As(err, &problem) {
 		code, field = problem.Code, problem.Field
 	}
+	println("DEBUGFLOW", step.ID, code, field, err.Error())
 	connect := flowNext("connect", "installId", target.at.install.ID)
 	kind, next := "step_blocked", flowNext("open_plugin", "installId", target.at.install.ID)
 	switch code {
