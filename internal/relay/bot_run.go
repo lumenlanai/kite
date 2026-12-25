@@ -245,11 +245,17 @@ func (a *App) finishBotRun(ctx context.Context, r botRunRow, state, reason, text
 	if state == "delivering" && len([]rune(text)) > 600 {
 		var err error
 		resultRef, err = a.writeBotResult(ctx, r, text)
-		if err != nil {
-			state, reason, text = "failed", "request_unavailable", ""
+		switch {
+		case errors.Is(err, errSecretLikeInDoc):
+			state, reason, text = "failed", botReasonResultSecretLike, ""
+		case err != nil:
+			// 智能体已经写完：照常交付摘要，只标明全文没存下。
+			reason = botReasonResultNotSaved
 		}
 	}
-	updated, changed, err := a.bots.casRun(ctx, r.Owner, r.RunID, r.State, state, func(current *botRunRow) {
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), botResultCommitLimit)
+	defer cancel()
+	updated, changed, err := a.bots.casRun(commit, r.Owner, r.RunID, r.State, state, func(current *botRunRow) {
 		current.Reason, current.UpdatedAt = reason, now
 		current.CostUSDMicros = botAddCost(current.CostUSDMicros, cost)
 		if current.StartedAt != nil {

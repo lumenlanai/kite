@@ -70,7 +70,7 @@ const result = computed(() => {
   const reason = reasonText(r.reason, props.bot ?? undefined, st)
   if (r.state === 'retrying') return `${head} · ${reason} · ${b('automations.run.retryIn', { min: r.retryAt ? Math.max(1, Math.round((Date.parse(r.retryAt) - Date.now()) / 60_000)) : 1, n: r.attempt + 1, max: r.maxAttempts })}`
   if (r.state === 'done' && r.quiet) return `${head} · ${b('automations.run.quiet')}`
-  if (r.state === 'done' && r.attempt > 1) return `${head} · ${b('automations.run.attempt', { n: r.attempt })}`
+  if (r.state === 'done' && r.attempt > 1 && !reason) return `${head} · ${b('automations.run.attempt', { n: r.attempt })}`
   return reason ? `${head} · ${reason}` : head
 })
 const deliveredTo = computed(() => (props.run ? deliveredText(props.run, props.bot ?? undefined, st) : ''))
