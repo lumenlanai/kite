@@ -204,6 +204,8 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		{"an environment over its limit", func(d *wire.FlowDefinition) { d.Kind, d.Limits.Cost.AmountMinor = "environment", 600 }, "", "limits.cost", "too_large"},
 		{"an address outside an environment", hold("", `"https://staging.example.com"`), "use", "hold.address", "not_allowed"},
 		{"a private environment address", hold("environment", `"https://10.0.0.8/"`), "use", "hold.address", "invalid"},
+		{"an address on this machine", hold("environment", `"https://localhost./"`), "use", "hold.address", "invalid"},
+		{"a number a browser reads as an address", hold("environment", `"https://127.1/"`), "use", "hold.address", "invalid"},
 		{"two environment addresses", hold("environment", `"https://staging.example.com"`, `"https://staging.example.com"`), "again", "hold.address", "too_many"},
 		{"a private check address", func(d *wire.FlowDefinition) { d.Preflight[0].Check = wire.FlowCheck{URL: "https://10.0.0.8/x"} },
 			"candidate", "preflight.check.url", "not_allowed"},

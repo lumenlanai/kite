@@ -337,7 +337,11 @@ func flowPublicURL(raw string) bool {
 	if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
 		return dialpolicy.AllowedUpstream(ip, false, nil)
 	}
-	return !strings.EqualFold(u.Hostname(), "localhost")
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+	// A browser reads a name that ends in a number as an IPv4 address.
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	number := strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x")
+	return host != "" && host != "localhost" && !strings.HasSuffix(host, ".localhost") && !number
 }
 
 func (v *flowValidator) args(step, field string, raw json.RawMessage) (releaseAt, from bool) {
@@ -428,11 +432,15 @@ func (v *flowValidator) address(step string, environment bool, raw json.RawMessa
 	v.check(environment, step, field, "not_allowed")
 	v.check(v.addresses == 1, step, field, "too_many")
 	v.value(step, field, raw)
-	stand := map[string]string{}
-	for id := range v.inputs {
-		stand[id] = "x"
-	}
-	_, public := flowAddress(raw, stand)
+	// An input may be a part of the address or all of it.
+	public := slices.ContainsFunc([]string{"x", "https://example.com"}, func(as string) bool {
+		stand := map[string]string{}
+		for id := range v.inputs {
+			stand[id] = as
+		}
+		_, ok := flowAddress(raw, stand)
+		return ok
+	})
 	v.check(public, step, field, "invalid")
 }
 

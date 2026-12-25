@@ -180,7 +180,7 @@ func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapsh
 	all := r.frozen.Definition.Steps
 	current := &wire.FlowRunCurrent{StepID: step.ID, Label: step.Label, Kind: step.Kind, State: row.State, Code: row.Code,
 		Index: slices.IndexFunc(all, func(s wire.FlowStep) bool { return s.ID == step.ID }) + 1, Total: len(all),
-		Actions: []string{}, ReleaseAt: flowTime(r.run.ReleaseAt), Address: flowOpenAddress(r.frozen, r.run, r.steps)}
+		Actions: []string{}, ReleaseAt: flowTime(r.run.ReleaseAt), Address: flowOpenAddress(r.frozen, r.steps)}
 	if current.Code == "" {
 		current.Code = r.run.Code
 	}

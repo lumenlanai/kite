@@ -12,14 +12,11 @@ import (
 // What a reader is told about a run that is worked out when read and stored
 // nowhere: the address an open environment hands out, and what its servers cost.
 
-// flowOpenAddress is an environment's address, from when its hold starts until
-// the run begins to finish.
-func flowOpenAddress(frozen flowFrozen, run flowRun, steps []flowRunStep) string {
-	if run.State != wire.FlowRunRunning && run.State != wire.FlowRunPaused {
-		return ""
-	}
+// flowOpenAddress is an environment's address, for as long as its hold is
+// running: a run that begins to finish ends the hold with it.
+func flowOpenAddress(frozen flowFrozen, steps []flowRunStep) string {
 	for _, step := range frozen.Definition.Steps {
-		if step.Hold != nil && len(step.Hold.Address) != 0 && flowRowOf(steps, wire.FlowGroupSteps, step.ID).StartedAt != 0 {
+		if step.Hold != nil && len(step.Hold.Address) != 0 && flowRowOf(steps, wire.FlowGroupSteps, step.ID).State == wire.FlowStepRunning {
 			address, _ := flowAddress(step.Hold.Address, frozen.Plan.Inputs)
 			return address
 		}
@@ -45,7 +42,7 @@ func (a *App) flowSpent(ctx context.Context, r flowSnapshot) (int64, error) {
 		if call.sentAt == 0 || !call.built && (call.status == "failed" || slices.Contains(book.Absent, step.ID)) {
 			continue
 		}
-		if call.quote == nil || call.quote.Unit.Currency != r.run.Currency {
+		if call.quote == nil || call.quote.Unit.Currency != r.run.Currency || call.quote.Unit.AmountMinor <= 0 {
 			continue
 		}
 		until := a.flowNow()

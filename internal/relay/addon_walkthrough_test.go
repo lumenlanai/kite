@@ -1104,6 +1104,16 @@ func testFlowWalkthrough(t *testing.T) {
 	mcpCheck.Len(t, blocked.Blockers, 2) // the step, and the run as a whole
 	mcpCheck.Equal(t, "boot over_budget change_spec", blocked.Blockers[0].StepID+" "+blocked.Blockers[0].Code+" "+blocked.Blockers[0].Next.Kind)
 	edit(func(d *wire.FlowDefinition) { d.Steps[0].Tool.MaxMinutes = 90 })
+	// An address may be filled in whole when the run is asked for; it is judged then.
+	entered, hold := saved.Current.Definition, *saved.Current.Definition.Steps[3].Hold
+	hold.Address = json.RawMessage(`{"$input":"url"}`)
+	entered.Steps, entered.Inputs = slices.Clone(entered.Steps), append(slices.Clone(entered.Inputs), wire.FlowInput{ID: "url", Label: entered.Inputs[0].Label})
+	entered.Steps[3].Hold = &hold
+	var typed wire.FlowDetail
+	use(sessiontools.SaveFlow, wire.SaveFlow{App: "release", Name: "typed", Definition: entered}, &typed)
+	var private wire.FlowPlan
+	use(sessiontools.PreviewFlowRun, wire.RunInput{FlowID: typed.Flow.FlowID, Inputs: map[string]string{"version": "1.2.0-rc1", "url": "https://10.0.0.8/"}}, &private)
+	mcpCheck.True(t, slices.ContainsFunc(private.Blockers, func(b wire.FlowBlocker) bool { return b.StepID == "use" && b.Code == "address_invalid" }), private.Blockers)
 
 	// request asks twice with one key, and the user confirms twice on the web.
 	request := func(key string) (run wire.FlowRun, card wire.FlowRunCard) {
@@ -1158,7 +1168,9 @@ func testFlowWalkthrough(t *testing.T) {
 		mcpCheck.Equal(t, []string{"https://staging.example.com", "https://staging.example.com"}, []string{held.Address, held.Current.Address})
 		clock.pass(used)
 		spent = read(id).SpentEstimate.AmountMinor
-		use(sessiontools.ControlFlowRun, gin.H{"runId": id, "action": wire.FlowActionEndHold, "expectedRev": held.Rev}, &gin.H{})
+		var ending wire.FlowRun
+		use(sessiontools.ControlFlowRun, gin.H{"runId": id, "action": wire.FlowActionEndHold, "expectedRev": held.Rev}, &ending)
+		mcpCheck.Equal(t, []string{"", ""}, []string{ending.Address, ending.Current.Address})
 		lag = true // held in the cleanup, where it can be read
 		flowTickOnce(t, app)
 		closing := read(id)
