@@ -223,7 +223,7 @@ func TestFlowPreapproval(t *testing.T) {
 	id, asked, _ := asking()
 	mcpCheck.Len(t, sent, 0)
 	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
-	mcpCheck.Len(t, sent, 0) // answering only records consent
+	mcpCheck.Len(t, sent, 0)    // answering only records consent
 	asked, _ = card(id, "drop") // the engine sends the first, and asks about the next
 	mcpCheck.Equal(t, http.StatusOK, confirm(asked))
 	drive(id)
