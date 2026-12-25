@@ -7,6 +7,7 @@
 //   4. 首次 load 之后 1 秒还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
 import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
 import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
+import type { OpsRisk } from '../wire/events'
 import { AppApiError, type appsApi } from '../api/apps'
 import { isHostReservedQuery } from '../router/hostQuery'
 
@@ -39,6 +40,8 @@ interface BridgeOptions {
   hostOpen: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null
   /** 浮层确认「将打开 {host}」；用户点打开才返回 true。 */
   openLink: (url: URL) => Promise<boolean>
+  /** 一次操作被那家服务的权限挡住了（读取不算：应用会在后台读）。 */
+  policyOff: (serviceId: string, risk: OpsRisk) => void
   /** 错误里「给用户的一句话」。 */
   errorText: (code: string) => string
   onStatus: (status: BridgeStatus) => void
@@ -239,7 +242,9 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (closed) return undefined
     if (got.status === 'done') return got.result ?? {}
     const code = got.code ?? APP_ERROR_CODES.toolFailed
-    const permission = code === APP_ERROR_CODES.permissionRequired ? (got.result as { structuredContent?: { permission?: unknown } } | undefined)?.structuredContent?.permission : undefined
+    const why = (got.result as { structuredContent?: { permission?: unknown; serviceId?: unknown; risk?: unknown } } | undefined)?.structuredContent
+    const permission = code === APP_ERROR_CODES.permissionRequired ? why?.permission : undefined
+    if (code === APP_ERROR_CODES.opsNotAllowed && typeof why?.serviceId === 'string' && why.risk !== 'read') o.policyOff(why.serviceId, why.risk as OpsRisk)
     throw failure(code, typeof permission === 'string' ? { permission } : {})
   }
 

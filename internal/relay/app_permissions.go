@@ -95,7 +95,20 @@ func parseAppGrants(body []byte) (map[string]appGrant, error) {
 		return grants, nil
 	}
 	err := json.Unmarshal(body, &grants)
+	dropUnmetGrants(grants)
 	return grants, err
+}
+
+// dropUnmetGrants turns what is allowed without the permission it needs into
+// refused, so allowing that one again brings nothing back by itself.
+func dropUnmetGrants(grants map[string]appGrant) {
+	for id, grant := range grants {
+		for _, need := range appPermissionNeeds(id) {
+			if grant.State == wire.PluginPermissionAllowed && grants[need].State != wire.PluginPermissionAllowed {
+				grants[id] = appGrant{State: wire.PluginPermissionDenied, At: grant.At}
+			}
+		}
+	}
 }
 
 // appGrants reads a member's choices; no entry means not decided yet.
@@ -189,7 +202,8 @@ func appPermissionViews(manifest *addon.Manifest, grants map[string]appGrant) []
 	var out []wire.PluginAppPermission
 	for _, id := range askedPermissions(manifest) {
 		out = append(out, wire.PluginAppPermission{ID: id, Name: addon.PermissionText(id, "name"),
-			Detail: addon.PermissionText(id, "detail"), State: cmp.Or(grants[id].State, wire.PluginPermissionPending)})
+			Detail: addon.PermissionText(id, "detail"), State: cmp.Or(grants[id].State, wire.PluginPermissionPending),
+			FromUpgrade: grants[id].From == "upgrade"})
 	}
 	return out
 }
@@ -244,6 +258,7 @@ func mergeAppGrants(body []byte, choices map[string]string, at int64) ([]byte, e
 	for id, choice := range choices {
 		grants[id] = appGrant{State: appChoiceStates[choice], At: at}
 	}
+	dropUnmetGrants(grants)
 	return json.Marshal(grants)
 }
 

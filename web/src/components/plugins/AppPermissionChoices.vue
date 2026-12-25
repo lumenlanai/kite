@@ -1,10 +1,11 @@
 <script setup lang="ts">
-// 应用想看到的内容，逐项「不允许 / 允许」，还没选的两边都不选中；下面写清看到的内容可能去哪。
+// 应用要的权限，逐项「不允许 / 允许」，还没选的两边都不选中；下面写清看到的内容可能去哪。
 // 安装确认、插件详情、权限弹框、「等你决定」的权限卡用的是同一块。没有「全部允许」。
 import { computed } from 'vue'
 import { t } from '../../i18n'
 import { lt, opsList } from '../../util/opsFormat'
 import type { PluginAppPermission, PluginPermissionChoices, PluginReach } from '../../wire/plugins'
+import { PERMISSION_NEEDS, withChoice } from './appPermissions'
 
 type Choices = PluginPermissionChoices['choices']
 const props = defineProps<{ items: PluginAppPermission[]; reach?: PluginReach[]; disabled?: boolean }>()
@@ -14,8 +15,14 @@ const sent = computed(() => {
   return opsList([...all.flatMap((r) => (r.kind === 'host' && r.host ? [r.host] : [])), ...(all.some((r) => r.kind === 'program') ? [t('apps.perm.program')] : [])])
 })
 const written = computed(() => opsList((props.reach ?? []).flatMap((r) => (r.kind === 'plugin' ? [lt(r.name)] : []))))
+/** 靠另一项的，那一项没允许时不能允许。 */
+const locked = (id: PluginAppPermission['id'], v: 'allow' | 'deny') => {
+  const need = PERMISSION_NEEDS[id]
+  return v === 'allow' && !!need && choices.value[need] !== 'allow'
+}
+const note = (x: PluginAppPermission) => (!choices.value[x.id] ? t('apps.perm.undecided') : x.fromUpgrade ? t('apps.perm.fromUpgrade') : '')
 function pick(id: PluginAppPermission['id'], v: 'allow' | 'deny') {
-  if (!props.disabled && choices.value[id] !== v) choices.value = { ...choices.value, [id]: v }
+  if (!props.disabled && choices.value[id] !== v) choices.value = withChoice(props.items, choices.value, id, v)
 }
 </script>
 
@@ -28,10 +35,10 @@ function pick(id: PluginAppPermission['id'], v: 'allow' | 'deny') {
           <span class="apc-seg" role="radiogroup" :aria-label="lt(x.name)">
             <button
               v-for="v in (['deny', 'allow'] as const)" :key="v" type="button" role="radio" class="apc-opt" :class="{ on: choices[x.id] === v }"
-              :aria-checked="choices[x.id] === v" :disabled="disabled" :data-v="v" @click="pick(x.id, v)"
+              :aria-checked="choices[x.id] === v" :disabled="disabled || locked(x.id, v)" :data-v="v" @click="pick(x.id, v)"
             >{{ v === 'allow' ? t('apps.perm.allow') : t('apps.perm.deny') }}</button>
           </span>
-          <small class="apc-un">{{ choices[x.id] ? '' : t('apps.perm.undecided') }}</small>
+          <small class="apc-un">{{ note(x) }}</small>
         </span>
       </li>
     </ul>

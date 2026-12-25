@@ -193,6 +193,11 @@ func TestAppPermissions(t *testing.T) {
 		ops(id, "", refused)
 		choose(alice, id, gin.H{"ops_act": "allow"})
 		ops(id, "", "allowed")
+		// Operating goes with viewing, and stays off until chosen again.
+		choose(alice, id, gin.H{"ops_view": "deny"})
+		mcpCheck.Equal(t, "ops_view:denied ops_act:denied ", states(alice, id))
+		choose(alice, id, gin.H{"ops_view": "allow"})
+		ops(id, "", refused)
 		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
 	}
 	// An operations app installed before these permissions keeps what it could
@@ -210,6 +215,8 @@ func TestAppPermissions(t *testing.T) {
 		mcpCheck.NoError(t, err)
 	}
 	mcpCheck.Equal(t, "ops_view:allowed ops_act:allowed ", states(alice, old))
+	kept := view(alice, old).Permissions.App
+	mcpCheck.True(t, kept[0].FromUpgrade && kept[1].FromUpgrade, "not marked as coming from the upgrade")
 	ops(old, "", "allowed")
 	t.Run("taking a permission back withdraws what waits for the user", func(t *testing.T) {
 		serveSignedAddonFixture(t, app, "official", "1.7.0", "", addonFixtureOptions{name: "opsfix", prefix: "opsfix",
@@ -238,7 +245,8 @@ func TestAppPermissions(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, "/v1/apps/"+old+"/calls/"+first.CallID, nil).Body.Bytes(), &got))
 		mcpCheck.Equal(t, wire.AppErrCallRejected, got.Code)
 		mcpCheck.Equal(t, decisionWithdrawn, cardOf(first.Decision.DecisionIDs[0]).Status)
-		choose(alice, old, gin.H{"ops_view": "allow"})
+		choose(alice, old, gin.H{"ops_view": "allow", "ops_act": "allow"})
+		mcpCheck.True(t, !view(alice, old).Permissions.App[1].FromUpgrade, "the user's own choice is marked as the upgrade's")
 		second := waiting("disabled")
 		_, err := app.setAddonState(t.Context(), "user-alice", old, "disabled", nil)
 		mcpCheck.NoError(t, err)

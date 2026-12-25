@@ -278,3 +278,15 @@ func appFailureResult(err error) json.RawMessage {
 		"structuredContent": detail})
 	return raw
 }
+
+// appPolicyOffResult names the service and the kind of step its settings turned
+// off, for the web page to offer changing them.
+func (a *App) appPolicyOffResult(denied *wire.MCPServicesDenied, target appToolTarget) json.RawMessage {
+	if denied.Code != wire.AppErrOpsNotAllowed {
+		return nil
+	}
+	raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": denied.Code}},
+		"structuredContent": gin.H{"code": denied.Code, "serviceId": target.service.ID,
+			"risk": opsRisk(a.opsCurrentToolRisk(target.service, target.tool))}})
+	return raw
+}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 已装应用「可以看到什么」：点一下就保存，立即生效；结果走浮层。插件详情与权限弹框共用。
+// 已装应用的权限：点一下就保存，立即生效；结果走浮层。插件详情与权限弹框共用。
 import { computed, ref } from 'vue'
 import { t } from '../../i18n'
 import { pluginsApi, type PluginView } from '../../api/plugins'

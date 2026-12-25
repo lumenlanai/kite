@@ -260,7 +260,7 @@ export const pluginsApi = {
     if (!r.plugin && r.status !== 'incomplete') throw new PluginApiError('plugin_unavailable')
     return r
   },
-  /** 应用可以看到什么：保存后立即生效。 */
+  /** 应用的权限：保存后立即生效。 */
   async setPermissions(id: string, choices: PluginPermissionChoices['choices']): Promise<PluginView> {
     if (mocked()) return (await mock()).setPermissions(id, choices)
     return call('POST', `/plugins/${enc(id)}:set-permissions`, { choices })

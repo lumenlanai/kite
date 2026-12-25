@@ -19,7 +19,8 @@ import { useDecisionsStore } from '../stores/decisions'
 import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
-import type { OpsCatalogEntry, OpsConnection } from '../wire/events'
+import type { OpsCatalogEntry, OpsConnection, OpsRisk } from '../wire/events'
+import { lt, RISK_KEY } from '../util/opsFormat'
 import type { PluginAppPermission } from '../wire/plugins'
 import { codeList, linkOptions, linksKey, ownSession, plainText, type LinkOption } from './appLinks'
 
@@ -28,6 +29,7 @@ export type HostDialog =
   | { kind: 'connect'; catalogId: string; catalog: OpsCatalogEntry[]; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
+  | { kind: 'policy'; installId: string; done: (changed: boolean) => void }
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
   | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
@@ -65,7 +67,7 @@ interface HostOpenDeps {
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** 打开宿主界面。返回 null = 目标或参数不对；这个应用不能用时承诺以 AppApiError 拒绝；否则给出 { changed }。 */
-export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null; close: () => void } {
+export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null; close: () => void; policyOff: (serviceId: string, risk: OpsRisk) => void } {
   const dialog = shallowRef<HostDialog | null>(null)
   const apps = useAppsStore()
   const auth = useAuthStore()
@@ -98,6 +100,24 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
       else toast(t('apps.open.missing'))
     })
     return unchanged
+  }
+
+  /** 改一个运维服务允许做什么。列表里没有这个服务就重读一次，还没有只提示用户。 */
+  async function openPolicy(app: HostApp, serviceId: string): Promise<{ changed: boolean }> {
+    const find = () => apps.plugins?.find((p) => p.serviceId === serviceId && p.category === 'ops' && p.policy)
+    if (!find()) await apps.load(true)
+    const plugin = find()
+    if (!still(app)) return { changed: false }
+    if (!plugin) { toast(t('apps.open.missing')); return { changed: false } }
+    return show((done) => ({ kind: 'policy', installId: plugin.installId, done }))
+  }
+  /** 应用要做的事被这个服务的权限挡住了：说清是哪一项，并给「改权限」。 */
+  function policyOff(serviceId: string, risk: OpsRisk) {
+    const app = deps.app()
+    const plugin = apps.plugins?.find((p) => p.serviceId === serviceId)
+    if (!app || !plugin) return
+    const go = plugin.category === 'ops' ? { label: t('apps.policy.go'), run: () => void openPolicy(app, serviceId) } : undefined
+    toast(t('apps.policy.off', { name: lt(plugin.displayName), risk: t(RISK_KEY[risk] ?? RISK_KEY.unrated) }), 8000, 'error', go)
   }
 
   /** 应用请用户开的对话起来了：允许了查看对话才关联，而且只关联这一个。 */
@@ -223,14 +243,15 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         if (!serverId) return null
         return show((done) => ({ kind: 'release', serverId, name: str(params.name), done }))
       }
-      case 'ops.policy':
-        // 改「允许智能体做什么」只在云鸢自己的界面里做；目前这里不打开任何东西，回「没有改动」。
-        return str(params.serviceId) ? unchanged : null
+      case 'ops.policy': {
+        const serviceId = str(params.serviceId)
+        return serviceId ? openPolicy(app, serviceId) : null
+      }
       case 'app.permissions':
         return show((done) => ({ kind: 'permissions', installId: app.installId, done }))
       default:
         return null
     }
   }
-  return { dialog, open, close }
+  return { dialog, open, close, policyOff }
 }

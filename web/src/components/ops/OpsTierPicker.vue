@@ -53,7 +53,7 @@ function pick(r: OpsRisk, m: Mode) {
 .otp-seg { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper-2); }
 .otp-opt { height: 28px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .otp-opt:hover:not(:disabled):not(.on) { color: var(--ink); }
-.otp-opt.on { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.otp-opt.on { background: var(--paper); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
 .otp-opt.on[data-m='off'] { color: var(--risk-delete-fg); }
 .otp.ro .otp-opt { cursor: default; }
 .otp.ro .otp-opt:not(.on) { opacity: .45; }
