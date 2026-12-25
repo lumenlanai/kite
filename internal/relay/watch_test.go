@@ -287,7 +287,7 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		mcpCheck.NoError(t, r.app.flowStore().purgeOwner(r.ctx, watchRigOwner))
 		t.Cleanup(func() { mcpCheck.NoError(t, r.app.flowStore().purgeOwner(context.Background(), watchRigOwner)) })
 		flowTestPlanner(r.app, map[string]wire.FlowDefinition{"notice": flowTestDefinition("notice",
-			wire.FlowStep{ID: "ask", Kind: wire.FlowStepConfirm, TimeoutSec: 60, Label: wire.LocalText{ZH: "人工核对"}},
+			wire.FlowStep{ID: "ask", Kind: wire.FlowStepTool, TimeoutSec: 60, Tool: &wire.FlowTool{}, Label: wire.LocalText{ZH: "核对"}},
 			wire.FlowStep{ID: "ship", Kind: wire.FlowStepTool, TimeoutSec: 60, Label: wire.LocalText{ZH: "发出新版本"}})})
 		run, err := r.app.flowRequest(r.ctx, flows.Caller{Kind: flows.CallerAgent, Owner: watchRigOwner, SessionID: r.sid}, flowTestRequest("notice"))
 		mcpCheck.NoError(t, err)
@@ -321,7 +321,7 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		if n != 1 || state != "pending" || r.delivered(t, id) {
 			t.Fatalf("对话离线时应有一条待投的通报：n=%d state=%s", n, state)
 		}
-		for _, want := range []string{"notice", "停在：人工核对", "原因：需要人来处理", "下一步：请用户查看并处理", "未执行：发出新版本"} {
+		for _, want := range []string{"notice", "停在：核对", "原因：这一步要用的功能现在不能用", "下一步：检查插件和连接", "未执行：发出新版本"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("通报缺 %q：\n%s", want, text)
 			}

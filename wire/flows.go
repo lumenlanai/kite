@@ -427,6 +427,67 @@ type FlowGrant struct {
 	State       string `json:"state"`
 }
 
+// ── Cards ──
+
+// A card of a run is a decision of kind "flow_run"; its context is one of these,
+// told apart by action. Only POST /v1/flow-runs/:id/decide answers it, with the
+// digest the card carries.
+const (
+	FlowCardRun     = "run"
+	FlowCardConfirm = "confirm"
+)
+
+// FlowRunCard asks the user to confirm a run. Cap.Total is the most the run can
+// spend; the other amounts are the estimate it was worked out from, and traffic
+// is billed on top of the server's own price. Steps lists every step that
+// spends or changes something.
+type FlowRunCard struct {
+	Action       string         `json:"action"`
+	RunID        string         `json:"runId"`
+	PlanDigest   string         `json:"planDigest"`
+	Product      FlowProduct    `json:"product"`
+	Kind         string         `json:"kind"`
+	VersionLabel string         `json:"versionLabel"`
+	Cap          FlowCap        `json:"cap"`
+	Steps        []FlowCardStep `json:"steps"`
+	// Deletes is the most the run may remove, and of which kinds.
+	Deletes *FlowDeletes `json:"deletes,omitempty"`
+	// Machines are the computers that run a script.
+	Machines []string `json:"machines"`
+	// Changes counts the steps and scripts that differ from the version that
+	// last succeeded; absent when none has.
+	Changes        *int   `json:"changes,omitempty"`
+	ReleasedBefore bool   `json:"releasedBefore"`
+	ExpiresAt      string `json:"expiresAt"`
+}
+
+type FlowCardStep struct {
+	StepID      string       `json:"stepId"`
+	Group       string       `json:"group"`
+	Label       LocalText    `json:"label"`
+	Kind        string       `json:"kind"`
+	Risk        string       `json:"risk"`
+	ServiceName string       `json:"serviceName"`
+	Target      string       `json:"target,omitempty"`
+	Cap         *Money       `json:"cap,omitempty"`
+	Deletes     *FlowDeletes `json:"deletes,omitempty"`
+	Separate    bool         `json:"separate"`
+}
+
+// FlowConfirmCard holds a running run at a confirm step: confirm goes on,
+// reject stops the run.
+type FlowConfirmCard struct {
+	Action       string      `json:"action"`
+	RunID        string      `json:"runId"`
+	PlanDigest   string      `json:"planDigest"`
+	Product      FlowProduct `json:"product"`
+	Kind         string      `json:"kind"`
+	VersionLabel string      `json:"versionLabel"`
+	StepID       string      `json:"stepId"`
+	Label        LocalText   `json:"label"`
+	ExpiresAt    string      `json:"expiresAt"`
+}
+
 // ── Lists ──
 
 type FlowPage struct {

@@ -86,8 +86,9 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		step.Tool.Plugin, step.Tool.Name = "opsfixture", "stop_server"
 		app.flow.planner = func(_ context.Context, _ string, in wire.RunInput) (flowFrozen, error) {
 			return flowFrozen{App: "release", Definition: flowTestDefinition("denied", step),
-				Steps: []flowFrozenStep{{Group: wire.FlowGroupSteps, StepID: "stop", Tool: "stop_server", ServiceID: service.ServiceID}},
-				Plan:  wire.FlowPlan{PlanDigest: "digest-" + in.FlowID, FlowID: in.FlowID, Version: 1}}, nil
+				Steps: []flowFrozenStep{{Group: wire.FlowGroupSteps, StepID: "stop", Tool: "stop_server", Risk: "write", ServiceID: service.ServiceID}},
+				Plan: wire.FlowPlan{PlanDigest: "digest-" + in.FlowID, FlowID: in.FlowID, Version: 1,
+					Asks: []wire.FlowAsk{{StepID: "stop", Risk: "write"}}}}, nil
 		}
 		id := flowTestApprove(t, app, "denied")
 		who := flows.Caller{Kind: flows.CallerWeb, Owner: "user-alice"}

@@ -296,13 +296,62 @@ func flowSlotCases(t *testing.T) {
 
 	// An unanswered request expires after a day and frees its slot.
 	waiting, _ := post("/v1/flow-runs", flowTestRequest("expire"), http.StatusOK)
+	cardStatus := func(id string) string {
+		t.Helper()
+		card, found, err := app.decisions.GetDecision(t.Context(), "user-alice", id)
+		mcpCheck.True(t, err == nil && found, id, err)
+		return card.Status
+	}
+	// A restart brings questions back to their conversations and leaves this be.
+	app.restorePendingDecisions(t.Context())
+	asked := flowTestCard(t, app, waiting.RunID, wire.FlowCardRun).ID
+	mcpCheck.Equal(t, decisionPending, cardStatus(asked))
 	clock.pass(flowApprovalTTL)
 	flowTickOnce(t, app)
 	run, _ = flowTestRead(t, app, waiting.RunID)
 	mcpCheck.Equal(t, wire.FlowRunExpired, run.State)
+	mcpCheck.Equal(t, decisionExpired, cardStatus(asked))
 	later := flowTestRequest("expire")
 	later.IdempotencyKey = "later"
 	post("/v1/flow-runs", later, http.StatusOK)
+
+	// A confirm step waits for its own card, and only that moves it.
+	confirm := wire.FlowStep{ID: "sure", Label: wire.LocalText{ZH: "核对", EN: "Check"}, Kind: wire.FlowStepConfirm, TimeoutSec: 600}
+	held := func(name string) (flowRun, AgentDecision, string) {
+		t.Helper()
+		defs[name] = flowTestDefinition(name, confirm, flowTestToolStep("after"))
+		id := flowTestApprove(t, app, name)
+		flowTickOnce(t, app)
+		run, _ := flowTestRead(t, app, id)
+		mcpCheck.Equal(t, []string{wire.FlowRunPaused, wire.FlowReasonNeedsPerson}, []string{run.State, run.Code})
+		card := flowTestCard(t, app, id, wire.FlowCardConfirm)
+		mcpCheck.Equal(t, decisionPending, card.Status)
+		var body wire.FlowConfirmCard
+		mcpCheck.NoError(t, json.Unmarshal([]byte(card.Context), &body))
+		return run, card, body.PlanDigest
+	}
+	run, card, digest := held("goes")
+	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerWeb, Owner: "user-alice"}, run.ID, wire.FlowActionResume, run.Rev)
+	mcpCheck.Contains(t, fmt.Sprint(err), wire.FlowErrActionNotAllowed) // only the card goes past a confirm step
+	mcpCheck.False(t, app.resolveSessionReview("user-alice", mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: card.ID, Answer: "confirm"}), "web"))
+	post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest, Approve: true}, http.StatusOK)
+	post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest, Approve: true}, http.StatusOK)
+	_, steps = flowTestRead(t, app, run.ID)
+	mcpCheck.Equal(t, []string{wire.FlowStepDone, decisionAnswered}, []string{flowTestRow(steps, "sure").State, cardStatus(card.ID)})
+
+	run, card, digest = held("refused")
+	stopped, _ = post("/v1/flow-runs/"+run.ID+"/decide", wire.FlowDecision{PlanDigest: digest}, http.StatusOK)
+	mcpCheck.Equal(t, []string{wire.FlowRunStopped, decisionAnswered}, []string{stopped.Outcome, cardStatus(card.ID)})
+
+	run, card, _ = held("late")
+	clock.pass(601 * time.Second)
+	flowTickOnce(t, app)
+	run, _ = flowTestRead(t, app, run.ID)
+	mcpCheck.Equal(t, []string{wire.FlowReasonStepTimedOut, decisionExpired}, []string{run.Code, cardStatus(card.ID)})
+
+	run, card, _ = held("ended")
+	post("/v1/flow-runs/"+run.ID+"/control", wire.FlowControl{Action: wire.FlowActionStop, ExpectedRev: run.Rev}, http.StatusOK)
+	mcpCheck.Equal(t, decisionWithdrawn, cardStatus(card.ID))
 }
 
 func flowWaitingStepCases(t *testing.T) {
@@ -455,6 +504,22 @@ func flowWaitingStepCases(t *testing.T) {
 	mcpCheck.Equal(t, int32(0), reached.Load())
 }
 
+// flowTestCard finds a run's card the way a page does: by what it says it is
+// about.
+func flowTestCard(t *testing.T, app *App, runID, action string) (found AgentDecision) {
+	t.Helper()
+	cards, err := app.decisions.ListDecisions(t.Context(), "user-alice", false, 200)
+	mcpCheck.NoError(t, err)
+	for _, card := range cards {
+		var body struct{ Action, RunID string }
+		if json.Unmarshal([]byte(card.Context), &body) == nil && body.Action == action && body.RunID == runID {
+			return card
+		}
+	}
+	t.Fatalf("run %s has no %s card", runID, action)
+	return found
+}
+
 func flowReadCases(t *testing.T) {
 	app, router, _ := setupMCP(t)
 	mcpCheck.NoError(t, app.flowStore().purgeOwner(t.Context(), "user-alice"))
@@ -497,7 +562,10 @@ func flowReadCases(t *testing.T) {
 	event := told()
 	mcpCheck.Equal(t, []any{id, run.Rev, wire.FlowRunPaused, "one"}, []any{event.RunID, event.Rev, event.State, event.StepID})
 	mcpCheck.Equal(t, []string{own}, event.Installs)
-	mcpCheck.Equal(t, 0, len(collectDaemonFrames(theirs)))
+	// A card changing refreshes every account's own fleet; nothing else reaches them.
+	for _, frame := range collectDaemonFrames(theirs) {
+		mcpCheck.Equal(t, wire.TypeFleetSnapshot, frame.Type)
+	}
 
 	web := relaytestHTTP(router, "alice")
 	list := web.Request(http.MethodGet, "/v1/flow-runs?active=true&productId=read", nil).Body.String()

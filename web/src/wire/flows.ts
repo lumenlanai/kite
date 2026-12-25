@@ -178,6 +178,47 @@ export interface FlowGrant {
   state: FlowGrantState
 }
 
+// A card of a run is a decision of kind "flow_run"; its context is one of these.
+// Only POST /v1/flow-runs/:id/decide answers it, with the digest it carries.
+export interface FlowRunCard {
+  action: 'run'
+  runId: string
+  planDigest: string
+  product: FlowProduct
+  kind: FlowKind
+  versionLabel: string
+  cap: FlowCap
+  steps: FlowCardStep[]
+  deletes?: FlowDeletes
+  machines: string[]
+  changes?: number
+  releasedBefore: boolean
+  expiresAt: string
+}
+export interface FlowCardStep {
+  stepId: string
+  group: 'steps' | 'undo' | 'always'
+  label: LocalText
+  kind: FlowStepKind
+  risk: string
+  serviceName: string
+  target?: string
+  cap?: Money
+  deletes?: FlowDeletes
+  separate: boolean
+}
+export interface FlowConfirmCard {
+  action: 'confirm'
+  runId: string
+  planDigest: string
+  product: FlowProduct
+  kind: FlowKind
+  versionLabel: string
+  stepId: string
+  label: LocalText
+  expiresAt: string
+}
+
 export interface FlowPage { flows: Flow[]; next?: string }
 export interface FlowDetail { flow: Flow; current: FlowVersion; diff?: FlowDiff }
 export interface FlowRunPage { runs: FlowRunSummary[]; next?: string }

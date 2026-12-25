@@ -261,3 +261,9 @@ func resolveFlowCardTx(ctx context.Context, tx *sql.Tx, id, status, answer, by, 
 		WHERE id=? AND status='pending'`, status, sql.NullString{String: answer, Valid: answer != ""}, by, via, at, id)
 	return err
 }
+
+// purgeFlowCardsTx drops the run cards of a user whose runs are being removed.
+func purgeFlowCardsTx(ctx context.Context, tx *sql.Tx, owner string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM agent_decisions WHERE owner=? AND id LIKE 'fr\_%'`, owner)
+	return err
+}

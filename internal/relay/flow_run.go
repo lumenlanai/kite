@@ -30,6 +30,10 @@ type flowFrozen struct {
 	// tools the checks before the run used.
 	Steps     []flowFrozenStep `json:"steps"`
 	Preflight []flowFrozenStep `json:"preflight,omitempty"`
+	// Latest is the flow's newest version when this was taken, and Changes what
+	// differs from the version that last succeeded.
+	Latest  int  `json:"latest,omitempty"`
+	Changes *int `json:"changes,omitempty"`
 	// RequestedBy is who asked for the run.
 	RequestedBy wire.OpsActor `json:"requestedBy"`
 }
@@ -99,7 +103,9 @@ type flowTx struct {
 	events []wire.FlowEvent // the store numbers them
 	// calls whose cards were taken back; open pages are told after the commit
 	withdrawn []string
-	// run cards put up or closed, told the same way
+	// run cards to close with the change, and those put up or closed, which open
+	// pages are told about after the commit
+	ends  []flowCardEnd
 	cards []string
 }
 
@@ -144,12 +150,21 @@ func (t *flowTx) release(step wire.FlowStep) {
 func (t *flowTx) approve(by string) {
 	t.run.State, t.run.ConfirmedBy, t.run.StartedAt = wire.FlowRunRunning, by, t.now
 	t.run.DeadlineAt = t.now + int64(t.frozen.Definition.Limits.Minutes)*time.Minute.Milliseconds()
+	t.closeCard(flowRunCardID(t.run.ID), decisionAnswered, "confirm")
 	t.log("", "started")
 }
 
 // endNow settles a run that has nothing to clean up.
 func (t *flowTx) endNow(state string) {
 	t.run.State, t.run.Outcome, t.run.FinishedAt = state, state, t.now
+	switch state {
+	case wire.FlowRunRejected:
+		t.closeCard(flowRunCardID(t.run.ID), decisionAnswered, "reject")
+	case wire.FlowRunExpired:
+		t.closeCard(flowRunCardID(t.run.ID), decisionExpired, "")
+	default:
+		t.closeCard(flowRunCardID(t.run.ID), decisionWithdrawn, "")
+	}
 	t.log("", state)
 }
 
@@ -201,6 +216,8 @@ func (t *flowTx) finish(outcome, code string) error {
 		}
 		switch {
 		case row.State == wire.FlowStepPending:
+		case row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepConfirm:
+			t.closeCard(readFlowConfirm(*row).Card, decisionWithdrawn, "")
 		case row.State == wire.FlowStepRunning && (step.Kind == wire.FlowStepCheck || step.Kind == wire.FlowStepHold):
 		case row.State == wire.FlowStepRunning && step.Kind == wire.FlowStepEntry && !flowMark(*row).Dispatched:
 		case row.State == wire.FlowStepRunning && row.CallID != "":
@@ -281,6 +298,8 @@ func flowActions(frozen flowFrozen, run flowRun, steps []flowRunStep) []string {
 				actions = append(actions, wire.FlowActionEndHold)
 			}
 		// A failed or unknown step is retried or judged, not resumed past.
+		// Only the card of a confirm step goes past it.
+		case ok && step.Kind == wire.FlowStepConfirm && row.State == wire.FlowStepRunning:
 		case ok && (row.State == wire.FlowStepFailed || row.State == wire.FlowStepUnknown):
 			actions = flowStoppedActions(frozen, step, row, readFlowBook(steps))
 		default:
@@ -331,6 +350,10 @@ func flowView(run flowRun, steps []flowRunStep, eventsNext int64) (wire.FlowRun,
 		Outcome: run.Outcome, SpentEstimate: wire.Money{Currency: run.Currency}, Deadline: flowTime(run.DeadlineAt),
 		ReleaseAt: flowTime(run.ReleaseAt), EventsNext: eventsNext, NotifySession: run.NotifySession,
 		DecisionID: run.DecisionID, Actions: flowActions(frozen, run, steps)}
+	// A run started under a grant may be held to less than its plan worked out.
+	if run.GrantID != "" {
+		view.Plan.Cap.Total.AmountMinor = run.CapMinor
+	}
 	groups := []struct {
 		name  string
 		steps []wire.FlowStep

@@ -11,14 +11,12 @@ import (
 )
 
 // The routes of release flows and test environments. Each one checks who is
-// asking first. Flows are saved, read and previewed, and runs read, requested
-// and controlled; the others answer that the feature is not available yet.
+// asking first.
 func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	if a.cfg.opsOff || a.cfg.mcpServicesOff {
 		return
 	}
 	a.flow.planner, a.flow.tools = a.previewFlow, flowPlugins{a}
-	read, write := a.flowStub(false), a.flowStub(true)
 	web.GET("/flows", a.getFlows)
 	web.POST("/flows", a.postFlow)
 	web.GET("/flows/:id", a.getFlow)
@@ -29,27 +27,11 @@ func (a *App) registerFlowRoutes(web *gin.RouterGroup) {
 	web.GET("/flow-runs/:id/events", a.getFlowRunEvents)
 	web.POST("/flow-runs/:id/decide", a.postFlowDecide)
 	web.POST("/flow-runs/:id/control", a.postFlowControl)
-	web.GET("/flow-grants", read)
+	web.GET("/flow-grants", a.getFlowGrants)
 	// Letting agents start runs on their own also takes the operation password.
 	// Taking that back does not.
 	web.POST("/flow-grants", a.postFlowGrant)
-	web.DELETE("/flow-grants", write)
-}
-
-// flowStub admits a reader, or for a write only the user's own web session.
-func (a *App) flowStub(write bool) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if _, ok := a.mcpWebActor(c, write); ok {
-			writeFlowError(c, flowUnavailable())
-		}
-	}
-}
-
-func (a *App) postFlowGrant(c *gin.Context) {
-	actor, ok := a.mcpWebActor(c, true)
-	if ok && a.requireOpPassword(c, actor) {
-		writeFlowError(c, flowUnavailable())
-	}
+	web.DELETE("/flow-grants", a.deleteFlowGrant)
 }
 
 func (a *App) postFlowRun(c *gin.Context) {
@@ -76,7 +58,7 @@ func (a *App) postFlowDecide(c *gin.Context) {
 		writeFlowError(c, flowRefusal(wire.FlowErrInvalid))
 		return
 	}
-	writeFlowRun(c)(a.decideFlowUndo(c.Request.Context(), owner, c.Param("id"), in.PlanDigest, in.Approve))
+	writeFlowRun(c)(a.answerFlowDecision(c.Request.Context(), owner, c.Param("id"), in.PlanDigest, in.Approve))
 }
 
 func (a *App) postFlowControl(c *gin.Context) {

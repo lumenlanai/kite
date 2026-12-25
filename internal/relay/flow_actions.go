@@ -406,9 +406,6 @@ func (a *App) decideFlowUndo(ctx context.Context, owner, runID, digest string, a
 			return flowRefusal(wire.FlowErrNotFound)
 		case book.Answered != nil && *book.Answered == flowUndoAnswer{digest, approve}:
 			return nil
-		// Confirming a run is not taken here yet.
-		case t.run.State == wire.FlowRunAwaitingApproval:
-			return flowUnavailable()
 		case t.run.State != wire.FlowRunRunning && t.run.State != wire.FlowRunPaused:
 			return t.ended(flows.CallerWeb, wire.FlowErrRunEnded)
 		case book.Undo == nil || book.Undo.Digest != digest || t.now >= book.Undo.Until:

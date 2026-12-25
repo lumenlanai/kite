@@ -184,6 +184,9 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		}, "again", "tool.name", "cleanup_missing"},
 		{"minutes no price can hold", func(d *wire.FlowDefinition) { d.Steps[0].Tool.MaxMinutes = math.MaxInt }, "boot", "tool.maxMinutes", "invalid"},
 		{"a rollback to nowhere", func(d *wire.FlowDefinition) { d.Steps = append(d.Steps, script(wire.JobModeRollback)) }, "notes", "entry.args", "invalid"},
+		{"a confirmation while cleaning up", func(d *wire.FlowDefinition) {
+			d.Always = append(d.Always, wire.FlowStep{ID: "sure", Label: d.Always[0].Label, Kind: wire.FlowStepConfirm, TimeoutSec: 60})
+		}, "sure", "kind", "not_allowed"},
 		{"nothing deletes what is created", func(d *wire.FlowDefinition) { d.Always = nil }, "boot", "tool.name", "cleanup_missing"},
 		{"a plugin that is not installed", func(d *wire.FlowDefinition) { d.Steps[1].Tool.Plugin = "absent" }, "point", "tool.name", "not_installed"},
 		{"a timed tool without a release time", args(0, `{}`), "boot", "tool.args", "release_time_required"},
@@ -234,7 +237,7 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	plan, codes := preview()
 	cny := func(amount int64) wire.Money { return wire.Money{AmountMinor: amount, Currency: "CNY"} }
 	mcpCheck.Len(t, codes, 0)
-	mcpCheck.Equal(t, []wire.Money{cny(331), cny(64), cny(31), cny(236)},
+	mcpCheck.Equal(t, []wire.Money{cny(398), cny(64), cny(31), cny(236)}, // the total allows a fifth over the worst case
 		[]wire.Money{plan.Cap.Total, plan.Cap.Compute, plan.Cap.Disk, plan.Cap.Traffic})
 	mcpCheck.Equal(t, 3, len(plan.Asks), "boot, point and drop each need a yes")
 	again, _ := preview()
