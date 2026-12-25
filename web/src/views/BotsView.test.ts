@@ -89,6 +89,11 @@ describe('自动页', () => {
     useBotsStore().applyEvent({ kind: 'bot.changed', botId: 'bot_a', bot: { ...bot, state: 'paused_limit', rev: 3 } })
     await flushPromises()
     expect(w.find('[data-testid="bot-try"]').attributes('disabled')).toBeDefined()
+    // 推送里没带内容：重新读一次，不停在旧状态。
+    api.get.mockResolvedValue({ ...bot, rev: 4 })
+    useBotsStore().applyEvent({ kind: 'bot.changed', botId: 'bot_a' })
+    await flushPromises()
+    expect(w.find('[data-testid="bot-try"]').attributes('disabled')).toBeUndefined()
   })
 
   it('运行记录滚到底只请求下一页一次，到底后不再请求', async () => {

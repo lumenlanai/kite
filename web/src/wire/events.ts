@@ -4255,6 +4255,8 @@ export interface SessionPhase {
   failure?: TurnFailure
   /** Claude Code 对话：这一轮答完后还在跑的后台任务数（只给声明了能力位的 daemon 的对话；不改 phase，只用于显示）。 */
   backgroundShells?: number
+  /** 对话记录里正有一轮在跑、但不是经服务端开的轮；与快照的同名字段同义，只用于显示。 */
+  turnOpen?: boolean
   at: number
 }
 

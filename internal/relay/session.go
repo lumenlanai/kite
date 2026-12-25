@@ -1692,8 +1692,7 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		// Preserve concurrently changed presentation fields (title/snapshot) while
 		// committing only the lifecycle fields owned by this operation.
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.Phase = snap.Phase
 		current.PhaseWaiting = snap.PhaseWaiting
@@ -1807,8 +1806,7 @@ func (s *SessionStore) reopen(sessionID string, legacy bool, keep *revivedRun, p
 	s.mu.Lock()
 	if current := s.sessions[sessionID]; current != nil {
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.Phase = snap.Phase
 		current.PhaseWaiting = snap.PhaseWaiting
@@ -1874,8 +1872,7 @@ func (s *SessionStore) DoneIfSuspendedDurable(sessionID, code string) (bool, err
 	if current := s.sessions[sessionID]; current != nil {
 		current.SyncState, current.syncObservedAtMs = "", 0
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.Phase = snap.Phase
 		current.PhaseWaiting, current.PhaseFailure = snap.PhaseWaiting, snap.PhaseFailure
@@ -1985,8 +1982,7 @@ func (s *SessionStore) Suspend(sessionID, code string) bool {
 	}
 	s.mu.Lock()
 	if current := s.sessions[sessionID]; current != nil {
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0
@@ -2020,8 +2016,7 @@ func (s *SessionStore) Resume(sessionID string) (Session, bool) {
 	s.mu.Lock()
 	if current := s.sessions[sessionID]; current != nil {
 		snap.BackgroundShells = 0
-		stampPhaseAt(current, &snap, now)
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, now)
 		current.Running = snap.Running
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0

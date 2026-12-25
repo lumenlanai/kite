@@ -433,12 +433,8 @@ func (s *SessionStore) transitionPhase(sessionID string, event phaseEvent, code,
 		if snap.Phase == wire.PhaseEnded {
 			snap.BackgroundShells = 0
 		}
-		stampPhaseAt(current, &snap, s.now())
-		current.PhaseAt = snap.PhaseAt
+		commitPhaseStamp(current, &snap, s.now())
 		current.Phase, current.Running = snap.Phase, snap.Running
-		if previous != wire.PhasePreparing {
-			current.TurnOpen = false
-		}
 		if current.Phase == wire.PhaseEnded {
 			current.BackgroundShells = 0
 		}
@@ -505,7 +501,7 @@ func (a *App) publishCurrentPhase(sessionID string) error {
 	f, err := wire.NewFrame(wire.TypeSessionPhase, wire.SessionPhase{
 		SessionID: s.ID, RunID: s.RunID, Phase: s.Phase,
 		Waiting:          s.PhaseWaiting,
-		BackgroundShells: shells,
+		BackgroundShells: shells, TurnOpen: s.TurnOpen,
 		Generation:       s.PhaseGeneration, Code: code, Failure: s.PhaseFailure, At: at,
 	})
 	if err != nil {
@@ -583,7 +579,7 @@ func (s *SessionStore) SetTurnOpen(id string, open bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess := s.sessions[id]
-	if sess == nil || sess.EndedAt != nil {
+	if sess == nil || sess.EndedAt != nil || sess.SuspendedAt != nil {
 		return false
 	}
 	open = open && sess.Phase != wire.PhaseTurnRunning
@@ -595,6 +591,16 @@ func (s *SessionStore) SetTurnOpen(id string, open bool) bool {
 	stampPhaseAt(sess, &next, s.now())
 	sess.PhaseAt, sess.TurnOpen = next.PhaseAt, open
 	return true
+}
+
+// commitPhaseStamp 是结束、挂起、接回、重新打开与阶段迁移共用的一处：把 snap 的阶段时刻记到 current，
+// 并收掉 TurnOpen——离开过或换了阶段，先前那一轮就不能再当作还在跑。只有「准备中 → 就绪」例外：
+// 启动时带的第一句话在就绪之前就开了轮。须在改写 current 的 Phase / SuspendedAt 之前调用。
+func commitPhaseStamp(current, snap *Session, now time.Time) {
+	snap.TurnOpen = current.TurnOpen && current.SuspendedAt == nil && snap.SuspendedAt == nil &&
+		current.Phase == wire.PhasePreparing && snap.Phase == wire.PhaseReady
+	stampPhaseAt(current, snap, now)
+	current.PhaseAt, current.TurnOpen = snap.PhaseAt, snap.TurnOpen
 }
 
 // stampPhaseAt 在 Phase / PhaseWaiting / BackgroundShells / TurnOpen 任一与 before 不同时，给 after 记下新的 PhaseAt：

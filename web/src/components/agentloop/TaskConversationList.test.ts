@@ -182,6 +182,8 @@ it('较新的帧先到、较旧的快照后到，仍按较新的显示；重连�
   // 智能体自己开的一轮：阶段仍是 ready，对话记录里正在跑，按「工作中」显示；跑完回到「已完成这一轮」。
   await show(phased('ready', 500, { turnOpen: true }))
   expect(status()).toBe('working')
+  await relay({ ...frame, phase: 'ready', backgroundShells: 1, turnOpen: true, at: 550 }) // 这一轮里后台命令数变了
+  expect(status()).toBe('working')
   await show(phased('ready', 600, { turnOpen: false }))
   expect(status()).toBe('roundDone')
 })
