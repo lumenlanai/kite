@@ -1,0 +1,169 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/lumenlanai/kite/internal/relay/flows"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// A tool step keeps one operation call per attempt. It is inserted 'confirmed',
+// which means it certainly has not left, and becomes 'running' in the last
+// short transaction before it is sent. Only that order lets another process
+// take over: it sends a confirmed call again and only reads a running one.
+
+var errFlowNoCalls = errors.New("operation calls need a database")
+
+// insertCall is the first part of a tool step: the call, the reservation and the
+// step move together.
+func (t *flowTx) insertCall(call opsCall, step wire.FlowStep, row *flowRunStep) error {
+	if t.db == nil {
+		return errFlowNoCalls
+	}
+	row.Attempt++
+	call.ID, call.Via, call.Status, call.CreatedAt = newOpsID(flowMoment(t.now)), "flow", "confirmed", t.now
+	call.Owner, call.Member = t.run.Owner, t.run.Owner
+	call.IdemKey = flows.StepKey(t.run.ID, row.Group, row.StepID, row.Attempt)
+	if err := insertOpsCall(t.ctx, t.db, call); err != nil {
+		return err
+	}
+	if _, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET flow_run_id=?,flow_epoch=?,decided_at_ms=?,decided_by=? WHERE id=?",
+		t.run.ID, t.run.LeaseEpoch, t.now, mcpNullableString(t.run.ConfirmedBy), call.ID); err != nil {
+		return err
+	}
+	t.run.ReservedMinor += flowStepCap(step)
+	row.State, row.Code, row.CallID, row.StartedAt, row.FinishedAt = wire.FlowStepRunning, "", call.ID, t.now, 0
+	t.log(row.StepID, "running")
+	return nil
+}
+
+// voidCall retires a call that has not left and gives its reservation back. It
+// reports false when the call is past that point.
+func (t *flowTx) voidCall(step wire.FlowStep, callID, code string) (bool, error) {
+	if t.db == nil {
+		return false, errFlowNoCalls
+	}
+	result, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET status='stale',code=?,args_ct=NULL,finished_at_ms=? WHERE id=? AND status='confirmed' AND via='flow'",
+		mcpNullableString(code), t.now, callID)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n != 1 {
+		return false, err
+	}
+	t.release(step)
+	return true, nil
+}
+
+// voidOwnerFlowCalls retires an erased account's unsent calls and drops their
+// arguments.
+func voidOwnerFlowCalls(ctx context.Context, tx *sql.Tx, owner string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE ops_calls SET status='stale',args_ct=NULL,finished_at_ms=? WHERE owner=? AND via='flow' AND status='confirmed'",
+		mcpNow(), owner)
+	return err
+}
+
+// takeCall moves an unsent call to the present lease, so only its holder may send it.
+func (t *flowTx) takeCall(callID string) error {
+	if t.db == nil {
+		return errFlowNoCalls
+	}
+	_, err := t.db.ExecContext(t.ctx, "UPDATE ops_calls SET flow_epoch=? WHERE id=? AND status='confirmed' AND via='flow'", t.run.LeaseEpoch, callID)
+	return err
+}
+
+// markSent is the last thing before a request leaves: under the run's lock it
+// checks that this lease still holds and nothing has stopped the run, and records
+// when and what is sent. Stopping takes the same lock, so one comes first.
+func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int64, send flowSend) (int64, bool, error) {
+	var sentAt int64
+	now := a.flowNow()
+	err := a.flowStore().update(ctx, runID, now, func(t *flowTx) error {
+		if t.db == nil {
+			return errFlowNoCalls
+		}
+		step, row, ok := flowCurrentStep(t.frozen.Definition, t.steps)
+		if !ok || row.CallID != callID || row.State != wire.FlowStepRunning || step.Kind != wire.FlowStepTool ||
+			t.run.State != wire.FlowRunRunning || t.run.LeaseEpoch != epoch || t.run.LeaseUntil <= now ||
+			t.run.DeadlineAt != 0 && t.run.DeadlineAt <= now {
+			return nil
+		}
+		result, err := t.db.ExecContext(ctx, `UPDATE ops_calls SET status='running',flow_sent_at_ms=?,preview_hash=COALESCE(?,preview_hash),
+			preview_json=COALESCE(?,preview_json),args_ct=COALESCE(?,args_ct) WHERE id=? AND status='confirmed' AND via='flow' AND flow_epoch=?`,
+			now, mcpNullableString(send.previewHash), []byte(send.preview), send.argsCT, callID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return err
+		}
+		sentAt = now
+		if send.releaseAt != 0 {
+			t.run.ReleaseAt = send.releaseAt
+			t.run.DeadlineAt = min(t.run.DeadlineAt, send.releaseAt-flowReleaseMargin.Milliseconds())
+		}
+		return nil
+	})
+	return sentAt, err == nil && sentAt != 0, err
+}
+
+type flowCallResult struct {
+	status, code    string
+	output, created json.RawMessage
+}
+
+// readCall reads what became of a step's call. It takes no lock: a decided
+// status never changes back.
+func (a *App) readFlowCall(ctx context.Context, callID string) (flowCallResult, error) {
+	var out flowCallResult
+	db := a.sqlDB()
+	if db == nil {
+		return out, errFlowNoCalls
+	}
+	var output, created []byte
+	err := db.QueryRowContext(ctx, "SELECT status,COALESCE(code,''),flow_output,flow_created FROM ops_calls WHERE id=? AND via='flow'", callID).
+		Scan(&out.status, &out.code, &output, &created)
+	out.output, out.created = output, created
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errFlowMissing
+	}
+	return out, err
+}
+
+// advance moves a step on from what its call came to.
+func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallResult) error {
+	row.Created = result.created
+	switch result.status {
+	case "succeeded":
+		// Carried out, but the values later steps read were too big to keep:
+		// the step fails and what it may have cost stays reserved.
+		if result.code == flowOutputTooLarge {
+			return t.failStep(step, row, wire.FlowReasonStepFailed)
+		}
+		row.Output = result.output
+		t.doneStep(row, "")
+		if t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonResultUnknown {
+			t.resume()
+		}
+		return nil
+	case "unknown":
+		if row.State == wire.FlowStepRunning {
+			row.State, row.Code = wire.FlowStepUnknown, wire.FlowReasonResultUnknown
+			t.log(row.StepID, "unknown")
+			t.halt(wire.FlowReasonResultUnknown)
+		}
+		return nil
+	}
+	// Failed here means nothing was made: a cost step only fails when its
+	// plugin says so or the call never left.
+	t.release(step)
+	code := wire.FlowReasonStepFailed
+	if result.status == "denied" {
+		code = wire.FlowReasonPolicyDenied
+	}
+	return t.failStep(step, row, code)
+}

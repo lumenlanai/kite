@@ -595,6 +595,7 @@ type App struct {
 	sshDialContext func(context.Context, string, string) (net.Conn, error)
 	hostedTerms    hostedTerminalState
 	mcp            *mcpRuntime
+	flow           flowState // release flows and test environments
 	addonRuntime
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id
 	// 6 位口令 + 短时效放行 grant，挂删机器 / 发起分享。总非 nil。
@@ -1576,6 +1577,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	if pg != nil {
 		app.planBackend.(*builtinProjectPlans).db = pg.db
 	}
+	app.flowJobs = flowRunJobs{app}
 	for _, plugin := range app.plugins {
 		if provider, ok := plugin.(ext.ProjectPlansProvider); ok {
 			if plans := provider.ProjectPlans(); plans != nil {
