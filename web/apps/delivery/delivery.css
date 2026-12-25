@@ -20,7 +20,8 @@
 .delivery-input { display: block; width: 100%; min-height: 34px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; font-size: 13px; }
 .delivery-input.is-mono { font-family: var(--k-mono); font-size: 12.5px; }
 .delivery-input option { background: var(--k-surface); color: var(--k-text); }
-textarea.delivery-input { height: 78px; line-height: 1.55; resize: none; }
+/* 写了几行就多高，自己不带滚动条 */
+textarea.delivery-input { min-height: 78px; line-height: 1.55; resize: none; field-sizing: content; }
 .delivery-input[aria-invalid='true'] { border-color: var(--k-bad-solid); }
 textarea.delivery-input:focus-visible { outline: 2px solid var(--k-ring); outline-offset: 1px; }
 .delivery-wide .k-dialog { width: min(820px, 100%); }

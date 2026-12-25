@@ -89,8 +89,8 @@ export function when(date: string, how: 'full' | 'day' | 'month' | 'short') {
 /** 读屏念的一整句：版本、状态、日期、名称。 */
 export const spoken = (s: Stop) => [s.version, t(`delivery.journey.${s.state}`), s.date && when(s.date, 'full'), s.name].filter(Boolean).join(locale.value === 'en' ? ', ' : '，')
 
-/** 每一站算在哪个月：没有日期的跟着前一站，不另写日期。 */
-export const monthsOf = (stops: Stop[]) => { let m = stops.find((s) => s.date)?.date?.slice(0, 7) ?? ''; return stops.map((s) => (s.state === 'planned' ? 'next' : s.now && !s.date ? 'now' : (m = s.date?.slice(0, 7) ?? m))) }
+/** 每一站算在哪个月：没有日期的跟着前一站，不另写日期；排在最后的计划才算「接下来」，夹在中间的不把一个月切成两段。 */
+export const monthsOf = (stops: Stop[]) => { let m = stops.find((s) => s.date)?.date?.slice(0, 7) ?? ''; const next = (i: number) => stops.slice(i).every((s) => s.state === 'planned'); return stops.map((s, i) => (next(i) ? 'next' : s.now && !s.date ? 'now' : (m = s.date?.slice(0, 7) ?? m))) }
 /** 相邻、同一个键的合成一段。 */
 export function spans<T extends string>(keys: T[]) {
   const out: { key: T; from: number; to: number }[] = []

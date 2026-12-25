@@ -57,7 +57,7 @@ onMounted(async () => { await nextTick(); low = true; if (narrow.value) scrollTo
 .so-on { flex: none; display: flex; gap: 12px; padding: 2px 20px 14px 18px; border-bottom: var(--k-bw) solid var(--k-line-2); font-size: 13.5px; line-height: 22px; }
 .so-on > span { flex: none; color: var(--k-text-3); }
 .so-on p, .so-on ul { min-width: 0; margin: 0; padding: 0; color: var(--k-text-2); list-style: none; }
-.so-on button { padding: 0; text-align: left; }
+.so-on button { padding: 0; overflow-wrap: anywhere; text-align: left; }
 .so-lines { flex: 0 1 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; margin: 0; padding: 18px 20px 24px 18px; overflow-y: auto; list-style: none; }
 .so-lines:focus-visible { outline-offset: -2px; }
 .so-lines li { flex: none; display: flex; gap: 8px; max-width: 820px; font-size: 14px; line-height: 23px; animation: so-in .4s ease-out; }
