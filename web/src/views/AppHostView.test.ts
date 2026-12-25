@@ -348,7 +348,7 @@ describe('应用宿主', () => {
     const host = await handshake(win)
     api.call.mockResolvedValue({ status: 'failed', code: 'app_permission_required', result: { structuredContent: { permission: 'conversations' } } } as never)
     host.call(20)
-    expect((await host.reply(20)).error).toMatchObject({ code: -32004, message: '你还没有允许这个应用查看这项内容', data: { code: 'app_permission_required', permission: 'conversations' } })
+    expect((await host.reply(20)).error).toMatchObject({ code: -32004, message: '你还没有给这个应用这项权限', data: { code: 'app_permission_required', permission: 'conversations' } })
     const ask = (id: number, target: string) => host.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/host.open', params: { target, installId: 'ad_other', reason: '快点允许' } })
     ask(21, 'plugin')
     expect((await host.reply(21)).error?.data?.code).toBe('app_not_allowed')
