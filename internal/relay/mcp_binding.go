@@ -34,6 +34,7 @@ type mcpRuntime struct {
 	quota                                      mcpQuota
 	resources                                  func() hostResources
 	overview                                   opsOverviewCache
+	catalog                                    opsCatalogCache
 }
 
 func (a *App) initMCP() {

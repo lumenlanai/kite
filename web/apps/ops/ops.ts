@@ -58,6 +58,7 @@ const clean = <T extends Record<string, unknown>>(o: T): T => Object.fromEntries
 export function useOps(app: KiteApp) {
   const conns = ref<OpsConnection[]>([])
   const catalog = ref<OpsCatalogEntry[]>([])
+  const catalogPartial = ref(false)
   const phase = ref<'loading' | 'ready' | 'failed'>('loading')
   const plugins = ref<PluginView[]>([])
   const busy = ref('')
@@ -190,6 +191,7 @@ export function useOps(app: KiteApp) {
       const view = await call<OpsOverview>('kite_get_ops_overview', { includeCatalog: true, refresh: refresh || undefined })
       conns.value = view.connections ?? []
       catalog.value = view.catalog ?? catalog.value
+      catalogPartial.value = !!view.catalogPartial
       phase.value = 'ready'
       if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
       if (connectedCatalog && conns.value.some((c) => c.catalogId === connectedCatalog && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied'))) {
@@ -428,7 +430,7 @@ export function useOps(app: KiteApp) {
   }
 
   return reactive({
-    conns, catalog, phase, busy, shown, notConnected, sel, cur, attention, unbilled, totals, healthName, attentionText,
+    conns, catalog, catalogPartial, phase, busy, shown, notConnected, sel, cur, attention, unbilled, totals, healthName, attentionText,
     curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, policyOpen, policyBusy,

@@ -36,6 +36,8 @@ type OpsCatalogEntry struct {
 	Help         LocalText      `json:"help"`
 	CloudServers bool           `json:"cloudServers,omitempty"`
 	PluginSource string         `json:"pluginSource,omitempty"`
+	// Unread says the service is listed but its details could not be read just now.
+	Unread bool `json:"unread,omitempty"`
 }
 
 type OpsEgress struct {
@@ -244,6 +246,8 @@ type OpsNeedsConfirmation struct {
 type OpsOverview struct {
 	Connections []OpsConnection   `json:"connections"`
 	Catalog     []OpsCatalogEntry `json:"catalog,omitempty"`
+	// CatalogPartial says the catalog may lack services that could not be read.
+	CatalogPartial bool `json:"catalogPartial,omitempty"`
 }
 
 type OpsCallsPage struct {

@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +25,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -653,6 +656,47 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		appID := builtinInstall.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
+		// The connectable list leaves out the app that has nothing to connect, and a
+		// plugin that does not answer is listed as unread without costing the others.
+		stalled := make(chan struct{})
+		t.Cleanup(func() { close(stalled) })
+		var releaseReads atomic.Int32
+		app.addons.mu.Lock()
+		index := *app.addons.catalog.index
+		slow := index.Plugins[0]
+		slow.Name, slow.Artifacts = "stalled", slices.Clone(slow.Artifacts)
+		slow.Artifacts[0].URL = "https://plugins.lumenlan.com/v1/packages/stalled/1.0.0/mosaic.zip"
+		index.Plugins = append(slices.Clone(index.Plugins), slow)
+		app.addons.catalog.index = &index
+		served := app.addons.download.Transport
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, "/stalled/") {
+				<-stalled
+				return nil, errors.New("fixture stalled")
+			}
+			if path.Base(req.URL.Path) == "release.json" {
+				releaseReads.Add(1)
+			}
+			return served.RoundTrip(req)
+		})}
+		app.addons.mu.Unlock()
+		app.addonPinsForTest = []addonpins.Pin{{Name: "stalled"}}
+		listed := func() map[string]bool {
+			t.Helper()
+			response := web.Request(http.MethodGet, "/v1/ops/catalog", nil)
+			mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var view struct{ Entries []wire.OpsCatalogEntry }
+			mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
+			unread := map[string]bool{}
+			for _, entry := range view.Entries {
+				unread[entry.ID] = entry.Unread
+			}
+			return unread
+		}
+		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
+		first := releaseReads.Load()
+		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
+		mcpCheck.Equal(t, first, releaseReads.Load(), "a release already read was read again")
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)

@@ -29,8 +29,8 @@ const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOp
 const emit = defineEmits<{ close: []; connected: [catalogId: string]; refresh: []; settings: [serviceId: string, focus?: 'egress'] }>()
 
 const caps = useWebCapsStore()
-const step = ref<1 | 2 | 3>(props.preset ? 2 : 1)
-const entry = ref<OpsCatalogEntry | undefined>(props.catalog.find((e) => e.id === props.preset))
+const step = ref<1 | 2 | 3>(props.preset && !props.catalog.some((e) => e.id === props.preset && e.unread) ? 2 : 1)
+const entry = ref<OpsCatalogEntry | undefined>(props.catalog.find((e) => e.id === props.preset && !e.unread))
 const scopeIdx = ref('0')
 const policy = ref<OpsPolicy>(props.replacement?.policy ?? OPS_DEFAULT_POLICY())
 // 兼容旧服务端：它只认写入方式（直接 / 先问），「不允许」按先问交给它；新服务端以 policy 为准。
@@ -176,7 +176,7 @@ function onWindowFocus() {
 // 从连接卡进来时页面可能还没读到服务目录：目录到了再补上预选的那项服务，并读一次凭据数量。
 watch(() => props.catalog, (cat) => {
   if (entry.value || !props.preset) return
-  const e = cat.find((x) => x.id === props.preset)
+  const e = cat.find((x) => x.id === props.preset && !x.unread)
   if (!e) return
   entry.value = e
   void loadCounts()
@@ -421,9 +421,9 @@ function goToVault() {
         <div class="acd-body">
           <!-- 1 选服务 -->
           <div v-if="step === 1" class="acd-grid">
-            <button v-for="e in catalog" :key="e.id" type="button" class="acd-cat" data-testid="ops-cat-option" @click="choose(e)">
+            <button v-for="e in catalog" :key="e.id" type="button" class="acd-cat" data-testid="ops-cat-option" :disabled="e.unread" @click="choose(e)">
               <b>{{ lt(e.name) }}</b><span>{{ lt(e.blurb) }}</span>
-              <small>{{ e.source === 'official' ? t('ops.add.source.official') : t('ops.add.source.kite') }}</small>
+              <small>{{ e.unread ? t('ops.add.unread') : e.source === 'official' ? t('ops.add.source.official') : t('ops.add.source.kite') }}</small>
             </button>
           </div>
 
@@ -542,7 +542,8 @@ function goToVault() {
 .acd-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; }
 .acd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .acd-cat { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); font: inherit; color: var(--ink); cursor: pointer; }
-.acd-cat:hover { border-color: var(--azure-soft); background: var(--azure-wash); }
+.acd-cat:hover:enabled { border-color: var(--azure-soft); background: var(--azure-wash); }
+.acd-cat:disabled { cursor: default; opacity: .6; }
 .acd-cat span { font-size: 13px; color: var(--ink-2); }
 .acd-cat small { font-size: 11px; color: var(--ink-faint); }
 .acd-form { display: flex; flex-direction: column; gap: 18px; }

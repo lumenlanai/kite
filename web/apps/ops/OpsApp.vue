@@ -47,11 +47,18 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
             :meta="c.billing?.monthToDate ? t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) : c.account"
           >{{ c.name }}</KRailItem>
         </template>
-        <template v-if="ops.notConnected.length">
+        <template v-if="ops.notConnected.length || ops.catalogPartial">
           <KRailGroup :label="t('ops.rail.group.available')" />
-          <KRailItem v-for="e in ops.notConnected" :key="e.id" :value="`catalog:${e.id}`" :selectable="false" :meta="lt(e.blurb) || undefined">
+          <KRailItem v-for="e in ops.notConnected" :key="e.id" :value="`catalog:${e.id}`" :selectable="false" :meta="e.unread ? t('ops.rail.unread') : lt(e.blurb) || undefined">
             {{ lt(e.name) }}
-            <template #trail><KButton size="sm" @click="ops.connect({ catalogId: e.id })">{{ t('ops.rail.connect') }}</KButton></template>
+            <template #trail>
+              <KButton v-if="e.unread" size="sm" @click="ops.load()">{{ t('ops.line.retry') }}</KButton>
+              <KButton v-else size="sm" @click="ops.connect({ catalogId: e.id })">{{ t('ops.rail.connect') }}</KButton>
+            </template>
+          </KRailItem>
+          <KRailItem v-if="ops.catalogPartial" value="catalog-partial" :selectable="false" data-testid="ops-catalog-partial">
+            {{ t('ops.rail.partial') }}
+            <template #trail><KButton size="sm" @click="ops.load()">{{ t('ops.line.retry') }}</KButton></template>
           </KRailItem>
         </template>
       </KRail>
@@ -84,8 +91,8 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
         <!-- 空态：一个都没连 -->
         <KEmpty v-else-if="!ops.shown.length" :title="t('ops.empty.title')" :text="t('ops.empty.body')" data-testid="ops-empty">
           <div class="ops-cats">
-            <button v-for="e in ops.catalog" :key="e.id" type="button" class="ops-cat" data-testid="ops-cat" @click="ops.connect({ catalogId: e.id })">
-              <b>{{ lt(e.name) }}</b><span>{{ lt(e.blurb) }}</span>
+            <button v-for="e in ops.catalog" :key="e.id" type="button" class="ops-cat" data-testid="ops-cat" @click="e.unread ? ops.load() : ops.connect({ catalogId: e.id })">
+              <b>{{ lt(e.name) }}</b><span>{{ e.unread ? t('ops.cat.unread') : lt(e.blurb) }}</span>
             </button>
           </div>
         </KEmpty>

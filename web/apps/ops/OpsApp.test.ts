@@ -363,6 +363,14 @@ it('从运维页「添加服务」打开连接界面；权限弹框里产生费�
   const empty = await mountPage()
   await click(empty, '[data-testid="ops-cat"]')
   expect(h.opens).toEqual([{ target: 'ops.connect', catalogId: 'a' }])
+  empty.unmount()
+
+  // 资料没读到的服务照样列出，给重试，不给连接。
+  h.conns = [conn('a', 'Cloud A')]
+  h.catalog = [h.catalog[0]!, { ...entry('b', 'Cloud B', []), unread: true }]
+  const partial = await mountPage()
+  const row = partial.findAll('.k-rail-item').find((item) => item.text().includes('Cloud B'))!
+  expect([row.text().includes('暂时没读到'), row.find('button').text()]).toEqual([true, '重试'])
 })
 
 it('从连接卡「去连接」进来：地址里只有目录号和卡号；没连接就开连接、没连好就换原连接的凭据，连好了只说一句并试连一次', async () => {
