@@ -98,7 +98,7 @@ async function idempotencyKey(openSeq: string, rpcId: number | string): Promise<
 }
 
 /** 首次 load 之后还等多久 ui/initialize。 */
-const LATE_MS = 1000
+const LATE_MS = 0
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 

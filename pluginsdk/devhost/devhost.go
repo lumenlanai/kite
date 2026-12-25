@@ -442,7 +442,7 @@ frame.addEventListener('load', () => {
       if (initialized || loads > 1) return;
       gaveUp = true;
       status.textContent = 'app_no_response';
-    }, 1000);
+    }, 0);
   }
 });
 document.getElementById('theme').addEventListener('click', () => {
