@@ -29,6 +29,8 @@ type modelStopRuntime struct {
 	due      map[string]time.Time
 	keyboard map[string]time.Time
 	held     map[string]string
+	// stopped：会话 → 最近一次被叫停的那一轮代际。
+	stopped map[string]string
 	// quotaRefresh is guarded by policy. A newer stop can replace a queued request.
 	quotaRefresh map[string]*modelStopQuotaRequest
 	handle       *schedule.Handle
@@ -240,6 +242,28 @@ func (a *App) modelStopSuppression(ctx context.Context, s Session, r modelStopRe
 	return "", nil
 }
 
+// noteStopRequested 记下叫停的是哪一轮：这一轮以什么方式收尾都不算报错停下。
+func (a *App) noteStopRequested(sid string) {
+	s, ok := a.sessions.Get(sid)
+	if !ok || s.PhaseGeneration == "" {
+		return
+	}
+	rt := &a.modelStopRuntime
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.stopped == nil {
+		rt.stopped = map[string]string{}
+	}
+	rt.stopped[sid] = s.PhaseGeneration
+}
+
+func (a *App) stopWasRequested(sid, generation string) bool {
+	rt := &a.modelStopRuntime
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return generation != "" && rt.stopped[sid] == generation
+}
+
 // storeLoopTurnDone 落一轮结束。g 是这一轮的标识（旧电脑端没有代际时由调用方给投递编号）。
 func (a *App) storeLoopTurnDone(ctx context.Context, s Session, g string, ev wire.TurnDone) error {
 	if ev.ModelStop != nil {
@@ -260,7 +284,7 @@ func (a *App) turnDoneErrored(ev wire.TurnDone) bool {
 	if ev.Code == wire.TurnDoneCodeNoAgentTurn || ev.Code == wire.DSRErrorCancelled {
 		return false
 	}
-	if stopped, ok := a.stopRequested.Load(ev.SessionID); ok && ev.Generation != "" && stopped == ev.Generation {
+	if a.stopWasRequested(ev.SessionID, ev.Generation) {
 		return false
 	}
 	return !turnDoneSucceeded(ev)

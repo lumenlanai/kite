@@ -162,7 +162,6 @@ type App struct {
 	deliveryWaiters    deliveryWaiterSet
 	deliveryReceipts   deliveryReceiptQueue
 	interruptEndedAt   sync.Map // session ID → most recent native turn end observed by this relay
-	stopRequested      sync.Map // session ID → 最近一次被叫停的那一轮代际
 	// leadSweepMu / leadSweepCursor：领队结算维护扫描的键集游标（跨轮保留，见 reconcileActionLeadSettlements）。
 	leadSweepMu     sync.Mutex
 	leadSweepCursor string
@@ -6263,8 +6262,7 @@ func (a *App) routeInputToDaemon(machineID string, f wire.Frame) inputResult {
 	return res
 }
 
-// stopSessionAs 中断当前这一轮（进程存活、可续）：daemon 按该智能体原生中断键注入。
-// 网页 session.stop 与 MCP interrupt_session 同一处判定。返回空串 = 已下发。
+// stopSessionAs 中断当前这一轮（进程存活、可续，daemon 按原生中断键注入）；网页与 MCP 同一处判定，返回空串 = 已下发。
 func (a *App) stopSessionAs(actor, srcIP, ua, sessionID, auditExtra string) string {
 	if a.isHostedTerminal(sessionID) && auditExtra == "" {
 		return a.closeHostedSessionAs(actor, sessionID)
@@ -6291,10 +6289,7 @@ func (a *App) stopSessionAs(actor, srcIP, ua, sessionID, auditExtra string) stri
 	if err != nil {
 		return "internal"
 	}
-	// 记下叫停的是哪一轮：这一轮以什么方式收尾都不算报错停下。
-	if s, ok := a.sessions.Get(sessionID); ok && s.PhaseGeneration != "" {
-		a.stopRequested.Store(sessionID, s.PhaseGeneration)
-	}
+	a.noteStopRequested(sessionID)
 	a.audit.Log(AuditEntry{
 		Kind: AuditSessionStop, MachineID: machineID, SessionID: sessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
