@@ -158,7 +158,8 @@ func flowResolvable(step wire.FlowStep, inputs map[string]string, steps []flowRu
 		}
 		value, err := flowDecode(raw)
 		if err == nil {
-			_, err = flowResolve(value, inputs, steps)
+			// The release time is filled when the call leaves: it is never missing here.
+			_, err = flowResolve(value, inputs, steps, "at send")
 		}
 		if err != nil {
 			return false
