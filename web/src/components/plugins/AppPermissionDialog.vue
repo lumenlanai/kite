@@ -1,52 +1,61 @@
 <script setup lang="ts">
-// 权限弹框：应用里点「去允许」打开，与插件详情里的是同一块内容。标题与说明都由云鸢写，应用带不进来。
-// 弹出后 500 毫秒内点选无效：应用不能趁用户正要点那个位置时把它弹出来。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+// 应用的权限弹框，与插件详情里的是同一块内容。应用里点「去允许」打开时，点一下就保存；
+// first：第一次打开应用时由云鸢来问，每一项都选过才能保存，保存之前应用的内容不加载。
+import { computed, onMounted, ref, watch } from 'vue'
 import { t } from '../../i18n'
-import { pluginsApi } from '../../api/plugins'
+import { toastError } from '../../composables/useToast'
+import { PluginApiError, pluginsApi } from '../../api/plugins'
 import { useAppsStore } from '../../stores/apps'
+import type { PluginPermissionChoices } from '../../wire/plugins'
+import AppPermissionChoices from './AppPermissionChoices.vue'
 import AppPermissionsLive from './AppPermissionsLive.vue'
+import GuardedDialog from './GuardedDialog.vue'
+import { undecided } from './appPermissions'
 
-const props = defineProps<{ installId: string }>()
+const props = defineProps<{ installId: string; first?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const apps = useAppsStore()
 const app = computed(() => apps.byInstall(props.installId))
 // 应用没了（在别处卸载），弹框跟着关。
 watch(app, (a) => { if (!a) emit('close') }, { immediate: true })
-const armed = ref(false)
-let timer: ReturnType<typeof setTimeout> | undefined
-function guard(e: Event) {
-  if (armed.value) return
-  e.stopPropagation()
-  e.preventDefault()
+const items = computed(() => app.value?.plugin.permissions.app ?? [])
+const choices = ref<PluginPermissionChoices['choices']>({})
+const left = computed(() => undecided(items.value, choices.value))
+const busy = ref(false)
+// 别处（插件详情、另一台设备）可能刚改过：先用手里的画，读到最新的再换。
+const refresh = () => pluginsApi.get(props.installId).then(apps.replacePlugin, () => undefined)
+onMounted(refresh)
+
+async function save() {
+  if (busy.value || left.value) return
+  busy.value = true
+  try {
+    apps.replacePlugin(await pluginsApi.setPermissions(props.installId, choices.value))
+    emit('changed')
+  } catch (e) {
+    if (e instanceof PluginApiError && e.code === 'mcp_input_invalid') {
+      // 应用刚更新过，要的权限变了：换成现在的，请人再选一次。
+      toastError(t('apps.perm.changed'))
+      choices.value = {}
+      await refresh()
+    } else toastError(t('plugins.toast.failed'))
+  } finally {
+    busy.value = false
+  }
 }
-const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') emit('close') }
-onMounted(() => {
-  timer = setTimeout(() => { armed.value = true }, 500)
-  window.addEventListener('keydown', onKey)
-  // 别处（插件详情、另一台设备）可能刚改过：先用手里的画，读到最新的再换。
-  pluginsApi.get(props.installId).then(apps.replacePlugin, () => undefined)
-})
-onBeforeUnmount(() => { clearTimeout(timer); window.removeEventListener('keydown', onKey) })
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="app" class="apd-mask" data-testid="app-permission-dialog" @click.self="emit('close')">
-      <div class="apd-box" role="dialog" aria-modal="true" :aria-label="t('apps.perm.title', { app: app.title })" :data-armed="armed">
-        <h2 class="apd-title">{{ t('apps.perm.title', { app: app.title }) }}</h2>
-        <p class="apd-lead">{{ t('apps.perm.instant') }}</p>
-        <div @click.capture="guard"><AppPermissionsLive :plugin="app.plugin" @changed="(p) => { apps.replacePlugin(p); emit('changed') }" /></div>
-        <div class="apd-acts"><button type="button" class="wb-btn" data-testid="app-permission-close" @click="emit('close')">{{ t('common.close') }}</button></div>
-      </div>
-    </div>
-  </Teleport>
+  <GuardedDialog v-if="app" :title="t(first ? 'apps.perm.ask' : 'apps.perm.title', { app: app.title })" data-testid="app-permission-dialog" @close="emit('close')">
+    <AppPermissionChoices v-if="first" v-model="choices" :items="items" :reach="app.plugin.permissions.reach" :disabled="busy" />
+    <AppPermissionsLive v-else :plugin="app.plugin" @changed="(p) => { apps.replacePlugin(p); emit('changed') }" />
+    <template #acts>
+      <template v-if="first">
+        <span class="apd-note">{{ left ? t('apps.perm.left', { n: left }) : '' }}</span>
+        <button type="button" class="wb-btn" data-testid="app-permission-later" @click="emit('close')">{{ t('decision.ops.notNow') }}</button>
+        <button type="button" class="wb-btn primary" :disabled="busy || left > 0" data-testid="app-permission-save" @click="save">{{ t('common.save') }}</button>
+      </template>
+      <button v-else type="button" class="wb-btn" data-testid="app-permission-close" @click="emit('close')">{{ t('common.close') }}</button>
+    </template>
+  </GuardedDialog>
 </template>
-
-<style scoped>
-.apd-mask { position: fixed; inset: 0; z-index: var(--z-confirm); display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(var(--mask-rgb), .4); }
-.apd-box { box-sizing: border-box; width: min(560px, 94vw); max-height: calc(100dvh - 40px); overflow-y: auto; padding: 22px 24px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper-2); box-shadow: 0 24px 60px -16px rgba(var(--shadow-rgb), .4); }
-.apd-title { margin: 0; color: var(--ink); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
-.apd-lead { margin: 6px 0 14px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
-.apd-acts { display: flex; justify-content: flex-end; margin-top: 18px; }
-</style>
