@@ -20,6 +20,9 @@ const (
 	maxPromptText = 4_000
 )
 
+// MaxWaitDetail 是确认卡上完整内容的上限（字节）；超过的那一次电脑端不接，开卡时不会触发截断。
+const MaxWaitDetail = 32 << 10
+
 // cutText 按 UTF-8 边界截到 max 字节，截掉了就在末尾补「…」。
 func cutText(s string, max int) string {
 	if len(s) <= max {

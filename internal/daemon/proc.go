@@ -269,6 +269,8 @@ type ProcSupervisor struct {
 	switchDone   map[string]wire.SessionSwitchResult // 会话 → 最近一次做完的结果
 	// tuiBodies 是 tui-event 经 socket 交来的正文（只在内存里；事件文件里的记录不带正文），见 tui_event_socket.go。
 	tuiBodies tuiEventBodies
+	// permWaits 是全部会话里授权钩子正接着的确认个数。
+	permWaits atomic.Int32
 	// backfillWaits 是 backfillResumeKey 的轮询间隔；nil = 用默认的 codexBackfillWaits（生产路径恒为 nil）。
 	// 测试要缩短它就改自己这个 supervisor 的字段，不要改包级变量（包级变量被改写会与别的用例遗留的回扫协程构成数据竞争）。
 	backfillWaits []time.Duration

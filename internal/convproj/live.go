@@ -186,6 +186,53 @@ func (p *Projection) LiveTick(now int64) {
 	p.deliver(out)
 }
 
+// WaitingOpen 这张等待卡是否还开着。
+func (p *Projection) WaitingOpen(menuID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	card := p.st.get(p.waitingID(menuID))
+	return card != nil && card.State == wire.ConvWaitOpen
+}
+
+// DropWaiting 整张撤回一张开着的等待卡，不留结论。
+func (p *Projection) DropWaiting(menuID string) {
+	p.mu.Lock()
+	id := p.waitingID(menuID)
+	if card := p.st.get(id); card != nil && card.State == wire.ConvWaitOpen {
+		if card.ActionID != "" {
+			p.clearAwaitingLocked(card.ActionID)
+		}
+		p.st.retract(id)
+		p.live.dropCard(menuID)
+	}
+	delete(p.openWaits, id)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
+// CloseAnsweredWaiting 把一张开着的卡收成「已回答」。认到了动作的记下来：记录随后给出拒绝结果时改正一次。
+func (p *Projection) CloseAnsweredWaiting(menuID string) {
+	p.mu.Lock()
+	id := p.waitingID(menuID)
+	if card := p.st.get(id); card != nil && card.State == wire.ConvWaitOpen {
+		it := *card
+		it.State, it.Answer = wire.ConvWaitAnswered, ""
+		if it.ActionID != "" {
+			p.live.graced[it.ActionID] = id
+		}
+		p.st.put(it)
+		if it.ActionID != "" {
+			p.clearAwaitingLocked(it.ActionID)
+		}
+		p.live.dropCard(menuID)
+	}
+	delete(p.openWaits, id)
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
 // MenuGone 确认菜单从屏幕上消失（进入宽限）：这张卡认领的动作不再算「等批准」，按真实状态显示。
 func (p *Projection) MenuGone(menuID string) {
 	p.mu.Lock()

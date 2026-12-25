@@ -1161,5 +1161,13 @@
   "tool.put_action_doc.kind": "通常省略，按档案路径推断。",
   "tool.put_action_doc.machine": "正文里的本机路径属于哪台电脑。不填就是写入者对话所在的电脑。",
   "tool.dispatch_lane.details": "会话（工具里叫 action）：按成员名单派出一个成员。派出可直接带承载；分拣新成员可直接在成员声明中带 agent/model/effort/machineId/workspace 或 tier。缺计划承载时自动使用 set_launch 的启动设定，返回 carrierDefaults；也没有默认则 lane_carrier_required 附最小正确示例。服务端校验后复用会话派活授权；缺授权转用户决策卡，同一 idempotencyKey 重试只派一次。",
-  "tool.dispatch_lane.example": "kite_bind_action_project {\"actionId\":\"tk_example\",\"expectedRevision\":2,\"binding\":{\"projects\":[{\"robinProjectId\":\"p_example\",\"milestoneIds\":[\"m_example\"]}]}}\nkite_put_action_doc {\"actionId\":\"tk_example\",\"path\":\"{briefs}/TOOLS.md\",\"content\":\"Task brief\"}\nkite_update_action_dossier {\"actionId\":\"tk_example\",\"expectedRevision\":4,\"ops\":[{\"op\":\"upsert_lane\",\"lane\":{\"laneKey\":\"TOOLS\",\"title\":\"Tool calls\",\"brief\":{\"path\":\"{briefs}/TOOLS.md\"},\"covers\":[{\"kind\":\"robin_criterion\",\"projectId\":\"p_example\",\"milestoneId\":\"m_example\",\"code\":\"C1\",\"evidenceStage\":\"merge\"}],\"carrier\":{\"planned\":{\"agent\":\"codex\",\"machineId\":\"m_example\",\"workspace\":\"~/worktree/kite\"}}}}]}\nkite_dispatch_lane {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"idempotencyKey\":\"dispatch-tools\"}"
+  "tool.dispatch_lane.example": "kite_bind_action_project {\"actionId\":\"tk_example\",\"expectedRevision\":2,\"binding\":{\"projects\":[{\"robinProjectId\":\"p_example\",\"milestoneIds\":[\"m_example\"]}]}}\nkite_put_action_doc {\"actionId\":\"tk_example\",\"path\":\"{briefs}/TOOLS.md\",\"content\":\"Task brief\"}\nkite_update_action_dossier {\"actionId\":\"tk_example\",\"expectedRevision\":4,\"ops\":[{\"op\":\"upsert_lane\",\"lane\":{\"laneKey\":\"TOOLS\",\"title\":\"Tool calls\",\"brief\":{\"path\":\"{briefs}/TOOLS.md\"},\"covers\":[{\"kind\":\"robin_criterion\",\"projectId\":\"p_example\",\"milestoneId\":\"m_example\",\"code\":\"C1\",\"evidenceStage\":\"merge\"}],\"carrier\":{\"planned\":{\"agent\":\"codex\",\"machineId\":\"m_example\",\"workspace\":\"~/worktree/kite\"}}}}]}\nkite_dispatch_lane {\"actionId\":\"tk_example\",\"laneKey\":\"TOOLS\",\"idempotencyKey\":\"dispatch-tools\"}",
+  "menu.changed": "菜单已变更，点选作废",
+  "menu.answer_taken": "这一框已经有人答过了",
+  "menu.out_of_range": "点选越界",
+  "menu.single_choice": "这是单选，不收勾选",
+  "menu.no_text": "这一项不收内容",
+  "menu.reply_failed": "答复没有送到",
+  "menu.redrawing": "画面还在刷新",
+  "menu.key_failed": "按键没能写进终端"
 }
