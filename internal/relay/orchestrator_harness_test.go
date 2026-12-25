@@ -159,3 +159,39 @@ func TestActionDocumentReferencesRecognizeEnglish(t *testing.T) {
 		t.Fatal("受保护文档里的裸本机路径仍要被拒")
 	}
 }
+
+// A recognised reason does not change which kind of failure an unattended run records.
+func TestHeadlessCallFailureCategories(t *testing.T) {
+	scene := newHarnessScene(t, "tk_failure_categories", 1)
+	for _, tc := range []struct {
+		code             string
+		noFinalMessage   bool
+		unattended, seen string
+	}{
+		{"agent_login_required", false, "unattended_process_failed", "process_failed"},
+		{"agent_version_unsupported", false, "unattended_process_failed", "process_failed"},
+		{"agent_quota_exhausted", true, "unattended_bad_shape", "invalid_result_shape"},
+	} {
+		go func() {
+			for message := range scene.lead.send {
+				var request wire.RemoteAgentRequest
+				if message.json.Type == wire.TypeRemoteAgentRequest && message.json.Decode(&request) == nil {
+					scene.app.handleDaemonFrame("M-lead", mustFrame(t, wire.TypeRemoteAgentResponse, wire.RemoteAgentResponse{
+						ReqID: request.ReqID, TargetMachineID: "M-lead", Status: wire.RemoteStatusError,
+						Error: "agent stopped", ErrorCode: tc.code, NoFinalMessage: tc.noFinalMessage,
+					}))
+					return
+				}
+			}
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		_, err := scene.app.callHeadlessLead(ctx, headlessLeadCall{
+			Owner: "alice", ProjectID: scene.project.ID, MachineID: "M-lead", Agent: "codex",
+			Workspace: "~/work", Purpose: "failure-categories", Prompt: "probe", MaxAttempts: 1, Timeout: 3 * time.Second,
+		})
+		cancel()
+		if got := unattendedFailureCodeOf(err); got != tc.unattended || headlessAuditErrorCode(err) != tc.seen {
+			t.Errorf("%s noFinalMessage=%t: %q / %q (%v)", tc.code, tc.noFinalMessage, got, headlessAuditErrorCode(err), err)
+		}
+	}
+}

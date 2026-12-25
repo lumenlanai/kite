@@ -2412,6 +2412,8 @@ type RemoteAgentResponse struct {
 	// ErrorCode 是 daemon 判定的稳定失败类别；Error 只供诊断，不参与 relay 状态机判断。
 	ErrorCode string                   `json:"errorCode,omitempty"`
 	Detail    *LaunchFlagRefusalDetail `json:"detail,omitempty"`
+	// NoFinalMessage 表示进程正常退出却没有最终结果，而 ErrorCode 给的是认出的原因。
+	NoFinalMessage bool `json:"noFinalMessage,omitempty"`
 	// UnappliedOptions 列出请求中未能应用的可选项，例如 "model" 和 "effort"。
 	//
 	// 它不是错误：调用照常跑完了，只是这台机器上的这一家没有已核实的写法。界面据此如实告诉

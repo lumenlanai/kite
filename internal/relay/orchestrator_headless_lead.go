@@ -1300,7 +1300,11 @@ func (a *App) invokeHeadlessLeadOnce(
 			if message == "" {
 				message = agenttext.T(agenttext.ZH, "d1.legacy.host_call_failed", nil)
 			}
-			switch response.ErrorCode {
+			code := response.ErrorCode
+			if response.NoFinalMessage {
+				code = wire.RemoteAgentErrorResultMissing
+			}
+			switch code {
 			case wire.RemoteAgentErrorTimeout:
 				// 超时的响应可能带着目标进程被收割前最后说的话（daemon 原样带回）。
 				// 它随错误一起交给调用方：执行体那条链会把它收成报告，领队那条链只进审计。
@@ -1308,7 +1312,9 @@ func (a *App) invokeHeadlessLeadOnce(
 					fmt.Errorf("%w: %s", errHeadlessLeadTimeout, message)
 			case wire.RemoteAgentErrorResultMissing:
 				return "", unapplied, fmt.Errorf("%w: %s", errHeadlessLeadBadShape, message)
-			case wire.RemoteAgentErrorStartFailed, wire.RemoteAgentErrorProcessFailed:
+			case wire.RemoteAgentErrorStartFailed, wire.RemoteAgentErrorProcessFailed,
+				wire.RemoteAgentErrorVersionUnsupported, wire.RemoteAgentErrorLoginRequired,
+				wire.RemoteAgentErrorQuotaExhausted, wire.RemoteAgentErrorUnreachable:
 				return "", unapplied, fmt.Errorf("%w: %s", errHeadlessLeadProcessFailed, message)
 			}
 			return "", unapplied, errors.New(message)
