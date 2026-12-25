@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 插件页的列表页：标题行右侧「全部 | 已下载」两个页签，下面一个搜索框，两个页签共用、搜索词换页签时保留。
 // 版面就是设置内容区那一列（.pv-col），条目两列等宽排；标题行、页签与搜索框固定，下面只有一个滚动体（滚动条贴内容区右缘）。
-// 「全部」：官方目录按分类分节（标题 + 一句说明），每项是图标、名称、一句描述，右侧「添加」或「已下载」；搜索时换成一张不分节的结果。
+// 「全部」：官方目录按分类分节（标题 + 一句说明），每项是图标、名称、一句描述，右侧「安装」或「已下载」；搜索时换成一张不分节的结果。
 // 「已下载」：需要你处理的单列一节在最上，其余按形态分节（插件 / 自建 · 服务 / 自建 · 说明），节可折叠，每项带「更多」菜单。
 // 读取中、读不到、没有结果都替换那一节自己的内容；提示一律浮层，不往文档流里插条幅；节头不吸顶。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -84,7 +84,7 @@ const isUrl = computed(() => looksLikeInstallUrl(query.value))
 const c = props.catalog
 const cats: AddCategory[] = ['all', ...CATALOG_CATEGORIES]
 const shown = computed<CatalogCategory[]>(() => (category.value === 'all' ? CATALOG_CATEGORIES : [category.value]))
-function openListing(x: PluginListing) { if (x.installId) emit('pick', x.installId); else emit('install', x) }
+function openListing(x: PluginListing) { const id = c.installedId(x); if (id) emit('pick', id); else emit('install', x) }
 
 // ── 一个滚动体：记住离开时的位置；搜索结果滚到底取下一页 ──
 const scrollEl = ref<HTMLElement | null>(null)
@@ -135,7 +135,7 @@ function toFind() {
       <div class="pv-col" data-testid="plugins-column">
         <!-- ═══ 全部 ═══ -->
         <template v-if="tab === 'all'">
-          <div v-if="!isUrl" class="pvo-chips" role="group" :aria-label="pt('plugins.add.catLabel')">
+          <div v-if="!isUrl && !c.unconfigured.value" class="pvo-chips" role="group" :aria-label="pt('plugins.add.catLabel')">
             <button v-for="k in cats" :key="k" type="button" class="pvo-chip" :aria-pressed="category === k" :data-testid="`plugins-cat-${k}`" @click="category = k">{{ pt(k === 'all' ? 'plugins.add.cat.all' : `plugins.cat.${k}`) }}</button>
           </div>
 
@@ -151,6 +151,14 @@ function toFind() {
             <p class="pvo-note">{{ pt('plugins.find.fromUrlLine') }}</p>
           </section>
 
+          <!-- 没有设置插件目录：说明原因与下一步 -->
+          <section v-else-if="c.unconfigured.value" class="pvo-sec">
+            <div class="pvo-empty" data-testid="plugins-find-unconfigured">
+              <p>{{ pt('plugins.find.unconfigured') }}</p>
+              <button type="button" class="wb-btn" @click="emit('addUrl')">{{ pt('plugins.add.tab.url') }}</button>
+            </div>
+          </section>
+
           <!-- 搜索：一张不分节的结果，滚到底取下一页 -->
           <section v-else-if="c.searching()" class="pvo-sec" data-testid="plugins-find-results">
             <div v-if="c.results.loading === 'first'" class="pvo-grid" aria-busy="true" :aria-label="pt('plugins.find.loading')"><span v-for="i in 4" :key="i" class="pvo-skel" /></div>
@@ -158,11 +166,11 @@ function toFind() {
             <p v-else-if="!c.results.items.length" class="pvo-none">{{ pt('plugins.find.noMatch') }}</p>
             <template v-else>
               <div class="pvo-grid" role="list">
-                <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x) }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                   <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                   <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
-                  <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
-                  <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
+                  <span v-if="c.installedId(x)" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                  <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>
                 </div>
                 <span v-if="c.results.loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
               </div>
@@ -181,11 +189,11 @@ function toFind() {
               <p v-else-if="!c.sections[k].items.length" class="pvo-none">{{ pt('plugins.find.catEmpty') }}</p>
               <template v-else>
                 <div class="pvo-grid" role="list">
-                  <div v-for="x in c.sections[k].items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                  <div v-for="x in c.sections[k].items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x) }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                     <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                     <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
-                    <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
-                    <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
+                    <span v-if="c.installedId(x)" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                    <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>
                   </div>
                   <span v-if="c.sections[k].loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
                 </div>

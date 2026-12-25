@@ -308,13 +308,14 @@ describe('应用宿主', () => {
     const dep = (name: string, state: string, more = {}) => ({ plugin: name, name: { zh: name, en: name }, minVersion: '1.0.0', optional: false, purpose: { zh: '用途', en: 'Use' }, state, installId: `ad_${name}`, ...more })
     const dependencies = [
       dep('board', 'not_connected'), dep('mail', 'preparing'), dep('files', 'machine_offline', { machineName: '工作站' }), dep('forms', 'tools_missing', { missingTools: [{ zh: '读取表单', en: 'Read forms' }] }),
-      dep('notes', 'missing', { installId: undefined }), dep('extra', 'disabled', { optional: true }),
+      dep('notes', 'missing', { installId: undefined }), dep('plans', 'not_in_catalog', { installId: undefined }), dep('extra', 'disabled', { optional: true }),
     ]
     const sees = { tools: [], hosts: [], runOptions: [], app: [{ id: 'conversations', name: { zh: '查看关联的对话', en: 'View linked conversations' }, detail: { zh: '', en: '' }, state: 'pending' }] }
     const app = { source: 'third_party', dependencies, permissions: sees }
     useAppsStore().setPlugins([plugin({ ...app, appState: 'blocked' })])
     vi.spyOn(pluginsApi, 'list').mockRejectedValue(new Error('offline'))
     vi.spyOn(pluginsApi, 'get').mockRejectedValue(new Error('offline'))
+    vi.spyOn(pluginsApi, 'catalog').mockResolvedValue({ items: [], unconfigured: true })
     api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }] })
     await router.push('/apps/ops')
@@ -322,7 +323,8 @@ describe('应用宿主', () => {
     await flushPromises()
     expect(q('app-not-ready')!.querySelector('h1')!.textContent).toBe('还没准备好')
     const rows = [...document.querySelectorAll('.pdr-row')].map((r) => [r.querySelector('.pdr-s')!.textContent, r.querySelector('button')?.textContent])
-    expect(rows).toEqual([['没有连接账号', '连接'], ['正在准备，不用操作', undefined], ['工作站 不在线', '换一台电脑'], ['缺少：读取表单', '去更新'], ['没有安装', '安装']])
+    expect(rows).toEqual([['没有连接账号', '连接'], ['正在准备，不用操作', undefined], ['工作站 不在线', '换一台电脑'], ['缺少：读取表单', '去更新'], ['没有安装', '安装'], ['还没有设置插件目录', undefined]])
+    expect([q('app-not-ready-next')!.querySelector('p')!.textContent, q('app-not-ready-browse')!.textContent]).toEqual(['请联系管理员设置插件目录，设置好后就能在这里安装。', '看看插件目录'])
     expect(api.openView).not.toHaveBeenCalled()
     q('plugin-dep-go-board')!.click()
     await flushPromises()

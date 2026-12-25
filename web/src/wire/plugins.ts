@@ -286,6 +286,8 @@ export interface PluginInstallResult {
 export interface PluginCatalogPage {
   items: PluginListing[]
   nextCursor?: string
+  /** 这个云鸢没有设置插件目录：没有东西可列，也不是没找到。 */
+  unconfigured?: boolean
 }
 
 export interface AddonHostHello {

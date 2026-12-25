@@ -79,6 +79,13 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   })
   // 分组在读取列表时定下，之后启用 / 停用 / 登录等状态变化只改这一项自己的状态点与副行，不在两组之间跳、不挤动别的行；下次读取列表再归位。
   const placed = ref<Record<string, HubGroup>>({})
+  // 只有「需要你处理」的事办好了（连上账号等）例外：那一项当场归到自己的节，不留在里面等下次读取。
+  function settlePlaces() {
+    for (const x of list.value ?? []) {
+      const at = placed.value[x.installId]
+      if (!at || (at === 'need' && x.state !== 'disabled')) placed.value[x.installId] = groupOf(x)
+    }
+  }
   const placeOf = (x: PluginView) => placed.value[x.installId] ?? groupOf(x)
   const off = (x: PluginView) => (x.state === 'disabled' ? 1 : 0)
   const groups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: matched.value.filter((x) => placeOf(x) === g).sort((a, b) => off(a) - off(b)) })).filter((g) => g.items.length))
@@ -114,6 +121,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     failed.value = false
     try {
       list.value = await pluginsApi.list()
+      changes++
       placed.value = Object.fromEntries(list.value.map((x) => [x.installId, groupOf(x)]))
       report()
       void hydrate()
@@ -124,19 +132,34 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
   function replace(p: PluginView) {
     if (!list.value) return
+    changes++
     list.value = list.value.some((x) => x.installId === p.installId) ? list.value.map((x) => (x.installId === p.installId ? p : x)) : [p, ...list.value]
+    settlePlaces()
     report()
   }
 
   /** 启停、连接、更新一个插件，会改变用到它的应用的状态：有这样的应用时悄悄重读一次列表。 */
   async function refreshApps() {
-    if (!list.value?.some((x) => x.dependencies?.length)) return
+    if (list.value?.some((x) => x.dependencies?.length)) await refresh()
+  }
+  /** 悄悄重读列表：别处（对话里、另一台设备上）装上或卸载的也对得上。读的时候这里又改过，这一份就作废。 */
+  let changes = 0
+  async function refresh() {
+    if (!list.value) return
+    const mine = ++changes
     try {
-      list.value = await pluginsApi.list()
+      const next = await pluginsApi.list()
+      if (mine !== changes) return
+      list.value = next
+      settlePlaces()
       report()
       void hydrate()
-    } catch { /* 这次没读到，下次读列表再归位 */ }
+    } catch { /* 这次没读到，下次再归位 */ }
   }
+  // 流程开着时不在背后换掉它手里的那一项（等授权的那一步自己会看结果）。
+  const onBack = () => { if (document.visibilityState === 'visible' && view.value.v === 'detail') void refresh() }
+  onMounted(() => { window.addEventListener('focus', onBack); document.addEventListener('visibilitychange', onBack) })
+  onBeforeUnmount(() => { window.removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack) })
   /** 应用用到的插件那一行上的按钮：启用当场办，其余去那个插件自己的界面。 */
   function onDep(d: PluginDependency, a: DepAct) {
     if (a === 'enable') return void act('enable', d.installId)
@@ -255,6 +278,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     const name = before ? pname(before) : ''
     if (kind === 'uninstall' && before) {
       // 卸载后回到列表页「已下载」。
+      changes++
       list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
       report()
       selId.value = ''
@@ -365,6 +389,6 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
 
   return {
     list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
-    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
+    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }

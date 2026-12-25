@@ -243,7 +243,7 @@ func publishLoopPlugin(t *testing.T, app *App, name, version, extra string) {
 }
 
 func loopDependency(plugin, minVersion string, optional bool) string {
-	return fmt.Sprintf(`{"plugin":%q,"minVersion":%q,"tools":["read","drop"],"optional":%t,"purpose":{"en":"Data","zh":"数据"}}`, plugin, minVersion, optional)
+	return fmt.Sprintf(`{"plugin":%q,"minVersion":%q,"tools":["read","drop"],"optional":%t,"displayName":{"en":"Data %s","zh":"数据 %s"},"purpose":{"en":"Data","zh":"数据"}}`, plugin, minVersion, optional, plugin, plugin)
 }
 
 // publishLoopApp lists an app with dependencies. It keeps the upstream of the
@@ -343,6 +343,7 @@ func testAppDependencies(t *testing.T) {
 
 	preview, short := installLoopApp(t, web, "loopshort", "short", "", "")
 	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(preview.Dependencies))
+	mcpCheck.Equal(t, wire.LocalText{EN: "Data ghost", ZH: "数据 ghost"}, preview.Dependencies[0].Name)
 	mcpCheck.Equal(t, "incomplete ghost:failed kettle:failed loopshort:pending", stepStatuses(short))
 	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "loopnest"})
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_dependency_nested")

@@ -4,7 +4,7 @@
 import { lt } from '../../util/opsFormat'
 import { t, type MessageKey } from '../../i18n'
 import type { PluginDependency } from '../../wire/plugins'
-import { depAct, depReason, type DepAct, type DepRun } from './dependency'
+import { depAct, depReason, type CatalogState, type DepAct, type DepRun } from './dependency'
 
 const props = defineProps<{
   items: PluginDependency[]
@@ -15,6 +15,7 @@ const props = defineProps<{
   /** 安装确认里只给「去更新 / 去卸载」：其余的安装时会一起办好。 */
   installing?: boolean
   busy?: string
+  catalog?: CatalogState
 }>()
 const emit = defineEmits<{ go: [dep: PluginDependency, act: DepAct] }>()
 const first = (d: PluginDependency) => !!props.updateFirst?.includes(d.plugin)
@@ -30,7 +31,7 @@ const act = (d: PluginDependency) => {
       <span class="pdr-l">
         <span class="pdr-n"><b>{{ lt(d.name) }}</b><span v-if="d.optional" class="wb-tag">{{ t('apps.dep.optional') }}</span></span>
         <span v-if="lt(d.purpose)" class="pdr-p">{{ lt(d.purpose) }}</span>
-        <span class="pdr-s" :class="{ ok: d.state === 'ready' }" :title="depReason(d, first(d))">{{ depReason(d, first(d)) }}</span>
+        <span class="pdr-s" :class="{ ok: d.state === 'ready' }" :title="depReason(d, first(d), catalog)">{{ depReason(d, first(d), catalog) }}</span>
       </span>
       <span class="pdr-r">
         <span v-if="run?.[d.plugin]" class="wb-tag" :class="{ az: run[d.plugin] === 'running', ok: run[d.plugin] === 'done', bad: run[d.plugin] === 'failed' }">{{ t(`apps.dep.run.${run[d.plugin]}` as MessageKey) }}</span>

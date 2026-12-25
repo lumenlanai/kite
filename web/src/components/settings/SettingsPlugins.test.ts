@@ -231,7 +231,8 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await click(tid('plugins-crumb-root'))
   expect(selectedTab()).toBe('全部')
 
-  // 点第二页之外一项的「添加」：inspect 带它的 name / version；进安装确认，设置之外不叠弹框；「‹ 返回」回列表页
+  // 点第二页之外一项的「安装」：inspect 带它的 name / version；进安装确认，设置之外不叠弹框；「‹ 返回」回列表页
+  expect($(tid('plugins-find-add-beta'))!.textContent).toBe('安装')
   await click(tid('plugins-find-add-beta'))
   expect(reqs.filter((r) => r.path === '/plugins/inspect').map((r) => r.body)).toEqual([{ name: 'beta', version: '1.0.0' }])
   expect($(tid('plugin-add-confirm'))).not.toBeNull()
@@ -411,6 +412,16 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   await vi.waitFor(() => expect(toasts()).toEqual(['Installed 乙发信. New conversations can use it.']))
   for (const x of useToasts().items.value) dismissToast(x.id)
   await click(tid('plugins-crumb-root'))
+  // 装上后「全部」立刻是「已下载」，目录不用重取；在别处卸载、又在别处装上，回到页面也对得上。
+  const betaMark = () => [$(`${tid('plugins-find-beta')} .pvo-mark`)?.textContent, !!$(tid('plugins-find-add-beta'))]
+  expect(betaMark()).toEqual(['Installed', false])
+  const beta = store.find((x) => x.installId === 'ad_beta')!
+  for (const [elsewhere, want] of [[store.filter((x) => x !== beta), [undefined, true]], [[...store], ['Installed', false]]] as const) {
+    store = elsewhere as Json[]
+    window.dispatchEvent(new Event('focus'))
+    await wait()
+    expect(betaMark()).toEqual(want)
+  }
   await clickTab(1)
 
   // 应用行的「打开」：关掉设置、去 /apps/{名字}
@@ -453,7 +464,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
 it('安装并连接账号：点下去当场开窗，装好才换成授权页；装失败关窗；取消带这一次的编号；登记应用换掉在用的要再点一次', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')
   const { useSettingsUiStore } = await import('../../stores/settingsUi')
-  const site = { connectSite: lt('云帆', 'Sailboard') }
+  const site = { connectSite: lt('云帆账号', 'Sailboard account') }
   const oauth = { id: 'login', kind: 'oauth', label: lt('授权'), recipients: [{ kind: 'kite_signs', hosts: ['api.example.test'] }], scopes: [] }
   const perms = (m: Json) => ({ tools: [], hosts: [], runOptions: [], ...site, connect: [m] })
   const view = (m: Json, connection: Json) => base({ installId: 'ad_beta', name: 'beta', displayName: lt('乙看板'), credentialState: 'needs_binding', permissions: perms(m), connection })
@@ -495,6 +506,13 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
   handed = false
   await click(tid('plugins-find-add-beta'))
   expect($(tid('plugin-add-confirm'))!.textContent).toContain('它会在云端运行，接触不到你的密钥。')
+  // 对方名称自己就以「账号」结尾：标题里不重复。
+  const connectTitle = () => $$(`${tid('plugin-add-confirm')} .wb-sec`).map((x) => x.textContent).filter((x) => /^(连接你的|Connect your)/.test(x!))
+  expect(connectTitle()).toEqual(['连接你的云帆账号'])
+  locale.value = 'en'
+  await wait()
+  expect(connectTitle()).toEqual(['Connect your Sailboard account'])
+  locale.value = 'zh'
   await click(tid('plugin-install'))
   expect(windows).toEqual([{ closed: true, at: '', postsBefore: 0 }])
   installOk = true
@@ -515,6 +533,14 @@ it('安装并连接账号：点下去当场开窗，装好才换成授权页；�
     ['PUT', { methodId: 'login', clientId: 'cid', clientSecret: 'shh' }], ['PUT', { methodId: 'login', clientId: 'cid', clientSecret: 'shh', confirm: true }],
   ])
   expect($(tid('plugin-connect-app'))).toBeNull()
+  // 授权完成回到这一页：那一项当场离开「需要你处理」，不用刷新。
+  await click(tid('plugin-connect-go'))
+  store = store.map((x) => (x.installId === 'ad_beta' ? { ...view(oauth, { status: 'connected', methodId: 'login' }), credentialState: 'ready' } : x))
+  window.dispatchEvent(new Event('focus'))
+  await vi.waitFor(() => expect($(tid('plugin-detail'))).not.toBeNull())
+  await click(tid('plugins-crumb-root'))
+  await clickTab(1)
+  expect([rows('need').includes('ad_beta'), rows('package').includes('ad_beta')]).toEqual([false, true])
 })
 
 it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上弹出更换框，找不到就说明；保管应用里的先换值，要重新允许时打开它的框并预选那一把', async () => {
@@ -689,12 +715,14 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   // 读取与检查更新按这里给的回；null 是照常。更新提交后版本号不变，要到下一次读详情才换过来。
   let refuse: Json | null = null
   let submitted = false
+  let noCatalog = false
   // 检查到的确认哈希、提交的回法、提交之后读详情看到的样子。
   let hash = 'h-1'
   let rejected = false
   let after: Json = { availableVersion: undefined }
   let posts = 0
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (noCatalog && url.includes('/plugins/catalog')) return reply(200, { items: [], unconfigured: true })
     if (refuse && /(inspect|check-update)$/.test(url)) return reply(422, refuse)
     if (url.endsWith('/mcp/egress-machines')) return reply(200, { machines: [{ id: 'm1', name: '台式机', state: 'online' }, { id: 'm2', name: '笔记本', state: 'online' }] })
     if (url.endsWith(':check-update') && !hash) return reply(200, store[0])
@@ -806,6 +834,12 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
     await click(tid('plugin-back'))
     await type(tid('plugins-search'), '')
   }
+  // 没有设置插件目录：整页说明原因与下一步，不说成哪一类没有插件。
+  noCatalog = true
+  await click(tid('plugins-cat-ops'))
+  expect([$(tid('plugins-find-unconfigured'))!.querySelector('p')!.textContent, pane().textContent!.includes(t('plugins.find.catEmpty'))]).toEqual(['这个云鸢还没有设置插件目录，所以这里没有可以安装的插件。请联系管理员设置，或从地址安装。', false])
+  await click(`${tid('plugins-find-unconfigured')} button`)
+  expect($(tid('plugin-add-url'))).not.toBeNull()
 }, 15_000)
 
 it('安装应用：权限逐项选完才能装；停在半路从断点接着装；停用、更新、卸载前后说清影响到谁', async () => {
