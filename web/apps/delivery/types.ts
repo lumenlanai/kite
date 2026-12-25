@@ -103,7 +103,10 @@ export interface DeliveryVersion {
   history: DeliveryRound[]
   candidate?: string
   candidateAt?: LocalText
+  /** 真的发布过才有；没写日子时两种语言都是空的 */
   releasedAt?: LocalText
+  /** 里程碑现在的状态；没有里程碑就不给 */
+  state?: DeliveryMilestone['status']
   /** 要修 / 还差 / 下不了结论的条数 */
   n?: number
   /** 要修的条目记到哪里 */
@@ -133,7 +136,8 @@ export interface DeliveryMilestone {
   /** 只有发布记录的版本没有名称、目标和条数 */
   name?: LocalText
   goal?: LocalText
-  status: 'planned' | 'active' | 'released' | 'abandoned'
+  /** released 只给有发布记录的；其余照里程碑写 */
+  status: 'planned' | 'active' | 'suspended' | 'closed' | 'released' | 'abandoned'
   met?: number
   /** 全部条数，含转走的 */
   total?: number

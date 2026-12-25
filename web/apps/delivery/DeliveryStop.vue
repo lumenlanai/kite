@@ -7,7 +7,7 @@ import { t } from './i18n'
 import { spoken, when, type Stop } from './journey'
 const props = defineProps<{ main: Stop; one: Stop }>()
 const emit = defineEmits<{ pick: [id: string]; open: [version: string] }>()
-const TONE = { planned: 'neutral', active: 'info', released: 'ok', abandoned: 'neutral' } as const
+const TONE = { planned: 'neutral', active: 'info', suspended: 'neutral', closed: 'neutral', released: 'ok', abandoned: 'neutral' } as const
 const facts = computed(() => {
   const s = props.one
   return [

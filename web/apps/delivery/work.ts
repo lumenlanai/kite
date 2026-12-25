@@ -2,7 +2,7 @@
 import { lt, t } from './i18n'
 import { PHASES, STEPS, actLabel, type Phase } from './steps'
 import { versionIn } from './texts'
-import type { DeliveryAct, DeliveryRequirement, DeliverySession, DeliveryVersion, Source } from './types'
+import type { DeliveryAct, DeliveryMilestone, DeliveryRequirement, DeliverySession, DeliveryVersion, Source } from './types'
 
 /** 完全读不到（没有旧内容可看）。 */
 export const lost = (v: DeliveryVersion, s: Source) => v.failed?.[s] === true
@@ -16,7 +16,12 @@ const ORDER: Record<DeliverySession['state'], number> = { waiting: 0, running: 1
 export const ordered = (list: DeliverySession[]) => [...list].sort((a, b) => ORDER[a.state] - ORDER[b.state])
 /** 某个状态的对话有几个：有总数时用总数，没有才数名单。 */
 export const many = (v: DeliveryVersion, role: DeliverySession['role'], state: 'running' | 'waiting' | 'stalled' | 'offline') => (blind(v) ? 0 : v.tally ? v.tally[state] : count(byRole(v, role), state))
-export const releasedText = (v: DeliveryVersion) => (lt(v.releasedAt) ? t('delivery.head.released', { at: lt(v.releasedAt) }) : t('delivery.journey.released'))
+/** 这一版现在的状态，首页、历程和发布那一段都用它：有发布记录才是「已发布」，其余照里程碑写。 */
+export const stateOf = (v: DeliveryVersion): DeliveryMilestone['status'] => (v.releasedAt ? 'released' : v.state ?? 'active')
+/** 发布了，或里程碑已经收尾 */
+export const ended = (v: DeliveryVersion) => ['released', 'closed'].includes(stateOf(v))
+export const stateName = (v: DeliveryVersion) => t(`delivery.journey.${stateOf(v)}`)
+export const releasedText = (v: DeliveryVersion) => (lt(v.releasedAt) ? t('delivery.head.released', { at: lt(v.releasedAt) }) : stateName(v))
 /** 它最近说的一句；内容要打开才能看的照实说，还没去读就空着。 */
 export const saidBy = (s: DeliverySession) => (s.state === 'unavailable' ? '' : lt(s.said) || lt(s.lines?.[s.lines.length - 1]?.text) || (s.lines === undefined ? '' : t(s.lines ? 'delivery.out.none' : 'delivery.out.unreadable')))
 export const count = (list: DeliverySession[], state: DeliverySession['state']) => list.filter((s) => s.state === state).length
@@ -84,7 +89,7 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
     if (b && a === b) return { mark: 'done' as const, text, fill: 1 }
     const stopped = many(v, 'dev', 'stalled')
     if (stopped) return { mark: 'stuck' as const, text: t('delivery.stage.stopped', { n: stopped }), fill: a / b }
-    return a || (b && v.releasedAt) || many(v, 'dev', 'running') ? { mark: 'now' as const, text, fill: a / b } : todo()
+    return a || (b && ended(v)) || many(v, 'dev', 'running') ? { mark: 'now' as const, text, fill: a / b } : todo()
   }
   const accept = () => {
     if (lost(v, 'flicker')) return gone
@@ -102,6 +107,7 @@ export function stagesOf(v: DeliveryVersion): Stage[] {
     if (lost(v, 'github') && !v.candidate) return gone
     if (v.step === 'mismatch') return { mark: 'stuck' as const, text: t('delivery.stage.mismatch'), fill: 0 }
     if (v.releasedAt) return { mark: 'done' as const, text: releasedText(v), fill: 1 }
+    if (ended(v)) return todo(t('delivery.stage.noRelease'))
     if (v.step === 'passed' || v.step === 'releasable') return { mark: 'wait' as const, text: t('delivery.stage.ready'), fill: 0 }
     return todo(v.candidate ? t('delivery.stage.candidate', { name: v.candidate }) : undefined)
   }
@@ -116,7 +122,7 @@ export interface Move { text: string; act: DeliveryAct; second?: DeliveryAct; mi
 export function moveOf(v: DeliveryVersion): Move {
   const s = STEPS[v.step]
   // 代码仓读不到、又不知道有没有候选，也判断不了
-  const gone = v.step === 'setup' ? undefined : (['robin', 'flicker'] as const).find((x) => lost(v, x)) ?? (lost(v, 'github') && !v.candidate && !v.releasedAt ? 'github' as const : undefined)
+  const gone = v.step === 'setup' ? undefined : (['robin', 'flicker'] as const).find((x) => lost(v, x)) ?? (lost(v, 'github') && !v.candidate && !ended(v) ? 'github' as const : undefined)
   if (gone) return { text: t('delivery.step.unreachable', { source: t(`delivery.source.${gone}`) }), act: 'retry', mine: false, phase: s.phase }
   const base = { act: s.act, second: s.second, mine: !!s.mine, phase: s.phase }
   if (v.step === 'develop') {
@@ -127,7 +133,7 @@ export function moveOf(v: DeliveryVersion): Move {
     return { ...base, text: n ? t(n > 1 ? 'delivery.step.working' : 'delivery.step.workingOne', { n, m: left }) : t('delivery.step.idle', { m: left }) }
   }
   if (v.step === 'plan') return { ...base, text: t(v.hasMilestone && !v.requirements.length ? 'delivery.step.unwritten' : 'delivery.step.plan'), act: many(v, 'plan', 'running') ? 'openSession' : s.act }
-  const text = t(`delivery.step.${v.step}`, { n: v.n ?? 0, name: v.target ?? '' })
+  const text = v.step === 'done' ? stateName(v) : t(v.step === 'reflow' && !v.releasedAt ? 'delivery.step.reflowClosed' : `delivery.step.${v.step}`, { n: v.n ?? 0, name: v.target ?? '' })
   return { ...base, text: v.noRecord ? `${text}${t('delivery.stop')}${t('delivery.noRecord')}` : text }
 }
 

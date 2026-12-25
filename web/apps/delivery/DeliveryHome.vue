@@ -41,8 +41,8 @@ const all = computed(() => t(props.version?.todosMore ? 'delivery.totalMore' : '
     </DeliveryRing>
 
     <header class="dh-say" aria-live="polite">
-      <h1 :class="{ 'is-long': home.mood === 'lost' || home.mood === 'plain' }" data-testid="home-title"><i v-if="version.loading" class="delivery-bone is-title" aria-hidden="true"></i>{{ home.title }}</h1>
-      <p data-testid="home-sub"><DeliveryDays v-if="days" class="dh-days" :days="days" />{{ home.mood === 'plain' ? '' : home.sub }}</p>
+      <h1 :class="{ 'is-long': home.mood === 'lost' || (home.mood === 'plain' && !version.superseded) }" data-testid="home-title"><i v-if="version.loading" class="delivery-bone is-title" aria-hidden="true"></i>{{ home.title }}</h1>
+      <p data-testid="home-sub"><DeliveryDays v-if="days" class="dh-days" :days="days" />{{ home.sub }}</p>
     </header>
 
     <div class="dh-todo" :class="{ 'is-quiet': !first?.title }">

@@ -15,7 +15,7 @@ import road from './icons/journey.svg'
 import { lt, t } from './i18n'
 import { STEPS, actLabel, type Phase } from './steps'
 import type { DeliveryAct, DeliveryVersion, Page, Place } from './types'
-import { blind, byRole, current, handedIn, lost, many, met, moveOf, passed, stagesOf, total, waitingOf, type Stage, type Waiting } from './work'
+import { blind, byRole, current, handedIn, ended, lost, many, met, moveOf, passed, stagesOf, stateName, total, waitingOf, type Stage, type Waiting } from './work'
 
 /** plain：看不到对话，判断不了总体，只说步骤那句话 */
 export type Mood = 'good' | 'mine' | 'stuck' | 'lost' | 'done' | 'plain'
@@ -73,7 +73,7 @@ export function homeOf(v: DeliveryVersion): Home {
   if (v.loading) return { mood: 'plain', phase: 0, title: '', sub: '', busy: false, todos: [], stages: stagesOf(v).map((s) => ({ ...s, mark: 'todo', text: '', fill: 0 })), entries: { sessions: '', reqs: '', output: '', accept: '' } }
   const role = ROLE[m.phase], here = byRole(v, role)
   const running = many(v, role, 'running')
-  const busy = !v.releasedAt && running > 0
+  const busy = !ended(v) && running > 0
   const over = v.step === 'done' || !!v.superseded
   const gone = m.act === 'retry'
 
@@ -91,14 +91,14 @@ export function homeOf(v: DeliveryVersion): Home {
   const mine: HomeTodo[] = v.superseded || gone ? [] : waitingOf(v).map((x) => (x.id === 'step' ? step : x))
   const unsure = blind(v) && !m.mine && !over && !held
   const nobody = !blind(v) && !gone && !over && !held && !m.mine && !running && !reason && !mine.length
-  const mood: Mood = gone ? 'lost' : mine.length || nobody ? 'mine' : over ? 'done' : held || reason ? 'stuck' : unsure ? 'plain' : 'good'
+  const mood: Mood = gone ? 'lost' : mine.length || nobody ? 'mine' : over ? (ended(v) ? 'done' : 'plain') : held || reason ? 'stuck' : unsure ? 'plain' : 'good'
   const todos: HomeTodo[] = gone || (unsure && lost(v, 'kite')) ? [{ ...step, title: '', label: t('delivery.act.retry'), act: 'retry', second: undefined }]
     : nobody ? [step]
     : mood === 'stuck' ? [held ? step : { id: 'stopped', title: reason, from: one ? lt(one.title) : '', label: t('delivery.home.progress'), go: { page: 'sessions', id: one?.id } }]
     : mine
 
   const today = v.daily?.[v.daily.length - 1] ?? 0
-  const sub = mood === 'lost' || mood === 'plain' ? ''
+  const sub = mood === 'lost' || (mood === 'plain' && !v.superseded) ? ''
     : v.superseded ? t('delivery.head.superseded')
     : v.noRecord ? t('delivery.noRecord')
     : v.step === 'develop' && v.daily ? (today ? t('delivery.home.today', { n: today }) : t('delivery.home.todayNone'))
@@ -113,7 +113,7 @@ export function homeOf(v: DeliveryVersion): Home {
     : undefined
   return {
     mood, phase: m.phase, sub, busy, figure, stages: stagesOf(v), todos, entries: entriesOf(v),
-    title: gone ? t('delivery.cant', { source: t(`delivery.source.${(['robin', 'flicker'] as const).find((x) => lost(v, x)) ?? 'github'}`) }) : mood === 'plain' ? m.text : t(`delivery.home.${mood as 'good'}`),
+    title: gone ? t('delivery.cant', { source: t(`delivery.source.${(['robin', 'flicker'] as const).find((x) => lost(v, x)) ?? 'github'}`) }) : over && mood !== 'mine' ? stateName(v) : mood === 'plain' ? m.text : t(`delivery.home.${mood as 'good'}`),
     look: mood === 'good' || (mood === 'plain' && !todos.length) ? { label: t('delivery.home.progress') } : mood === 'done' ? { label: t('delivery.act.viewRelease'), act: 'viewRelease' } : undefined,
   }
 }

@@ -11,6 +11,7 @@ import * as kite from './sources/kite'
 import * as robin from './sources/robin'
 import { dayOf, stamp } from './texts'
 import { STEPS } from './steps'
+import { ended } from './work'
 import type { DeliveryAct, DeliveryChoices, DeliveryFix, DeliveryMilestone, DeliveryOpen, DeliveryPlace, DeliveryProduct, DeliveryRound, DeliverySession, DeliveryVersion, OutputLine, ProductForm, SaveDelivery, Source } from './types'
 
 const SEC = 1000, MIN = 60 * SEC
@@ -34,7 +35,8 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     work: (id: string) => `kite/${id}/work`, sess: (id: string) => `kite/${id}/sessions`, links: (id: string) => `kite/${id}/links`, covers: (id: string) => `kite/${id}/covers`, reports: (id: string, r: string) => `kite/${id}/reports/${r}`, files: (id: string, dir: string) => `kite/${id}/files/${dir}`, out: (s: string) => `kite/output/${s}` }
   const milestones = (p: Setting) => get<robin.Milestone[]>(K.ms(p))
   const milestoneOf = (p: Setting, v: string) => milestones(p)?.find((m) => m.version === v && m.status !== 'abandoned')
-  const releases = (p: Setting) => get<github.Release[]>(K.old(p)) ?? get<github.Release[]>(K.rel(p)) ?? []
+  /** 最近一页随时更新，更早的只在需要时读：两份合起来，同一个标签以最近一页为准 */
+  const releases = (p: Setting) => [...new Map([...get<github.Release[]>(K.old(p)) ?? [], ...get<github.Release[]>(K.rel(p)) ?? []].map((r) => [r.tag, r])).values()]
   const release = (p: Setting, v: string) => releases(p).find((r) => r.final && r.version === v)
   /** GitHub 没装、没连，或没有写仓库：都是看不到代码仓 */
   const noRepo = (p: Setting) => (!p.repo ? true : slots[K.tags(p)]?.why === 'absent' || slots[K.rel(p)]?.why === 'absent' ? 'absent' as const : false)
@@ -56,15 +58,18 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
       mapped: !!p.robinProjectId && !!p.flickerProject,
       requirements: detail ? detail.requirements.length : m?.total ?? 0, met: detail ? detail.requirements.filter((r) => r.met || r.handoff).length : (m?.met ?? 0) + (m?.handedOff ?? 0),
       tagged: !noRepo(p), candidate: candidateOf(p, v),
-      released: out ? { commit: get<github.Tag[]>(K.tags(p))?.find((x) => x.name === out.tag)?.commit } : m?.status === 'released' ? {} : undefined,
+      released: out ? { commit: get<github.Tag[]>(K.tags(p))?.find((x) => x.name === out.tag)?.commit } : m?.status === 'closed' ? {} : undefined,
       plan: a?.plan ?? 'none', rounds: last ? [last] : [], fixFirst: setup.value?.rounds[`${p.id}:${v}`]?.fixFirst,
       recorded: last ? last.bad.filter((id) => all || known.some((x) => robin.cites(x.ref, last.id, id))) : [],
       environment: !!p.environmentUrl, sameSession: !!get<kite.Links>(K.links(`${p.id}:${v}`))?.sameSession,
     }
   }
+  const older = (p: Setting): Want => ({ key: K.old(p), gap: 5 * MIN, run: () => github.releases(app, p.repo!, p.releasePattern || 'v*', candidatePattern(p), true) })
+  /** 做完了，而最近一页发布记录里没有它：要往前翻，才知道是没发布还是发布得早 */
+  const unlisted = (p: Setting, m: robin.Milestone) => { const near = get<github.Release[]>(K.rel(p)); return !!near && !noRepo(p) && m.status === 'closed' && !near.some((r) => r.final && r.version === m.version) }
   /** 判断一版在哪一步要读的内容；读到前面的才知道后面的要不要读。 */
   function basis(p: Setting, v: string): Want[] {
-    const out: Want[] = [], m = milestoneOf(p, v), a = acceptanceOf(p, v), f = factsOf(p, v), last = lastRound(f)
+    const m = milestoneOf(p, v), out: Want[] = m && unlisted(p, m) ? [older(p)] : [], a = acceptanceOf(p, v), f = factsOf(p, v), last = lastRound(f)
     if (m) out.push({ key: K.one(p, m.id), gap: f.candidate ? 5 * MIN : 2 * MIN, run: () => robin.milestone(app, p.robinProjectId!, m.id, stamp) })
     if (a?.round) out.push({ key: K.round(p, a.round), gap: f.released || last?.verdict ? 5 * MIN : MIN, run: () => flicker.round(app, p.flickerProject!, a.round!) })
     if (m && last?.verdict === 'failed') out.push({ key: K.rec(p, m.id), gap: 5 * MIN, run: () => robin.recorded(app, p.robinProjectId!, m.id) })
@@ -86,7 +91,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
   /** 最新的正式版；没有发布记录时看里程碑 */
   const newest = (p: Setting) => {
     const out = releases(p).filter((r) => r.final).map((r) => r.version)
-    return (out.length ? out : (milestones(p) ?? []).filter((m) => m.status === 'released').map((m) => m.version)).sort(compare).pop()
+    return (out.length ? out : (milestones(p) ?? []).filter((m) => m.status === 'closed').map((m) => m.version)).sort(compare).pop()
   }
   const mapped = (p: Setting) => !!p.robinProjectId && !!p.flickerProject
   /** 先看哪一版；要读的还没到齐时是 undefined */
@@ -142,7 +147,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
       if (on) out.push({ key: K.round(p, on), gap: 5 * MIN, run: () => flicker.round(app, p.flickerProject!, on) })
     }
     if (page === 'journey') {
-      if (repo) out.push({ key: K.old(p), gap: 5 * MIN, run: () => github.releases(app, p.repo!, p.releasePattern || 'v*', candidatePattern(p), true) })
+      if (repo) out.push(older(p))
       const one = milestones(p)?.find((x) => (x.status === 'abandoned' ? x.id : x.version) === (on ?? v))
       if (one) out.push({ key: K.one(p, one.id), gap: 5 * MIN, run: () => robin.milestone(app, p.robinProjectId!, one.id, stamp) })
     }
@@ -154,7 +159,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
     const out = newest(p), read = first(p)
     if (!settled(read)) return read
     const versions = new Set([out && acceptanceOf(p, out) ? out : '', current.value ?? '', viewing.value ?? ''].filter(Boolean))
-    return [...read, ...[...versions].flatMap((v) => basis(p, v)), ...(viewing.value ? [workWant(p, viewing.value)] : [])]
+    return [...read, ...((milestones(p) ?? []).some((m) => unlisted(p, m)) ? [older(p)] : []), ...[...versions].flatMap((v) => basis(p, v)), ...(viewing.value ? [workWant(p, viewing.value)] : [])]
   }
   /** 别的产品只看有几件事要处理，不判断在哪一步 */
   function glance(p: Setting): Want[] {
@@ -223,7 +228,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
         return { id: x.id, at: stamp(x.at), version: v, candidate: text(x), total: r ? r.items.length : x.total, passed: r?.items.filter((i) => i.status === 'passed').length, result: r && (r.verdict ?? 'open'), items: r?.items ?? [] }
       }),
       candidate: f.candidate?.name, candidateAt: f.candidate && stamp(releases(p).find((r) => r.tag === f.candidate!.name)?.at),
-      releasedAt: f.released && stamp(out?.at),
+      releasedAt: out && stamp(out.at), state: m?.status,
       n: step === 'reflow' || step === 'blocked' ? rest.length : step === 'verify' ? now?.left ?? items.length : last?.bad.length, target: step === 'reflow' ? patch : v, nowhere: step === 'confirm' && !a?.page,
       noRecord: !!f.released && !failed.flicker && !last && compare(v, latest) >= 0, noRepo: noRepo(p), superseded: compare(v, latest) < 0,
     }
@@ -235,7 +240,9 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
       status: m.status !== 'abandoned' && dates.has(m.version) ? 'released' : m.status, releasedAt: m.status === 'abandoned' ? undefined : dates.get(m.version),
     }))
     for (const [version, releasedAt] of dates) if (!items.some((m) => m.version === version && m.status !== 'abandoned')) items.push({ id: version, version, status: 'released', releasedAt })
-    return { items, loading: mapped(p) && !s, failed: !!s?.why && s.value === undefined }
+    // 做完的那几版发布过没有还没问到：先不画，免得站上的状态变一次
+    const asking = place.value.page === 'journey' && !slots[K.old(p)] && (milestones(p) ?? []).some((m) => unlisted(p, m))
+    return { items, loading: mapped(p) && (!s || asking), failed: !!s?.why && s.value === undefined }
   }
   function productOf(p: Setting): DeliveryProduct {
     const mine = p.id === here.value?.id, v = mine ? current.value : glanceVersion(p)
@@ -274,7 +281,7 @@ export function useDelivery(app: KiteApp, place: Ref<DeliveryPlace>, go: (p: Del
         case 'package': return await kite.visit(app, v.packages.find((y) => y.id === x.id)?.url)
         case 'round': return await kite.visit(app, flicker.roundPage(p.flickerProject!, x.id))
         case 'item': {
-          const round = place.value.page === 'accept' && place.value.id ? place.value.id : currentRound(factsOf(p, v.version))?.id ?? (v.releasedAt && a?.round)
+          const round = place.value.page === 'accept' && place.value.id ? place.value.id : currentRound(factsOf(p, v.version))?.id ?? (ended(v) && a?.round)
           return await kite.visit(app, round ? flicker.roundPage(p.flickerProject!, round) : a?.page)
         }
       }

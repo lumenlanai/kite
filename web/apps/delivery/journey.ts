@@ -2,7 +2,7 @@
 import { homeOf } from './home'
 import { locale, lt, t } from './i18n'
 import type { DeliveryMilestone, DeliveryProduct } from './types'
-import { met, total } from './work'
+import { met, stateOf, total } from './work'
 
 export interface Stop {
   /** 写进地址的编号：平时就是版本号，放弃的可能和别的版本重号，用它自己的编号 */
@@ -50,12 +50,12 @@ export function stopsOf(p: DeliveryProduct, dropped = false): Stop[] {
   const live = p.versions[0]
   for (const v of p.versions) {
     if (v.step === 'setup' || (v.step === 'plan' && !v.requirements.length) || all.some((s) => s.state !== 'abandoned' && s.version === v.version)) continue
-    all.push(stop({ id: v.version, version: v.version, status: v.releasedAt ? 'released' : 'active', met: v.requirements.filter((r) => r.met && !r.handoff).length, total: v.requirements.length, handedOff: v.requirements.filter((r) => r.handoff).length }))
+    all.push(stop({ id: v.version, version: v.version, status: stateOf(v), met: v.requirements.filter((r) => r.met && !r.handoff).length, total: v.requirements.length, handedOff: v.requirements.filter((r) => r.handoff).length }))
   }
   const mine = all.find((s) => s.state !== 'abandoned' && s.version === live.version)
   if (mine && !live.loading) {
     const h = homeOf(live)
-    mine.state = live.releasedAt ? 'released' : 'active'
+    mine.state = stateOf(live)
     mine.met = met(live)
     mine.total = total(live)
     mine.handed = live.requirements.length - total(live)
