@@ -54,7 +54,8 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 		"connect":{"site":{"id":"mosaic","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret","label":{"en":"Token"},
 		"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
 		"delivery":{"mode":"service","header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}}]}`,
-		addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowTestTools})
+		addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowTestTools,
+			assets: map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}})
 	web := relaytestHTTP(router, "alice")
 	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
 		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}})
