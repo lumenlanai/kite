@@ -160,7 +160,7 @@ func (r *permRig) held(screen, tool string, input any) (*permHook, *wire.ConvIte
 	var card *wire.ConvItem
 	r.until("card", func() bool {
 		card = r.card()
-		return card != nil && card.State == wire.ConvWaitOpen && (before == nil || card.MenuID != before.MenuID)
+		return card != nil && card.State == wire.ConvWaitOpen && strings.HasPrefix(card.MenuID, wire.ConvPermissionMenuPrefix) && (before == nil || card.MenuID != before.MenuID)
 	})
 	return h, card
 }
