@@ -130,7 +130,7 @@ func diffFlowVersions(older, newer flowVersionRow) wire.FlowDiff {
 		return flowLines(def)
 	}
 	if lines := flowChanged(outside(older.Definition), outside(newer.Definition)); len(lines) > 0 {
-		out.Steps = append(out.Steps, wire.FlowStepDiff{Label: wire.LocalText{ZH: "流程设置", EN: "Flow settings"}, Change: "changed", Lines: lines})
+		out.Steps = append(out.Steps, wire.FlowStepDiff{Label: flowSentence("flow.blocker.settings_changed", wire.LocalText{}), Change: "changed", Lines: lines})
 	}
 	names := []string{}
 	for name := range newer.Scripts {

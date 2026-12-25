@@ -1397,5 +1397,6 @@
   "flow.blocker.machine_silent": "{name} didn’t respond",
   "flow.blocker.entry_unregistered": "{name} doesn’t have this entry registered",
   "flow.blocker.script_mismatch": "{name}: the script differs from the one in the flow",
-  "flow.blocker.script_not_ready": "{name}: the script can’t run right now"
+  "flow.blocker.script_not_ready": "{name}: the script can’t run right now",
+  "flow.blocker.settings_changed": "Flow settings"
 }

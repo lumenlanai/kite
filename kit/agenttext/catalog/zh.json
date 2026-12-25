@@ -1397,5 +1397,6 @@
   "flow.blocker.machine_silent": "{name} 没有回应",
   "flow.blocker.entry_unregistered": "{name} 上没有登记这个入口",
   "flow.blocker.script_mismatch": "{name} 上的脚本与流程里的不一致",
-  "flow.blocker.script_not_ready": "{name} 上的脚本现在不能运行"
+  "flow.blocker.script_not_ready": "{name} 上的脚本现在不能运行",
+  "flow.blocker.settings_changed": "流程设置"
 }

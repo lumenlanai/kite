@@ -116,7 +116,7 @@ func (p *flowPreview) preflight(check wire.FlowPreflight) {
 	if ready && ok && json.Unmarshal(want, &expected) == nil && reflect.DeepEqual(found, expected) {
 		return
 	}
-	p.block(check.ID, "preflight_failed", flowText("flow.blocker.preflight_failed", check.Label), flowNext("retry_later"))
+	p.block(check.ID, "preflight_failed", flowSentence("flow.blocker.preflight_failed", check.Label), flowNext("retry_later"))
 }
 
 // entry checks a script step against its computer with the read-only probe mode.
@@ -136,10 +136,10 @@ func (p *flowPreview) entry(step wire.FlowStep, frozen *flowFrozenStep) {
 		p.out.Plan.Asks = append(p.out.Plan.Asks, wire.FlowAsk{StepID: step.ID, Label: step.Label, Risk: frozen.Risk, ServiceName: name, Target: name})
 	}
 	block := func(code, kind, next string) {
-		p.block(step.ID, code, flowText("flow.blocker."+kind, wire.LocalText{ZH: name, EN: name}), flowNext(next, "machineId", e.Machine, "entry", e.Entry))
+		p.block(step.ID, code, flowSentence("flow.blocker."+kind, wire.LocalText{ZH: name, EN: name}), flowNext(next, "machineId", e.Machine, "entry", e.Entry))
 	}
 	if owned, err := p.a.ownsMachineStrictChecked(p.owner, e.Machine); err != nil || !owned {
-		p.block(step.ID, "resource_missing", flowText("flow.blocker.machine_missing", step.Label), flowNext("edit_flow"))
+		p.block(step.ID, "resource_missing", flowSentence("flow.blocker.machine_missing", step.Label), flowNext("edit_flow"))
 		return
 	}
 	if _, online := p.a.hub.DaemonConn(e.Machine); !online {

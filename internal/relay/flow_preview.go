@@ -86,8 +86,8 @@ func flowNext(kind string, params ...string) *wire.FlowBlockerNext {
 	return next
 }
 
-// flowText is one sentence in both languages; name fills {name} in each.
-func flowText(key string, name wire.LocalText) wire.LocalText {
+// flowSentence is one sentence in both languages; name fills {name} in each.
+func flowSentence(key string, name wire.LocalText) wire.LocalText {
 	in := func(locale agenttext.Locale, value string) string {
 		return strings.TrimSpace(agenttext.T(locale, key, agenttext.P{"name": value}))
 	}
@@ -136,7 +136,7 @@ func (a *App) previewFlow(ctx context.Context, owner string, in wire.RunInput) (
 		return flowFrozen{}, err
 	}
 	if active != nil {
-		p.block("", wire.FlowErrRunActive, flowText("flow.blocker.run_active", wire.LocalText{ZH: active.VersionLabel, EN: active.VersionLabel}),
+		p.block("", wire.FlowErrRunActive, flowSentence("flow.blocker.run_active", wire.LocalText{ZH: active.VersionLabel, EN: active.VersionLabel}),
 			flowNext("open_run", "runId", active.RunID))
 	}
 	for _, check := range def.Preflight {
@@ -272,7 +272,7 @@ func (p *flowPreview) target(step string, ref wire.FlowTool) (flowTarget, bool, 
 	at, installed := p.index.choose(ref.Plugin, 0)
 	// A site that keeps a tool to itself cannot run the step, connected or not.
 	if installed && p.a.addonToolInternal(p.ctx, at.service, ref.Name) {
-		p.block(step, "site_unsupported", flowText("flow.blocker.site_unsupported", wire.LocalText{}), flowNext("enter_address"))
+		p.block(step, "site_unsupported", flowSentence("flow.blocker.site_unsupported", wire.LocalText{}), flowNext("enter_address"))
 		return out, false, nil
 	}
 	if state.State != "ready" {
@@ -287,7 +287,7 @@ func (p *flowPreview) target(step string, ref wire.FlowTool) (flowTarget, bool, 
 		case "machine_offline":
 			kind, who, next = "offline", wire.LocalText{ZH: state.MachineName, EN: state.MachineName}, "bring_online"
 		}
-		p.block(step, wire.FlowReasonDependencyBlocked, flowText("flow.blocker."+kind, who), flowNext(next, "plugin", ref.Plugin, "installId", state.InstallID))
+		p.block(step, wire.FlowReasonDependencyBlocked, flowSentence("flow.blocker."+kind, who), flowNext(next, "plugin", ref.Plugin, "installId", state.InstallID))
 		return out, false, nil
 	}
 	rows, err := p.a.callableTools(p.ctx, p.index, at)
@@ -296,14 +296,14 @@ func (p *flowPreview) target(step string, ref wire.FlowTool) (flowTarget, bool, 
 	}
 	row, ok := rows[ref.Name]
 	if !ok {
-		p.block(step, wire.FlowReasonDependencyBlocked, flowText("flow.blocker.unavailable", name),
+		p.block(step, wire.FlowReasonDependencyBlocked, flowSentence("flow.blocker.unavailable", name),
 			flowNext("open_plugin", "plugin", ref.Plugin, "installId", at.install.ID))
 		return out, false, nil
 	}
 	out = flowTarget{at: at, tool: p.a.opsCurrentToolRisk(at.service, row)}
 	// A run is judged as an unattended agent, so a switched off ability is off.
 	if opsGate(at.service, out.tool, "flow", false, true) == opsDeny {
-		p.block(step, wire.FlowReasonPolicyDenied, flowText("flow.blocker.permission_off", wire.LocalText{}),
+		p.block(step, wire.FlowReasonPolicyDenied, flowSentence("flow.blocker.permission_off", wire.LocalText{}),
 			flowNext("change_permission", "serviceId", at.service.ID))
 		return out, false, nil
 	}
@@ -398,9 +398,9 @@ func (p *flowPreview) failed(step wire.FlowStep, target flowTarget, err error) {
 		code = wire.FlowReasonDependencyBlocked
 	}
 	// "label: reason", and the setting at fault when there is one.
-	label, reason := flowText("flow.blocker.labelled", step.Label), flowText("flow.blocker."+kind, wire.LocalText{})
+	label, reason := flowSentence("flow.blocker.labelled", step.Label), flowSentence("flow.blocker."+kind, wire.LocalText{})
 	if field != "" {
-		at := flowText("flow.blocker.field", wire.LocalText{ZH: field, EN: field})
+		at := flowSentence("flow.blocker.field", wire.LocalText{ZH: field, EN: field})
 		reason = wire.LocalText{ZH: reason.ZH + at.ZH, EN: reason.EN + at.EN}
 	}
 	space := ""
@@ -488,7 +488,7 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 		if tool.Deletes != nil && (len(shown.Deletes) > tool.Deletes.Max || slices.ContainsFunc(shown.Deletes, func(item wire.OpsPreviewItem) bool {
 			return !slices.Contains(tool.Deletes.Kinds, item.Kind)
 		})) {
-			p.block(step.ID, "delete_exceeds", flowText("flow.blocker.delete_exceeds", step.Label), flowNext("edit_flow"))
+			p.block(step.ID, "delete_exceeds", flowSentence("flow.blocker.delete_exceeds", step.Label), flowNext("edit_flow"))
 		}
 	}
 	p.out.Plan.Asks = append(p.out.Plan.Asks, ask)
@@ -501,7 +501,7 @@ func (p *flowPreview) step(group string, step wire.FlowStep) error {
 func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Money {
 	tool, quote, currency := *step.Tool, shown.Quote, p.def.Limits.Cost.Currency
 	unknown := func() *wire.Money {
-		p.block(step.ID, wire.FlowReasonPriceUnknown, flowText("flow.blocker.step_price_unknown", step.Label), flowNext("change_spec"))
+		p.block(step.ID, wire.FlowReasonPriceUnknown, flowSentence("flow.blocker.step_price_unknown", step.Label), flowNext("change_spec"))
 		return nil
 	}
 	var compute, disk, traffic int64
@@ -527,7 +527,7 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 		// Mbps × seconds ÷ 8 is megabytes, ÷ 1000 gigabytes, × 1.1.
 		traffic = flowRoundUp(new(big.Rat).Mul(big.NewRat(int64(bandwidth)*minutes*60*11, 8*1000*10), big.NewRat(perGB.AmountMinor, 1)))
 		if bandwidth > 0 {
-			p.out.Plan.Cap.TrafficBasis = flowText("flow.blocker.traffic_basis", wire.LocalText{})
+			p.out.Plan.Cap.TrafficBasis = flowSentence("flow.blocker.traffic_basis", wire.LocalText{})
 		}
 		p.out.Plan.Cap.MaxMinutes = max(p.out.Plan.Cap.MaxMinutes, tool.MaxMinutes)
 		p.clock(step, quote.VendorTime)
@@ -535,7 +535,7 @@ func (p *flowPreview) price(step wire.FlowStep, shown opsStoredPreview) *wire.Mo
 	total := &wire.Money{AmountMinor: compute + disk + traffic, Currency: currency}
 	p.compute, p.disk, p.traffic = p.compute+compute, p.disk+disk, p.traffic+traffic
 	if tool.Cap == nil || total.AmountMinor > tool.Cap.AmountMinor {
-		p.overBudget(step.ID, flowText("flow.blocker.over_budget", step.Label))
+		p.overBudget(step.ID, flowSentence("flow.blocker.over_budget", step.Label))
 	}
 	return total
 }
@@ -556,7 +556,7 @@ func (p *flowPreview) overBudget(step string, reason wire.LocalText) {
 func (p *flowPreview) clock(step wire.FlowStep, vendorTime string) {
 	at, err := time.Parse(time.RFC3339, vendorTime)
 	if err == nil && at.Sub(p.now).Abs() > 2*time.Minute {
-		p.block(step.ID, "clock_skew", flowText("flow.blocker.clock_skew", wire.LocalText{}),
+		p.block(step.ID, "clock_skew", flowSentence("flow.blocker.clock_skew", wire.LocalText{}),
 			flowNext("contact_admin"))
 	}
 }
@@ -568,7 +568,7 @@ func (p *flowPreview) budget() {
 	limits := &p.out.Plan.Cap
 	limits.Total, limits.Compute, limits.Disk, limits.Traffic = money(total), money(p.compute), money(p.disk), money(p.traffic)
 	if total > p.def.Limits.Cost.AmountMinor {
-		p.overBudget("", flowText("flow.blocker.total_over_budget", wire.LocalText{}))
+		p.overBudget("", flowSentence("flow.blocker.total_over_budget", wire.LocalText{}))
 	}
 }
 
