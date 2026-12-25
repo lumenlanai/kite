@@ -303,7 +303,33 @@ func (a *App) httpSetAppPermissions(c *gin.Context, actor, installID string) {
 	}
 	a.auditAppPermissions(actor, install, input.Choices)
 	a.settleAppPermissionCards(ctx, actor, install.ID, decisionByUser)
+	// The choice is stored first: if this fails nothing stays allowed, and
+	// choosing again withdraws what is still waiting.
+	if input.Choices["ops_view"] == "deny" || input.Choices["ops_act"] == "deny" {
+		if err := a.withdrawAppOpsCalls(ctx, actor, install.ID); err != nil {
+			addonHTTPResult(c, nil, err)
+			return
+		}
+	}
 	addonHTTPResult(c, a.addonView(ctx, actor, install, service, manifest), nil)
+}
+
+// withdrawAppOpsCalls takes back the confirmations a member has not answered
+// yet for what this application asked to do.
+func (a *App) withdrawAppOpsCalls(ctx context.Context, member, installID string) error {
+	if a.mcp == nil || a.mcp.store.db == nil {
+		return nil
+	}
+	var calls []opsCall
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		calls, err = withdrawAppOpsCallsTx(ctx, tx, installID, member, member, "web")
+		return err
+	})
+	if err == nil {
+		a.postWithdrawnOpsCalls(ctx, calls)
+	}
+	return err
 }
 
 func (a *App) auditAppPermissions(member string, install addonInstall, choices map[string]string) {

@@ -211,7 +211,42 @@ func TestAppPermissions(t *testing.T) {
 	}
 	mcpCheck.Equal(t, "ops_view:allowed ops_act:allowed ", states(alice, old))
 	ops(old, "", "allowed")
-	choose(alice, old, gin.H{"ops_view": "deny"})
+	t.Run("taking a permission back withdraws what waits for the user", func(t *testing.T) {
+		serveSignedAddonFixture(t, app, "official", "1.7.0", "", addonFixtureOptions{name: "opsfix", prefix: "opsfix",
+			category: "ops", tools: `{"ask":{"label":{"en":"Ask"}}}`})
+		installed("opsfix")
+		client := app.mcp.upstream.outbound.client
+		upstream, sent := client.Transport, 0
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			sent++
+			return upstream.RoundTrip(req)
+		})
+		defer func() { client.Transport = upstream }()
+		waiting := func(key string) (out wire.AppCallReply) {
+			reply := alice.Request(http.MethodPost, "/v1/apps/"+old+"/calls", gin.H{"view": "main", "name": "opsfix_ask", "arguments": gin.H{}, "idempotencyKey": key})
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &out))
+			mcpCheck.Equal(t, "needs_confirmation", out.Status, reply.Body.String())
+			return out
+		}
+		first := waiting("revoked")
+		sent = 0
+		choose(alice, old, gin.H{"ops_view": "deny"})
+		stale := alice.Request(http.MethodPost, "/v1/ops/calls/"+first.CallID+"/confirm", gin.H{"previewHash": first.Decision.Preview.PreviewHash})
+		mcpCheck.True(t, strings.Contains(stale.Body.String(), "ops_call_settled"), stale.Body.String())
+		mcpCheck.Equal(t, 0, sent, "a withdrawn call reached the service")
+		var got wire.AppCallReply
+		mcpCheck.NoError(t, json.Unmarshal(alice.Request(http.MethodGet, "/v1/apps/"+old+"/calls/"+first.CallID, nil).Body.Bytes(), &got))
+		mcpCheck.Equal(t, wire.AppErrCallRejected, got.Code)
+		mcpCheck.Equal(t, decisionWithdrawn, cardOf(first.Decision.DecisionIDs[0]).Status)
+		choose(alice, old, gin.H{"ops_view": "allow"})
+		second := waiting("disabled")
+		_, err := app.setAddonState(t.Context(), "user-alice", old, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, decisionWithdrawn, cardOf(second.Decision.DecisionIDs[0]).Status)
+		_, err = app.setAddonState(t.Context(), "user-alice", old, "active", nil)
+		mcpCheck.NoError(t, err)
+		choose(alice, old, gin.H{"ops_view": "deny"})
+	})
 	ops(old, refused, refused)
 	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", old, "web"))
 
