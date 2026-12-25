@@ -716,12 +716,16 @@ type decisionFixtureProjects struct {
 	ext.DisconnectedProjects
 	calls         int
 	confirmations string // 创作服务回来的确认单原文
+	createdAt     time.Time
 }
 
 func (f *decisionFixtureProjects) CreationConfirmationsEnabled() bool { return f.confirmations != "" }
 
 func (f *decisionFixtureProjects) CreationConfirmations(context.Context, string, string) (items []ext.CreationConfirmation, err error) {
 	err = json.Unmarshal([]byte(f.confirmations), &items)
+	for i := range items {
+		items[i].CreatedAt = f.createdAt
+	}
 	return items, err
 }
 
@@ -750,7 +754,11 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 			wantRatio = map[string]any{"id": "3:4", "label": map[string]any{"zh": "竖版 3:4", "en": "Portrait 3:4"}}
 		}
 		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{}})
-		app.projectDocuments = &decisionFixtureProjects{confirmations: "[" + item + "}]"}
+		createdAt, wantCreatedAt := time.Time{}, "0001-01-01T00:00:00Z"
+		if name == "ratio" {
+			createdAt, wantCreatedAt = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC), "2026-03-04T05:06:07Z"
+		}
+		app.projectDocuments = &decisionFixtureProjects{confirmations: "[" + item + "}]", createdAt: createdAt}
 		router := gin.New()
 		app.RegisterRoutes(router)
 		req := httptest.NewRequest(http.MethodGet, "/v1/decisions?kind=create_confirm", nil)
@@ -770,6 +778,9 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 				t.Fatalf("%s %s: %v; HTTP %d %s", name, entry, list, w.Code, w.Body.String())
 			}
 			card := list[0]["createConfirm"].(map[string]any)
+			if _, leaked := card["createdAt"]; leaked || list[0]["createdAt"] != wantCreatedAt {
+				t.Errorf("%s %s createdAt = %v, in card: %v", name, entry, list[0]["createdAt"], leaked)
+			}
 			if got, ok := card["canvas"]; ok != (canvas != "") || !reflect.DeepEqual(got, want) {
 				t.Errorf("%s %s canvas = %v", name, entry, got)
 			}
