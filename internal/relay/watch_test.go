@@ -321,7 +321,7 @@ func TestWatchOutcomesWakeMember(t *testing.T) {
 		if n != 1 || state != "pending" || r.delivered(t, id) {
 			t.Fatalf("对话离线时应有一条待投的通报：n=%d state=%s", n, state)
 		}
-		for _, want := range []string{"notice", "停在：核对", "原因：这一步要用的功能现在不能用", "下一步：检查插件和连接", "未执行：发出新版本"} {
+		for _, want := range []string{"notice", "停在：核对", "原因：这项服务 现在不能用", "下一步：检查插件和连接", "未执行：发出新版本"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("通报缺 %q：\n%s", want, text)
 			}
