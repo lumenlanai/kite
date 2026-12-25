@@ -11,7 +11,7 @@
     "SUBAGENT": {
       "newFunctions": 1,
       "maxNewFunctions": 1,
-      "netTestLines": 68,
+      "netTestLines": 67,
       "maxNetTestLines": 120,
       "reason": "前台子任务运行中可打开：守护进程扩在已有过程请求用例里（一个写文件小闭包），网页加一条找不到后自动再取的用例。"
     }
