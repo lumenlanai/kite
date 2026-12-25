@@ -282,7 +282,7 @@ func (a *App) describeConnection(ctx context.Context, actor string, install addo
 	if !ok || method.OAuth == nil || method.OAuth.App == nil || method.OAuth.App.InstallPage == nil {
 		return
 	}
-	app, err := a.clientAppFor(ctx, b.Issuer, install)
+	app, err := a.clientAppFor(ctx, b.Issuer, install, method)
 	clear(app.ClientSecret)
 	if err == nil && app.InstallURL != "" {
 		out.InstallPage = &wire.PluginLink{Label: wire.LocalText(*method.OAuth.App.InstallPage), URL: app.InstallURL}

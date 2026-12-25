@@ -122,6 +122,12 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 	var cut bool
 	service := d.service
 	if server := d.manifest.Servers[d.definition.Server]; server.URL != "" {
+		// The name changes here and nowhere earlier: confirmation, records and
+		// argument digests are about the manifest's own tool.
+		tool, args, ok := forwardCall(d.manifest, d.tool, d.args)
+		if !ok {
+			return addonAttempt{err: addonProblem{Code: "mcp_input_invalid"}}
+		}
 		execCtx, cancel := context.WithTimeout(ctx, time.Duration(d.timeout)*time.Second)
 		defer cancel()
 		var err error
@@ -135,7 +141,7 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 		err = a.mcp.upstream.withSession(execCtx, service, d.call.Member, binding.version(), credential, false, func(session mcpUpstreamSession) error {
 			sent = true
 			content, _, cut, err = a.mcp.upstream.rpc(execCtx, service, credential, session, "tools/call",
-				map[string]any{"name": d.tool, "arguments": d.args, "_meta": d.meta}, true)
+				map[string]any{"name": tool, "arguments": args, "_meta": d.meta}, true)
 			return err
 		})
 		if err != nil {
@@ -151,9 +157,20 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 		}
 	}
 	out.safe, out.err = formatAddonResult(content, addOnLabelFor(d.manifest.DisplayName, groupLocale(d.en)), d.definition.Risk, d.en, cut, credential)
+	out.err = relayForwarded(d, out.err)
 	var problem addonProblem
 	out.definite = errors.As(out.err, &problem) && problem.Code == "credential_rejected"
 	return out
+}
+
+// relayForwarded keeps another product's words even when its code is one of ours.
+func relayForwarded(d addonDispatch, err error) error {
+	var problem addonProblem
+	if _, forwarded := forwardedTool(d.manifest, d.tool); forwarded && errors.As(err, &problem) && problem.listed {
+		problem.Relay = true
+		return problem
+	}
+	return err
 }
 
 // invokeLocalAddon sends a call to the plugin's computer or the cloud runner.

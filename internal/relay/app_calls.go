@@ -25,6 +25,8 @@ type appIdentity struct {
 	name      string
 	builtin   bool
 	source    wire.PluginSource
+	// view is the application view a call came from, for the audit.
+	view string
 }
 
 var appCoreTools = map[string]bool{
@@ -41,6 +43,16 @@ var appCoreTools = map[string]bool{
 	sessiontools.GetPlugin:          true,
 	"kite_list_servers":             true,
 	"kite_get_server":               true,
+	sessiontools.GetAppData:         true,
+	sessiontools.SetAppData:         true,
+}
+
+// appSelfTools only ever touch the calling application itself, so an
+// application from any source may use them.
+var appSelfTools = map[string]bool{
+	sessiontools.GetAppData: true,
+	sessiontools.SetAppData: true,
+	sessiontools.GetPlugin:  true,
 }
 
 type appRateWindow struct {
@@ -48,9 +60,24 @@ type appRateWindow struct {
 	count int
 }
 
+// Application calls are counted twice: for each member of an install, and for
+// the whole install, which also protects an account the members share.
+const (
+	appCallsPerMember  = 120
+	appCallsPerInstall = 600
+)
+
 type appRateLimiter struct {
 	mu      sync.Mutex
 	windows map[string]appRateWindow
+	pruned  time.Time
+}
+
+// allowAppCall takes a call from the member's share first, so one member who
+// has used theirs up takes nothing from the others.
+func (r *appRateLimiter) allowAppCall(member, installID string, now time.Time) bool {
+	return r.allow(installID+"\x00"+member, appCallsPerMember, time.Minute, now) &&
+		r.allow(installID, appCallsPerInstall, time.Minute, now)
 }
 
 func (r *appRateLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
@@ -59,7 +86,8 @@ func (r *appRateLimiter) allow(key string, limit int, window time.Duration, now 
 	if r.windows == nil {
 		r.windows = make(map[string]appRateWindow)
 	}
-	if len(r.windows) > 4096 {
+	if len(r.windows) > 4096 && now.Sub(r.pruned) >= time.Minute {
+		r.pruned = now
 		for old, value := range r.windows {
 			if now.Sub(value.start) >= window {
 				delete(r.windows, old)
@@ -85,7 +113,7 @@ func (a *App) validateAddonAppManifest(m *addon.Manifest, source wire.PluginSour
 	}
 	if source != "builtin" {
 		for _, selector := range m.App.Uses {
-			if selector == "self:*" {
+			if name, ok := strings.CutPrefix(selector, "kite:"); selector == "self:*" || ok && appSelfTools[appCoreToolName(name)] {
 				continue
 			}
 			if strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:") {
@@ -110,6 +138,8 @@ type appToolTarget struct {
 	core    bool
 	service mcpService
 	tool    mcpCatalogTool
+	// blocked is the dependency that keeps this tool from being called now.
+	blocked *wire.PluginDependency
 }
 
 type appDispatchTarget struct {
@@ -166,7 +196,7 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		case strings.HasPrefix(selector, "kite:"):
 			name := appCoreToolName(strings.TrimPrefix(selector, "kite:"))
-			if appCoreTools[name] && a.isBuiltinInstall(install) {
+			if appSelfTools[name] || appCoreTools[name] && a.isBuiltinInstall(install) {
 				out[name] = appToolTarget{core: true}
 			}
 		case selector == "category:ops":
@@ -206,7 +236,55 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		}
 	}
-	return out, nil
+	// Every application reaches these, and callToolAs alone judges them.
+	for _, permission := range appPermissionTable {
+		for _, name := range permission.tools {
+			out[name] = appToolTarget{core: true}
+		}
+	}
+	return out, a.expandDependencyUses(ctx, actor, manifest, out)
+}
+
+// expandDependencyUses adds the tools of the plugins the app depends on, by
+// plugin name and source. One that is not ready is listed as blocked, so the
+// refusal says why instead of calling the tool undeclared. A name already taken
+// stays: the app's own tools come first, then the dependency declared earlier.
+func (a *App) expandDependencyUses(ctx context.Context, actor string, manifest *addon.Manifest, out map[string]appToolTarget) error {
+	ctx = withPluginIndex(ctx)
+	states, installs, err := a.dependencyStatesFrom(ctx, actor, manifest, 0)
+	if err != nil || len(states) == 0 {
+		return err
+	}
+	index, err := a.pluginIndexFor(ctx, actor)
+	if err != nil {
+		return err
+	}
+	for i, dep := range manifest.Dependencies {
+		at, state := installs[i], states[i]
+		if state.State != "ready" {
+			prefix := dep.Plugin
+			if at.install.ID != "" {
+				prefix = at.install.ToolPrefix
+			}
+			for _, name := range dep.Tools {
+				if _, taken := out[prefix+"_"+name]; !taken {
+					out[prefix+"_"+name] = appToolTarget{blocked: &state}
+				}
+			}
+			continue
+		}
+		callable, err := a.callableTools(ctx, index, at)
+		if err != nil {
+			return err
+		}
+		for _, name := range dep.Tools {
+			row := callable[name]
+			if _, taken := out[row.ExposedName]; !taken {
+				out[row.ExposedName] = appToolTarget{service: at.service, tool: row}
+			}
+		}
+	}
+	return nil
 }
 
 func appCoreToolName(name string) string {
@@ -357,7 +435,16 @@ func (a *App) openAppTool(ctx context.Context, actor, name, subpath string, quer
 		}
 		address += "?" + values.Encode()
 	}
-	return gin.H{"url": address, "title": title}, nil
+	out := gin.H{"url": address, "title": title}
+	states, err := a.dependencyStates(ctx, actor, manifest)
+	if err != nil {
+		return nil, err
+	}
+	if state := appDependencyState(states); state != "ready" {
+		out["appState"] = state
+		out["dependencies"] = slices.DeleteFunc(states, func(dep wire.PluginDependency) bool { return dep.State == "ready" })
+	}
+	return out, nil
 }
 
 func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view string) {
@@ -378,6 +465,9 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 	who := mcpCaller{member: actor, attended: true, via: "app", app: app, en: a.accountAgentLocale(actor) == agenttext.EN}
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
+	}
+	if permission, gated := appToolPermission(name); gated && app != nil {
+		return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
 	}
 	switch {
 	case sessiontools.IsOps(name):

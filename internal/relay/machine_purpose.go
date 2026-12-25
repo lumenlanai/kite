@@ -220,16 +220,17 @@ func (a *App) lockMachineForAdmission(machineID string) func() {
 // sendHeadlessFrame 把无头调用的帧发给目标机。最终的用途复核与下发在同一把 machine lifecycle 锁里：
 // 改用途（machine_purpose_api）持同一把锁，所以过闸之后、下发之前用途被收紧的交错不可能发生。
 // 锁只围住「复核 + 入队」，不围住等回复。
-func (a *App) sendHeadlessFrame(owner, machineID string, frame wire.Frame) error {
+// 返回值是收下这一帧的连接代号。
+func (a *App) sendHeadlessFrame(owner, machineID string, frame wire.Frame) (uint64, error) {
 	unlock := a.lockMachineForAdmission(machineID)
 	defer unlock()
 	if code, _ := a.denyMachinePurpose(owner, machineID); code != "" {
 		if code == machinePurposeUnavailable {
-			return errHeadlessLeadUnavailable // 暂时确认不了用途：按目标暂不可用处理，稍后会重试
+			return 0, errHeadlessLeadUnavailable // 暂时确认不了用途：按目标暂不可用处理，稍后会重试
 		}
-		return errHeadlessLeadMachinePurpose
+		return 0, errHeadlessLeadMachinePurpose
 	}
-	return a.hub.SendToDaemonChecked(machineID, frame)
+	return a.hub.SendToDaemonCheckedGen(machineID, frame)
 }
 
 // targetMissingError 是「固定目标不在候选清单里」的拒绝：先看是不是因为这台电脑设了不派活

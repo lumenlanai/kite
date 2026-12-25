@@ -40,6 +40,7 @@ const (
 type permissionState struct {
 	permissionSwitchMu      sync.Mutex
 	permissionSwitching     map[string]*permissionSwitch
+	permissionResumes       map[string]string // 沿用了用户最后换成的档、还没确认起好的续接：会话 → 运行编号
 	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	permissionRequestMu     sync.Mutex // 串行化换权限记录的读改写
 	// permissionAskGates 按对话串行化申请卡的建、答、撤。锁序最靠前：拿着它可以进上面任何一把，

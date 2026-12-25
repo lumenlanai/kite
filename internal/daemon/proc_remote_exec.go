@@ -81,6 +81,7 @@ func (l *RelayLink) handleRemoteExec(req wire.RemoteExecRequest) {
 // handleRemoteAgent 执行方处理一条 remote.agent.request（在 dispatch 里走 goroutine 调，不堵读循环）。
 func (l *RelayLink) handleRemoteAgent(req wire.RemoteAgentRequest, received ...time.Time) {
 	defer secretEgressGuard().DropScope(req.ReqID)
+	defer l.releaseRemoteAgent(req.ReqID)
 	resp := l.runRemoteAgent(req, received...)
 	if f, err := wire.NewFrame(wire.TypeRemoteAgentResponse, resp); err == nil {
 		l.emit(f)
@@ -197,6 +198,60 @@ func validRemoteExecArgv(argv []string) bool {
 	return true
 }
 
+// headlessProgram 把一次性调用要起的程序解析一次，按它的版本判定能力：判定和启动看同一个路径。
+// code 非空表示这次起不了；不论成败，返回的 managed 都由调用方 releaseManaged。
+func headlessProgram(ctx context.Context, vendor, bin string, features headlessFeatures) (
+	managed *managedCmd, _ headlessFeatures, code, message string,
+) {
+	if isManagedAgentVendor(vendor) {
+		var err error
+		managed, err = managedRuntimeCommand(ctx, vendor)
+		if errors.Is(err, errRuntimeMarkerFailed) {
+			return nil, features, "runtime_marker_failed", ""
+		}
+		if err != nil {
+			return nil, features, wire.RemoteAgentErrorStartFailed, "failed to start agent: " + err.Error()
+		}
+		bin = managed.launch.Exe
+	}
+	if key := wire.VendorOf(vendor); usesHeadlessFeatures(key) {
+		// 查不到版本就不知道参数怎么写，照旧版拼只会换来一句看不懂的报错。
+		f, found := agentRows[key].headless.features(ctx, bin)
+		if !found {
+			return managed, features, wire.RemoteAgentErrorStartFailed, "failed to start agent: program not found on this computer"
+		}
+		if f.refused() {
+			return managed, features, wire.RemoteAgentErrorStartFailed, opencodeUndeterminedRunMessage
+		}
+		features = f
+	}
+	return managed, features, "", ""
+}
+
+// releaseManaged 放掉受管解析锁；本机自己装的那份没有锁。
+func releaseManaged(managed *managedCmd) {
+	if managed != nil {
+		_ = managed.closeResolutionLock()
+	}
+}
+
+// headlessRestart 按同一份程序和参数再起一次。
+func headlessRestart(ctx context.Context, managed *managedCmd, bin string, args []string, env map[string]string) (
+	*exec.Cmd, *managedCmd, error,
+) {
+	if managed == nil {
+		return agentExecCmd(ctx, bin, args), nil, nil
+	}
+	next, err := managed.launch.command(ctx, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	for key, value := range env {
+		next.ephemeralEnv = append(next.ephemeralEnv, key+"="+value)
+	}
+	return next.Cmd, next, nil
+}
+
 // runRemoteAgent 在目标机启动一次性非交互委派并构造回传响应。
 //
 // **安全关键**：headless 委派**绝不加 `--dangerously-skip-permissions`**（见 remoteAgentArgv 注）——跑目标
@@ -261,6 +316,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 
 	childCtx, cancel := context.WithDeadline(workCtx, receivedAt.Add(timeout))
 	defer cancel()
+	if l.bindRemoteAgentStop(req.ReqID, cancel) {
+		resp.Status, resp.Error = wire.RemoteStatusError, "cancelled"
+		return resp
+	}
 
 	agent := req.Agent
 	if agent == "" {
@@ -298,9 +357,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.Error = fmt.Sprintf("unsupported agent %q (vendor %q) for remote delegation", agent, vendor)
 		return resp
 	}
-	if req.ToolProfile == wire.ToolProfileBot || req.PermissionMode == headlessPermissionAutomation {
-		cap := automationCapsFor(vendor)
-		if req.PermissionMode != headlessPermissionAutomation || cap == nil || cap.Carrier != "oneshot" || req.ContextPolicy != "" {
+	if req.ToolProfile == wire.ToolProfileBot || isAutomationPermission(req.PermissionMode) {
+		cap := automationCapForMode(vendor, req.PermissionMode)
+		if !isAutomationPermission(req.PermissionMode) || cap == nil || cap.Carrier != "oneshot" || req.ContextPolicy != "" {
 			resp.Status, resp.ErrorCode = wire.RemoteStatusError, "bot_agent_unsupported"
 			return resp
 		}
@@ -515,9 +574,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		req.EphemeralEnv = nil
 	}
 
-	if sealed {
-		processEnv = envWithout(processEnv, "KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
-	}
+	processEnv = automationProcessEnv(processEnv, sealed)
 
 	keyResult := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
 	keyHanded := false
@@ -595,16 +652,16 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	// OpenCode 2.x 例外：`run --standalone` 认进程 cwd（实测 E25），没有 `--dir`——工作目录改由下面的
 	// cmd.Dir 承担，并且 runDir 放不下去时 cmd.Start 本身就会失败，同样不会在别的目录里动手。
 	var features headlessFeatures = noHeadlessFeatures{}
-	if key := wire.VendorOf(vendor); usesHeadlessFeatures(key) {
-		if f, found := agentRows[key].headless.features(childCtx, spec.Bin); found {
-			if f.refused() {
-				resp.Status = wire.RemoteStatusError
-				resp.ErrorCode = wire.RemoteAgentErrorStartFailed
-				resp.Error = opencodeUndeterminedRunMessage
-				return resp
-			}
-			features = f
-		}
+	// 受管的家本机没有一版能用（低于 minVersion 或损坏）时先在预算内装好；要在判定能力之前，
+	// 判定看的必须是真正要起的那一份。装不上就照旧用电脑上自己装的那份。
+	if err := prepareManagedLaunch(childCtx, vendor); err != nil {
+		l.log.Warn("受管版本没有准备好，照旧用本机已有的那份", zap.String("vendor", vendor), zap.Error(err))
+	}
+	managed, features, code, message := headlessProgram(childCtx, vendor, spec.Bin, features)
+	defer releaseManaged(managed)
+	if code != "" {
+		resp.Status, resp.ErrorCode, resp.Error = wire.RemoteStatusError, code, message
+		return resp
 	}
 	if workdirArgs, needed := headlessWorkdirArgs(vendor, runDir); needed && !features.ownWorkdir() {
 		parts.workdir = workdirArgs
@@ -688,27 +745,15 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return rejectFlag(rejected)
 	}
 
-	var cmd *exec.Cmd
-	var managed *managedCmd
-	// 共用准备入口：受管的家本机没有一版能用（低于 minVersion 或损坏）时先在预算内装好再起；
-	// 装不上就照旧用电脑上自己装的那份（isManagedAgentVendor 随之为 false）。
-	if err := prepareManagedLaunch(childCtx, vendor); err != nil {
-		l.log.Warn("受管版本没有准备好，照旧用本机已有的那份", zap.String("vendor", vendor), zap.Error(err))
+	// 重起和首次启动用同一份程序。
+	attempt := func() (*exec.Cmd, *managedCmd, error) {
+		return headlessRestart(childCtx, managed, spec.Bin, commandArgs(argv), ephemeralEnv)
 	}
-	if isManagedAgentVendor(vendor) {
-		managed, err = managedRuntimeCommand(childCtx, vendor, commandArgs(argv)...)
-		if err != nil {
-			resp.Status = wire.RemoteStatusError
-			resp.ErrorCode = wire.RemoteAgentErrorStartFailed
-			if errors.Is(err, errRuntimeMarkerFailed) {
-				resp.ErrorCode = "runtime_marker_failed"
-			} else {
-				resp.Error = "failed to start agent: " + err.Error()
-			}
-			return resp
-		}
-		defer func() { _ = managed.closeResolutionLock() }()
-		cmd = managed.Cmd
+	var cmd *exec.Cmd
+	var owner *managedCmd
+	if managed != nil {
+		cmd, owner = managed.Cmd, managed
+		cmd.Args = append(cmd.Args, commandArgs(argv)...)
 		for key, value := range ephemeralEnv {
 			managed.ephemeralEnv = append(managed.ephemeralEnv, key+"="+value)
 		}
@@ -834,7 +879,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return resp
 	}
 	launchAt := time.Now()
-	r := runOnce(cmd, managed)
+	r := runOnce(cmd, owner)
 	flagRetried := false
 	for managed == nil && r.exitCode > 0 && !r.timedOut && childCtx.Err() == nil && time.Since(launchAt) <= flagRefusalWindow {
 		gate, reason := gates.refused(argv, r.stderrTail)
@@ -852,7 +897,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, cmd.Env
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		launchAt = time.Now()
 		r = runOnce(retry, nil)
 	}
@@ -864,9 +909,12 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		features.waitStart(childCtx) == nil {
 		l.log.Info("OpenCode 的服务被并发启动挤掉，prompt 尚未被消费，原样重起一次",
 			zap.String("req", req.ReqID), zap.Int("exit", r.exitCode))
-		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
+		retry, retryOwner, err := attempt()
+		if err != nil {
+			return promptFailure(wire.RemoteAgentErrorProcessFailed)
+		}
 		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
-		r = runOnce(retry, nil)
+		r = runOnce(retry, retryOwner)
 	}
 	// 结构化输出收不了尾（headless_stall.go）：还没开始干活（只有开场事件、没调过工具）就原样重跑一次，
 	// prompt 只是被读了、什么都没做；已经动过手的不重跑，免得同一件事做两遍。
@@ -874,12 +922,15 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		l.log.Warn("结构化输出长时间没有任何进展，收掉后原样重跑一次",
 			zap.String("req", req.ReqID), zap.String("vendor", vendor),
 			zap.Duration("window", stallWindow))
-		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
+		retry, retryOwner, err := attempt()
+		if err != nil {
+			return promptFailure(wire.RemoteAgentErrorProcessFailed)
+		}
 		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		streamedFinal = ""
 		streamedCost = nil
 		streamedCostSeen = false
-		r = runOnce(retry, nil)
+		r = runOnce(retry, retryOwner)
 	}
 	if r.promptError != "" {
 		return promptFailure(r.promptError)
@@ -938,6 +989,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.Status = wire.RemoteStatusError
 		resp.Error = fmt.Sprintf("agent exited %d without a successful result", r.exitCode)
 		resp.ErrorCode = wire.RemoteAgentErrorProcessFailed
+		if code := headlessFailureCode(streamed, r.stderr, r.stdout); code != "" {
+			resp.ErrorCode = code
+		}
 		// 把 CLI 输出的失败原因写入诊断。见 remoteAgentDiagnostic。
 		if diagnostic := remoteAgentDiagnostic(r.stderr); diagnostic != "" {
 			resp.Error += "：" + diagnostic
@@ -967,6 +1021,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 			resp.Status = wire.RemoteStatusError
 			resp.Error = "agent completed without a final message in its event stream"
 			resp.ErrorCode = wire.RemoteAgentErrorResultMissing
+			// 有的 CLI 把失败写成事件、照样退 0：认得出原因就说原因。
+			if code := headlessFailureCode(streamed, r.stderr, r.stdout); code != "" {
+				resp.ErrorCode, resp.NoFinalMessage = code, true
+			}
 			if diagnostic := remoteAgentDiagnostic(r.stderr); diagnostic != "" {
 				resp.Error += "：" + diagnostic
 			}
@@ -1047,9 +1105,89 @@ func (l *RelayLink) unregisterRemoteAgentCancel(reqID string) {
 	l.remoteAgentMu.Unlock()
 }
 
+// remoteAgentStop 是一次委派的停止开关。收帧时就登记，取消帧先于起进程、甚至先于请求帧到达都不丢。
+type remoteAgentStop struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	write  bool // 能改文件的自动化：连接一断就停
+	at     time.Time
+}
+
+// remoteAgentStopTTL 是「请求还没到、取消先到」那条记录的保留时长。
+const remoteAgentStopTTL = 10 * time.Minute
+
+// remoteAgentStopLocked 取或建一条停止记录；调用方持有 remoteAgentMu。
+func (l *RelayLink) remoteAgentStopLocked(reqID string) *remoteAgentStop {
+	if stop := l.remoteAgentStops[reqID]; stop != nil {
+		return stop
+	}
+	if l.remoteAgentStops == nil {
+		l.remoteAgentStops = make(map[string]*remoteAgentStop)
+	}
+	for id, old := range l.remoteAgentStops {
+		if old.ctx.Err() != nil && time.Since(old.at) > remoteAgentStopTTL {
+			delete(l.remoteAgentStops, id)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := &remoteAgentStop{ctx: ctx, cancel: cancel, at: time.Now()}
+	l.remoteAgentStops[reqID] = stop
+	return stop
+}
+
+func (l *RelayLink) admitRemoteAgent(req wire.RemoteAgentRequest) {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	if req.ReqID != "" {
+		l.remoteAgentStopLocked(req.ReqID).write = req.PermissionMode == wire.PermissionModeAutomationWrite
+	}
+}
+
+// bindRemoteAgentStop 把这次运行接到它的停止开关上；已经叫停的返回 true。
+// 开关由 releaseRemoteAgent 在运行结束时关掉并删除。
+func (l *RelayLink) bindRemoteAgentStop(reqID string, cancel context.CancelFunc) bool {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	stop := l.remoteAgentStops[reqID]
+	if stop == nil {
+		return false
+	}
+	if stop.ctx.Err() != nil {
+		return true
+	}
+	context.AfterFunc(stop.ctx, cancel)
+	return false
+}
+
+func (l *RelayLink) releaseRemoteAgent(reqID string) {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	if _, running := l.remoteAgentCancel[reqID]; running {
+		return // 同号的重复请求退出时，不动还在跑的那一次
+	}
+	if stop := l.remoteAgentStops[reqID]; stop != nil {
+		stop.cancel()
+		delete(l.remoteAgentStops, reqID)
+	}
+}
+
+// stopAutomationWrites 在连接断开时停掉所有能改文件的自动化：断线后没人能再叫停它。
+func (l *RelayLink) stopAutomationWrites() {
+	l.remoteAgentMu.Lock()
+	defer l.remoteAgentMu.Unlock()
+	for _, stop := range l.remoteAgentStops {
+		if stop.write {
+			stop.cancel()
+		}
+	}
+}
+
 func (l *RelayLink) cancelRemoteAgent(reqID string) {
 	l.remoteAgentMu.Lock()
 	cancel := l.remoteAgentCancel[reqID]
+	if reqID != "" {
+		l.remoteAgentStopLocked(reqID).cancel()
+	}
 	l.remoteAgentMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -1679,6 +1817,54 @@ func remoteAgentDiagnostic(stderr string) string {
 		trimmed = "…" + string(runes[len(runes)-remoteAgentDiagnosticRunes:])
 	}
 	return trimmed
+}
+
+// headlessFailureCode 从 CLI 自己的失败输出里认出原因类别；认不出回空。
+// 宁可不认，不要认错：认错会不再重试，还让用户去登录。所以只看事件流的家——别家的 stdout 是模型正文，
+// 也判断不了它有没有开始干活。事件流里只看错误事件的说明字段；stderr 混着工具进度和命令原文，
+// 只在没有错误事件、也还没有任何模型或工具事件时才看。
+func headlessFailureCode(streamed bool, stderr, stdout string) string {
+	if !streamed {
+		return ""
+	}
+	var reported []string
+	working := false
+	for line := range strings.SplitSeq(stdout, "\n") {
+		var event struct {
+			Type    string          `json:"type"`
+			IsError bool            `json:"is_error"`
+			Error   json.RawMessage `json:"error"`
+			Message json.RawMessage `json:"message"`
+			Result  json.RawMessage `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		switch {
+		case event.Type == "error" || event.Type == "turn.failed" || event.IsError && event.Type == "result":
+			reported = append(reported, string(event.Error), string(event.Message), string(event.Result))
+		case event.Type != "system" && event.Type != "thread.started" && event.Type != "turn.started":
+			working = true
+		}
+	}
+	text := strings.Join(reported, " ")
+	if len(reported) == 0 {
+		if working {
+			return ""
+		}
+		text = remoteAgentDiagnostic(stderr)
+	}
+	switch classifySayHiFailureText(strings.ToLower(text)).errorCode {
+	case wire.AgentSayHiErrorUnsafeCLIVersion:
+		return wire.RemoteAgentErrorVersionUnsupported
+	case wire.AgentSayHiErrorAgentNotLoggedIn:
+		return wire.RemoteAgentErrorLoginRequired
+	case wire.AgentSayHiErrorQuotaExhausted:
+		return wire.RemoteAgentErrorQuotaExhausted
+	case wire.AgentSayHiErrorAgentUnavailable:
+		return wire.RemoteAgentErrorUnreachable
+	}
+	return ""
 }
 
 // logRemoteAgentFailure 让失败在目标机上留痕。

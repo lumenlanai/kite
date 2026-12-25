@@ -49,6 +49,17 @@ func (opsTestApprovers) PutSharedCredentialTx(context.Context, *sql.Tx, string, 
 	return nil
 }
 
+// pushedCards takes the decision updates sent to an open page so far.
+func pushedCards(page *wsConn) (pushed []string) {
+	for _, frame := range collectDaemonFrames(page) {
+		var card decisionView
+		if frame.Type == wire.TypeDecisionUpdated && frame.Decode(&card) == nil {
+			pushed = append(pushed, card.ID+" "+card.Status)
+		}
+	}
+	return pushed
+}
+
 func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "ops-approvers"}, scopes: map[string]ext.MCPScope{"user-alice": {Active: true, TeamID: "A"}}}
 	app, router, daemon := setupMCP(t, opsTestApprovers{mcpTestPolicy: policy, approvers: []string{"user-admin", "user-bob"}})
@@ -75,6 +86,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	first := open(`{"ref":"approve"}`)
 	second := open(`{"ref":"approve"}`)
 	mcpCheck.Equal(t, first.CallID, second.CallID)
+	page := fakeWebConn("user-alice", false)
+	app.hub.addWeb(page)
+	defer app.hub.removeWeb(page)
 	callAttempts := func() int {
 		upstream.mu.Lock()
 		defer upstream.mu.Unlock()
@@ -104,6 +118,8 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.Equal(t, 1, success)
 	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
+	// Answered in one place, the card closes on every other open page.
+	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, pushedCards(page))
 	stored, err := app.opsCalls().get(t.Context(), first.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "succeeded", stored.Status)
@@ -128,6 +144,45 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, outcome, settled.Status)
 		settledBefore = again.CallID
+	}
+	// A long result: whole up to 64 KiB for the caller, its beginning in the
+	// record. The key is all over it, so no cut can miss it.
+	for _, size := range []int{40 << 10, 200 << 10} {
+		upstream.mu.Lock()
+		upstream.rawReply = func(token string) string {
+			return `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"` + strings.Repeat("中 "+token+" ", size/(len(token)+5)) + `"}]}}`
+		}
+		upstream.mu.Unlock()
+		long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opswrites__report_read"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
+		var id string
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT id FROM ops_calls WHERE service_id=? AND risk='read' ORDER BY created_at_ms DESC LIMIT 1", svc.ID).Scan(&id))
+		kept, err := app.opsCalls().get(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		// Not a map: the two can be the same text, and one row would swallow the other.
+		for _, got := range []struct {
+			text string
+			cut  bool
+		}{{string(long.Data), size > 64<<10}, {string(kept.Result), true}} {
+			text, cut := got.text, got.cut
+			mcpCheck.Equal(t, cut, strings.Contains(text, "只给了前面一部分"))
+			mcpCheck.Contains(t, text, "以下内容来自第三方服务")
+			mcpCheck.Contains(t, text, "中 [已隐藏]")
+			mcpCheck.NotContains(t, text, "ops-")
+		}
+		mcpCheck.True(t, len(long.Data) <= 64<<10 && len(kept.Result) < 20<<10, len(long.Data), len(kept.Result))
+		time.Sleep(2 * time.Millisecond) // the next record must sort after this one
+	}
+	// Neither another product's _meta nor a first block that grows when escaped
+	// takes a result past its limit.
+	wide, err := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": strings.Repeat("<", 4000)}, {"type": "text", "text": "body"}},
+		"_meta": gin.H{"vendor/blob": strings.Repeat("m", 44<<10)}})
+	mcpCheck.NoError(t, err)
+	for _, limit := range []int{opsResultMaxBytes, opsAgentResultMaxBytes} {
+		bounded := boundOpsResult(wide, false, limit)
+		mcpCheck.True(t, len(bounded) <= limit, limit, len(bounded))
+		mcpCheck.Contains(t, string(bounded), "kite/truncated")
+		mcpCheck.NotContains(t, string(bounded), "vendor/blob")
 	}
 	after = callAttempts()
 	crashed := open(`{"ref":"interrupted"}`)
@@ -571,14 +626,22 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		app, router, _ := setupMCP(t)
 		view := []byte(`<!doctype html><html><body>ops</body></html>`)
 		builtinDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`
-		serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
+		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"credentials":{"type":"token",
+			"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, addonFixtureOptions{name: "opsfixture", prefix: "opsfixture",
 			category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"ask":{"risk":"unrated","label":{"en":"Ask"}}}`})
-		installAddonFixture(t, app, router, "alice", func() addonInstallInput {
-			preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
-			mcpCheck.NoError(t, err)
-			return addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
-				RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-ops"}
-		}())
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "opsfixture"})
+		mcpCheck.NoError(t, err)
+		web := relaytestHTTP(router, "alice")
+		var installed wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "app-c3-ops"}).Body.Bytes(), &installed))
+		if installed.Plugin == nil {
+			t.Fatal("opsfixture was not installed")
+		}
+		// It waits for its account before it is ready.
+		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+installed.Plugin.ServiceID+"/binding/token", MCPBindingTokenInput{Token: "app-read-fixture"})
+		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
+		awaitAddonActive(t, app, installed.Plugin.InstallID)
 		serveSignedAddonFixture(t, app, "builtin", "1.0.1", "", addonFixtureOptions{name: "ops", prefix: "ops",
 			category: "ops", protocol: "1.1", servers: `{}`, tools: `{}`, app: builtinDecl, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": view}})
 		builtinPreview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "ops"})
@@ -590,7 +653,6 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		appID := builtinInstall.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
-		web := relaytestHTTP(router, "alice")
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)
@@ -646,6 +708,53 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		inProgress := call("app:cost", "opsfixture_ask", map[string]any{"region": "cn"})
 		mcpCheck.Equal(t, "failed", inProgress.Status)
 		mcpCheck.Equal(t, wire.AppErrCallInProgress, inProgress.Code)
+		// A long result: a read hands the application up to 64 KiB, again on a
+		// repeat, while the record keeps the start. A write is not run again.
+		client := app.mcp.upstream.outbound.client
+		prior := client.Transport
+		defer func() { client.Transport = prior }()
+		size, sent := 45<<10, 0
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			req.Body = io.NopCloser(bytes.NewReader(raw))
+			if !bytes.Contains(raw, []byte(`"method":"tools/call"`)) {
+				return prior.RoundTrip(req)
+			}
+			sent++
+			body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{
+				{"type": "text", "text": strings.Repeat("app-read-fixture ", size/17) + "the-end"}}}})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
+				Header: http.Header{"Content-Type": []string{"application/json"}}}, err
+		})
+		for _, test := range []struct {
+			key, tool                 string
+			size, runs                int
+			firstWhole, repeatedWhole bool
+		}{
+			{"app:long-read", "opsfixture_read", 45 << 10, 2, true, true},
+			{"app:long-write", "opsfixture_write", 45 << 10, 1, false, false},
+			{"app:longer-read", "opsfixture_read", 200 << 10, 2, false, false},
+		} {
+			size, sent = test.size, 0
+			before := countCalls()
+			for _, whole := range []bool{test.firstWhole, test.repeatedWhole} {
+				got := call(test.key, test.tool, map[string]any{})
+				text := string(got.Result)
+				mcpCheck.Equal(t, "done", got.Status, test.key)
+				mcpCheck.Equal(t, whole, strings.Contains(text, "the-end"), test.key)
+				mcpCheck.Equal(t, !whole, strings.Contains(text, `"kite/truncated":true`), test.key)
+				mcpCheck.NotContains(t, text, "app-read-fixture")
+				mcpCheck.True(t, len(text) <= 64<<10 && (test.size <= 64<<10 || len(text) > 60<<10), test.key, len(text))
+			}
+			mcpCheck.Equal(t, test.runs, sent, test.key)
+			mcpCheck.Equal(t, before+1, countCalls(), test.key)
+			var kept []byte
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT result_json FROM ops_calls WHERE app_install_id=? AND idem_key=?", appID, test.key).Scan(&kept))
+			mcpCheck.True(t, len(kept) <= 16<<10 && opsResultCut(kept), test.key, len(kept))
+		}
 	})
 }
 
@@ -1028,7 +1137,10 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		pluginCall := func(name string) string {
 			return mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name}).ErrorCode
 		}
-		mcpCheck.Equal(t, "ops_upstream_rejected", pluginCall("mosaic_reject"))
+		// A code of the plugin's own comes back as the plugin's result, not as a refusal.
+		refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_reject"})
+		mcpCheck.Equal(t, "", refused.ErrorCode)
+		mcpCheck.Contains(t, string(refused.Data), "fixture error")
 		mcpCheck.Equal(t, "not_found", pluginCall("mosaic_missing"))
 		_, err = app.setAddonState(t.Context(), "user-alice", installed.Plugin.InstallID, "disabled", nil)
 		mcpCheck.NoError(t, err)

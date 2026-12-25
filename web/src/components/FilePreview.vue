@@ -27,6 +27,7 @@ import {
 } from '../api/files'
 import { readSessionFileContent } from '../api/sessionFiles'
 import { readGroupFileContent, type GroupFileRef } from '../api/groupFiles'
+import { readActionFileContent, type ActionFilePreview } from '../api/actionFilePreview'
 import { readConvBody } from '../api/chatData'
 import { toast } from '../composables/useToast'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
@@ -88,6 +89,8 @@ const props = defineProps<{
    * 与临时文件一样不可编辑：群文件只增不改，改了就是新的一版，由成员写入，不在这里改。
    */
   groupFile?: GroupFileRef
+  /** 会话文件来源：某一版的原件，只读。 */
+  actionFile?: ActionFilePreview
   /** 对话里某段完整输出：只读文本，按页取，翻到底再取下一页。 */
   convBody?: { sessionId: string; blobId: string; bytes: number }
   /** 嵌在文件管理弹框右栏里（评审稿 v5 A）：外面已经有弹框的「关闭」，这里不再放自己的。 */
@@ -253,7 +256,7 @@ async function loadRichPreview(resp: FileReadResponse, generation: number) {
     const got = await mediaPreviewUrl(resp)
     if (generation !== loadGeneration) return
     mediaUrl.value = got.url
-    mediaRevoke.value = got.revoke
+    mediaRevoke.value = got.revoke || !!props.actionFile // 会话文件的播放地址是本页的 blob: 地址，用完要释放
     mediaObtainedAt = Date.now()
     return
   }
@@ -329,7 +332,7 @@ async function load() {
   csvMode.value = 'table'
   content.value = ''
   lang.value = ''
-  size.value = props.sessionFile?.size ?? 0
+  size.value = props.sessionFile?.size ?? props.actionFile?.size ?? 0
   mediaReloadFailed.value = false
   mediaMetaOk = false
   mediaRefreshed.value = false
@@ -353,8 +356,10 @@ async function load() {
       return
     }
     // 临时文件的大小事先就知道：超限连地址都不去要。
-    if (props.sessionFile && props.sessionFile.size > maxBytes) return tooLarge(maxBytes)
-    const resp: FileReadResult = props.groupFile
+    if ((props.sessionFile || props.actionFile) && size.value > maxBytes) return tooLarge(maxBytes)
+    const resp: FileReadResult = props.actionFile
+      ? await readActionFileContent(props.actionFile, props.name)
+      : props.groupFile
       ? await readGroupFileContent(props.groupFile, props.name)
       : props.sessionFile
       ? await readSessionFileContent(
@@ -519,7 +524,7 @@ onBeforeUnmount(() => emit('dirty', false))
 // 会话临时文件（没有目录）与跳出 root 的一律读不了，交给渲染器出「没能打开」。组件卸载时统一释放。
 const localImageUrls = new Map<string, string>()
 async function resolveLocalImage(src: string): Promise<string | null> {
-  if (props.sessionFile || props.groupFile || !props.machineId || props.root === undefined) return null
+  if (props.sessionFile || props.groupFile || props.actionFile || !props.machineId || props.root === undefined) return null
   const rel = localImageRel(src, props.root, props.relPath ?? '')
   if (!rel) return null
   const hit = localImageUrls.get(rel)
@@ -556,7 +561,7 @@ function onEditorKeydown(e: KeyboardEvent) {
 async function save() {
   // 🔴 临时文件那一路没有「写回去」的地方（字节在对象存储上）。编辑按钮本就不出现，
   // 这里再挡一道：入口没了不等于函数调不到（Ctrl+S 那条快捷键也走这里）。
-  if (props.sessionFile || props.groupFile || !props.machineId) return
+  if (props.sessionFile || props.groupFile || props.actionFile || !props.machineId) return
   const generation = loadGeneration
   saving.value = true
   saveError.value = ''
@@ -656,15 +661,17 @@ onBeforeUnmount(() => {
   if (document.fullscreenElement === rootEl.value) void document.exitFullscreen().catch(() => {})
 })
 
+// 逐项比较：宿主重渲染时传来值相同的新对象，不重新读取。
 watch(
-  () => [
-    props.machineId, props.root, props.relPath,
+  [
+    () => props.machineId, () => props.root, () => props.relPath,
     // 临时文件那一路的身份是 sessionId + ref：漏了它，面板里换一个文件不会重新加载。
-    props.sessionFile?.sessionId, props.sessionFile?.fileRef,
+    () => props.sessionFile?.sessionId, () => props.sessionFile?.fileRef,
     // 群文件那一路的身份是群 + 路径 + 版本。
-    props.groupFile?.groupId, props.groupFile?.path, props.groupFile?.version,
-    props.convBody?.sessionId, props.convBody?.blobId,
-  ] as const,
+    () => props.groupFile?.groupId, () => props.groupFile?.path, () => props.groupFile?.version,
+    () => props.actionFile?.taskId, () => props.actionFile?.path, () => props.actionFile?.version,
+    () => props.convBody?.sessionId, () => props.convBody?.blobId,
+  ],
   () => {
     resetImageView()
     void load()
@@ -677,7 +684,7 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
 <template>
   <div ref="rootEl" class="filepreview" :class="{ 'css-full': cssFull }">
     <div class="fp-head">
-      <span class="fp-name" :title="relPath ?? groupFile?.path">{{ name }}</span>
+      <span class="fp-name" :title="relPath ?? groupFile?.path ?? actionFile?.path">{{ name }}</span>
       <span class="fp-spacer"></span>
       <!-- 宿主要在表头加自己的操作（比如对话页变更卡里的「下载」）就放进这个槽。 -->
       <slot name="actions" />
@@ -700,7 +707,7 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         </button>
       </div>
       <button
-        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !convBody && !csvTable"
+        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !actionFile && !convBody && !csvTable"
         class="fp-btn"
         :disabled="loading"
         @click="startEdit"
@@ -850,7 +857,7 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         @keydown="onEditorKeydown"
       ></textarea>
       <component :is="richView" v-else-if="csvTable" v-bind="richProps" @failed="onViewFailed" />
-      <MarkdownRenderer v-else-if="isMarkdown" :text="content" :variant="groupFile ? 'doc' : 'chat'" :resolve-local-image="resolveLocalImage" class="fp-md" />
+      <MarkdownRenderer v-else-if="isMarkdown" :text="content" :variant="groupFile || actionFile ? 'doc' : 'chat'" :resolve-local-image="resolveLocalImage" class="fp-md" />
       <!-- 代码 / 纯文本：高亮 HTML 已转义（escapeHtml / hljs 输出），v-html 安全。 -->
       <pre v-else class="fp-code"><code v-html="highlighted"></code></pre>
       <p v-if="convBody && !loading && !error && !failure && bodyNext === undefined" class="fp-end" data-testid="conv-body-end">{{ t('preview.convBody.end') }}</p>

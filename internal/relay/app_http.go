@@ -29,6 +29,7 @@ func (a *App) registerAppRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.GET("/apps/:installId/calls/:callId", a.getAppCall)
 	web.GET("/apps/:installId/state/:view", a.getAppState)
 	web.PUT("/apps/:installId/state/:view", a.putAppState)
+	web.PUT("/apps/:installId/links", a.httpPutAppLinks)
 }
 
 func appErrorCode(err error) (code, field, reason string) {
@@ -54,7 +55,7 @@ func appHTTPStatus(code string) int {
 		return http.StatusRequestEntityTooLarge
 	case wire.AppErrStateRateLimited, wire.AppErrRateLimited:
 		return http.StatusTooManyRequests
-	case "mcp_scope_forbidden", "ops_not_allowed", "ops_not_approver":
+	case "mcp_scope_forbidden", "ops_not_allowed", "ops_not_approver", wire.AppErrPermissionRequired:
 		return http.StatusForbidden
 	case "mcp_input_invalid", "invalid_arguments", "mcp_machine_not_owned":
 		return http.StatusBadRequest
@@ -328,11 +329,12 @@ func (a *App) postAppCall(c *gin.Context) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrUnavailable})
 		return
 	}
-	if !a.appCallRate.allow(install.ID, 120, time.Minute, time.Now()) {
+	if !a.appCallRate.allowAppCall(actor, install.ID, time.Now()) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrRateLimited})
 		return
 	}
 	identity := appIdentityOf(install)
+	identity.view = req.View
 	targets, err := a.expandAppUses(ctx, actor, install, manifest, service)
 	if err != nil {
 		writeAppError(c, err)
@@ -344,13 +346,18 @@ func (a *App) postAppCall(c *gin.Context) {
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrToolUndeclared})
 		return
 	}
+	if target.blocked != nil {
+		a.auditDependencyBlocked(actor, identity, req.Name, req.View, *target.blocked)
+		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: "plugin_dependency_unavailable"})
+		return
+	}
 	if target.core {
 		raw, code, err := a.runAppCoreCall(ctx, actor, identity, req.Name, args)
 		if err != nil {
 			if code == "" {
 				code = "mcp_tool_failed"
 			}
-			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code})
+			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: appFailureResult(err)})
 			return
 		}
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "done", Result: raw})

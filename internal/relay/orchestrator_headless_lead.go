@@ -317,6 +317,8 @@ type headlessLeadEntry struct {
 	// 读内存快照，高频无所谓）；外部产品是**推送式**——每条都要落库、编序号、走签名回调，
 	// 按目标机的节奏灌过去会把它们的事件流冲垮。这里单独限一道。
 	delegatedAt time.Time
+	// connGen 是能改文件的自动化请求发往的那条连接，其余调用恒为 0。
+	connGen uint64
 }
 
 // headlessLeadTrace 是一次已经结束的调用留下的尾迹：只记「它属于谁」与「是不是被停掉的」。
@@ -464,6 +466,31 @@ func (r *headlessLeadRouter) failBotMachine(machine string) {
 	for _, id := range calls {
 		r.deliver(wire.RemoteAgentResponse{ReqID: id, TargetMachineID: machine, Status: wire.RemoteStatusError,
 			ErrorCode: "bot_daemon_lost"})
+	}
+}
+
+// bindConn 记下这次请求发往哪条连接。
+func (r *headlessLeadRouter) bindConn(reqID string, gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.pending[reqID]; entry != nil {
+		entry.connGen = gen
+	}
+}
+
+// failBotConn：连接没了或被顶替，电脑端会停掉它带来的可改运行，而回话送不到——直接判丢。
+func (r *headlessLeadRouter) failBotConn(gen uint64) {
+	r.mu.Lock()
+	var lost []wire.RemoteAgentResponse
+	for id, entry := range r.pending {
+		if entry.connGen == gen {
+			lost = append(lost, wire.RemoteAgentResponse{ReqID: id, TargetMachineID: entry.call.MachineID,
+				Status: wire.RemoteStatusError, ErrorCode: "bot_daemon_lost"})
+		}
+	}
+	r.mu.Unlock()
+	for _, response := range lost {
+		r.deliver(response)
 	}
 }
 
@@ -1224,9 +1251,24 @@ func (a *App) invokeHeadlessLeadOnce(
 		}); err != nil || !changed {
 			return "", nil, errHeadlessLeadUnavailable
 		}
+		wanted, err := a.botRunWanted(ctx, call.Owner, call.BotRunID)
+		if err != nil {
+			return "", nil, err
+		}
+		if !wanted {
+			return "", nil, errHeadlessLeadStopped
+		}
 	}
-	if err := a.sendHeadlessFrame(call.Owner, call.MachineID, frame); err != nil {
+	gen, err := a.sendHeadlessFrame(call.Owner, call.MachineID, frame)
+	if err != nil {
 		return "", nil, err
+	}
+	if kind == HeadlessKindBot && permissionMode == string(wire.PermissionModeAutomationWrite) {
+		a.headlessLeadReqs.bindConn(reqID, gen)
+		// 发出与记下之间连接就没了：善后那一遍没看到这条，这里补上。
+		if a.hub.DaemonGen(call.MachineID) != gen {
+			a.headlessLeadReqs.failBotConn(gen)
+		}
 	}
 	var response wire.RemoteAgentResponse
 	var waitErr error
@@ -1258,23 +1300,34 @@ func (a *App) invokeHeadlessLeadOnce(
 			if message == "" {
 				message = agenttext.T(agenttext.ZH, "d1.legacy.host_call_failed", nil)
 			}
-			switch response.ErrorCode {
-			case wire.RemoteAgentErrorTimeout:
-				// 超时的响应可能带着目标进程被收割前最后说的话（daemon 原样带回）。
-				// 它随错误一起交给调用方：执行体那条链会把它收成报告，领队那条链只进审计。
-				return strings.TrimSpace(response.Result), unapplied,
-					fmt.Errorf("%w: %s", errHeadlessLeadTimeout, message)
-			case wire.RemoteAgentErrorResultMissing:
-				return "", unapplied, fmt.Errorf("%w: %s", errHeadlessLeadBadShape, message)
-			case wire.RemoteAgentErrorStartFailed, wire.RemoteAgentErrorProcessFailed:
-				return "", unapplied, fmt.Errorf("%w: %s", errHeadlessLeadProcessFailed, message)
-			}
-			return "", unapplied, errors.New(message)
+			result, failure := headlessLeadFailure(response, message)
+			return result, unapplied, failure
 		}
 		// 目标机回报的「这一项没生效」原样带回：它不是错误，调用跑完了——但用户得知道
 		// 他在机器上写的那句「要求调用模型 X」这一次没能落到实处。
 		return strings.TrimSpace(response.Result), response.UnappliedOptions, nil
 	}
+}
+
+// headlessLeadFailure 把目标机回报的失败归进调用方认的几类。
+// 超时的响应可能带着目标进程被收割前最后说的话（daemon 原样带回），它随错误一起交出去：
+// 执行体那条链会把它收成报告，领队那条链只进审计。
+func headlessLeadFailure(response wire.RemoteAgentResponse, message string) (string, error) {
+	code := response.ErrorCode
+	if response.NoFinalMessage {
+		code = wire.RemoteAgentErrorResultMissing
+	}
+	switch code {
+	case wire.RemoteAgentErrorTimeout:
+		return strings.TrimSpace(response.Result), fmt.Errorf("%w: %s", errHeadlessLeadTimeout, message)
+	case wire.RemoteAgentErrorResultMissing:
+		return "", fmt.Errorf("%w: %s", errHeadlessLeadBadShape, message)
+	case wire.RemoteAgentErrorStartFailed, wire.RemoteAgentErrorProcessFailed,
+		wire.RemoteAgentErrorVersionUnsupported, wire.RemoteAgentErrorLoginRequired,
+		wire.RemoteAgentErrorQuotaExhausted, wire.RemoteAgentErrorUnreachable:
+		return "", fmt.Errorf("%w: %s", errHeadlessLeadProcessFailed, message)
+	}
+	return "", errors.New(message)
 }
 
 // headlessCallImages 把这场行动的图换成这一次调用能用的引用。

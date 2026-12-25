@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
@@ -162,6 +166,52 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 				app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, name), name)
 		}
 	}
+	t.Run("an agent sets up a composed app", func(t *testing.T) {
+		lapp, lrouter, ldaemon := setupMCP(t)
+		publishLoopPlugin(t, lapp, "davit", "1.5.0", loopCredentialFixture)
+		publishLoopApp(t, lapp, "loopagent", "2.6.0", loopDependency("davit", "1.0.0", false))
+		call := func(method string, input, out any) {
+			t.Helper()
+			response := mcpTestCall(t, lapp, ldaemon, "s-mcp-fixture", method, input)
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, response.Status, response.Message)
+			if out != nil {
+				mcpCheck.NoError(t, json.Unmarshal(response.Data, out))
+			}
+		}
+		var found wire.PluginCatalogPage
+		call(sessiontools.SearchPlugins, gin.H{"query": "loop"}, &found)
+		mcpCheck.True(t, len(found.Items) == 1 && found.Items[0].App && len(found.Items[0].Dependencies) == 1, found.Items)
+		var pending wire.PluginInstallResult
+		call(sessiontools.InstallPlugin, gin.H{"name": "loopagent", "reason": "Set up the loop", "idempotencyKey": "loop-agent"}, &pending)
+		mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+		person := relaytestHTTP(lrouter, "alice")
+		approved := person.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+		mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+		// Which accounts to connect comes from the plan alone.
+		connected := 0
+		for _, step := range pending.Plan {
+			if step.Action != "connect" {
+				continue
+			}
+			connectLoopPlugin(t, lapp, person, "user", "user-alice", step.Plugin)
+			connected++
+		}
+		mcpCheck.Equal(t, 1, connected)
+		installed := awaitNamedAddon(t, lapp, "user-alice", "loopagent")
+		var view wire.PluginView
+		call(sessiontools.GetPlugin, gin.H{"installId": installed.ID}, &view)
+		mcpCheck.Equal(t, "ready", view.AppState)
+		guide := mcpTestCall(t, lapp, ldaemon, "s-mcp-fixture", sessiontools.ReadSkill, gin.H{"name": "loopagent"})
+		mcpCheck.Contains(t, string(guide.Data), "then open the app")
+		var opened map[string]any
+		call(sessiontools.OpenApp, gin.H{"name": "loopagent"}, &opened)
+		mcpCheck.Equal(t, "/apps/loopagent", opened["url"])
+		mcpCheck.True(t, opened["appState"] == nil, opened)
+		var written, data wire.AppData
+		call(sessiontools.SetAppData, gin.H{"app": "loopagent", "key": "board", "value": "main", "expectedVersion": 0}, &written)
+		call(sessiontools.GetAppData, gin.H{"app": "loopagent"}, &data)
+		mcpCheck.True(t, written.Version == 1 && data.Version == 1 && string(data.Values["board"]) == `"main"`, data)
+	})
 	t.Run("J11 agent connects an account", func(t *testing.T) {
 		capp, crouter, cdaemon := setupMCP(t)
 		t.Cleanup(func() {
@@ -410,5 +460,519 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		mcpCheck.Contains(t, string(needs.Data), `"status":"needs_confirmation"`)
 		_ = wrouter
 	})
+	t.Run("agent delivers a version", testDeliveryWalkthrough)
+}
 
+type deliveryItem struct {
+	ItemID        string `json:"itemId"`
+	CriterionID   string `json:"criterionId"`
+	Status        string `json:"status"`
+	EvidenceCount int    `json:"evidenceCount"`
+}
+
+type deliveryRound struct {
+	RunID        string         `json:"runId"`
+	BuildDigest  string         `json:"buildDigest"`
+	SourceCommit string         `json:"sourceCommit"`
+	Outstanding  int            `json:"outstanding"`
+	Verdict      map[string]any `json:"verdict,omitempty"`
+	Items        []deliveryItem `json:"items"`
+}
+
+type deliveryMilestone struct {
+	ID       string           `json:"id"`
+	Name     string           `json:"name"`
+	Status   string           `json:"status"`
+	Goal     string           `json:"goal"`
+	Criteria []map[string]any `json:"closeCriteria"`
+	Plan     []map[string]any `json:"-"`
+}
+
+// deliveryFakes is what the two plugins remember.
+type deliveryFakes struct {
+	milestones []*deliveryMilestone
+	version    string
+	criteria   []any
+	plan       string // "", draft, pending_confirmation, effective
+	rounds     []*deliveryRound
+	contract   map[string]struct{ Risk, Params string }
+}
+
+func (f *deliveryFakes) milestone(id any) *deliveryMilestone {
+	return f.milestones[slices.IndexFunc(f.milestones, func(m *deliveryMilestone) bool { return m.ID == id })]
+}
+
+func (f *deliveryFakes) answer(tool string, in map[string]any) any {
+	switch tool {
+	case "robin_list_milestones":
+		items := []*deliveryMilestone{}
+		for _, m := range f.milestones {
+			if query, _ := in["query"].(string); strings.Contains(m.Name+m.Goal, query) {
+				items = append(items, m)
+			}
+		}
+		return gin.H{"items": items}
+	case "robin_get_milestone":
+		return f.milestone(in["milestoneId"])
+	case "robin_draft_milestone":
+		m := &deliveryMilestone{ID: fmt.Sprint("ms-", len(f.milestones)+1), Name: in["name"].(string), Status: "planned"}
+		m.Goal, _ = in["goal"].(string)
+		for _, c := range in["closeCriteria"].([]any) {
+			m.Criteria = append(m.Criteria, c.(map[string]any))
+		}
+		f.milestones = append(f.milestones, m)
+		return m
+	case "robin_confirm_criterion":
+		for _, c := range f.milestone(in["milestoneId"]).Criteria {
+			if c["code"] == in["code"] {
+				c["met"], c["evidenceRef"] = true, in["evidenceRef"]
+			}
+		}
+	case "robin_list_plan_items":
+		return gin.H{"items": append([]map[string]any{}, f.milestone(in["milestoneId"]).Plan...)}
+	case "robin_draft_plan_item":
+		m := f.milestone(in["milestoneId"])
+		in["status"] = "planned"
+		m.Plan = append(m.Plan, in)
+	case "flicker_get_briefing":
+		out, plans := gin.H{"version": f.version}, gin.H{}
+		if f.plan == "effective" {
+			plans["effective"] = gin.H{"versionId": "v1", "state": f.plan, "digest": "d1"}
+		} else if f.plan != "" {
+			plans["draft"] = gin.H{"planId": "p1", "state": f.plan, "digest": "d1"}
+		}
+		if out["plans"] = plans; len(f.rounds) > 0 {
+			out["round"] = f.rounds[len(f.rounds)-1]
+		}
+		return out
+	case "flicker_open_version":
+		f.version = in["version"].(string)
+	case "flicker_draft_plan":
+		f.criteria, f.plan = in["criteria"].([]any), "draft"
+		return gin.H{"planId": "p1", "digest": "d1"}
+	case "flicker_request_plan_confirmation":
+		f.plan = "pending_confirmation"
+	case "flicker_start_round":
+		r := &deliveryRound{RunID: fmt.Sprint("run-", len(f.rounds)+1), BuildDigest: in["buildDigest"].(string), SourceCommit: in["sourceCommit"].(string)}
+		for _, c := range f.criteria {
+			id := c.(map[string]any)["id"].(string)
+			r.Items = append(r.Items, deliveryItem{ItemID: "i-" + id, CriterionID: id, Status: "pending"})
+		}
+		r.Outstanding, f.rounds = len(r.Items), append(f.rounds, r)
+		return r
+	case "flicker_get_checklist":
+		return f.rounds[len(f.rounds)-1]
+	case "flicker_submit_evidence":
+		r := f.rounds[len(f.rounds)-1]
+		at := slices.IndexFunc(r.Items, func(i deliveryItem) bool { return i.ItemID == in["itemId"] })
+		r.Items[at].EvidenceCount++
+		r.Outstanding--
+	case "flicker_get_round":
+		return f.rounds[slices.IndexFunc(f.rounds, func(r *deliveryRound) bool { return r.RunID == in["runId"] })]
+	}
+	return gin.H{}
+}
+
+// serve answers as the two remote servers, holding calls to the contract.
+func (f *deliveryFakes) serve(req *http.Request) (*http.Response, error) {
+	var in struct {
+		ID     any
+		Method string
+		Params struct {
+			Name      string
+			Arguments map[string]any
+		}
+	}
+	if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+		return nil, err
+	}
+	prefix, _, _ := strings.Cut(req.URL.Host, ".")
+	result := any(gin.H{"protocolVersion": mcpProtocolVersion, "capabilities": gin.H{"tools": gin.H{}}})
+	switch in.Method {
+	case "notifications/initialized":
+		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+	case "tools/list":
+		list := []gin.H{}
+		for name := range f.contract {
+			if short, ok := strings.CutPrefix(name, prefix+"_"); ok {
+				list = append(list, gin.H{"name": short, "inputSchema": gin.H{"type": "object"}})
+			}
+		}
+		result = gin.H{"tools": list}
+	case "tools/call":
+		tool := prefix + "_" + in.Params.Name
+		params := strings.Fields(f.contract[tool].Params)
+		bad := false
+		for key := range in.Params.Arguments {
+			bad = bad || !slices.Contains(params, key) && !slices.Contains(params, key+"!")
+		}
+		for _, param := range params {
+			key, required := strings.CutSuffix(param, "!")
+			bad = bad || required && in.Params.Arguments[key] == nil
+		}
+		if bad {
+			result = gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": "invalid_params " + tool}}}
+		} else {
+			result = gin.H{"content": []gin.H{}, "structuredContent": f.answer(tool, in.Params.Arguments)}
+		}
+	}
+	body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": in.ID, "result": result})
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
+		Header: http.Header{"Content-Type": {"application/json"}}}, err
+}
+
+// testDeliveryWalkthrough takes a version from nothing to released and on to
+// its fix version, choosing every step from the table in the shipped Skill.
+func testDeliveryWalkthrough(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	pg := &MySQLStore{db: app.storage.db, log: zap.NewNop(), ctx: context.Background()}
+	app.tasks, app.dossier = NewMysqlAgentTaskStore(pg), NewMysqlActionDossierStore(pg)
+	shipped := func(name string) []byte {
+		body, err := os.ReadFile("../../web/apps/delivery/" + name)
+		mcpCheck.NoError(t, err)
+		return body
+	}
+	fakes := &deliveryFakes{}
+	snapshot, err := os.ReadFile("testdata/delivery_contract.json")
+	mcpCheck.NoError(t, errors.Join(err, json.Unmarshal(snapshot, &fakes.contract)))
+	for name, version := range map[string]string{"robin": "1.0.1", "flicker": "1.0.2"} {
+		tools := map[string]any{}
+		for tool, declared := range fakes.contract {
+			if short, ok := strings.CutPrefix(tool, name+"_"); ok {
+				tools[short] = gin.H{"risk": declared.Risk, "label": gin.H{"en": "Tool", "zh": "工具"}}
+			}
+		}
+		raw, err := json.Marshal(tools)
+		mcpCheck.NoError(t, err)
+		serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{name: name, prefix: name,
+			tools: string(raw), servers: `{"main":{"type":"streamable-http","url":"https://` + name + `.example/mcp"}}`})
+	}
+	manifest := shipped("plugin/plugin.json")
+	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "delivery", protocol: "1.3",
+		views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")},
+		assets: map[string][]byte{"plugin.json": manifest, "mcp.json": shipped("plugin/mcp.json"),
+			"skills/delivery/SKILL.md": shipped("plugin/skills/delivery/SKILL.md")}})
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(fakes.serve)
+	for _, name := range []string{"robin", "flicker", "delivery"} {
+		_, err = installByName(t, app, name, "deliver-"+name)
+		mcpCheck.NoError(t, err)
+		awaitNamedAddon(t, app, "user-alice", name)
+	}
+
+	// A plugin that is not installed goes by its name, whether the directory
+	// does not list it or cannot be read.
+	delivery, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "delivery")
+	mcpCheck.NoError(t, err)
+	shows := func(state string) {
+		t.Helper()
+		reply := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/plugins/"+delivery.ID, nil)
+		var view wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))
+		mcpCheck.True(t, len(view.Dependencies) == 3, reply.Body.String())
+		mcpCheck.Equal(t, state, view.Dependencies[2].State)
+		mcpCheck.Equal(t, wire.LocalText{ZH: "GitHub", EN: "GitHub"}, view.Dependencies[2].Name)
+	}
+	shows("not_in_catalog")
+	index, indexURL := app.addons.catalog.index, app.cfg.addonIndexURL
+	app.addons.catalog.index, app.cfg.addonIndexURL = nil, "https://directory.invalid/index.json"
+	shows("missing")
+	app.addons.catalog.index, app.cfg.addonIndexURL = index, indexURL
+
+	sid := "s-mcp-fixture"
+	start := func(id string) {
+		t.Helper()
+		mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: id, MachineID: "m-mcp-fixture", Agent: "claude", StartedBy: "user-alice", TUI: true}))
+	}
+	call := func(method string, args, out any) {
+		t.Helper()
+		response := mcpTestCall(t, app, daemon, sid, method, args)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, response.Status, method, response.Message)
+		if out != nil {
+			mcpCheck.NoError(t, json.Unmarshal(response.Data, out))
+		}
+	}
+	use := func(tool string, args gin.H, out any) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		mcpCheck.NoError(t, err)
+		var reply struct {
+			IsError           bool
+			StructuredContent json.RawMessage
+		}
+		call(wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: tool, Arguments: raw}, &reply)
+		mcpCheck.True(t, !reply.IsError, tool, args)
+		if out != nil {
+			mcpCheck.NoError(t, json.Unmarshal(reply.StructuredContent, out))
+		}
+	}
+
+	var skill struct{ Body string }
+	call(sessiontools.ReadSkill, gin.H{"name": "delivery"}, &skill)
+	for _, tool := range regexp.MustCompile(`\b(kite|robin|flicker|github)_[a-z_]+`).FindAllString(skill.Body, -1) {
+		_, known := fakes.contract[tool]
+		if short, ok := strings.CutPrefix(tool, "github_"); ok {
+			known = bytes.Contains(manifest, []byte(`"`+short+`"`))
+		} else if strings.HasPrefix(tool, "kite_") {
+			known = app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, tool) ||
+				slices.ContainsFunc(slices.Concat(app.userSessionTools(), sessiontools.DossierTools(), sessiontools.LoopTools(true)), func(s sessiontools.Tool) bool { return s.Name == tool })
+		}
+		mcpCheck.True(t, known, tool)
+	}
+	type row struct{ Step, Key string }
+	var rows, declared []row
+	for _, match := range regexp.MustCompile("(?m)^\\| \\d+ \\| `(\\w+)` \\| `(\\w+)` \\|").FindAllStringSubmatch(skill.Body, -1) {
+		rows = append(rows, row{match[1], match[2]})
+	}
+	mcpCheck.NoError(t, json.Unmarshal(shipped("steps.json"), &declared))
+	mcpCheck.True(t, len(rows) > 0 && slices.Equal(rows, declared), rows)
+
+	put := func(key string, value any) {
+		t.Helper()
+		var data wire.AppData
+		call(sessiontools.GetAppData, gin.H{"app": "delivery"}, &data)
+		call(sessiontools.SetAppData, gin.H{"app": "delivery", "key": key, "value": value, "expectedVersion": data.Version}, nil)
+	}
+	const key, page = "links:web:v0.3.0", "https://flickerapp.lumenlan.com/projects/web/runs/"
+	link := func(add wire.AppLinks) {
+		t.Helper()
+		call(sessiontools.SetAppData, gin.H{"app": "delivery", "links": wire.AppLinksChange{Key: key, Add: add}}, nil)
+	}
+	product := map[string]string{"id": "web", "name": "Web", "robinProjectId": "prj", "flickerProject": "web"}
+
+	// facts reads one version as the Skill says to and tells which rows hold.
+	facts := func(version string) (func(string) bool, *deliveryMilestone, *deliveryRound, []string) {
+		t.Helper()
+		var data wire.AppData
+		call(sessiontools.GetAppData, gin.H{"app": "delivery"}, &data)
+		var products []map[string]string
+		if raw, ok := data.Values["products"]; ok {
+			mcpCheck.NoError(t, json.Unmarshal(raw, &products))
+		}
+		var candidate struct{ Commit, Build string }
+		if raw, ok := data.Values["round:web:"+version]; ok {
+			mcpCheck.NoError(t, json.Unmarshal(raw, &candidate))
+		}
+		var list struct{ Items []deliveryMilestone }
+		var briefing struct {
+			Version string
+			Plans   map[string]struct{ State string }
+			Round   *deliveryRound
+		}
+		var m *deliveryMilestone
+		var last, now *deliveryRound
+		var pending []string
+		if len(products) > 0 {
+			use("robin_list_milestones", gin.H{"projectId": "prj", "view": "summary"}, &list)
+			use("flicker_get_briefing", gin.H{"project": "web"}, &briefing)
+		}
+		for _, item := range list.Items {
+			if strings.HasPrefix(item.Name, version+" ") {
+				use("robin_get_milestone", gin.H{"projectId": "prj", "milestoneId": item.ID}, &m)
+			}
+		}
+		if briefing.Version == version && briefing.Round != nil {
+			use("flicker_get_round", gin.H{"project": "web", "runId": briefing.Round.RunID}, &last)
+		}
+		if last != nil && last.BuildDigest == candidate.Build {
+			now = last
+		}
+		verdict := func(r *deliveryRound) (result string, redline bool) {
+			if r != nil && r.Verdict != nil {
+				result, redline = r.Verdict["verdict"].(string), r.Verdict["redlineBreached"].(bool)
+			}
+			return result, redline
+		}
+		if result, _ := verdict(last); result == "failed" {
+			var noted struct {
+				Items []struct{ Origin struct{ Ref string } }
+			}
+			var repairs struct{ Items []deliveryMilestone }
+			use("robin_list_plan_items", gin.H{"projectId": "prj", "milestoneId": m.ID}, &noted)
+			use("robin_list_milestones", gin.H{"projectId": "prj", "query": last.RunID}, &repairs)
+			for _, id := range last.Verdict["failedItems"].([]any) {
+				recorded := len(repairs.Items) > 0
+				for _, item := range noted.Items {
+					recorded = recorded || item.Origin.Ref == page+last.RunID+" "+id.(string)
+				}
+				if !recorded {
+					pending = append(pending, id.(string))
+				}
+			}
+		}
+		met := 0
+		if m != nil {
+			for _, c := range m.Criteria {
+				if c["met"] == true {
+					met++
+				}
+			}
+		}
+		out := m != nil && m.Status == "closed"
+		result, redline := verdict(now)
+		plan := ""
+		if briefing.Version == version {
+			if briefing.Plans["draft"].State == "pending_confirmation" {
+				plan = "waiting"
+			} else if briefing.Plans["effective"].State != "" {
+				plan = "effective"
+			}
+		}
+		blocks := result == "failed" && redline
+		return func(step string) bool {
+			switch step {
+			case "setup":
+				return len(products) == 0
+			case "mismatch":
+				return !out && now != nil && now.SourceCommit != candidate.Commit
+			case "reflow":
+				return out && len(pending) > 0
+			case "blocked":
+				return !out && blocks && len(pending) > 0
+			case "done":
+				return out
+			case "plan":
+				return m == nil || len(m.Criteria) == 0
+			case "candidate":
+				return candidate.Build == "" && met == len(m.Criteria)
+			case "develop":
+				return candidate.Build == ""
+			case "draft":
+				return plan == ""
+			case "confirm":
+				return plan == "waiting"
+			case "fix":
+				return blocks
+			case "releasable":
+				return result == "failed"
+			case "review":
+				return now != nil && now.Outstanding == 0
+			case "environment":
+				return products[0]["environmentUrl"] == ""
+			case "verify":
+				return true
+			}
+			// Nothing on this walk makes the other rows hold.
+			return false
+		}, m, last, pending
+	}
+	judge := func(hit func(string) bool) string {
+		return rows[slices.IndexFunc(rows, func(r row) bool { return hit(r.Key) })].Key
+	}
+
+	commits := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
+	candidate := func(n int) {
+		t.Helper()
+		put("round:web:v0.3.0", gin.H{"candidate": fmt.Sprint("v0.3.0-rc", n+1), "commit": commits[n], "build": fmt.Sprint("build-", n+1)})
+	}
+	// takeOver answers, in a new conversation, who does each requirement, what
+	// it produced and how acceptance went, from public tools alone.
+	takeOver := func(m *deliveryMilestone, runID string) {
+		t.Helper()
+		sid = "s-next"
+		start(sid)
+		var round deliveryRound
+		use("flicker_get_round", gin.H{"project": "web", "runId": runID}, &round)
+		var said []string
+		for _, c := range m.Criteria {
+			var work wire.LinkedWork
+			call(sessiontools.GetLinkedWork, gin.H{"app": "delivery", "key": key, "view": "cover", "cover": c["code"], "milestoneId": m.ID}, &work)
+			line := fmt.Sprint(c["code"])
+			for _, s := range work.Sessions {
+				line += " by " + s.SessionID
+			}
+			for _, p := range work.Pulls {
+				line += fmt.Sprint(" pull ", p.Number)
+			}
+			line += fmt.Sprint(" evidence ", c["evidenceRef"])
+			for _, item := range round.Items {
+				if item.CriterionID == c["code"] || strings.HasPrefix(item.CriterionID, fmt.Sprint(c["code"], ".")) {
+					line += fmt.Sprint(" item ", item.CriterionID, " materials ", item.EvidenceCount)
+				}
+			}
+			said = append(said, line)
+		}
+		mcpCheck.Equal(t, []string{
+			"C1 by s-dev pull 7 evidence pr/7 item C1 materials 1",
+			"C2 by s-member evidence pr/8 item C2.1 materials 1",
+		}, said)
+	}
+
+	var walked []string
+	version := "v0.3.0"
+	for range 30 {
+		hit, m, last, pending := facts(version)
+		step := judge(hit)
+		if step == "done" {
+			// Released and settled: the smallest open version is next.
+			version = "v0.3.1"
+			hit, m, last, pending = facts(version)
+			step = judge(hit)
+		}
+		walked = append(walked, step)
+		if version != "v0.3.0" {
+			break
+		}
+		switch step {
+		case "setup": // the user chooses the projects
+			put("products", []any{product})
+		case "plan":
+			use("robin_draft_milestone", gin.H{"projectId": "prj", "name": "v0.3.0 · First", "closeCriteria": []gin.H{{"code": "C1", "text": "Sign in works"}, {"code": "C2", "text": "Export works"}}}, nil)
+		case "develop":
+			start("s-dev")
+			head, err := app.createActionDraft(t.Context(), "user-alice", userActor, createDraftInput{Codename: "Delivery", Brief: "work", Goal: "# goal\nship"})
+			mcpCheck.NoError(t, err)
+			app.sessions.NoteDispatch("s-member", sessionDispatch{BySession: sid, Goal: "build", TaskID: head.ID, TaskRole: taskRoleMember, TaskLane: "B"})
+			start("s-member")
+			_, err = app.dossier.UpsertLane(t.Context(), ActionLane{TaskID: head.ID, Owner: "user-alice", LaneKey: "B", Title: "Export", Status: laneStatusRunning, SessionID: "s-member", UpdatedAt: time.Now()})
+			mcpCheck.NoError(t, err)
+			link(wire.AppLinks{Sessions: []wire.AppLinkedSession{{ID: "s-dev", Roles: []string{"dev"}, Covers: []string{"C1"}}},
+				Actions: []wire.AppLinkedAction{{ID: head.ID, Lanes: map[string][]string{"B": {"C2"}}}},
+				Pulls:   []wire.AppLinkedPull{{Repo: "acme/web", Number: 7, Covers: []string{"C1"}}}})
+			for code, evidence := range map[string]string{"C1": "pr/7", "C2": "pr/8"} {
+				use("robin_confirm_criterion", gin.H{"projectId": "prj", "milestoneId": m.ID, "expectedVersion": 1, "code": code, "evidenceRef": evidence}, nil)
+			}
+		case "candidate":
+			candidate(0)
+		case "draft":
+			start("s-accept")
+			link(wire.AppLinks{Sessions: []wire.AppLinkedSession{{ID: "s-accept", Roles: []string{"accept"}}}})
+			sid = "s-accept"
+			use("flicker_open_version", gin.H{"project": "web", "version": version}, nil)
+			use("flicker_draft_plan", gin.H{"project": "web", "criteria": []gin.H{{"id": "C1", "statement": "A person can sign in"}, {"id": "C2.1", "statement": "The export opens"}}}, nil)
+			use("flicker_request_plan_confirmation", gin.H{"project": "web", "planId": "p1", "expectedDigest": "d1"}, nil)
+		case "confirm": // the user confirms on the web
+			fakes.plan = "effective"
+		case "environment":
+			product["environmentUrl"] = "https://test.example"
+			put("products", []any{product})
+		case "verify":
+			use("flicker_start_round", gin.H{"project": "web", "buildDigest": fmt.Sprint("build-", len(fakes.rounds)+1), "sourceCommit": commits[len(fakes.rounds)]}, nil)
+			var list deliveryRound
+			use("flicker_get_checklist", gin.H{"project": "web"}, &list)
+			for _, item := range list.Items {
+				use("flicker_submit_evidence", gin.H{"project": "web", "itemId": item.ItemID, "artifactIds": []string{"art"}}, nil)
+			}
+		case "review": // the user reviews on the web: the first round breaks a red line
+			first := len(fakes.rounds) == 1
+			fakes.rounds[len(fakes.rounds)-1].Verdict = map[string]any{"verdict": "failed", "redlineBreached": first, "failedItems": []string{"i-C2.1"}}
+			if first {
+				takeOver(m, fakes.rounds[0].RunID)
+			}
+		case "blocked": // the user agrees to the preview
+			for _, id := range pending {
+				use("robin_draft_plan_item", gin.H{"projectId": "prj", "milestoneId": m.ID, "title": "Fix the export",
+					"origin": gin.H{"kind": "xunzhi", "ref": page + last.RunID + " " + id}}, nil)
+			}
+		case "fix":
+			candidate(1)
+		case "releasable": // the user releases
+			fakes.milestone(m.ID).Status = "closed"
+		case "reflow": // the user agrees to the preview
+			use("robin_draft_milestone", gin.H{"projectId": "prj", "name": "v0.3.1 · Fixes", "goal": page + last.RunID,
+				"closeCriteria": []gin.H{{"code": "C1", "text": "The export opens, covered by a test"}}}, nil)
+		}
+	}
+	mcpCheck.Equal(t, []string{"setup", "plan", "develop", "candidate", "draft", "confirm", "environment", "verify", "review",
+		"blocked", "fix", "verify", "review", "releasable", "reflow", "develop"}, walked)
+	mcpCheck.Equal(t, "s-next", sid)
 }

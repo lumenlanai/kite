@@ -2,7 +2,7 @@
 // 一屏覆盖全部状态：填密钥已连（带卡片、有新版本）、密钥快到期、密钥被拒、授权登录已连、已撤回、第三方已停用、自建服务正常 / 需要登录 / 读不到工具、自建说明。
 // 图标示例经 ?url 导入，只在这里出现，不进生产包。
 import type { LocalText, OpsPolicy } from '../wire/events'
-import type { PluginCardData, PluginTool } from '../wire/plugins'
+import type { PluginCardData, PluginInstallResult, PluginPermissionChoices, PluginStep, PluginTool } from '../wire/plugins'
 import sampleA from '../dev/plugin-icons/sample-a.svg?url'
 import sampleB from '../dev/plugin-icons/sample-b.png?url'
 import { catalogSeed, samplePermissions, thirdListing } from './pluginsMockCatalog'
@@ -193,7 +193,20 @@ export function mockPluginList(): PluginView[] {
 }
 /** 预览场景换上自己的一批插件；目录里也出现还没装的那几个。 */
 let extra: PluginInstallPreview[] = []
-export function setMockPlugins(list: PluginView[], offered: PluginInstallPreview[] = []): void { items = list; extra = offered }
+/** 装到它就失败一次的那个插件：看「继续安装」用。 */
+let flaky = ''
+export function setMockPlugins(list: PluginView[], offered: PluginInstallPreview[] = [], failOnce = ''): void { items = list; extra = offered; flaky = failOnce }
+/** 应用用到的插件现在怎样，跟着列表里那一项走；说好固定的几种状态不动。 */
+function live(p: PluginView): PluginView {
+  if (!p.dependencies) return { ...p }
+  const dependencies = p.dependencies.map((d) => {
+    if (!['missing', 'disabled', 'not_connected', 'ready'].includes(d.state)) return d
+    const x = mockPluginList().find((y) => y.name === d.plugin)
+    return { ...d, installId: x?.installId, state: !x ? 'missing' as const : x.state === 'disabled' ? 'disabled' as const : x.connection?.status === 'not_connected' ? 'not_connected' as const : 'ready' as const }
+  })
+  const short = dependencies.filter((d) => d.state !== 'ready')
+  return { ...p, dependencies, appState: short.some((d) => !d.optional) ? 'blocked' : short.length ? 'limited' : 'ready' }
+}
 /** 连接账号的示例（connectMock.ts）改的就是列表里的那一项。 */
 export const mockPluginById = (id: string): PluginView | undefined => mockPluginList().find((x) => x.installId === id)
 function find(id: string): PluginView {
@@ -204,8 +217,8 @@ function find(id: string): PluginView {
 const previews = new Map<string, PluginInstallPreview>()
 
 export const mockPlugins = {
-  async list() { await wait(); return mockPluginList().map((x) => ({ ...x })) },
-  async get(id: string) { await wait(120); return { ...find(id) } },
+  async list() { await wait(); return mockPluginList().map(live) },
+  async get(id: string) { await wait(120); return live(find(id)) },
   /** 示例图标：300 ms 后给出文件地址；映射不到文件的摘要回 404。 */
   async iconURL(sha: string) {
     await wait(300)
@@ -220,7 +233,7 @@ export const mockPlugins = {
     const installed = new Map(mockPluginList().map((x) => [x.name, x.installId]))
     const hit = [...extra.map((x) => x.listing), ...catalogSeed(withApps())]
       .map((x) => ({ ...x, installId: installed.get(x.name) }))
-      .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description}`.toLowerCase().includes(text)))
+      .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description.zh} ${x.description.en}`.toLowerCase().includes(text)))
     const at = Number(q.cursor ?? 0) || 0
     return { items: hit.slice(at, at + 6), nextCursor: at + 6 < hit.length ? String(at + 6) : undefined }
   },
@@ -244,23 +257,45 @@ export const mockPlugins = {
     previews.set(pv.inspectId, pv)
     return pv
   },
-  async install(input: PluginInstallInput): Promise<PluginView> {
+  async install(input: PluginInstallInput): Promise<PluginInstallResult> {
     await wait(300)
     const pv = previews.get(input.inspectId)
     if (!pv) throw new PluginApiError('plugin_preview_stale', 409)
+    const steps: PluginStep[] = []
+    for (const d of pv.dependencies ?? []) {
+      if (steps.some((s) => s.status === 'failed')) { steps.push({ plugin: d.plugin, status: 'pending' }); continue }
+      if (mockPluginList().some((x) => x.name === d.plugin)) { steps.push({ plugin: d.plugin, status: 'skipped' }); continue }
+      await wait(1800)
+      if (d.plugin === flaky) { flaky = ''; steps.push({ plugin: d.plugin, status: 'failed', code: 'plugin_unavailable' }); continue }
+      items = [...mockPluginList(), pkg({ installId: `ad_${d.plugin}`, name: d.plugin, displayName: d.name, description: d.purpose, category: 'other', source: 'official', version: d.minVersion, credentialState: 'none' })]
+      steps.push({ plugin: d.plugin, status: 'done' })
+    }
+    if (steps.some((s) => s.status === 'failed')) return { status: 'incomplete', steps: [...steps, { plugin: pv.listing.name, status: 'pending' }] }
     const third = pv.listing.source === 'third_party'
     const p = pkg({
-      installId: `ad_${pv.listing.name.replace(/\W+/g, '_')}`, name: pv.listing.name, displayName: pv.listing.displayName, description: L(pv.listing.description),
+      installId: `ad_${pv.listing.name.replace(/\W+/g, '_')}`, name: pv.listing.name, displayName: pv.listing.displayName, description: pv.listing.description,
       category: pv.listing.category, source: pv.listing.source, publisher: third ? 'github.com/someone' : 'lumenlan', version: pv.listing.version,
       runOn: input.runOn, policy: input.policy, permissions: pv.permissions,
       ...(pv.permissions.connect ? { credentialState: 'needs_binding' as const, connection: { status: 'not_connected' as const } } : { credentialState: 'none' as const }),
+      ...(pv.dependencies ? { dependencies: pv.dependencies } : {}),
     })
     items = [p, ...mockPluginList().filter((x) => x.installId !== p.installId)]
-    return { ...p }
+    return { status: 'installed', plugin: input.choices ? await mockPlugins.setPermissions(p.installId, input.choices) : live(p), steps }
+  },
+  async setPermissions(id: string, choices: PluginPermissionChoices['choices']): Promise<PluginView> {
+    await wait()
+    const p = find(id)
+    p.permissions = { ...p.permissions, app: p.permissions.app?.map((x) => ({ ...x, state: choices[x.id] ? (choices[x.id] === 'allow' ? 'allowed' as const : 'denied' as const) : x.state })) }
+    return live(p)
   },
   async setState(id: string, state: 'active' | 'disabled', runOn?: PluginRunOn) { await wait(); const p = find(id); p.state = state; if (runOn) p.runOn = runOn; return { ...p } },
   async upgrade(id: string) { await wait(); const p = find(id); p.version = p.availableVersion; p.availableVersion = undefined; p.availableDiff = undefined; return { ...p } },
-  async uninstall(id: string) { await wait(); items = mockPluginList().filter((x) => x.installId !== id) },
+  async uninstall(id: string): Promise<LocalText[]> {
+    await wait()
+    const kept = (find(id).dependencies ?? []).filter((d) => mockPluginList().some((x) => x.name === d.plugin)).map((d) => d.name)
+    items = mockPluginList().filter((x) => x.installId !== id)
+    return kept
+  },
   async setPolicy(id: string, pol: OpsPolicy) { await wait(); const p = find(id); p.policy = pol; return { ...p } },
   async machines() { await wait(80); return machinesSeed },
   async teams() { await wait(80); return [{ id: 'tm_plat', name: '平台组' }, { id: 'tm_ops', name: '运营组' }] },

@@ -197,6 +197,11 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	offlineRouter := gin.New()
 	restarted.RegisterRoutes(offlineRouter)
 	offlineWeb := relaytestHTTP(offlineRouter, "alice")
+	// A server without a plugin directory address says so, on the page and to agents.
+	mcpCheck.Contains(t, offlineWeb.Request(http.MethodGet, "/v1/plugins/catalog", nil).Body.String(), `"unconfigured":true`)
+	searched, err := restarted.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.SearchPlugins, nil)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, searched.(wire.PluginCatalogPage).Unconfigured)
 	var view wire.PluginView
 	mcpCheck.NoError(t, json.Unmarshal(offlineWeb.Request(http.MethodGet, "/v1/plugins/"+id, nil).Body.Bytes(), &view))
 	mcpCheck.Equal(t, svgSHA, view.IconSHA256)
@@ -266,6 +271,38 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	mcpCheck.True(t, transportFailure.Code == "mcp_upstream_unreachable" || transportFailure.Code == "mcp_upstream_timeout", reply.Body.String())
 	mcpCheck.Equal(t, "url", transportFailure.Field)
 	mcpCheck.Equal(t, "", transportFailure.Reason)
+
+	// An address that cannot be read says why, on the web and to an agent, without repeating its query.
+	missing := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
+	closed := httptest.NewTLSServer(http.NotFoundHandler())
+	closed.Close()
+	for _, tc := range []struct {
+		address, code, reason, says string
+		client                      *http.Client
+	}{
+		{missing.URL, "mcp_upstream_cert_untrusted", "", "证书不受信任", &http.Client{Transport: &http.Transport{}}},
+		{closed.URL, "mcp_upstream_unreachable", "", "打不开插件地址", closed.Client()},
+		{missing.URL, "mcp_upstream_bad_status", "404", "返回了 404", missing.Client()},
+	} {
+		app.addons.download = tc.client
+		address := tc.address + "/release.json?token=fixture-secret"
+		reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": address})
+		mcpCheck.Equal(t, http.StatusUnprocessableEntity, reply.Code, reply.Body.String())
+		agent := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin, addonInstallInput{URL: address, Reason: "Read the address"})
+		for _, raw := range [][]byte{reply.Body.Bytes(), agent.Detail} {
+			var detail MCPErrorResponse
+			mcpCheck.NoError(t, json.Unmarshal(raw, &detail))
+			mcpCheck.True(t, detail.Code == tc.code && detail.Field == "url" && detail.Reason == tc.reason, string(raw))
+			mcpCheck.NotContains(t, string(raw), "fixture-secret")
+		}
+		mcpCheck.Contains(t, string(agent.Detail), tc.says)
+	}
+	// A manifest protocol this version cannot read names no version to update to.
+	newer := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "later", prefix: "later", protocol: "9.0"})
+	agent := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin, addonInstallInput{URL: newer, Reason: "Read the address"})
+	mcpCheck.Equal(t, "plugin_protocol_unsupported", agent.ErrorCode)
+	mcpCheck.Contains(t, string(agent.Detail), "更新到最新版本")
 
 	t.Run("C26 third-party icons and sweep", func(t *testing.T) {
 		app.cfg.addonIndexURL, app.addons.catalog = "", addonCatalog{}
@@ -394,6 +431,7 @@ func testAddonProtocolReleases(t *testing.T) {
 				variant("mosaic", "1.2.2", func(r *addon.Release) { r.Artifacts[0].URL = "https://fixture.example/mosaic.zip" }),
 				variant("mosaic", "1.2.3", func(r *addon.Release) { r.ManifestSHA256 = "ab" }),
 				variant("mosaic", "1.2.4", same)},
+			"1.3": {variant("quill", "1.0.0", func(r *addon.Release) { r.Protocol = "1.3" })},
 			"1.9": {signed[2]},
 		},
 		"revoked": []addon.Revocation{{Name: "mosaic", Versions: []string{"1.2.4"}}},
@@ -422,7 +460,7 @@ func testAddonProtocolReleases(t *testing.T) {
 	for _, release := range current.Plugins {
 		listed = append(listed, release.Name+"@"+release.Version)
 	}
-	mcpCheck.Equal(t, []string{"mosaic@1.1.0", "mosaic@1.2.0", "mosaic@1.2.4"}, listed)
+	mcpCheck.Equal(t, []string{"mosaic@1.1.0", "mosaic@1.2.0", "mosaic@1.2.4", "quill@1.0.0"}, listed)
 
 	for _, core := range []struct {
 		key, want string

@@ -2408,7 +2408,8 @@ func TestMCPTenantLimits(t *testing.T) {
 	ok(callReplica(other.Name))
 	day := refused(callReplica(other.Name), "user_day")
 	mcpCheck.Contains(t, day.Next, "小时后恢复")
-	mcpCheck.Contains(t, day.Next, "MCP / Skills")
+	mcpCheck.Contains(t, day.Next, "调用上限的修改，本人确认后生效")
+	mcpCheck.NotContains(t, day.Next, "MCP / Skills")
 	var limited int
 	mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id='s-limits-replica'
 		AND member='user-alice' AND tool='report.read' AND risk='read' AND status='denied' AND code='mcp_rate_limited'`).Scan(&limited))
@@ -2529,7 +2530,7 @@ func TestMCPTenantLimits(t *testing.T) {
 	ok(tool(app, bobDaemon, bobSession, in.Name))
 	bobDay := refused(tool(app, bobDaemon, bobSession, in.Name), "user_day")
 	mcpCheck.Contains(t, bobDay.Next, "小时后恢复")
-	mcpCheck.NotContains(t, bobDay.Next, "MCP / Skills")
+	mcpCheck.NotContains(t, bobDay.Next, "调用上限")
 	set(wire.MCPLimitValues{})
 
 	vaultSvc := in

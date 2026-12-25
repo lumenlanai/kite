@@ -5,18 +5,19 @@
 // 开发示例环境（?mock=1）由 pluginsMock.ts 给同形数据。
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { config } from './config'
-import { locale } from '../i18n'
+import { locale, t } from '../i18n'
+import type { MessageKey } from '../i18n/messages'
 import type { LocalText, OpsPolicy } from '../wire/events'
 import type {
-  PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing,
-  PluginRunOn, PluginSource, PluginTool, PluginView,
+  PluginCard, PluginCardData, PluginDependency, PluginInstallPreview, PluginInstallResult, PluginKind, PluginListing,
+  PluginPermissionChoices, PluginRemoved, PluginRunOn, PluginSource, PluginTool, PluginView,
 } from '../wire/plugins'
 import { mcpApi } from './mcpServicesApi'
 import type { MCPServiceInput, MCPToolInput } from './mcpServices'
 import { opsApi, type OpsCallResult } from './ops'
 
 export type { PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing, PluginRunOn, PluginSource, PluginTool, PluginView }
-export interface PluginCatalogPage { items: PluginListing[]; nextCursor?: string }
+export interface PluginCatalogPage { items: PluginListing[]; nextCursor?: string; unconfigured?: boolean }
 export type PluginState = PluginView['state']
 export type PluginCredentialState = PluginView['credentialState']
 export type PluginCategory = 'ops' | 'product' | 'other'
@@ -31,6 +32,8 @@ export interface PluginInstallInput {
   policy: OpsPolicy
   /** 进入确认视图时生成，重试复用（同一个键只安装一次）。 */
   idempotencyKey: string
+  /** 应用申请看的内容，逐项「允许 / 不允许」。 */
+  choices?: PluginPermissionChoices['choices']
 }
 
 /** 「接入我自己的服务」表单。服务名由服务端按地址生成，不让人填。 */
@@ -62,7 +65,7 @@ export interface PluginAbilityRef { ref: string; plugin: LocalText; tool: LocalT
 export interface PluginMachine { id: string; name: string; online: boolean }
 
 /** 更新前后能做的事的差异（来自 availableDiff）。 */
-export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
+export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter' | 'changed'; label: LocalText; note?: LocalText }
 
 /** 新版本在确认前又变了：带回最新内容，界面刷新后请用户再看一遍。 */
 export class PluginUpdateChangedError extends Error {
@@ -90,6 +93,8 @@ export class PluginApiError extends Error {
     public retryAfterSec = 0,
     /** connect_app_in_use：换掉登记的应用会影响几个人。 */
     public affected = 0,
+    /** plugin_protocol_unsupported：这个插件版本要求的云鸢版本；清单本身读不懂时没有。 */
+    public needCore = '',
   ) {
     super(code)
     this.name = 'PluginApiError'
@@ -114,12 +119,12 @@ async function call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, 
     throw new PluginApiError('network')
   }
   if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown; affected?: unknown }
+    const data = (await resp.json().catch(() => ({}))) as { code?: unknown; error?: unknown; field?: unknown; reason?: unknown; retryable?: unknown; retryAfterSec?: unknown; affected?: unknown; needCore?: unknown }
     const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
     throw new PluginApiError(
       code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', typeof data.reason === 'string' ? data.reason : '',
       typeof data.retryable === 'boolean' ? data.retryable : undefined, typeof data.retryAfterSec === 'number' ? data.retryAfterSec : 0,
-      typeof data.affected === 'number' ? data.affected : 0,
+      typeof data.affected === 'number' ? data.affected : 0, typeof data.needCore === 'string' ? data.needCore : '',
     )
   }
   if (resp.status === 204) return undefined as T
@@ -164,18 +169,64 @@ export async function fetchPluginIconURL(sha: string): Promise<string> {
 
 const randomTail = (n: number) => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('')
 
-/** 更新前后的差异：新增、去掉、风险变严（风险档位变严才写成「变严」，变松不提示）。 */
+const same = (s: string): LocalText => ({ zh: s, en: s })
+const message = (key: string): LocalText => same(t(key as MessageKey))
+/**
+ * 更新前后的差异。凡是要本人确认的变化都列得出原因：能做的事、权限、依赖、去处、确认卡的说明来源；
+ * 服务端说要确认、又没有逐项给出的，写一句总的。
+ */
 export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
   const d = p.availableDiff
   if (!d) return []
   const order = ['read', 'write', 'cost', 'delete', 'unrated']
-  const label = (name: string): LocalText => p.permissions.tools.find((x) => x.name === name)?.label ?? { zh: name, en: name }
-  return [
-    ...d.added.map((x): PluginDiffLine => ({ change: 'added', label: x.label })),
-    ...d.removed.map((x): PluginDiffLine => ({ change: 'removed', label: x.label })),
-    ...d.changed.filter((c) => c.field === 'risk' && order.indexOf(c.to) > order.indexOf(c.from)).map((c): PluginDiffLine => ({ change: 'stricter', label: label(c.tool) })),
+  const label = (name: string): LocalText => p.permissions.tools.find((x) => x.name === name)?.label ?? message('plugins.diff.someAbility')
+  const row = (change: PluginDiffLine['change'], x: LocalText, note?: LocalText): PluginDiffLine => ({ change, label: x, ...(note ? { note } : {}) })
+  const dep = (x: PluginDependency) => row('added', x.name, message(x.optional ? 'plugins.diff.dep.optional' : 'plugins.diff.dep.required'))
+  const lines = [
+    ...d.added.map((x) => row('added', x.label)),
+    ...d.removed.map((x) => row('removed', x.label)),
+    ...d.changed.map((c) => (c.field === 'risk' && order.indexOf(c.to) > order.indexOf(c.from) ? row('stricter', label(c.tool)) : row('changed', label(c.tool), message(`plugins.diff.field.${c.field}`)))),
+    ...(d.permissionsAdded ?? []).map((x) => row('added', x, message('plugins.diff.perm.added'))),
+    ...(d.permissionsRemoved ?? []).map((x) => row('removed', x, message('plugins.diff.perm.removed'))),
+    ...(d.dependenciesAdded ?? []).map(dep),
+    ...(d.dependenciesChanged ?? []).map((x) => row('changed', x.name, message('plugins.diff.dep.changed'))),
+    ...(d.dependenciesRemoved ?? []).map((x) => row('removed', x, message('plugins.diff.dep.removed'))),
+    ...(d.forwardsChanged ?? []).map((x) => row('changed', x, message('plugins.diff.forwards'))),
+    ...(d.createsChanged ?? []).map((x) => row('changed', x, message('plugins.diff.creates'))),
+    ...(d.hostsChanged.length ? [row('changed', message('plugins.row.hosts'), same(d.hostsChanged.join(', ')))] : []),
+    ...(d.credentialsChanged ? [row('changed', message('plugins.diff.credentials'))] : []),
+    ...(d.serversChanged ? [row('changed', message('plugins.diff.servers'))] : []),
   ]
+  return !lines.length && d.widens && !d.connectChanged ? [row('changed', message('plugins.diff.other'))] : lines
 }
+
+/**
+ * 刚核对过的更新被退回：那一份又换了、别处（另一个标签页、智能体）正在更新它，或那次更新刚没办成，回的是同一个码。
+ * 再检查一次，照服务端给的现状分辨。
+ */
+async function settleStale(p: PluginView, sent: PluginView, e: PluginApiError): Promise<PluginView> {
+  const now = await pluginsApi.checkUpdate(p)
+  // 版本号不变的更新换好了的话，提交时回的是「已经装着」而不是退回；走到这里又没有可更新的，是文件夹改回了原内容。
+  if (now.upgrading || (!isContentUpdate(sent) && now.version === sent.availableVersion)) return now
+  if (now.availableVersion !== sent.availableVersion || now.availablePreviewHash !== sent.availablePreviewHash) throw new PluginUpdateChangedError(now)
+  throw now.code ? new PluginApiError(now.code) : e
+}
+
+/** 文件夹装的插件：版本号没变、内容变了，给出的新版本号就是现在这个。 */
+export const isContentUpdate = (p: PluginView) => !!p.availableVersion && p.availableVersion === p.version
+
+/** 提交过的那次更新现在怎样了。before 是提交前用户看到的样子。 */
+export function upgradeOutcome(before: PluginView, now: PluginView): 'underway' | 'done' | 'failed' | 'changed' {
+  if (now.upgrading) return 'underway'
+  // 版本号不变的更新换好后不再给出可更新；需要重连账号时也算换好了。
+  if (isContentUpdate(before) ? !now.availableVersion : now.version === before.availableVersion) return 'done'
+  return now.code ? 'failed' : 'changed'
+}
+
+/** 看得见的那一份与刚检查到的是不是同一份；刷新过页面手里没有确认哈希时，比权限差异。 */
+const sameOffer = (seen: PluginView, fresh: PluginView) => seen.availablePreviewHash
+  ? fresh.availablePreviewHash === seen.availablePreviewHash
+  : JSON.stringify(fresh.availableDiff ?? null) === JSON.stringify(seen.availableDiff ?? null)
 
 /** 更新提交后最多看这么多次，约一分半钟。 */
 const UPGRADE_LOOKS = 45
@@ -202,35 +253,48 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).inspect(input)
     return call('POST', '/plugins/inspect', input)
   },
-  async install(input: PluginInstallInput): Promise<PluginView> {
+  /** 装好了给 plugin；应用用到的插件没装上时是 incomplete，steps 说明停在哪一项，用同一个键再装一次会接着来。 */
+  async install(input: PluginInstallInput): Promise<PluginInstallResult> {
     if (mocked()) return (await mock()).install(input)
-    const r = await call<{ status: string; plugin?: PluginView }>('POST', '/plugins', { ...input, scope: 'user' })
-    if (!r.plugin) throw new PluginApiError('plugin_unavailable')
-    return r.plugin
+    const r = await call<PluginInstallResult>('POST', '/plugins', { ...input, scope: 'user' })
+    if (!r.plugin && r.status !== 'incomplete') throw new PluginApiError('plugin_unavailable')
+    return r
+  },
+  /** 应用可以看到什么：保存后立即生效。 */
+  async setPermissions(id: string, choices: PluginPermissionChoices['choices']): Promise<PluginView> {
+    if (mocked()) return (await mock()).setPermissions(id, choices)
+    return call('POST', `/plugins/${enc(id)}:set-permissions`, { choices })
   },
   async setState(id: string, state: 'active' | 'disabled', runOn?: PluginRunOn): Promise<PluginView> {
     if (mocked()) return (await mock()).setState(id, state, runOn)
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
   /**
-   * 更新到新版本：先检查一次更新取得确认哈希，再提交。新版本与用户眼前看到的不同（来源那边又换了），
+   * 更新到新版本：先检查一次更新取得确认哈希，再提交。检查到的与用户眼前看到的不是同一份（来源那边又换了），
    * 就不提交，抛 PluginUpdateChangedError 带回最新内容。
    */
   async upgrade(p: PluginView): Promise<PluginView> {
     if (mocked()) return (await mock()).upgrade(p.installId)
     const to = p.availableVersion
     const fresh = await pluginsApi.checkUpdate(p)
-    if (!fresh.availableVersion || fresh.availableVersion !== to || !fresh.availablePreviewHash) throw new PluginUpdateChangedError(fresh)
-    const r = await call<{ plugin?: PluginView }>('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: to, previewHash: fresh.availablePreviewHash })
-    // 提交后服务端还要准备新版本：等它换过来再交回，准备失败就抛出原因。等久了还没结果的，交回眼前的样子（还是旧版本），由页面接着看。
-    const had = r.plugin?.code
+    if (!fresh.availableVersion || fresh.availableVersion !== to || !fresh.availablePreviewHash || !sameOffer(p, fresh)) throw new PluginUpdateChangedError(fresh)
+    let r: { plugin?: PluginView }
+    try {
+      r = await call('POST', `/plugins/${enc(p.installId)}:upgrade`, { version: to, previewHash: fresh.availablePreviewHash })
+    } catch (e) {
+      if (!(e instanceof PluginApiError) || e.code !== 'plugin_preview_stale') throw e
+      return settleStale(p, fresh, e)
+    }
+    // 提交后服务端还要准备新版本。等久了还没结果的，交回眼前的样子（仍在更新），由页面接着看。
     let now: PluginView | undefined = r.plugin
-    for (let i = 0; !now || now.version !== to; i++) {
-      if (now?.code && now.code !== had) throw new PluginApiError(now.code)
+    for (let i = 0; !now || now.upgrading; i++) {
       if (now && i >= UPGRADE_LOOKS) return now
       await new Promise((go) => setTimeout(go, i < 3 ? 400 : 2000))
       now = await call<PluginView>('GET', `/plugins/${enc(p.installId)}`)
     }
+    const outcome = upgradeOutcome(p, now)
+    if (outcome === 'failed') throw new PluginApiError(now.code!)
+    if (outcome === 'changed') throw new PluginUpdateChangedError(now)
     return now
   },
   /** 检查更新：服务端到来源去看一次，官方的看官方目录，第三方的看它的地址。 */
@@ -238,12 +302,13 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).get(p.installId)
     return call('POST', `/plugins/${enc(p.installId)}:check-update`, {})
   },
-  async uninstall(id: string): Promise<void> {
+  /** 返回仍然装着的、它用到过的插件的名称。 */
+  async uninstall(id: string): Promise<LocalText[]> {
     if (mocked()) {
       await (await import('./vaultMock')).mockVault.disconnect(id)
       return (await mock()).uninstall(id)
     }
-    await call('DELETE', `/plugins/${enc(id)}`)
+    return (await call<PluginRemoved>('DELETE', `/plugins/${enc(id)}`)).keptPlugins ?? []
   },
   /** 改「它能做什么」的档位：走运维连接原有的接口，按服务号。 */
   async setPolicy(p: PluginView, policy: OpsPolicy): Promise<PluginView> {

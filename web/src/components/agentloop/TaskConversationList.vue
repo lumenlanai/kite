@@ -82,9 +82,8 @@ function statusChip(s: Session): string {
     case 'failed':
       return t('tasks.chip.failed')
     case 'background':
-      return t('agentWork.status.background')
     case 'roundDone':
-      // 答完一轮是常态，行尾不加小标：行首的月亮星星就是它；完整说法在悬停提示与读屏里。
+      // 答完一轮是常态，行尾不加小标：行首的角标（休息或后台在跑）就是它；完整说法在悬停提示与读屏里。
       return ''
     case 'offline':
       return t('agentWork.status.offline')

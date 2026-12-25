@@ -493,6 +493,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
   border-color: var(--azure);
   color: var(--ink);
 }
+.sd-foot-actions :deep(button.primary:hover:not(:disabled)) { color: var(--on-accent); }
 .sd-foot-actions :deep(button:disabled) {
   cursor: not-allowed;
   opacity: .5;

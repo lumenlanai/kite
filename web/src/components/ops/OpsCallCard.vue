@@ -2,6 +2,7 @@
 // 「等你决定」里运维相关的卡（kind=ops_call，卡号前缀 mx_）：
 //   call = 智能体（或团队成员）发起、会花钱 / 删除 / 没标级别的一件事，卡上给冻结的预览，你同意才执行一次；
 //   connect = 智能体请你连接一家服务，卡上只有「去连接」，表单在弹框里；
+//   app_permission = 应用想看哪些内容，逐项选（AppPermissionCard.vue），不走同意 / 不同意；
 //   checkin_failed = 一键开出的服务器长时间没接入，选释放或再等。
 // 卡面结构照平台报价卡：来源行、问题、正文、底部有效期 + 按钮；结果用浮层说，不在卡下插提示。
 // 同意只点一次：凭据这会儿取不到时卡原位说差什么，回到页面用同一份同意自动继续。
@@ -20,6 +21,7 @@ import type { DecisionView, OpsCallView, OpsPreviewItem } from '../../wire/event
 import { OPS_PATH } from './opsEntry'
 import { pluginsLink } from '../plugins/pluginsLink'
 import { tight } from '../plugins/pluginText'
+import AppPermissionCard from './AppPermissionCard.vue'
 import ServerReleaseDialog from './ServerReleaseDialog.vue'
 
 const props = defineProps<{ decision: DecisionView }>()
@@ -199,7 +201,8 @@ function released() {
 </script>
 
 <template>
-  <article ref="root" class="dc" data-testid="decision-card" data-kind="ops_call" :data-variant="variant" :style="heldHeight ? { height: `${heldHeight}px` } : undefined">
+  <AppPermissionCard v-if="variant === 'app_permission'" :decision="decision" :asker="asker" />
+  <article v-else ref="root" class="dc" data-testid="decision-card" data-kind="ops_call" :data-variant="variant" :style="heldHeight ? { height: `${heldHeight}px` } : undefined">
     <div class="dc-meta"><span class="dc-asker">{{ asker }}</span><span class="risk-pill" :data-r="tag[0]">{{ tag[1] }}</span></div>
     <p class="dc-question">{{ title }}</p>
     <div class="oc-body">
@@ -261,7 +264,7 @@ function released() {
 .oc-price { display: flex; align-items: baseline; gap: 4px; font-size: 13px; color: var(--ink-2); }
 .oc-price b { font-size: 22px; color: var(--ink); }
 .oc-price small { margin-left: 10px; color: var(--ink-faint); }
-.oc-body ul { margin: 0; padding-left: 16px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
+.oc-body ul { margin: 0; padding-left: 16px; font-size: 13px; color: var(--ink-2); line-height: 1.7; overflow-wrap: anywhere; }
 .oc-body li.del { color: var(--verm-ink); }
 .oc-body li.keep { color: var(--gold-ink); }
 .oc-txt { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.7; }

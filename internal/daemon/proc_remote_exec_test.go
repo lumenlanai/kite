@@ -3,9 +3,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -199,7 +204,10 @@ func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
 	fake := filepath.Join(ws, "fakeclaude.sh")
 	// 桩要吐 claude 事件流里真正带结果的那一行（type=result），不是一坨裸 JSON——
 	// streamed 之后结果就不在老地方了，吐错地方的桩会把「取结果」这条路验成假绿。
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho '{\"type\":\"result\",\"result\":\"delegated-ok\"}'\n"
+	t.Setenv("GH_TOKEN", "fake-gh")
+	// 只记变量在不在，失败时也不把环境打出来。
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho \"${GH_TOKEN:+gh}\" > " +
+		filepath.Join(ws, "tokens.txt") + "\necho '{\"type\":\"result\",\"result\":\"delegated-ok\"}'\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +238,26 @@ func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
 			t.Fatalf("argv 缺 %q: %q", want, got)
 		}
 	}
+	assertAgentTokens := func() {
+		t.Helper()
+		tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
+		if err != nil || string(tokens) != "gh\n" {
+			t.Fatalf("agent token variables = %q, %v", tokens, err)
+		}
+	}
+	assertAgentTokens()
+
+	// 自动任务：同样不带本机令牌，并且能搜网，不多给别的工具。
+	resp = l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-auto", Agent: "claude", Prompt: "news",
+		PermissionMode: headlessPermissionAutomation})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("automation Status=%q Error=%q", resp.Status, resp.Error)
+	}
+	argv, err = os.ReadFile(argvFile)
+	if err != nil || !strings.Contains(string(argv), "--tools Read,Glob,Grep,WebSearch --allowedTools WebSearch ") {
+		t.Fatalf("automation argv = %q, %v", argv, err)
+	}
+	assertAgentTokens()
 }
 
 // TestRemoteAgentCodexArgv（[F 批]）：codex headless 委派 argv 含 `--skip-git-repo-check` +
@@ -493,10 +521,37 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 		script     string
 		maxRuntime int64
 		wantCode   string
+		agent      string // empty = opencode, which reports events
 	}{
 		{
 			name: "no result", script: "#!/bin/sh\nexit 0\n",
 			wantCode: wire.RemoteAgentErrorResultMissing,
+		},
+		{
+			name:     "flag the agent does not know",
+			script:   "#!/bin/sh\necho 'ERROR Unrecognized flag: --dir in command opencode run' >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorVersionUnsupported,
+		},
+		{
+			name:     "signed out, reported as an error event",
+			script:   "#!/bin/sh\necho '{\"type\":\"error\",\"error\":{\"name\":\"ProviderAuthError\",\"data\":{\"message\":\"Unauthorized\"}}}'; exit 1\n",
+			wantCode: wire.RemoteAgentErrorLoginRequired,
+		},
+		{
+			name:     "answer text mentioning a sign-in is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"text\",\"text\":\"please log in\"}'; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+		},
+		{
+			name:     "tool output on stderr after work started is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"tool_use\"}'; echo 'curl: unauthorized' >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+		},
+		{
+			name:     "plain answer quoting an error is not a reason",
+			script:   "#!/bin/sh\necho '{\"type\":\"error\",\"message\":\"unauthorized\"}'; echo unauthorized >&2; exit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+			agent:    "qwen-code",
 		},
 		{
 			name: "timeout", script: "#!/bin/sh\nsleep 3\n",
@@ -512,10 +567,10 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			}
 			link := newRemoteTestLink(&Config{
 				Workspace: ws, MachineID: "m-target",
-				AgentBins: map[string]AgentSpec{"opencode": {Bin: fake}},
+				AgentBins: map[string]AgentSpec{cmp.Or(tt.agent, "opencode"): {Bin: fake}},
 			})
 			resp := link.runRemoteAgent(wire.RemoteAgentRequest{
-				ReqID: "r-stable-code", Agent: "opencode", Prompt: "probe",
+				ReqID: "r-stable-code", Agent: cmp.Or(tt.agent, "opencode"), Prompt: "probe",
 				MaxRuntimeSeconds: tt.maxRuntime,
 			})
 			if resp.Status != wire.RemoteStatusError || resp.ErrorCode != tt.wantCode {
@@ -528,8 +583,10 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 		profile             string
 		launches            int
 		wantCode, wantArg   string
+		mode                wire.PermissionMode
 	}{
 		{name: "optional", cases: `*" --model "*) reject --model;;`, launches: 2},
+		{name: "retry of a write run", cases: `*" --model "*) reject --model;;`, launches: 2, profile: wire.ToolProfileBot, mode: "automationWrite"},
 		{name: "second refusal", cases: `*" --model "*) reject --model;; *" --effort "*) reject --effort;;`, launches: 2, wantCode: launchFlagRefused, wantArg: "--effort"},
 		{name: "required", cases: `*" --json-schema "*) reject --json-schema;;`, schema: `{"type":"object"}`, launches: 1, wantCode: launchFlagRefused, wantArg: "--json-schema"},
 		{name: "required for worker", cases: `*" --mcp-config "*) reject --mcp-config;;`, profile: wire.ToolProfileWorker, launches: 1, wantCode: launchFlagRefused, wantArg: "--mcp-config"},
@@ -538,13 +595,15 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			t.Setenv("KITE_DAEMON_FLAG_REFUSAL_RETRY", "1")
 			ws := t.TempDir()
 			fake, log := filepath.Join(ws, "claude"), filepath.Join(ws, "launches")
+			envLog := filepath.Join(ws, "launch-env")
 			script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
 echo launch >> %q
+echo "${DEERLIGHT_CONTEXT_TOKEN:+call}" >> %q
 reject() { printf "error: unknown option '%%s'\n" "$1" >&2; exit 1; }
 case " $* " in %s esac
 echo '{"type":"result","result":"ok"}'
-`, log, tc.cases)
+`, log, envLog, tc.cases)
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -556,11 +615,16 @@ echo '{"type":"result","result":"ok"}'
 			}
 			response := link.runRemoteAgent(wire.RemoteAgentRequest{
 				ReqID: "refusal-gate", Agent: "claude", Prompt: "probe", Model: "sonnet", Effort: "low",
-				OutputSchema: tc.schema, ToolProfile: tc.profile,
+				OutputSchema: tc.schema, ToolProfile: tc.profile, PermissionMode: tc.mode,
+				EphemeralEnv: map[string]string{"DEERLIGHT_CONTEXT_TOKEN": "fake-call"},
 			})
 			contents, err := os.ReadFile(log)
 			if err != nil || strings.Count(string(contents), "launch\n") != tc.launches || response.ErrorCode != tc.wantCode {
 				t.Fatalf("launches=%q err=%v response=%+v, want %d launches and code %q", contents, err, response, tc.launches, tc.wantCode)
+			}
+			// 被拒后重起的那次也用这次调用拼的环境，不回落成本机程序的整份环境；能运行命令的运行同样拿不到连接令牌。只记变量在不在。
+			if launched, err := os.ReadFile(envLog); err != nil || string(launched) != strings.Repeat("call\n", tc.launches) {
+				t.Fatalf("variables per launch = %q, %v", launched, err)
 			}
 			if tc.wantArg != "" && (response.Detail == nil || response.Detail.Arg != tc.wantArg) {
 				t.Fatalf("refusal argument: got %+v, want %q", response.Detail, tc.wantArg)
@@ -578,6 +642,106 @@ echo '{"type":"result","result":"ok"}'
 				}
 			}
 		})
+	}
+}
+
+// 接入令牌无论从哪里给进来，启动探测和启动后各条起进程的路径都看不到它。只记变量在不在。
+func TestStartupTokenStaysOutOfChildren(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("HOME", ws)
+	for key, dir := range map[string]string{"TMPDIR": "scratch", "XDG_CACHE_HOME": "cache", "XDG_CONFIG_HOME": "config"} {
+		t.Setenv(key, filepath.Join(ws, dir))
+		if err := os.MkdirAll(filepath.Join(ws, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := filepath.Join(ws, "daemon.env")
+	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
+	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1:9/isolated")
+	t.Setenv("KITE_DAEMON_MANAGED", "")
+	// 假登录 shell：启动时的环境探测会起它。
+	shell, probed := filepath.Join(ws, "shell"), filepath.Join(ws, "shell.env")
+	if err := os.WriteFile(shell, fmt.Appendf(nil, "#!/bin/sh\necho \"x${KITE_DAEMON_TOKEN:+daemon}\" >> %q\n", probed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("PATH", os.Getenv("PATH")) // 启动会增补 PATH，跑完复原
+	previous := ensureCredentialsAttempt
+	t.Cleanup(func() { ensureCredentialsAttempt = previous })
+	loaded := ""
+	ensureCredentialsAttempt = func(_ context.Context, cfg *Config, _ *zap.Logger) error {
+		loaded = cfg.Token
+		return errMachineRemovedLocal // 取到凭据这一步就够了，不去连 relay
+	}
+	// 两种给法：服务配置给进程环境（优先于文件），或只写在 daemon.env 里。
+	for _, source := range []struct{ env, file string }{{"fake-daemon", "fake-file"}, {"", "fake-daemon"}} {
+		t.Setenv("KITE_DAEMON_TOKEN", source.env) // 登记复原
+		if source.env == "" {
+			if err := os.Unsetenv("KITE_DAEMON_TOKEN"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := errors.Join(os.WriteFile(conf, []byte("KITE_DAEMON_TOKEN="+source.file+"\n"), 0o600), os.RemoveAll(probed)); err != nil {
+			t.Fatal(err)
+		}
+		loaded = ""
+		if code := runDaemon(t.Context(), zap.NewNop(), ensureCredentialsWithRetry); code != 0 || loaded != "fake-daemon" {
+			t.Fatalf("startup exit=%d token loaded=%t", code, loaded == "fake-daemon")
+		}
+		if got, err := os.ReadFile(probed); len(got) == 0 || strings.Trim(string(got), "x\n") != "" {
+			t.Fatalf("startup probe shell: token variable = %q, %v", got, err)
+		}
+	}
+	t.Setenv("SHELL", "/bin/sh")
+
+	fake := func(name string) (AgentSpec, string) {
+		t.Helper()
+		bin, seen := filepath.Join(ws, name), filepath.Join(ws, name+".env")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\n"+
+			"echo \"x${KITE_DAEMON_TOKEN:+daemon}\" > %q\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n", seen)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return AgentSpec{Bin: bin}, seen
+	}
+	check := func(entry, seen string) {
+		t.Helper()
+		var got []byte
+		for deadline := time.Now().Add(5 * time.Second); len(got) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			got, _ = os.ReadFile(seen)
+		}
+		if string(got) != "x\n" {
+			t.Errorf("%s: token variable = %q", entry, got)
+		}
+	}
+	link := func(spec AgentSpec) *RelayLink {
+		l := newRemoteTestLink(&Config{Workspace: ws, AllowShell: true, AgentBins: map[string]AgentSpec{"claude-code": spec}})
+		l.sup = NewProcSupervisor(t.Context(), l.cfg, func(wire.Frame) {}, nil, l.log)
+		return l
+	}
+
+	spec, seen := fake("interactive")
+	if err := link(spec).sup.spawnPTYSession("s-env-pty", spec, sessionMeta{vendor: "claude-code", agent: "claude", workspace: ws}, false, "", 100, 30); err != nil {
+		t.Fatal(err)
+	}
+	check("interactive", seen)
+
+	spec, seen = fake("acp")
+	// 假程序不讲协议，起会话必然失败；进程已经起过，环境记下了。
+	_ = link(spec).sup.spawnACPSession("s-env-acp", spec, sessionMeta{agent: "agy", vendor: "antigravity", workspace: ws, transport: wire.SessionTransportACP}, false, false)
+	check("acp", seen)
+
+	spec, seen = fake("plugin")
+	daemonPluginHost{link(spec)}.RunHeadless(t.Context(), daemonext.HeadlessCall{Vendor: "claude-code", Prompt: "hi", Dir: ws, Timeout: 5 * time.Second})
+	check("plugin", seen)
+
+	spec, seen = fake("delegated")
+	link(spec).runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-env-agent", Agent: "claude", Prompt: "hi"})
+	check("delegated", seen)
+
+	command := link(spec).runRemoteExec(wire.RemoteExecRequest{ReqID: "r-env-exec", Command: `echo "x${KITE_DAEMON_TOKEN:+daemon}"`})
+	if command.Stdout != "x\n" {
+		t.Errorf("remote command: token variable = %q (%s)", command.Stdout, command.Error)
 	}
 }
 
@@ -674,7 +838,7 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			wantCode: wire.RemoteAgentErrorProcessFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, key := range []string{"KITE_DAEMON_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+			for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 				t.Setenv(key, "fake-"+key)
 			}
 			ws := t.TempDir()
@@ -688,7 +852,7 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			fake := filepath.Join(t.TempDir(), "grok")
 			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n"+
 				"printf '%%s\\n' \"$@\" > argv.txt\necho \"$GROK_MAX_RETRIES $GROK_CLAUDE_HOOKS_ENABLED $GROK_CURSOR_HOOKS_ENABLED\" > env.txt\n"+
-				"echo \"${KITE_DAEMON_TOKEN:+daemon}${GH_TOKEN:+gh}${GITHUB_TOKEN:+github}\" > tokens.txt\n"+
+				"echo \"${GH_TOKEN:+gh}${GITHUB_TOKEN:+github}\" > tokens.txt\n"+
 				"cat stream.jsonl\ncat stderr.txt >&2\nexit %d\n", tc.exit)
 			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
@@ -725,6 +889,125 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			tokens, err := os.ReadFile(filepath.Join(ws, "tokens.txt"))
 			if err != nil || string(tokens) != "\n" {
 				t.Fatalf("tokens reached the agent: %q, %v", tokens, err)
+			}
+		})
+	}
+
+	// 能改文件的运行要停得下来，从收帧入口走：取消先到、紧跟着取消、连接断开。
+	for _, name := range []string{"cancel before request", "cancel right after request", "disconnect", "from another machine"} {
+		t.Run(name, func(t *testing.T) {
+			ws := t.TempDir()
+			fake := filepath.Join(t.TempDir(), "grok")
+			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.116'; exit 0; fi\n: > started\nsleep 2\n: > survived\n"
+			agent, bin := "grok", "grok"
+			if name == "from another machine" {
+				agent, bin, script = "claude", "claude-code", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.335'; exit 0; fi\necho \"$*\" > argv\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n"
+			}
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			outbound, inbound, drop := make(chan wire.Frame, 4), make(chan wire.Frame, 64), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				go func() {
+					for {
+						var frame wire.Frame
+						if conn.ReadJSON(&frame) != nil {
+							return
+						}
+						if frame.Type == wire.TypeRemoteAgentResponse {
+							inbound <- frame
+						}
+					}
+				}()
+				for {
+					select {
+					case frame := <-outbound:
+						if conn.WriteJSON(frame) != nil {
+							return
+						}
+					case <-drop:
+						return
+					case <-ctx.Done():
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			link := NewRelayLink(ctx, &Config{MachineID: "m-target", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: ws,
+				Heartbeat: 50 * time.Millisecond, AgentBins: map[string]AgentSpec{bin: {Bin: fake}}}, zap.NewNop())
+			done := make(chan error, 1)
+			go func() { done <- link.ConnectOnce(ctx) }()
+			defer func() { cancel(); <-done }()
+			send := func(kind wire.Type, payload any) {
+				t.Helper()
+				frame, err := wire.NewFrame(kind, payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				outbound <- frame
+			}
+			// 真实服务端先回握手、协商工作区限制，之后的请求都带着策略。
+			policy := &wire.WorkspacePolicy{}
+			send(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapWorkspaceJailV1}, WorkspacePolicy: policy})
+			request := wire.RemoteAgentRequest{ReqID: "r-write", Agent: agent, Prompt: "清理", TargetMachineID: "m-target", WorkspacePolicy: policy,
+				PermissionMode: "automationWrite", ToolProfile: wire.ToolProfileBot}
+			stop := wire.RemoteAgentCancel{ReqID: "r-write"}
+			if name == "cancel before request" {
+				send(wire.TypeRemoteAgentCancel, stop)
+			}
+			if name == "from another machine" {
+				request.OriginMachineID = "m-other" // 旧服务端原样转来的权限档与工具档不认
+			}
+			send(wire.TypeRemoteAgentRequest, request)
+			switch name {
+			case "cancel right after request":
+				send(wire.TypeRemoteAgentCancel, stop)
+			case "disconnect":
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if _, err := os.Stat(filepath.Join(ws, "started")); err == nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the agent never started")
+					}
+				}
+				close(drop)
+			}
+			if name != "disconnect" {
+				select {
+				case frame := <-inbound:
+					var response wire.RemoteAgentResponse
+					want := wire.RemoteStatusError
+					if name == "from another machine" {
+						want = wire.RemoteStatusOK
+					}
+					if err := frame.Decode(&response); err != nil || response.Status != want {
+						t.Fatalf("response = %+v, %v", response, err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("no response")
+				}
+			}
+			if name == "from another machine" {
+				argv, err := os.ReadFile(filepath.Join(ws, "argv"))
+				if err != nil || !strings.Contains(string(argv), "--permission-mode auto") || strings.Contains(string(argv), "--dangerously-skip-permissions") {
+					t.Fatalf("a request from another machine ran with %q, %v", argv, err)
+				}
+				return
+			}
+			time.Sleep(3 * time.Second) // 假进程 2 秒后落标记：没被收掉就会出现
+			if _, err := os.Stat(filepath.Join(ws, "survived")); !os.IsNotExist(err) {
+				t.Fatalf("the agent kept running: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(ws, "started")); name == "cancel before request" && !os.IsNotExist(err) {
+				t.Fatalf("a cancelled request still started: %v", err)
 			}
 		})
 	}

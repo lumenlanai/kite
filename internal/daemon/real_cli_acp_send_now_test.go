@@ -30,7 +30,7 @@ func TestRealCLIACPSendNow(t *testing.T) {
 		}
 	})
 	t.Run("deepseek-harness", func(t *testing.T) {
-		for _, name := range []string{"natural_finish", "force"} {
+		for _, name := range []string{"natural_finish", "force", "read_in_tool", "read_in_subtask"} {
 			t.Run(name, func(t *testing.T) {
 				rig := newDSHReal(t, "workspace-write")
 				frames := &dshOut{}
@@ -114,9 +114,14 @@ func runRealACPSendNow(t *testing.T, s *acpSession, frames *dshOut, mode, name s
 		t.Helper()
 		eventuallyWithin(t, 60*time.Second, id+" "+outcome, func() bool { return frames.last(id) == outcome })
 	}
-	deliver("A", "Use your shell tool to run sleep 12 now, then reply exactly DONE-A. Do not use any other tool.", "real-turn", false)
+	prompt := "Use your shell tool to run sleep 12 now, then reply exactly DONE-A. Do not use any other tool."
+	if name == "read_in_subtask" {
+		prompt = "Start one subagent whose only job is to run sleep 40 in the shell. Wait for it to finish, then reply exactly DONE-A."
+	}
+	deliver("A", prompt, "real-turn", false)
 	receipt("A", "written")
-	if name == "join_near_completion" {
+	toolRunning := func() {
+		t.Helper()
 		eventuallyWithin(t, 30*time.Second, "initial tool is running", func() bool {
 			for _, f := range frames.ofType(wire.TypeConvEvent) {
 				var event wire.ConvDelta
@@ -126,6 +131,12 @@ func runRealACPSendNow(t *testing.T, s *acpSession, frames *dshOut, mode, name s
 			}
 			return false
 		})
+	}
+	switch name {
+	case "read_in_tool", "read_in_subtask":
+		toolRunning()
+	case "join_near_completion":
+		toolRunning()
 		timer := time.NewTimer(10 * time.Second)
 		defer timer.Stop()
 		select {
@@ -136,6 +147,21 @@ func runRealACPSendNow(t *testing.T, s *acpSession, frames *dshOut, mode, name s
 	}
 	deliver("B", "Acknowledge this message with DONE-B.", "real-turn", true)
 	switch name {
+	case "read_in_tool", "read_in_subtask":
+		// Read after the current step: B settles while A's turn is still open.
+		receipt("B", "delivered")
+		receipt("A", "delivered")
+		var order []string
+		for _, f := range frames.ofType(wire.TypeTermDelivered) {
+			var row wire.TermDelivered
+			if f.Decode(&row) == nil && row.Outcome == wire.DeliverDelivered {
+				order = append(order, row.DeliveryID)
+			}
+		}
+		if len(order) != 2 || order[0] != "B" {
+			t.Fatalf("delivery order %v, want B before the turn ended", order)
+		}
+		return
 	case "two_joins":
 		deliver("C", "Acknowledge this message with DONE-C.", "real-turn", true)
 		receipt("C", "delivered")

@@ -43,3 +43,67 @@ the same user are not isolated from each other.
 `devhost.Serve` reads the token from `KITE_DEVHOST_TOKEN`. Your plugin runs in
 the same process there, so use a test account. `contract.Run` never reaches the
 network: set `Options.Upstream` to a fake service.
+
+## What a confirmation card is about
+
+A tool without a `previewTool` can name, in protocol 1.3, where to read the
+words for what a call is about, so that the card shows them instead of an
+identifier:
+
+```json
+"remove_criterion": {
+  "subject": { "tool": "get_milestone", "path": "closeCriteria[code={code}].text" }
+}
+```
+
+- `tool` is a `read` tool of the same plugin that is not internal. It receives
+  the arguments of the call whose names both input schemas declare; when one it
+  requires is missing, nothing is read.
+- `path` leads into its `structuredContent`. Fields are joined by `.`, and
+  `field[key={argument}]` picks the first element of a list whose `key` equals
+  that argument of the call, which the input schema of this tool must declare.
+  There is no other syntax.
+- The card shows at most 200 characters on one line. It is read once, when the
+  card opens, within 10 seconds.
+- The card lists the readable arguments after the subject, or on their own when
+  there is none or it cannot be read. An argument whose value is the subject's
+  text is not repeated.
+- Changing a subject counts as widening what an upgrade may do.
+
+A subject cannot be combined with `previewTool`.
+
+### Argument names
+
+An input schema `title` can only be written in one language. In protocol 1.3, a
+tool that brings its own `inputSchema` (one reached through `forwards`) can name
+its arguments in both:
+
+```json
+"reject_proposal": {
+  "server": "main",
+  "upstream": "vendor_reject_proposal",
+  "label": { "zh": "驳回提议", "en": "Reject a proposal" },
+  "risk": "write",
+  "confirmWrite": true,
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "proposalId": { "type": "string" },
+      "rationale": { "type": "string", "title": "Reason" }
+    },
+    "required": ["proposalId", "rationale"]
+  },
+  "subject": { "tool": "list_proposals", "path": "items[id={proposalId}].title" },
+  "argumentNames": {
+    "rationale": { "zh": "理由", "en": "Reason" }
+  }
+}
+```
+
+- Each key is a top-level property of that tool's own `inputSchema`. `zh` and
+  `en` are both required, at most 40 characters each.
+- A card takes a name from `argumentNames` in its language, else the property's
+  `title`, else the first sentence of its `description`.
+- Names change only what the card calls an argument. Identifiers, versions and
+  secrets stay off the card even when named.
+- Renaming shows in an upgrade's changes and does not count as widening.

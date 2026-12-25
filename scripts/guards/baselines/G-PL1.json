@@ -1,0 +1,31 @@
+{
+  "gate": "G-PL1",
+  "keys": [
+    "ext/daemonext/hub.go::case \"deerlight\", \"robin\", \"flicker\", \"keytail\", \"beemail\", \"lumi\", \"platform\", \"cli\":",
+    "internal/relay/action_change_intake.go::case \"robin\":",
+    "internal/relay/action_criteria_resolve.go::if !ids.ValidIdemKey(in.Key) || in.CriterionID == \"\" || in.ExpectedVersion <= 0 || strings.HasPrefix(in.CriterionID, \"robin:\") {",
+    "internal/relay/action_criteria_resolve.go::if jsonx.DecodeStrict(raw, &p) != nil || p.CriterionID == \"\" || len(p.CriterionID) > 32 || strings.HasPrefix(p.CriterionID, \"robin:\") {",
+    "internal/relay/action_overview_service.go::if strings.HasPrefix(it.ID, \"robin:\") {",
+    "internal/relay/config.go::case \"aliyun\", \"xfyun\", \"tencent\":",
+    "internal/relay/ops_overview.go::if catalogID == \"postmark\" && row.Kind == \"mail_domain\" {",
+    "internal/relay/ops_overview.go::if catalogID == \"volcengine\" {",
+    "internal/relay/ops_overview.go::if catalogID == \"volcengine\" {#2",
+    "web/src/api/actionDossierMock.ts::if (scene === 'flicker') return flickerView(en)",
+    "web/src/components/agentloop/ActionGoalDialog.vue::if (r.kind.startsWith('robin')) return { key: r.kind + r.ref, productName: registeredAppName('robin', locale.value), href: ecoProductUrl('robin') }",
+    "web/src/components/agentloop/ActionProjectTab.vue::const code = a.app === 'robin' ? 'robin' : 'flicker'"
+  ],
+  "classes": {
+    "ext/daemonext/hub.go::case \"deerlight\", \"robin\", \"flicker\", \"keytail\", \"beemail\", \"lumi\", \"platform\", \"cli\":": "旧：统一入口的产品名单",
+    "internal/relay/action_change_intake.go::case \"robin\":": "旧：行动与知更判据的绑定，随「行动」抽成应用时移走",
+    "internal/relay/action_criteria_resolve.go::if !ids.ValidIdemKey(in.Key) || in.CriterionID == \"\" || in.ExpectedVersion <= 0 || strings.HasPrefix(in.CriterionID, \"robin:\") {": "旧：行动与知更判据的绑定，随「行动」抽成应用时移走",
+    "internal/relay/action_criteria_resolve.go::if jsonx.DecodeStrict(raw, &p) != nil || p.CriterionID == \"\" || len(p.CriterionID) > 32 || strings.HasPrefix(p.CriterionID, \"robin:\") {": "旧：行动与知更判据的绑定，随「行动」抽成应用时移走",
+    "internal/relay/action_overview_service.go::if strings.HasPrefix(it.ID, \"robin:\") {": "旧：行动与知更判据的绑定，随「行动」抽成应用时移走",
+    "internal/relay/config.go::case \"aliyun\", \"xfyun\", \"tencent\":": "与插件无关：语音识别供应商的配置名",
+    "internal/relay/ops_overview.go::if catalogID == \"postmark\" && row.Kind == \"mail_domain\" {": "旧：运维插件资源操作的参数差异",
+    "internal/relay/ops_overview.go::if catalogID == \"volcengine\" {": "旧：运维插件资源操作的参数差异",
+    "internal/relay/ops_overview.go::if catalogID == \"volcengine\" {#2": "旧：运维插件资源操作的参数差异",
+    "web/src/api/actionDossierMock.ts::if (scene === 'flicker') return flickerView(en)": "演示数据",
+    "web/src/components/agentloop/ActionGoalDialog.vue::if (r.kind.startsWith('robin')) return { key: r.kind + r.ref, productName: registeredAppName('robin', locale.value), href: ecoProductUrl('robin') }": "旧：网页上云版项目页的产品名称与链接",
+    "web/src/components/agentloop/ActionProjectTab.vue::const code = a.app === 'robin' ? 'robin' : 'flicker'": "旧：网页上云版项目页的产品名称与链接"
+  }
+}

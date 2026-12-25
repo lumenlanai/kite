@@ -361,6 +361,7 @@
   "POST /v1/workflows/:id/cancel",
   "POST /v1/workflows/:id/reply",
   "PUT /v1/action-defaults",
+  "PUT /v1/apps/:installId/links",
   "PUT /v1/apps/:installId/state/:view",
   "PUT /v1/conv/blobs/:id",
   "PUT /v1/decisions/:id/review/draft",

@@ -54,11 +54,14 @@ type ContainerWorkspaceAccess struct {
 	SetReady  func(bool)
 	Available func() bool
 	Prefixes  func(context.Context) (int, []byte, error)
-	Reserve   func(context.Context, []byte) (string, []byte, error)
-	Bucket    func() string
-	Record    func(context.Context, StorageEvent) error
-	Delete    func(context.Context, string) error
-	URL       func(context.Context, string) (string, error)
+	// Reserve returns a failure code and the platform's answer. A failure with a
+	// nil answer means the edition itself refused this sequence number, and the
+	// save continues with the next one.
+	Reserve func(context.Context, []byte) (string, []byte, error)
+	Bucket  func() string
+	Record  func(context.Context, StorageEvent) error
+	Delete  func(context.Context, string) error
+	URL     func(context.Context, string) (string, error)
 }
 
 type ContainerObjectSigner interface {
@@ -82,5 +85,7 @@ type ContainerStartup struct {
 	Admit           func(context.Context, ContainerRecord) error
 	Charge          func(context.Context, ContainerRecord) error
 	ConfigureRuns   func()
-	Ready           bool
+	// SavePause replaces the wait between two attempts at a save; nil waits for real.
+	SavePause func(context.Context, time.Duration) error
+	Ready     bool
 }

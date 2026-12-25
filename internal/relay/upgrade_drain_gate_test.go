@@ -38,6 +38,23 @@ func TestDaemonBelowMinVersionAdmission(t *testing.T) {
 			t.Fatalf("minimum %s: accepted=%t, err=%v", version, err == nil, err)
 		}
 	}
+	// A target without a minimum starts with the floor; a target below it names the fix.
+	for _, c := range []struct{ target, minimum, failure string }{
+		{target: ""},
+		{target: "v0.50.0", minimum: daemonMinVersionFloor},
+		{target: "v0.47.8", failure: "set KITE_RELAY_DAEMON_VERSION to " + daemonMinVersionFloor + " or newer"},
+	} {
+		t.Setenv("KITE_RELAY_DAEMON_MIN_VERSION", "")
+		t.Setenv("KITE_RELAY_DAEMON_VERSION", c.target)
+		cfg, err := LoadConfig(ext.Edition{Name: "solo"})
+		if c.failure != "" {
+			if err == nil || !strings.Contains(err.Error(), c.failure) {
+				t.Fatalf("target %s: err=%v", c.target, err)
+			}
+		} else if err != nil || cfg.DaemonMinVersion != c.minimum {
+			t.Fatalf("target %q: want minimum %q, err=%v", c.target, c.minimum, err)
+		}
+	}
 	const machine, below, minimum, target, via = "m-min-version", "v0.49.0", "v0.50.0", "v0.51.0", "v0.50.5"
 	for _, scenario := range []string{"upgrade and backoff", "cannot self-update", "at minimum", "incomparable", "intermediate", "wait for manifest"} {
 		t.Run(scenario, func(t *testing.T) {

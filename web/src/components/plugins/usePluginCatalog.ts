@@ -2,9 +2,11 @@
 // 状态放在设置 · 插件外壳里（不随列表页卸载），从安装确认、详情回来时搜索词、已取到的页和滚动位置都还在。
 // 分节：每一类各取一次第一页（GET /v1/plugins/catalog?category=<类>），这一类还有下一页时节末给「显示更多」，点了才取，
 // 新的项只追加在这一节末尾。搜索：一次取 category=<选中的类或 all>&q=<词>，滚到底按 nextCursor 取下一页。
+// 装没装以「已下载」那一份列表为准（installedId），不看目录里带的：装上、卸载之后两个页签说的是同一件事，不用重取目录。
 // 只认最后一次请求：搜索词或分类变了从头取，先发的旧请求晚回来就丢掉。
-import { reactive, ref, watch, type Ref } from 'vue'
+import { computed, reactive, ref, watch, type Ref } from 'vue'
 import { pluginsApi, type PluginListing } from '../../api/plugins'
+import type { PluginView } from '../../wire/plugins'
 import type { AddCategory, CatalogCategory } from './PluginAddFlow.vue'
 
 /** 搜索框里填的是一个安装地址（http:// 或 https:// 开头；能不能装由读取时的出站规则定）：「全部」页签只给「从这个地址安装」一行，不去目录里搜。 */
@@ -20,7 +22,11 @@ export interface CatalogPart {
 }
 const blank = (): CatalogPart => ({ items: [], next: undefined, loading: '', failed: '' })
 
-export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>) {
+export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>, installed: Ref<PluginView[] | null>) {
+  const ids = computed(() => new Map((installed.value ?? []).filter((x) => x.kind === 'package').map((x) => [x.name, x.installId])))
+  const installedId = (x: PluginListing) => ids.value.get(x.name)
+  /** 没有设置插件目录：整页说明原因与下一步，不分节。 */
+  const unconfigured = ref(false)
   const sections = reactive<Record<CatalogCategory, CatalogPart>>({ ops: blank(), product: blank(), other: blank() })
   const results = reactive<CatalogPart>(blank())
   /** 列表页离开时记下的滚动位置。 */
@@ -36,6 +42,7 @@ export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>)
       if (my !== seq[key]) return
       part.items = cursor ? [...part.items, ...page.items] : page.items
       part.next = page.nextCursor
+      unconfigured.value = !!page.unconfigured
     } catch {
       if (my !== seq[key]) return
       part.failed = cursor ? 'more' : 'first'
@@ -74,6 +81,6 @@ export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>)
   watch(category, reload)
   reload()
 
-  return { sections, results, scrollTop, reload, more, searching, shownCats }
+  return { sections, results, installedId, unconfigured, scrollTop, reload, more, searching, shownCats }
 }
 export type PluginCatalogState = ReturnType<typeof usePluginCatalog>

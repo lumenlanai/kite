@@ -12,7 +12,7 @@ import "golang.org/x/sys/windows/registry"
 //
 // 任一缺失 / ProxyEnable!=1 / Server 解析为空 → 返回零值（无代理）。只读注册表、不写。
 // 注意：TUN 模式 / 透明劫持的代理工具可能不写这里（系统代理 bypass 直连）——那种场景探测不到，
-// 由用户在 daemon.env 显式设 HTTPS_PROXY 兜底（loadEnvFile 注入、mergeProxyEnv 尊重不覆盖）。
+// 由用户在 daemon.env 显式设 HTTPS_PROXY 兜底（loadEnvFileFiltered 注入、mergeProxyEnv 尊重不覆盖）。
 func detectSystemProxy() systemProxy {
 	k, err := registry.OpenKey(
 		registry.CURRENT_USER,

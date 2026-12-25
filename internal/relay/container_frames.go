@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
@@ -179,7 +180,7 @@ func (a *App) onContainerGatewayEvent(ctx context.Context, machine string, frame
 		"ticket_rejected:channel_not_allowed", "ticket_rejected:container_mismatch",
 		"ticket_rejected:gateway_start_failed", "ticket_rejected:bad_ticket":
 		if ext.UsesManagedGateway(v.Channel) {
-			_ = containerState.tickets.noteResult(v.Owner, v.ID, event.Event)
+			_ = containerState.tickets.noteResult(v.Owner, v.ID, event.Event, zap.String("detail", containerLogReason(event.Detail)))
 		}
 		return
 	}

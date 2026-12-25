@@ -4,7 +4,8 @@
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
-import type { PluginView } from '../../api/plugins'
+import { pluginErrorText } from '../../api/pluginErrors'
+import { isContentUpdate, PluginApiError, type PluginView } from '../../api/plugins'
 import type { PluginConnectMethod } from '../../wire/plugins'
 import { useWebCapsStore } from '../../stores/webCaps'
 import { formatDate } from '../../util/datetime'
@@ -22,13 +23,17 @@ export const pname = (p: Pick<PluginView, 'displayName' | 'name'>) => lt(p.displ
 export const unreadable = (p: PluginView) => p.kind === 'custom_tools' && p.code === 'catalog_unread' && !['needs_binding', 'expired', 'revoked'].includes(p.credentialState)
 /** 运行它的电脑不在线或接入程序太旧：可以换一台电脑。 */
 export const machineGone = (p: PluginView) => p.runOn.kind === 'machine' && (p.code === 'machine_offline' || p.code === 'machine_outdated')
+/** 从文件夹装的、已经不在原来那台电脑上运行：只能换回那一台。 */
+export const awayFromFolder = (p: PluginView) => !!p.fromMachineId && p.runOn.kind !== 'remote' && p.runOn.machineId !== p.fromMachineId
+/** 能不能更改运行位置：从文件夹装的，就在原来那台电脑上时没有别处可换。 */
+export const canMoveRun = (p: PluginView) => !p.fromMachineId || awayFromFolder(p)
 
 /** 带对方名称的文案：连接的是你在对方网站的账号，不是插件。中文名两侧不留空格。 */
 export function siteText(key: string, p: Pick<PluginView, 'displayName' | 'name'> & { permissions: Pick<PluginView['permissions'], 'connectSite'> }, more?: TParams): string {
   return tight(pt(key, { site: p.permissions.connectSite ? lt(p.permissions.connectSite) : pname(p), name: pname(p), ...more }))
 }
-/** 拼进名称后，两个汉字之间不留空格。 */
-export const tight = (s: string) => (locale.value === 'en' ? s : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1'))
+/** 拼进名称后，两个汉字之间不留空格；对方名称自己就以「账号」结尾时不重复。 */
+export const tight = (s: string) => (locale.value === 'en' ? s.replace(/\b(account) account\b/gi, '$1') : s.replace(/([\u4e00-\u9fff]) (?=[\u4e00-\u9fff])/g, '$1').replace(/账号账号/g, '账号')) // i18n-allow: 只用来认出重复的「账号」，不显示
 
 // ── 连接账号 ──
 type Recipient = PluginConnectMethod['recipients'][number]
@@ -90,6 +95,17 @@ export function connectTodo(p: PluginView): { need: string; short: string; act: 
   return null
 }
 
+/** 读插件、查更新、更新没办成时能说清原因的那一句；说不清的给空串，由调用处说通用的话。 */
+export function failureText(e: unknown): string {
+  if (!(e instanceof PluginApiError)) return ''
+  if (e.code === 'plugin_protocol_unsupported') return e.needCore ? pt('plugins.fail.needCore', { v: e.needCore.replace(/^v/, '') }) : pt('plugins.fail.needLatest')
+  if (e.field !== 'url') return pluginErrorText(e.code)
+  if (e.code === 'mcp_upstream_cert_untrusted') return pt('plugins.fail.url.cert')
+  if (e.code === 'mcp_upstream_unreachable' || e.code === 'mcp_upstream_timeout') return pt('plugins.fail.url.unreachable')
+  if (e.code === 'mcp_upstream_bad_status') return pt('plugins.fail.url.status', { status: e.reason })
+  return ''
+}
+
 export interface PluginStatus {
   /** 状态胶囊文字 */
   text: string
@@ -124,7 +140,7 @@ export function pluginStatus(p: PluginView): PluginStatus {
     return { text: pt('plugins.state.needsYou'), cls: 'warn', dot: 'waiting', need: pt(p.credentialState === 'expired' ? 'plugins.need.expired' : 'plugins.need.signin') }
   }
   if (p.credentialState === 'revoked') return { text: pt('plugins.state.needsYou'), cls: 'warn', dot: 'waiting', need: pt('plugins.short.credRevoked') }
-  if (p.availableVersion) return { text: pt('plugins.state.update'), cls: 'az', dot: '', need: pt('plugins.need.update', { v: p.availableVersion }) }
+  if (p.availableVersion) return { text: pt('plugins.state.update'), cls: 'az', dot: '', need: isContentUpdate(p) ? pt('plugins.need.updateContent') : pt('plugins.need.update', { v: p.availableVersion }) }
   return { text: pt('plugins.state.active'), cls: 'ok', dot: '' }
 }
 
@@ -147,6 +163,9 @@ export function audienceText(p: PluginView): string {
   return pt('plugins.audience.team', { name: a.name || t(SOURCE_KEY.team) })
 }
 
+/** 「有什么可更新」的短句。 */
+export const updateShort = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.short.updateContent') : pt('plugins.short.update', { v: p.availableVersion ?? '' }))
+
 /** 列表项副行：有事要处理时写那件事（短句，与状态胶囊不重复），否则写一句说明。 */
 export function railMeta(p: PluginView): string {
   if (p.state === 'revoked') return pt('plugins.short.revoked')
@@ -159,7 +178,7 @@ export function railMeta(p: PluginView): string {
     if (p.credentialState === 'needs_binding') return pt('plugins.short.signin')
     if (p.credentialState === 'expired') return pt('plugins.short.expired')
     if (p.credentialState === 'revoked') return pt('plugins.short.credRevoked')
-    if (p.availableVersion) return pt('plugins.short.update', { v: p.availableVersion })
+    if (p.availableVersion) return updateShort(p)
   }
   if (p.kind === 'custom_guide') return p.custom?.when ?? lt(p.description)
   if (p.kind === 'custom_tools') return p.custom?.endpointHost ?? ''

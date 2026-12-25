@@ -2356,7 +2356,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		// connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
 		// Only not_ready_first_turn can still recover in the same run; every other reason means the
 		// tools will not attach, and the member notice says so.
-		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.53.0, once the production hello
+		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.54.0, once the production hello
 		// statistics show no daemon whose core library is below 0.49.
 		legacyTools, legacyUnavailable := false, false
 		for _, detail := range event.UnappliedDetails {
@@ -2407,8 +2407,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		defer func() {
 			unlockLifecycle()
 			unlockMachine()
-			a.upgradeScheduler.completeStart(machineID)
-			a.wakeUpgrade(machineID)
+			a.sessionStartHandled(machineID, ev.SessionID)
 		}()
 		runID := phaseFrameRunID(f)
 		if a.ignoreEndedStart(machineID, ev.SessionID, runID) {

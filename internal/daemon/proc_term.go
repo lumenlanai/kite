@@ -917,7 +917,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 					case wire.ConvClassResume, wire.ConvClassDispatch, wire.ConvClassHandoff:
 						sender = wire.ConvSender{Kind: wire.ConvSenderSystem, Class: meta.initialPromptClass}
 					}
-					ps.pairer.Expect(pairExpectation{ID: initialCmd.DeliveryID, Text: initialCmd.Text, Attachments: convAttachmentsOf(initialCmd.Attachments, attachmentSpecFor(meta.vendor), asFile), Sender: sender})
+					ps.pairer.Expect(pairExpectation{ID: initialCmd.DeliveryID, Text: initialCmd.Text, Attachments: convAttachmentsOf(initialCmd.Attachments, attachmentSpecFor(meta.vendor), asFile), Sender: sender, Since: ps.spawnedAt})
 				}
 			}
 		}
@@ -1064,7 +1064,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	if initialCmd.DeliveryID != "" {
 		p.emitDeliveryResult(wire.TermDelivered{SessionID: sessionID, DeliveryID: initialCmd.DeliveryID, Outcome: wire.DeliverWritten, Via: "argv"})
 		if ps, ok := sess.(*ptySession); ok {
-			p.watchDAB1DeliveryPair(ps, initialCmd, "", wire.DeliverWritten, "", "argv")
+			p.watchDAB1DeliveryPair(ps, initialCmd, "", wire.DeliverWritten, "", "argv")()
 		}
 	}
 	if meta.completionWatch != nil {
@@ -1687,8 +1687,15 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 	vendor := p.sessMeta[cmd.SessionID].vendor
 	p.mu.Unlock()
 	result = "session_unavailable"
+	// report is set when the caller asked for a receipt; a branch that answers later takes it over.
+	var report func(string)
+	defer func() {
+		if report != nil {
+			report(result)
+		}
+	}()
 	if cmd.RequestID != "" && len(cmd.RequestID) <= 96 {
-		defer func() {
+		report = func(result string) {
 			receiptResult := result
 			if result == "buffered" {
 				receiptResult = "written"
@@ -1702,16 +1709,19 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 			if f, err := wire.NewFrame(wire.TypeTermInputResult, ev); err == nil {
 				p.emit(f)
 			}
-		}()
+		}
 	}
 	if ps, ok := sess.(*ptySession); ok && cmd.Via != wire.ConvViaAgent && len(data) > 0 {
 		ps.preemptQuestionDrive()
 	}
 	if acp, ok := sess.(*acpSession); ok && cmd.Intent == wire.TermInputIntentForceQueued {
-		result = wire.DeliverReasonForceNotStopped
-		if acp.ForceHeld() {
-			result = "written"
-		}
+		later := report
+		report = nil
+		acp.ForceHeld(func(answer string) {
+			if later != nil {
+				later(answer)
+			}
+		})
 		return
 	}
 	ts, ok := sess.(termSession)

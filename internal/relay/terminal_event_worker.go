@@ -649,7 +649,7 @@ func (a *App) applyTerminalInboxEvent(ctx context.Context, inbox TerminalInboxEv
 		}
 		if err == nil {
 			if sess, ok := a.sessions.Get(event.SessionID); ok {
-				if changed && a.sessionSendNowMode(session) != a.sessionSendNowMode(sess) {
+				if changed && a.sendNowChanged(session, sess) {
 					a.pushBusyStaged(sess)
 				}
 				a.noteActionTelemetryFailure(a.recordActionCarrier(ctx, sess, "runtime_options", inbox.DeliveryID, event.Options.At))
@@ -792,6 +792,7 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	defer func() {
 		unlockLifecycle()
 		unlockMachine()
+		a.confirmPermissionResume(event.SessionID)
 		if !resume {
 			a.upgradeScheduler.completeStart(inbox.MachineID)
 		}
@@ -906,10 +907,7 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 		a.resumeRuns.advance(event.SessionID, runID, resumeRunEstablished, time.Time{})
 	}
 	if transitioned {
-		a.sessionObserver().EmitOps(opsEventSessionStart, map[string]any{
-			"session_id": event.SessionID, "machine_id": inbox.MachineID,
-			"agent": event.Agent, "vendor": event.Vendor, "kind": string(event.Kind),
-		})
+		a.emitSessionStart(inbox.MachineID, event)
 	}
 	a.setInitialSessionTitle(ctx, inbox.MachineID, event)
 	// 开会话顺手把工作目录记成项目（C32）；与直通那条同一处记录，重投幂等。
@@ -928,6 +926,13 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 		a.broadcastFleet()
 	}
 	return nil
+}
+
+func (a *App) emitSessionStart(machineID string, event wire.SessionStarted) {
+	a.sessionObserver().EmitOps(opsEventSessionStart, map[string]any{
+		"session_id": event.SessionID, "machine_id": machineID,
+		"agent": event.Agent, "vendor": event.Vendor, "kind": string(event.Kind),
+	})
 }
 
 func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEvent) error {

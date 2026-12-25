@@ -59,6 +59,7 @@ type mcpCaller struct {
 	session     string
 	asker       string
 	askerName   string
+	requester   string // whose session it is, when another member confirms
 	via         string
 	compatEntry string
 	app         *appIdentity
@@ -191,6 +192,10 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 		detail.Use = addonErr.Use
 		detail.Retryable = addonRetryable(addonErr.Code)
 		detail.AvailableVersion = addonErr.AvailableVersion
+		detail.CurrentVersion = addonErr.CurrentVersion
+		if message := addonAgentMessage(addonErr, locale); message != "" {
+			next, detail.Message = message, message
+		}
 	}
 	return code, next, detail
 }

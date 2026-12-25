@@ -283,6 +283,7 @@ const zh = {
   'common.cancel': '取消',
   'common.confirm': '确认',
   'common.close': '关闭',
+  'common.backToList': '返回列表',
   'common.save': '保存',
   'common.dash': '—',
   // 通用复制反馈（复用；诚实成功/失败，不假成功）。
@@ -3549,7 +3550,7 @@ const zh = {
   'debug.unavailable.unauthorized': '请回到云鸢，从那里打开这个调试页。',
   'debug.unavailable.back': '回到云鸢',
   // 错误码兜底（必须每条都有人话，绝不把码漏到界面上）
-  'debug.err.unconfigured': '这个环境还不能远程查看调试页。',
+  'debug.err.unconfigured': '智能体请你看的页面，现在还打不开：需要部署云鸢的人按部署说明开通「远程查看页面」。',
   'debug.err.portsExhausted': '调试页都占满了，关掉不用的再试，或请管理员加大。',
   'debug.err.memberLimit': '你同时开的调试页太多了，先关掉几个。',
   'debug.err.portPrivileged': '这类端口通常是系统服务，不作调试页打开。',
@@ -4882,6 +4883,7 @@ const en: Record<keyof typeof zh, string> = {
   'common.cancel': 'Cancel',
   'common.confirm': 'Confirm',
   'common.close': 'Close',
+  'common.backToList': 'Back to list',
   'common.save': 'Save',
   'common.dash': '—',
   'common.copy': 'Copy',
@@ -7987,7 +7989,7 @@ const en: Record<keyof typeof zh, string> = {
   'debug.unavailable.gone': 'It may have expired, or it was closed. Open a new one from Kite.',
   'debug.unavailable.unauthorized': 'Please open this debug page from Kite.',
   'debug.unavailable.back': 'Back to Kite',
-  'debug.err.unconfigured': 'Watching debug pages remotely is not available in this environment.',
+  'debug.err.unconfigured': 'Pages your agents ask you to look at can’t be opened yet. Whoever deployed Kite needs to turn on “Remote page viewing” as described in the deployment guide.',
   'debug.err.portsExhausted': 'All debug pages are in use. Close ones you no longer need and try again, or ask an admin to allow more.',
   'debug.err.memberLimit': 'You have too many debug pages open. Close a few first.',
   'debug.err.portPrivileged': 'Ports like this usually belong to system services, so they are not opened as debug pages.',

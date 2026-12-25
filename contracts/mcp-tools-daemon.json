@@ -155,6 +155,9 @@
       "name": "kite_get_agent_key_status"
     },
     {
+      "name": "kite_get_app_data"
+    },
+    {
       "name": "kite_get_batch_board"
     },
     {
@@ -162,6 +165,9 @@
     },
     {
       "name": "kite_get_dispatch_policy"
+    },
+    {
+      "name": "kite_get_linked_work"
     },
     {
       "name": "kite_get_machine_enrollment"
@@ -696,6 +702,9 @@
     },
     {
       "name": "kite_set_action_todo_state"
+    },
+    {
+      "name": "kite_set_app_data"
     },
     {
       "name": "kite_set_dispatch_notify"

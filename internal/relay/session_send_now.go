@@ -36,6 +36,15 @@ func (a *App) sessionSendNowMode(s Session) string {
 	return wire.SendNowTerminalQueue
 }
 
+// sessionSendNowInTurn: the turn-end mode that is also read after the agent's current step.
+func (a *App) sessionSendNowInTurn(s Session) bool {
+	return s.RuntimeOptions != nil && s.RuntimeOptions.SendNowInTurn && a.sessionSendNowMode(s) == wire.SendNowTurnEnd
+}
+
+func (a *App) sendNowChanged(before, after Session) bool {
+	return a.sessionSendNowMode(before) != a.sessionSendNowMode(after) || a.sessionSendNowInTurn(before) != a.sessionSendNowInTurn(after)
+}
+
 func (a *App) pushBusyStaged(s Session) {
 	if a.staged == nil || turnStartBlockedReason(s, false) != turnStartBlockedRunning {
 		return

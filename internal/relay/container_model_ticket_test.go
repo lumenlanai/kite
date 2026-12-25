@@ -231,4 +231,10 @@ func TestContainerChannelRefreshAfterFirstFailure(t *testing.T) {
 	if len(frames) != 2 || frames[0].Type != wire.TypeContainerModelTicket || frames[1].Type != wire.TypeSessionStart || calls != 3 {
 		t.Fatalf("unexpected credential/start sequence: frames=%d broker calls=%d", len(frames), calls)
 	}
+	a.onContainerGatewayEvent(ctx, machine, relaytest.Frame(t, wire.TypeContainerGatewayEvent, wire.ContainerGatewayEvent{
+		ContainerID: v.ID, Event: "ticket_rejected:gateway_start_failed", Detail: "lock limit 65536 bytes at https://objects.invalid/?Signature=signed-secret"}))
+	rejected := logs.FilterField(zap.String("reason", "ticket_rejected:gateway_start_failed")).All()
+	if len(rejected) != 1 || rejected[0].ContextMap()["detail"] != "lock limit 65536 bytes at [address]" {
+		t.Fatalf("gateway start failure logged without its cause: %v", rejected)
+	}
 }

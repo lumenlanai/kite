@@ -29,6 +29,44 @@ type PluginPermissions struct {
 	// ConnectSite and Connect appear only when the plugin connects an account.
 	ConnectSite *LocalText            `json:"connectSite,omitempty"`
 	Connect     []PluginConnectMethod `json:"connect,omitempty"`
+	// App and Reach appear only when an app asks to see something of the user's.
+	App   []PluginAppPermission `json:"app,omitempty"`
+	Reach []PluginReach         `json:"reach,omitempty"`
+}
+
+// PluginAppPermission is one thing an app asks to see, and the member's choice.
+type PluginAppPermission struct {
+	ID     string    `json:"id"`
+	Name   LocalText `json:"name"`
+	Detail LocalText `json:"detail"`
+	State  string    `json:"state"` // pending|allowed|denied
+}
+
+const (
+	PluginPermissionPending = "pending"
+	PluginPermissionAllowed = "allowed"
+	PluginPermissionDenied  = "denied"
+)
+
+// PluginReach is one place what an app sees could end up.
+type PluginReach struct {
+	Kind string `json:"kind"` // host|program|plugin
+	// Host is set for kind host, Name for kind plugin.
+	Host string     `json:"host,omitempty"`
+	Name *LocalText `json:"name,omitempty"`
+}
+
+const (
+	PluginReachHost    = "host"    // an address on the network
+	PluginReachProgram = "program" // a program of the app's own
+	PluginReachPlugin  = "plugin"  // another plugin it uses
+)
+
+// PluginPermissionAsk says, after an agent's install, where the choices stand.
+type PluginPermissionAsk struct {
+	Status     string `json:"status"` // needs_user|denied
+	DecisionID string `json:"decisionId,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 type PluginCredentials struct {
@@ -38,7 +76,7 @@ type PluginCredentials struct {
 
 type PluginRiskChange struct {
 	Tool  string `json:"tool"`
-	Field string `json:"field"` // risk|confirmWrite|previewTool|internal|server
+	Field string `json:"field"` // risk|confirmWrite|previewTool|subject|argumentNames|internal|server
 	From  string `json:"from"`
 	To    string `json:"to"`
 }
@@ -53,6 +91,70 @@ type PluginDiff struct {
 	Widens             bool               `json:"widens"`
 	// ConnectChanged: the account has to be connected again after the upgrade.
 	ConnectChanged bool `json:"connectChanged,omitempty"`
+	// ForwardsChanged and CreatesChanged name the affected tools.
+	ForwardsChanged     []LocalText        `json:"forwardsChanged,omitempty"`
+	CreatesChanged      []LocalText        `json:"createsChanged,omitempty"`
+	DependenciesAdded   []PluginDependency `json:"dependenciesAdded,omitempty"`
+	DependenciesChanged []PluginDependency `json:"dependenciesChanged,omitempty"`
+	DependenciesRemoved []LocalText        `json:"dependenciesRemoved,omitempty"`
+	// PermissionsAdded and PermissionsRemoved name what an app newly asks to see
+	// or no longer does. Neither widens: an upgrade allows nothing by itself.
+	PermissionsAdded   []LocalText `json:"permissionsAdded,omitempty"`
+	PermissionsRemoved []LocalText `json:"permissionsRemoved,omitempty"`
+	// AffectedApps are the asker's apps that would lose a tool to this update.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
+}
+
+// PluginDependency is another plugin an app uses, and where it stands.
+type PluginDependency struct {
+	Plugin     string    `json:"plugin"`
+	Name       LocalText `json:"name"`
+	MinVersion string    `json:"minVersion"`
+	Optional   bool      `json:"optional"`
+	// not_in_catalog|missing|untrusted|preparing|outdated|disabled|machine_offline|not_connected|tools_missing|ready
+	State        string      `json:"state"`
+	InstallID    string      `json:"installId,omitempty"`
+	Version      string      `json:"version,omitempty"`
+	MachineName  string      `json:"machineName,omitempty"`
+	MissingTools []LocalText `json:"missingTools,omitempty"`
+	Purpose      LocalText   `json:"purpose"`
+}
+
+// PluginRemoved answers an uninstall. KeptPlugins names the plugins the app
+// used that stay installed.
+type PluginRemoved struct {
+	InstallID   string      `json:"installId"`
+	Removed     bool        `json:"removed"`
+	KeptPlugins []LocalText `json:"keptPlugins,omitempty"`
+}
+
+// PluginDependencyRef is a dependency as the directory lists it.
+type PluginDependencyRef struct {
+	Plugin   string    `json:"plugin"`
+	Name     LocalText `json:"name"`
+	Optional bool      `json:"optional"`
+}
+
+// PluginAffectedApp is an app that loses something with a plugin.
+type PluginAffectedApp struct {
+	InstallID string      `json:"installId"`
+	Name      LocalText   `json:"name"`
+	Effect    string      `json:"effect"` // blocked|limited
+	LostTools []LocalText `json:"lostTools,omitempty"`
+}
+
+// PluginPlanStep is one thing installing an app would have done for it.
+type PluginPlanStep struct {
+	Plugin   string `json:"plugin"`
+	Action   string `json:"action"` // install|upgrade|update_first|enable|connect
+	Optional bool   `json:"optional"`
+}
+
+// PluginStep is how one plugin of an app install ended.
+type PluginStep struct {
+	Plugin string `json:"plugin"`
+	Status string `json:"status"` // done|skipped|failed|pending
+	Code   string `json:"code,omitempty"`
 }
 
 type PluginCard struct {
@@ -77,7 +179,8 @@ type PluginView struct {
 	Scope            MCPSource    `json:"scope"`
 	State            string       `json:"state"`
 	Code             string       `json:"code,omitempty"`
-	RunOn            PluginRunOn  `json:"runOn"` // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	RunOn            PluginRunOn  `json:"runOn"`                   // custom_tools: kind="remote"，有访问来源电脑时带 machineId
+	FromMachineID    string       `json:"fromMachineId,omitempty"` // installed from a folder on this computer, the only one that has its files
 	ServiceID        string       `json:"serviceId,omitempty"`
 	SkillID          string       `json:"skillId,omitempty"` // custom_guide
 	CredentialState  string       `json:"credentialState"`
@@ -88,6 +191,7 @@ type PluginView struct {
 	// AvailablePreviewHash confirms the update a check just found;
 	// only the check's own reply carries it.
 	AvailablePreviewHash string            `json:"availablePreviewHash,omitempty"`
+	Upgrading            bool              `json:"upgrading,omitempty"` // an update is being prepared
 	MissingTools         []string          `json:"missingTools,omitempty"`
 	Permissions          PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
 	Cards                []PluginCard      `json:"cards"`
@@ -98,6 +202,10 @@ type PluginView struct {
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 	App                  *PluginApp        `json:"app,omitempty"`
 	Connection           *PluginConnection `json:"connection,omitempty"`
+	// Dependencies and AppState appear on apps, UsedBy on plugins apps use.
+	Dependencies []PluginDependency  `json:"dependencies,omitempty"`
+	AppState     string              `json:"appState,omitempty"` // ready|limited|blocked
+	UsedBy       []PluginAffectedApp `json:"usedBy,omitempty"`
 }
 
 type PluginApp struct {
@@ -147,12 +255,14 @@ type PluginListing struct {
 	Name        string       `json:"name"`
 	IconSHA256  string       `json:"iconSha256,omitempty"`
 	DisplayName LocalText    `json:"displayName"`
-	Description string       `json:"description"`
+	Description LocalText    `json:"description"`
 	Category    string       `json:"category"`
 	Version     string       `json:"version"`
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
 	App         bool         `json:"app,omitempty"`
+
+	Dependencies []PluginDependencyRef `json:"dependencies,omitempty"`
 }
 
 type PluginInstallPreview struct {
@@ -162,6 +272,11 @@ type PluginInstallPreview struct {
 	Signed      bool              `json:"signed"`
 	SHA256      string            `json:"sha256"`
 	PreviewHash string            `json:"previewHash"`
+
+	Dependencies []PluginDependency `json:"dependencies,omitempty"`
+	Plan         []PluginPlanStep   `json:"plan,omitempty"`
+	// AffectedApps are apps that would lose a tool to the updates in the plan.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
 
 type PluginCardData struct {
@@ -172,21 +287,34 @@ type PluginCardData struct {
 }
 
 type PluginInstallResult struct {
-	Status      string      `json:"status"` // installed|needs_confirmation|already_installed|upgraded
+	Status      string      `json:"status"` // installed|needs_confirmation|already_installed|upgraded|incomplete
 	Plugin      *PluginView `json:"plugin,omitempty"`
 	CallID      string      `json:"callId,omitempty"`
 	DecisionIDs []string    `json:"decisionIds,omitempty"`
 	Preview     *OpsPreview `json:"preview,omitempty"`
 	ConnectCard string      `json:"connectCard,omitempty"`
+	// Permissions is set when the app's permissions still need the user.
+	Permissions *PluginPermissionAsk `json:"permissions,omitempty"`
 
 	// IdempotencyKey comes back with needs_confirmation; retrying with it
 	// reuses the same pending install and service id.
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+
+	// Steps say how each plugin of an app install ended.
+	Steps []PluginStep `json:"steps,omitempty"`
+	// Dependencies and Plan come with needs_confirmation for an app.
+	Dependencies []PluginDependency `json:"dependencies,omitempty"`
+	Plan         []PluginPlanStep   `json:"plan,omitempty"`
+	// AffectedApps come with a change to a plugin apps use.
+	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
 
 type PluginCatalogPage struct {
 	Items      []PluginListing `json:"items"`
 	NextCursor string          `json:"nextCursor,omitempty"`
+	// Unconfigured: this server has no plugin directory address, so there is
+	// nothing to list.
+	Unconfigured bool `json:"unconfigured,omitempty"`
 }
 
 const (

@@ -5,7 +5,7 @@ export type ApprovalKind =
   | 'start_member' | 'raise_concurrency' | 'defaults_widen' | 'group_add_member'
   | 'action_launch' | 'action_resume' | 'action_handoff' | 'action_end' | 'action_adopt' | 'dossier_change'
   | 'companion_start' | 'session_start' | 'session_close' | 'session_remove'
-  | 'dispatch_policy' | 'dispatch_grant' | 'bot_delete' | 'agent_install'
+  | 'dispatch_policy' | 'dispatch_grant' | 'bot_delete' | 'bot_write' | 'agent_install'
   | 'machine_update' | 'machine_restart' | 'machine_settings' | 'machine_purpose' | 'authz_revoke' | 'ssh_server'
   | (string & {})
 

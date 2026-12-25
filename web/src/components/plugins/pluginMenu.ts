@@ -3,9 +3,12 @@
 // 详情里那件事放在提示条上，「更多」不再重复；列表项没有提示条，那件事排在「更多」的第一项。
 // editable 为假（团队里别人建的、自己没有管理权的自建项）时不给启停、编辑、删除。
 import type { PopupMenuItem } from '../PopupMenu.vue'
-import type { PluginView } from '../../api/plugins'
+import { isContentUpdate, type PluginView } from '../../api/plugins'
 import type { PluginAct } from './PluginDetail.vue'
-import { connectTodo, machineGone, pt, unreadable } from './pluginText'
+import { canMoveRun, connectTodo, machineGone, pt, unreadable } from './pluginText'
+
+/** 版本号没变、只是内容变了的更新，按钮上不写版本号。 */
+const upgradeLabel = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.act.upgrade') : pt('plugins.act.upgradeTo', { v: p.availableVersion ?? '' }))
 
 export interface PluginTodo { act: PluginAct; label: string }
 
@@ -15,7 +18,7 @@ export function pluginTodo(p: PluginView): PluginTodo | null {
   if (p.kind === 'custom_guide') return p.state === 'disabled' ? { act: 'enable', label: pt('plugins.act.enable') } : null
   if (p.state === 'revoked') return { act: 'uninstall', label: pt('plugins.act.uninstall') }
   if (p.state === 'broken' || p.state === 'failed') {
-    if (machineGone(p)) return { act: 'moveRun', label: pt('plugins.act.moveRun') }
+    if (machineGone(p) && canMoveRun(p)) return { act: 'moveRun', label: pt('plugins.act.moveRun') }
     if (p.retryable) return { act: 'retry', label: pt('plugins.act.retry') }
     return { act: 'uninstall', label: pt(p.kind === 'package' ? 'plugins.act.uninstall' : 'plugins.act.remove') }
   }
@@ -26,7 +29,7 @@ export function pluginTodo(p: PluginView): PluginTodo | null {
   // 管理员收回的连接本人连不回来，不给按钮。
   if (p.connection?.status === 'revoked') return null
   if (p.credentialState === 'needs_binding' || p.credentialState === 'expired' || p.credentialState === 'revoked') return { act: 'signin', label: pt('plugins.act.signin') }
-  if (p.availableVersion) return { act: 'upgrade', label: pt('plugins.act.upgradeTo', { v: p.availableVersion }) }
+  if (p.availableVersion) return { act: 'upgrade', label: upgradeLabel(p) }
   return null
 }
 
@@ -46,8 +49,8 @@ export function pluginMenu(p: PluginView, go: (a: PluginAct) => void, withTodo =
     if (p.editable) { add('refresh', pt('plugins.act.refresh')); add('edit', pt('plugins.act.edit')) }
     add('records', pt('plugins.act.records'))
   } else {
-    // 要你做的是连接账号时，更新排在这里；要做的就是更新时由 add 去重。
-    if (p.editable && p.availableVersion && (p.state === 'active' || p.state === 'installing')) add('upgrade', pt('plugins.act.upgradeTo', { v: p.availableVersion }))
+    // 要你做的是连接账号或启用时，更新排在这里（停用的更新后仍停用）；要做的就是更新时由 add 去重。
+    if (p.editable && p.availableVersion && (p.state === 'active' || p.state === 'installing' || p.state === 'disabled')) add('upgrade', upgradeLabel(p))
     if (p.editable && p.state !== 'revoked' && !p.availableVersion) add('checkUpdate', pt('plugins.act.checkUpdate'))
     add('records', pt('plugins.act.records'))
   }

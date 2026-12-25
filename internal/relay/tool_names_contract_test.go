@@ -162,7 +162,7 @@ func TestMCPToolNamesContract(t *testing.T) {
 	namingtest.CheckToolNames(t, raw, sessiontools.ServerName, "kite", 150)
 	for _, tool := range sessiontools.PluginTools() {
 		wantGrant, wantScope := "kite:mcp.read", "machines.read"
-		if sessiontools.IsPluginChange(tool.Name) {
+		if sessiontools.IsPluginChange(tool.Name) || tool.Name == sessiontools.SetAppData {
 			wantGrant, wantScope = "kite:mcp.operate", "sessions.write"
 		}
 		mcpCheck.True(t, sessiontools.IsMCPManagementSurface(tool.Name), tool.Name)

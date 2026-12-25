@@ -507,23 +507,24 @@ func ValidSendNowMode(mode string) bool {
 }
 
 type AgentCaps struct {
-	Automation      *AgentAutomationCap `json:"automation,omitempty"`
-	SendNowMode     string              `json:"sendNowMode,omitempty"`
-	PhaseShape      AgentPhaseShape     `json:"phaseShape,omitempty"`
-	ReadOnlyWork    bool                `json:"readOnlyWork"`
-	PerModelEfforts bool                `json:"perModelEfforts,omitempty"`
-	Dispatchable    bool                `json:"dispatchable"`
-	Resume          bool                `json:"resume"`
-	JoinRunningTurn bool                `json:"joinRunningTurn"`
-	Status          string              `json:"status"` // full, basic, or quiet
-	PermissionModes []string            `json:"permissionModes"`
-	AutoApproval    string              `json:"autoApproval,omitempty"`
-	NativeNoPrompt  bool                `json:"nativeNoPrompt,omitempty"`
-	UnattendedWrite bool                `json:"unattendedWrite"`
-	ImageGenerate   bool                `json:"imageGenerate"`
-	SecretDelivery  bool                `json:"secretDelivery"`
-	ACP             bool                `json:"acp"`
-	SecretModes     []string            `json:"secretModes,omitempty"`
+	Automation      *AgentAutomationCap      `json:"automation,omitempty"`
+	AutomationWrite *AgentAutomationWriteCap `json:"automationWrite,omitempty"`
+	SendNowMode     string                   `json:"sendNowMode,omitempty"`
+	PhaseShape      AgentPhaseShape          `json:"phaseShape,omitempty"`
+	ReadOnlyWork    bool                     `json:"readOnlyWork"`
+	PerModelEfforts bool                     `json:"perModelEfforts,omitempty"`
+	Dispatchable    bool                     `json:"dispatchable"`
+	Resume          bool                     `json:"resume"`
+	JoinRunningTurn bool                     `json:"joinRunningTurn"`
+	Status          string                   `json:"status"` // full, basic, or quiet
+	PermissionModes []string                 `json:"permissionModes"`
+	AutoApproval    string                   `json:"autoApproval,omitempty"`
+	NativeNoPrompt  bool                     `json:"nativeNoPrompt,omitempty"`
+	UnattendedWrite bool                     `json:"unattendedWrite"`
+	ImageGenerate   bool                     `json:"imageGenerate"`
+	SecretDelivery  bool                     `json:"secretDelivery"`
+	ACP             bool                     `json:"acp"`
+	SecretModes     []string                 `json:"secretModes,omitempty"`
 
 	ResumeKeepsContext  *bool                `json:"resumeKeepsContext,omitempty"`
 	OpaqueBackground    *bool                `json:"opaqueBackground,omitempty"`
@@ -2411,6 +2412,8 @@ type RemoteAgentResponse struct {
 	// ErrorCode 是 daemon 判定的稳定失败类别；Error 只供诊断，不参与 relay 状态机判断。
 	ErrorCode string                   `json:"errorCode,omitempty"`
 	Detail    *LaunchFlagRefusalDetail `json:"detail,omitempty"`
+	// NoFinalMessage 表示进程正常退出却没有最终结果，而 ErrorCode 给的是认出的原因。
+	NoFinalMessage bool `json:"noFinalMessage,omitempty"`
 	// UnappliedOptions 列出请求中未能应用的可选项，例如 "model" 和 "effort"。
 	//
 	// 它不是错误：调用照常跑完了，只是这台机器上的这一家没有已核实的写法。界面据此如实告诉
@@ -2430,6 +2433,8 @@ const (
 	RemoteAgentErrorLoginRequired     = "agent_login_required"
 	RemoteAgentErrorQuotaExhausted    = "agent_quota_exhausted"
 	RemoteAgentErrorUnreachable       = "agent_unreachable"
+	// RemoteAgentErrorVersionUnsupported：这一版智能体不认云鸢传给它的启动参数。
+	RemoteAgentErrorVersionUnsupported = "agent_version_unsupported"
 )
 
 // RemoteAgentProgress 是一次性委派过程中的一条进度更新。
@@ -3762,8 +3767,9 @@ type ContainerSnapshotResult struct {
 	ContainerID string `json:"containerId"`
 	Op          string `json:"op"`
 	Seq         int64  `json:"seq"`
-	Status      string `json:"status"`         // ok | error
-	Code        string `json:"code,omitempty"` // snapshot_pack_failed | snapshot_upload_failed | snapshot_restore_mismatch | snapshot_restore_unsafe
+	Status      string `json:"status"`           // ok | error
+	Code        string `json:"code,omitempty"`   // snapshot_pack_failed | snapshot_upload_failed | ContainerSnapshotUploadExists | snapshot_restore_mismatch | snapshot_restore_unsafe
+	Detail      string `json:"detail,omitempty"` // cause for the relay's log; never a signed address or a file name
 	Bytes       int64  `json:"bytes,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
 	Skipped     int    `json:"skipped,omitempty"` // pack：跳过的链接与特殊文件个数
@@ -3813,8 +3819,9 @@ type HostedRunOutput struct {
 // 托管 daemon → relay：本机转发口看到平台拒绝时上报
 type ContainerGatewayEvent struct {
 	ContainerID string `json:"containerId"`
-	Event       string `json:"event"` // ContainerGatewayUsageLimitReached | ContainerGatewayBudgetExhausted | ticket_rejected:<reason> | gateway_missing
-	At          int64  `json:"at"`    // 毫秒
+	Event       string `json:"event"`            // ContainerGatewayUsageLimitReached | ContainerGatewayBudgetExhausted | ticket_rejected:<reason> | gateway_missing
+	At          int64  `json:"at"`               // 毫秒
+	Detail      string `json:"detail,omitempty"` // cause of a rejected ticket, for the relay's log
 }
 
 const (

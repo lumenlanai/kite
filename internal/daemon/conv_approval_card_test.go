@@ -27,6 +27,21 @@ type approvalKeys struct {
 
 func (k approvalKeys) Write(p []byte) (int, error) { return k.written.Write(p) }
 
+// deliveredOn 取这条连接上报的下一个送达结果，最多等 limit。
+func deliveredOn(t *testing.T, link *RelayLink, limit time.Duration) (got wire.TermDelivered) {
+	t.Helper()
+	for deadline := time.After(limit); ; {
+		select {
+		case item := <-link.send:
+			if item.Type == wire.TypeTermDelivered && item.Decode(&got) == nil {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("no delivery result within %v", limit)
+		}
+	}
+}
+
 // 2.1.357 实拍确认框（标识换成等长中性值）：对得上钩子的工具与参数才出按钮；无编号框只收用户本人点选。
 func TestClaudeToolApprovalCard(t *testing.T) {
 	const sid, vendor = "s-tool-approval", "claude-code"
@@ -40,6 +55,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 	}
 	rule := strings.Repeat("─", 162)
 	input := []string{rule, "❯ ", rule, "  ? for shortcuts"}
+	const waiting = "确认完再看看测试"
 	const newFooter = " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
 
 	type rig struct { // draw 只换屏不同步，paint 换屏并同步
@@ -70,6 +86,8 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.draw = func(lines []string) {
+			r.ps.emuMu.Lock()
+			defer r.ps.emuMu.Unlock()
 			_, _ = emu.Write([]byte("\x1b[2J\x1b[H" + strings.Join(lines, "\r\n")))
 		}
 		r.paint = func(lines []string) { r.draw(lines); r.ps.syncConvWaiting() }
@@ -233,8 +251,30 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 				t.Fatalf("stale panel was driven: keys=%q err=%v", r.keys.String(), err)
 			}
 			r.draw(tc.screen)
-			if err := r.ps.SelectMenu(card.MenuID, tc.pick); err != nil || r.keys.String() != tc.keys {
+			var link *RelayLink
+			pick := func() error { return r.ps.SelectMenu(card.MenuID, tc.pick) }
+			if tc.name == "command" { // 框还开着时发来一条消息：等着；随后本人在网页上点掉这个框
+				sup := r.ps.sup
+				sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+				link = &RelayLink{sup: sup, ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 64)}
+				link.wireSessionSettled()
+				link.termDeliveries.enqueue(link, wire.TermDeliver{SessionID: sid, DeliveryID: "behind-panel", Text: waiting, Generation: "g-behind", Source: "web", NativeQueue: true})
+				if got := deliveredOn(t, link, time.Second); got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitAnswer {
+					t.Fatalf("message behind an open panel: %+v", got)
+				}
+				pick = func() error {
+					sup.SelectTermMenu(wire.TermMenuSelect{SessionID: sid, MenuID: card.MenuID, OptionIndex: tc.pick})
+					return nil
+				}
+			}
+			if err := pick(); err != nil || r.keys.String() != tc.keys {
 				t.Fatalf("keys=%q err=%v", r.keys.String(), err)
+			}
+			var typed *slowInputClaude
+			if tc.name == "command" {
+				typed = &slowInputClaude{reading: true}
+				typed.ps = r.ps
+				r.ps.replacement.Store(&ptyBackendRef{backend: typed})
 			}
 			if tc.name == "four options" { // 其余项智能体照旧能代答
 				r.keys.Reset()
@@ -250,11 +290,13 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			if tc.name != "command" {
 				return
 			}
-			// 画面从此静止：不靠任何人再来同步，宽限过后也要放行投递。
-			for deadline := time.Now().Add(2 * convWaitGrace); slices.Contains(inputBlockers(r.ps), "wait"); time.Sleep(50 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatal("delivery still waits on a panel that is gone")
-				}
+			// 画面从此静止：不靠新画面，也不等 30 秒的兜底，宽限一到就把等着的消息送出去，恰好一次。
+			if got := deliveredOn(t, link, 3*convWaitGrace); got.Outcome != wire.DeliverWritten {
+				t.Fatalf("message after the panel closed: %+v", got)
+			}
+			time.Sleep(500 * time.Millisecond)
+			if _, sent := typed.screen(); !slices.Equal(sent, []string{waiting}) || typed.typed(waiting) != 1 || typed.typed("\r") != 1 {
+				t.Fatalf("sent %q, pasted %d, enters %d", sent, typed.typed(waiting), typed.typed("\r"))
 			}
 		})
 	}

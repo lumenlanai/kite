@@ -122,6 +122,17 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 		},
 	}}})
 	checkProxyDelivery(t, root, plugin)
+	// A 1.3 app may use only the tools of the plugins it depends on.
+	composed := strings.NewReplacer(`"protocol":"1.1",`, `"protocol":"1.3","description":{"zh":"演示","en":"Demo"},
+		"dependencies":[{"plugin":"tracker","minVersion":"1.0.0","tools":["read"],"purpose":{"zh":"读取","en":"Read"}}],`,
+		`"uses":["self:*"]`, `"uses":[]`).Replace(plugin)
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(composed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	contract.Run(t, contract.Options{Root: root})
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(plugin), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := manifest.CheckView(view); err != nil {
 		t.Fatalf("valid view rejected: %v", err)
 	}
@@ -233,6 +244,28 @@ func TestContractSuiteAgainstFixture(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, view) ||
 		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") {
 		t.Fatalf("devhost app view response: %d %v", resp.StatusCode, resp.Header)
+	}
+	_, port, _ := net.SplitHostPort(address)
+	for _, path := range []string{"/app/", "/app/view/main"} {
+		for host, want := range map[string]int{address: http.StatusOK, "localhost:" + port: http.StatusOK,
+			"other.example:" + port: http.StatusForbidden, "*": http.StatusForbidden} {
+			request, err := http.NewRequest(http.MethodGet, "http://"+address+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Host = host
+			page, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = page.Body.Close()
+			if page.StatusCode != want {
+				t.Fatalf("devhost %s for host %q = %d", path, host, page.StatusCode)
+			}
+			if got := page.Header.Get("Content-Security-Policy"); path == "/app/" && want == http.StatusOK && got != "frame-src 'self'" {
+				t.Fatalf("devhost page lets its frame open %q", got)
+			}
+		}
 	}
 	devRPC := func(method, tool string) string {
 		t.Helper()

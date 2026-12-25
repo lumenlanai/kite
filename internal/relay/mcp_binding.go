@@ -26,6 +26,7 @@ type mcpRuntime struct {
 	vault                                      connectVault
 	upstream                                   *mcpUpstream
 	bindingLocks, registrationLocks, decisions keylock.Keyed
+	dependencyLocks                            keylock.Keyed
 	renewLocks                                 keylock.Keyed
 	sweepMu                                    sync.Mutex // the two indexes below
 	renewFailures                              map[string]int

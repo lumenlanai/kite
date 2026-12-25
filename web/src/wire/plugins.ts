@@ -27,6 +27,38 @@ export interface PluginPermissions {
   /** 只有声明了连接账号的插件才有这两项。 */
   connectSite?: LocalText
   connect?: PluginConnectMethod[]
+  /** 只有申请查看用户内容的应用才有这两项。 */
+  app?: PluginAppPermission[]
+  reach?: PluginReach[]
+}
+
+/** 应用申请看的一样东西，以及本人的选择。 */
+export interface PluginAppPermission {
+  id: 'conversations' | 'action_files'
+  name: LocalText
+  detail: LocalText
+  state: 'pending' | 'allowed' | 'denied'
+}
+
+/** 应用看到的内容可能去哪：联网地址、它自己的程序、别的插件。 */
+export interface PluginReach {
+  kind: 'host' | 'program' | 'plugin'
+  /** 只在 kind=host 时有。 */
+  host?: string
+  /** 只在 kind=plugin 时有。 */
+  name?: LocalText
+}
+
+/** 智能体装好应用后，权限还差本人什么。 */
+export interface PluginPermissionAsk {
+  status: 'needs_user' | 'denied'
+  decisionId?: string
+  message?: string
+}
+
+/** POST /v1/plugins/:id:set-permissions；网页安装请求也可带同样的 choices。 */
+export interface PluginPermissionChoices {
+  choices: Partial<Record<PluginAppPermission['id'], 'allow' | 'deny'>>
 }
 
 export interface PluginCredentials {
@@ -36,7 +68,7 @@ export interface PluginCredentials {
 
 export interface PluginRiskChange {
   tool: string
-  field: 'risk' | 'confirmWrite' | 'previewTool' | 'internal' | 'server'
+  field: 'risk' | 'confirmWrite' | 'previewTool' | 'subject' | 'argumentNames' | 'internal' | 'server'
   from: string
   to: string
 }
@@ -50,6 +82,62 @@ export interface PluginDiff {
   serversChanged: boolean
   widens: boolean
   connectChanged?: boolean
+  forwardsChanged?: LocalText[]
+  createsChanged?: LocalText[]
+  dependenciesAdded?: PluginDependency[]
+  dependenciesChanged?: PluginDependency[]
+  dependenciesRemoved?: LocalText[]
+  /** 应用新申请 / 不再申请查看的内容（名称）。升级本身不会允许任何一项。 */
+  permissionsAdded?: LocalText[]
+  permissionsRemoved?: LocalText[]
+  /** 更新后会缺能力的应用（只算请求者自己能看到的）。 */
+  affectedApps?: PluginAffectedApp[]
+}
+
+/** 卸载的结果；keptPlugins 是应用用到、仍然装着的插件。 */
+export interface PluginRemoved {
+  installId: string
+  removed: boolean
+  keptPlugins?: LocalText[]
+}
+
+export interface PluginDependencyRef {
+  plugin: string
+  name: LocalText
+  optional: boolean
+}
+
+export interface PluginAffectedApp {
+  installId: string
+  name: LocalText
+  effect: 'blocked' | 'limited'
+  lostTools?: LocalText[]
+}
+
+export interface PluginPlanStep {
+  plugin: string
+  action: 'install' | 'upgrade' | 'update_first' | 'enable' | 'connect'
+  optional: boolean
+}
+
+export interface PluginStep {
+  plugin: string
+  status: 'done' | 'skipped' | 'failed' | 'pending'
+  code?: string
+}
+
+export interface PluginDependency {
+  plugin: string
+  name: LocalText
+  minVersion: string
+  optional: boolean
+  state: 'not_in_catalog' | 'missing' | 'untrusted' | 'preparing' | 'outdated' | 'disabled'
+    | 'machine_offline' | 'not_connected' | 'tools_missing' | 'ready'
+  installId?: string
+  version?: string
+  machineName?: string
+  missingTools?: LocalText[]
+  purpose: LocalText
 }
 
 export interface PluginCard {
@@ -89,6 +177,8 @@ export interface PluginView {
   state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
   code?: string
   runOn: PluginRunOn
+  /** 从哪台电脑的文件夹装的：文件只在那台电脑上。 */
+  fromMachineId?: string
   serviceId?: string
   skillId?: string
   credentialState: 'ready' | 'needs_binding' | 'expired' | 'revoked' | 'none'
@@ -98,6 +188,8 @@ export interface PluginView {
   availableDiff?: PluginDiff
   /** 只在「检查更新」的结果里：确认这一次找到的新版本用。 */
   availablePreviewHash?: string
+  /** 正在准备新版本。 */
+  upgrading?: boolean
   missingTools?: string[]
   permissions: PluginPermissions
   cards: PluginCard[]
@@ -108,6 +200,10 @@ export interface PluginView {
   autoRetryAt?: string
   app?: PluginApp
   connection?: PluginConnection
+  /** dependencies、appState 只在应用上有；usedBy 只在被应用用到的插件上有。 */
+  dependencies?: PluginDependency[]
+  appState?: 'ready' | 'limited' | 'blocked'
+  usedBy?: PluginAffectedApp[]
 }
 
 export interface PluginLastUse {
@@ -143,12 +239,13 @@ export interface PluginListing {
   name: string
   iconSha256?: string
   displayName: LocalText
-  description: string
+  description: LocalText
   category: string
   version: string
   source: PluginSource
   installId?: string
   app?: boolean
+  dependencies?: PluginDependencyRef[]
 }
 
 export interface PluginInstallPreview {
@@ -158,6 +255,10 @@ export interface PluginInstallPreview {
   signed: boolean
   sha256: string
   previewHash: string
+  dependencies?: PluginDependency[]
+  plan?: PluginPlanStep[]
+  /** 计划里的更新会让哪些已装应用缺能力。 */
+  affectedApps?: PluginAffectedApp[]
 }
 
 export interface PluginCardData {
@@ -168,18 +269,24 @@ export interface PluginCardData {
 }
 
 export interface PluginInstallResult {
-  status: 'installed' | 'needs_confirmation' | 'already_installed' | 'upgraded'
+  status: 'installed' | 'needs_confirmation' | 'already_installed' | 'upgraded' | 'incomplete'
   plugin?: PluginView
   callId?: string
   decisionIds?: string[]
   preview?: OpsPreview
   connectCard?: string
+  permissions?: PluginPermissionAsk
   idempotencyKey?: string
+  steps?: PluginStep[]
+  dependencies?: PluginDependency[]
+  plan?: PluginPlanStep[]
+  affectedApps?: PluginAffectedApp[]
 }
 
 export interface PluginCatalogPage {
   items: PluginListing[]
   nextCursor?: string
+  unconfigured?: boolean
 }
 
 export interface AddonHostHello {

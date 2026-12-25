@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 标签页：左右方向键切换。
+// 标签页：左右方向键切换。右侧 extra 放筛选或按钮，高度固定，换内容、清空都不会让标签行变高变矮。
 import type { KTabItem } from '../types'
 const props = defineProps<{ tabs: KTabItem[]; modelValue: string }>()
 const emit = defineEmits<{ 'update:modelValue': [key: string] }>()

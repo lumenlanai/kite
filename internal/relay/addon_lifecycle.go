@@ -13,7 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -27,12 +26,10 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/addonhost"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -55,14 +52,19 @@ type addonInstallInput struct {
 	ConnectMethod  string           `json:"connectMethod,omitempty"`
 	IdempotencyKey string           `json:"idempotencyKey,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
-	defaultInstall bool
-	actor          string
+	// WithDependencies also brings up what the app depends on; unset means yes.
+	WithDependencies *bool `json:"withDependencies,omitempty"`
+	defaultInstall   bool
+	actor            string
 	// serviceID is the service id allotted when a confirmation card opened,
 	// from the requester and idempotency key; empty derives it from the caller.
 	serviceID string
 	// serverKey is the cloud server target of an official plugin that creates
 	// servers, set by the connection entry of the cloud edition.
 	serverKey *ext.OpsServerKey
+	// choices are the app permissions the person picked in the web install
+	// dialog. Unexported: an agent's arguments and a frozen card cannot hold it.
+	choices map[string]string
 }
 
 type addonCandidate struct {
@@ -126,27 +128,35 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	a.cacheAddonIcon(ctx, candidate)
 	out := candidate.preview(input)
 	a.describePreviewConnect(ctx, actor, input, candidate, &out.Permissions)
-	return out, nil
+	err = a.describeDependencies(ctx, actor, scope, candidate.Manifest, &out)
+	return out, err
 }
 
 func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPreview {
 	manifest := c.Manifest
 	listing := wire.PluginListing{
-		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Description,
+		Name: manifest.Name, DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Blurb(),
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
 		App: manifest.App != nil,
 	}
 	if manifest.Icon != nil {
 		listing.IconSHA256 = manifest.Icon.SHA256
 	}
+	for _, dep := range manifest.Dependencies {
+		listing.Dependencies = append(listing.Dependencies, wire.PluginDependencyRef{
+			Plugin: dep.Plugin, Name: wire.LocalText{ZH: dep.Plugin, EN: dep.Plugin}, Optional: dep.Optional,
+		})
+	}
 	locator, _ := json.Marshal(addonInstallInput{
 		Name: input.Name, Version: input.Version, URL: input.URL, Path: input.Path, MachineID: input.MachineID,
 	})
 	frozen, _ := json.Marshal(c.Release)
 	contents, _ := json.Marshal(c.Manifest)
+	permissions := manifest.Permissions(addonRunOptions(c))
+	permissions.App = appPermissionViews(manifest, nil)
 	return wire.PluginInstallPreview{
 		InspectID: base64.RawURLEncoding.EncodeToString(locator), Listing: listing,
-		Permissions: manifest.Permissions(addonRunOptions(c)), Signed: c.Release.Source != "third_party",
+		Permissions: permissions, Signed: c.Release.Source != "third_party",
 		SHA256: c.Release.ManifestSHA256, PreviewHash: opsDigest(frozen, contents, []byte(c.Skill)),
 	}
 }
@@ -194,6 +204,9 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		!policy.ThirdPartyAllowed(ctx, scope, scopeID, actor) {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
+	if err := checkAppChoices(candidate.Manifest, input.choices); err != nil {
+		return wire.PluginInstallResult{}, err
+	}
 	runOn := input.RunOn
 	options := addonRunOptions(candidate)
 	localMachine := addonLocalMachine(candidate.Origin)
@@ -218,6 +231,40 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
+	if len(candidate.Manifest.Dependencies) > 0 {
+		// Nothing is installed for an app that could not be installed itself.
+		if err := a.addonCanInstall(ctx, candidate.Manifest, source, scope, scopeID); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+	}
+	input.Scope, input.ScopeID = scope, scopeID
+	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	if stopped {
+		return incompleteInstall(steps, candidate.Manifest.Name, "pending", ""), nil
+	}
+	result, err := a.installCandidate(ctx, who, input, candidate, runOn, suggestion)
+	switch {
+	case steps == nil:
+		return result, err
+	case err != nil:
+		return incompleteInstall(steps, candidate.Manifest.Name, "failed", mcpFailureCode(err)), nil
+	}
+	status := "done"
+	if result.Status == "already_installed" {
+		status = "skipped"
+	}
+	result.Steps = append(steps, wire.PluginStep{Plugin: candidate.Manifest.Name, Status: status})
+	return result, nil
+}
+
+// installCandidate installs one checked package, in one transaction.
+func (a *App) installCandidate(ctx context.Context, who mcpCaller, input addonInstallInput, candidate addonCandidate,
+	runOn wire.PluginRunOn, suggestion *wire.OpsCredentialRef) (wire.PluginInstallResult, error) {
+	actor, scope, scopeID := who.member, input.Scope, input.ScopeID
+	source := wire.PluginSource(candidate.Release.Source)
 	serviceID := input.serviceID
 	if serviceID == "" {
 		serviceID = addonServiceID(actor, input.IdempotencyKey)
@@ -324,6 +371,9 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 				return "", err
 			}
 		}
+		if err := insertAppGrants(ctx, tx, who.member, install, input.choices); err != nil {
+			return "", err
+		}
 		if input.defaultInstall {
 			call := newOpsCall(who.member, "", "", "internal", json.RawMessage(`{}`))
 			call.ServiceID, call.Tool, call.Scope, call.ScopeID = service.ID, addonDefaultInstallOp, install.Scope, install.ScopeID
@@ -346,11 +396,13 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 		}
 		return wire.PluginInstallResult{}, err
 	}
+	a.auditAppPermissions(who.member, install, input.choices)
 	view := a.addonView(ctx, who.member, install, service, candidate.Manifest)
 	if machine := addonLocalMachine(install.Origin); machine != "" {
 		a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
 	}
-	result := wire.PluginInstallResult{Status: "installed", Plugin: &view}
+	result := wire.PluginInstallResult{Status: "installed", Plugin: &view,
+		Permissions: a.appPermissionAsk(ctx, who, install, candidate.Manifest)}
 	// What runs locally is prepared without waiting for the account.
 	if install.PrepareID.Valid {
 		go a.prepareAddon(a.backgroundParent(), install, service, candidate.Manifest)
@@ -412,35 +464,47 @@ func (a *App) addonService(ctx context.Context, install string) (mcpService, err
 }
 
 func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate, suggestion *wire.OpsCredentialRef, method string) (wire.PluginInstallResult, error) {
-	service, err := a.addonService(ctx, install.ID)
+	result, service, manifest, err := a.alreadyInstalled(ctx, who, install, candidate)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if install.Source != wire.PluginSource(candidate.Release.Source) || install.Origin != candidate.Origin {
-		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_prefix_taken", InstallID: install.ID, ServiceID: service.ID}
-	}
-	manifest, err := install.manifest()
-	if err != nil {
-		return wire.PluginInstallResult{}, err
-	}
-	view := a.addonView(ctx, who.member, install, service, manifest)
-	result := wire.PluginInstallResult{Status: "already_installed", Plugin: &view}
-	if view.CredentialState == "needs_binding" && (install.State == "installing" || install.State == "active") {
+	if result.Plugin.CredentialState == "needs_binding" && (install.State == "installing" || install.State == "active") {
 		var connected bool
 		if result.ConnectCard, connected = a.connectAfterInstall(ctx, who, install, service, suggestion, method); connected {
-			view = a.addonView(ctx, who.member, install, service, manifest)
+			*result.Plugin = a.addonView(ctx, who.member, install, service, manifest)
 		}
 	}
 	return result, nil
 }
 
+// alreadyInstalled answers a request for a package that is installed here; a
+// different package under the same name is refused. It connects nothing.
+func (a *App) alreadyInstalled(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate) (wire.PluginInstallResult, mcpService, *addon.Manifest, error) {
+	var none wire.PluginInstallResult
+	service, err := a.addonService(ctx, install.ID)
+	if err != nil {
+		return none, service, nil, err
+	}
+	if install.Source != wire.PluginSource(candidate.Release.Source) || install.Origin != candidate.Origin {
+		return none, service, nil, addonProblem{Code: "plugin_prefix_taken", InstallID: install.ID, ServiceID: service.ID}
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return none, service, nil, err
+	}
+	view := a.addonView(ctx, who.member, install, service, manifest)
+	return wire.PluginInstallResult{Status: "already_installed", Plugin: &view,
+		Permissions: a.appPermissionAsk(ctx, who, install, manifest)}, service, manifest, nil
+}
+
 func (a *App) addonView(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest) wire.PluginView {
 	view := wire.PluginView{
 		InstallID: install.ID, Kind: "package", Name: install.Name, ToolPrefix: install.ToolPrefix,
-		DisplayName: wire.LocalText(manifest.DisplayName), Description: wire.LocalText{ZH: manifest.Description, EN: manifest.Description},
+		DisplayName: wire.LocalText(manifest.DisplayName), Description: manifest.Blurb(),
 		Category: manifest.Category, Version: install.Version, Source: install.Source, Scope: install.Scope,
 		State: install.State, Code: install.Code.String, RunOn: wire.PluginRunOn{Kind: install.RunKind, MachineID: install.RunMachineID.String},
-		ServiceID: service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String,
+		FromMachineID: addonLocalMachine(install.Origin),
+		ServiceID:     service.ID, CredentialState: "none", Policy: &service.Policy, AvailableVersion: install.AvailableVersion.String, Upgrading: install.PendingVersion.Valid,
 		Permissions: manifest.Permissions(addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})),
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
@@ -457,7 +521,7 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	if manifest.App != nil {
 		app := &wire.PluginApp{
 			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
-			Uses: slices.Clone(manifest.App.Uses), Opens: "/apps/" + install.Name,
+			Uses: append([]string{}, manifest.App.Uses...), Opens: "/apps/" + install.Name,
 			Views: make([]wire.PluginAppView, 0, len(manifest.App.Views)),
 		}
 		if app.NavDefault == "" {
@@ -502,6 +566,8 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	for _, card := range manifest.Cards {
 		view.Cards = append(view.Cards, wire.PluginCard{ID: card.ID, Position: card.Position, Kind: card.Kind, Title: wire.LocalText(card.Title)})
 	}
+	a.addDependencyView(ctx, actor, install, manifest, &view)
+	a.addAppPermissionView(ctx, actor, install, manifest, &view.Permissions)
 	return view
 }
 
@@ -559,6 +625,26 @@ func (a *App) collectAddonTools(ctx context.Context, install addonInstall, servi
 			if err != nil || cursor != "" || count > addonhost.MaxListedTools {
 				return result, mismatch
 			}
+		}
+		if forward, forwarded := manifest.Forwards[name]; forwarded {
+			// The listing only says the way in is open. What is behind it is
+			// neither compared nor remembered.
+			if slices.ContainsFunc(rows, func(row mcpCatalogTool) bool { return row.Name == forward.Tool }) {
+				for _, toolName := range slices.Sorted(maps.Keys(manifest.Tools)) {
+					definition := manifest.Tools[toolName]
+					if definition.Server != name {
+						continue
+					}
+					if reported[toolName] {
+						return result, addonProblem{Code: "mcp_input_invalid", Field: "tools." + toolName}
+					}
+					reported[toolName] = true
+					if !definition.Internal {
+						result.tools = append(result.tools, forwardedRow(install.ToolPrefix, toolName, definition, service.Scope))
+					}
+				}
+			}
+			continue
 		}
 		for _, tool := range rows {
 			definition, declared := manifest.Tools[tool.Name]
@@ -757,11 +843,15 @@ func addonEffectiveTools(install addonInstall, service mcpService, rows []mcpCat
 		if _, exists := prior[name]; exists || slices.Contains(missing, name) {
 			continue
 		}
+		schema := tool.InputSchema // only a forwarded tool brings its own
+		if schema == nil {
+			schema = json.RawMessage(`{"type":"object"}`)
+		}
 		out = append(out, mcpCatalogTool{
 			Name: name, ExposedName: install.ToolPrefix + "_" + name,
 			Title: addOnLabel(tool.Label), Description: addOnLabel(tool.Description),
 			Access: "open", Risk: tool.Risk, ReadOnly: tool.Risk == "read",
-			InputSchema: json.RawMessage(`{"type":"object"}`),
+			InputSchema: schema,
 		})
 	}
 	return out, nil
@@ -818,6 +908,12 @@ type addonProblem struct {
 	Use           string
 	// AvailableVersion names the newer version that replaces a revoked one.
 	AvailableVersion string
+	// CurrentVersion is the version a conditional write lost to.
+	CurrentVersion *int64
+	// Permission is the app permission a refused call lacks.
+	Permission string
+	// Relay says the result that came with the error answers the caller.
+	Relay, listed bool
 }
 
 func (e addonProblem) Error() string { return e.Code }
@@ -832,90 +928,6 @@ func addonLoadProblem(err error) error {
 	default:
 		return err
 	}
-}
-
-func (a *App) addonDownloadClient() *http.Client {
-	client := newMCPOutbound(a.cfg.mcpOutboundPolicy, nil, nil).client
-	client.Timeout = 30 * time.Second
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !addonURLAllowed(req.URL) || len(via) >= 10 {
-			return errMCPUpstreamDenied
-		}
-		route, _ := req.Context().Value(mcpOutboundRouteKey{}).(mcpOutboundRoute)
-		route.privateOnly = req.URL.Scheme == "http"
-		*req = *req.WithContext(context.WithValue(req.Context(), mcpOutboundRouteKey{}, route))
-		return nil
-	}
-	return client
-}
-
-func officialAddonDownloadClient() *http.Client {
-	out := newMCPOutbound(func(string) func(netip.Addr) bool {
-		return func(ip netip.Addr) bool { return dialpolicy.AllowedUpstream(ip, false, nil) }
-	}, nil, nil)
-	client := out.client
-	client.Timeout = 30 * time.Second
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !addonHTTPS(req.URL) || len(via) >= 10 {
-			return errMCPUpstreamDenied
-		}
-		return nil
-	}
-	return client
-}
-
-func addonHTTPS(u *url.URL) bool {
-	return addonURLAllowed(u) && u.Scheme == "https"
-}
-
-func addonURLAllowed(u *url.URL) bool {
-	return mcpHTTPURL(u)
-}
-
-func downloadAddon(ctx context.Context, client *http.Client, address string, limit int64, scope wire.MCPSource) ([]byte, error) {
-	u, err := url.Parse(address)
-	if err != nil || !addonURLAllowed(u) {
-		return nil, errMCPUpstreamDenied
-	}
-	if scope == "" {
-		scope = "user"
-	}
-	ctx = context.WithValue(ctx, mcpOutboundRouteKey{}, mcpOutboundRoute{
-		scope: string(scope), addon: true, privateOnly: u.Scheme == "http",
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, errMCPUpstreamDenied
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errMCPUpstreamDenied
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errMCPUpstreamDenied
-	}
-	return data, nil
-}
-
-func addonDownloadProblem(err error) addonProblem {
-	problem := addonProblem{Code: "mcp_upstream_denied", Field: "url"}
-	switch {
-	case errors.Is(err, errMCPPrivateNotAllowed):
-		problem.Reason = "private"
-	case errors.Is(err, errMCPPlaintextPublic):
-		problem.Reason = "plaintext"
-	case !errors.Is(err, errMCPUpstreamDenied):
-		problem.Code = "mcp_upstream_unreachable"
-		if mcpNetworkCode(err) == "mcp_upstream_timeout" {
-			problem.Code = "mcp_upstream_timeout"
-		}
-	}
-	return problem
 }
 
 type addonFiles struct {
@@ -1053,6 +1065,9 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 		candidate.Release.Source = "third_party"
 	}
 	release := candidate.Release
+	if a.addonNeedsNewerCore(release.MinCore) {
+		return addonCandidate{}, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: release.MinCore}
+	}
 	if !addonDigest(release.ManifestSHA256) {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
@@ -1102,6 +1117,10 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	}
 	if manifest.Name != release.Name || manifest.Version != release.Version || manifest.Protocol != release.Protocol {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	// From 1.3 an agent has to be able to read how to use a plugin it installs.
+	if files.Skill == "" && manifest.NeedsGuide() {
+		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch", Field: "skills"}
 	}
 	if err := a.validateAddonAppManifest(manifest, wire.PluginSource(release.Source)); err != nil {
 		return addonCandidate{}, err
@@ -1267,20 +1286,6 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 	return release, a.cfg.addonIndexURL + "#" + release.Name, nil
 }
 
-func (a *App) addonCanClaim(m *addon.Manifest, source wire.PluginSource, scope wire.MCPSource, scopeID, except string, preserveName bool) error {
-	if err := a.addons.ready(); err != nil {
-		return addonLoadProblem(err)
-	}
-	names, available := a.addonCatalogNamesNow()
-	if preserveName {
-		names, available = nil, true
-	}
-	if source == "third_party" && !available {
-		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
-	}
-	return addonLoadProblem(a.addonPrefixFree(m, scope, scopeID, except, source, names))
-}
-
 func (a *App) getAddon(ctx context.Context, actor, id string, manage bool) (addonInstall, mcpService, *addon.Manifest, error) {
 	if !a.opsEnabled() {
 		return addonInstall{}, mcpService{}, nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
@@ -1321,6 +1326,10 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	if move {
 		options := addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})
 		if state != "active" || !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
+			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
+		// A folder's files are only on the computer it was installed from.
+		if machine := addonLocalMachine(install.Origin); machine != "" && runOn.MachineID != machine {
 			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 		}
 		if err := a.authorizeAddonRunOn(actor, *runOn); err != nil {
@@ -1517,6 +1526,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 		return err
 	}
 	after := context.WithoutCancel(ctx)
+	a.closeAppPermissionCards(after, install.InstalledBy, install.ID, connectAnswerCanceled, decisionByRelay)
 	for _, call := range calls {
 		a.logOpsCallToAction(after, call)
 		a.emitOpsSettlement(after, call.ID)
@@ -1605,14 +1615,21 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 		return wire.PluginInstallResult{}, err
 	}
 	local := addonLocalMachine(install.Origin) != ""
+	frozen := candidate.preview(addonInstallInput{}).PreviewHash
 	if addonFolderUnchanged(install, candidate) {
+		if err := a.dropAddonOffer(ctx, &install); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		// The person confirmed contents the folder no longer holds.
+		if previewHash != "" && previewHash != frozen {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+		}
 		view := a.addonView(ctx, actor, install, service, manifest)
 		return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
 	}
 	if (!local && !newerAddonVersion(candidate.Manifest.Version, install.Version)) || install.PendingVersion.Valid {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
-	frozen := candidate.preview(addonInstallInput{}).PreviewHash
 	if !confirmed && (diff.Widens() || install.Source == "third_party") || previewHash != "" && previewHash != frozen {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
@@ -1628,7 +1645,11 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	}
 	install.PendingSinceMS = sql.NullInt64{Int64: now.UnixMilli(), Valid: true}
 	install.PrepareID = mcpNullableString(newOpsID(now)[3:])
+	// Known before the row says an update is pending, so a reconnect in between
+	// does not take it for one nobody is preparing.
+	a.addons.pendingUpgrades.Store(install.PrepareID.String, candidate)
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
+		a.addons.pendingUpgrades.Delete(install.PrepareID.String)
 		return wire.PluginInstallResult{}, err
 	}
 	go a.prepareAddonUpgrade(a.backgroundParent(), install, service, candidate)
@@ -1640,6 +1661,10 @@ func (a *App) prepareAddonUpgrade(parent context.Context, previous addonInstall,
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	next := addonUpgradeInstall(previous, candidate)
+	if previous.RunKind != "machine" {
+		// A computer answers later; everything else is settled on return.
+		defer a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
+	}
 	if next.Source != "third_party" {
 		revoked, err := a.addonReleaseRevoked(ctx, next.Name, next.Version)
 		switch {
@@ -1764,6 +1789,9 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 		if err := replaceAddonSkill(ctx, tx, next, service, candidate, state); err != nil {
 			return err
 		}
+		if err := pruneAppGrants(ctx, tx, next.ID, askedPermissions(candidate.Manifest), next.UpdatedAtMS); err != nil {
+			return err
+		}
 		return replaceAddonCatalog(ctx, tx, service.ID, next.ID, state, tools)
 	})
 	if err != nil {
@@ -1783,6 +1811,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	}
 	a.mcp.upstream.dropService(service.ID)
 	a.notifyMCPChanged(ctx, []string{next.InstalledBy})
+	a.askAfterUpgrade(ctx, previous, next, candidate.Manifest)
 	parent := a.backgroundParent()
 	a.addonInvokes.waitForPackage(parent, previous.ID, previous.Version, installPackageSHA(previous, a.addonPlatform(previous)))
 	a.stopAddon(previous, previous.Version, false)
@@ -1954,26 +1983,3 @@ func (a *App) checkAddonRunner(ctx context.Context, now time.Time) bool {
 
 // addonCatalogNames contains names and prefixes reserved by the official directory.
 type addonCatalogNames map[string]struct{}
-
-func (a *App) addonPrefixFree(m *addon.Manifest, scope wire.MCPSource, scopeID, exceptID string, source wire.PluginSource, catalogNames addonCatalogNames) error {
-	if err := a.addons.ready(); err != nil {
-		return err
-	}
-	if source != "official" && source != "builtin" &&
-		(daemonext.IsHubProductName(m.ToolPrefix) || daemonext.IsHubProductName(m.Name)) {
-		return &addon.PrefixConflict{}
-	}
-	if source == "third_party" {
-		_, nameReserved := catalogNames[m.Name]
-		_, prefixReserved := catalogNames[m.ToolPrefix]
-		if nameReserved || prefixReserved {
-			return &addon.PrefixConflict{}
-		}
-	}
-	registered := a.descriptionNames()
-	return addon.CheckPrefix(m, func(name string) bool {
-		return slices.Contains(registered, name)
-	}, func(prefix string) *addon.PrefixConflict {
-		return a.addons.prefixConflict(scope, scopeID, prefix, exceptID)
-	})
-}

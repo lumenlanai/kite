@@ -7,14 +7,18 @@
 import { computed, onMounted, ref } from 'vue'
 import PhraseText from '../PhraseText.vue'
 import { formatDate } from '../../util/datetime'
-import { lt, RISK_KEY } from '../../util/opsFormat'
+import { lt, opsList, RISK_KEY } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import type { PluginView } from '../../api/plugins'
+import type { PluginDependency } from '../../wire/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
+import AppPermissionsLive from './AppPermissionsLive.vue'
+import type { DepAct } from './dependency'
 import PluginCards from './PluginCards.vue'
+import PluginDependencyRows from './PluginDependencyRows.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
+import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
 import { keeperName } from '../settings/vaultText'
@@ -22,7 +26,7 @@ import AppNavDialog from '../AppNavDialog.vue'
 
 const props = defineProps<{ plugin: PluginView; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string; /** 正在找它用的那一把，「更换密钥」先转圈。 */ keyBusy?: boolean }>()
 export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect' | 'replaceKey'
-const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; peekKey: [plugin: PluginView] }>()
+const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; peekKey: [plugin: PluginView]; dep: [dep: PluginDependency, act: DepAct]; changed: [plugin: PluginView] }>()
 
 const p = computed(() => props.plugin)
 const tools = computed(() => p.value.permissions.tools)
@@ -117,6 +121,14 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           </span>
         </div>
       </div>
+      <section v-if="p.dependencies?.length" data-testid="plugin-detail-uses">
+        <p class="pd-card-t">{{ t('apps.dep.sec') }}</p>
+        <PluginDependencyRows :items="p.dependencies" @go="(d, a) => emit('dep', d, a)" />
+      </section>
+      <section v-if="p.permissions.app?.length" data-testid="plugin-detail-sees">
+        <p class="pd-card-t">{{ t('apps.perm.see') }}<small>{{ t('apps.perm.instant') }}</small></p>
+        <AppPermissionsLive :plugin="p" @changed="(x) => emit('changed', x)" />
+      </section>
       <AppNavDialog v-if="adjustOpen" @close="adjustOpen = false" />
       <div class="wb-card pd-rows">
         <div class="wb-row pd-row">
@@ -128,6 +140,9 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           <span class="k">{{ pt('plugins.sec.recent') }}</span>
           <span class="v">{{ recent || pt('plugins.recent.none') }}</span>
           <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
+        </div>
+        <div v-if="p.usedBy?.length" class="wb-row pd-row" data-testid="plugin-used-by">
+          <span class="k">{{ t('apps.dep.usedBy') }}</span><span class="v">{{ opsList(p.usedBy.map((a) => lt(a.name))) }}</span><span></span>
         </div>
         <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（分工见运维页） -->
         <div v-if="p.category === 'ops' && p.serviceId && p.state !== 'installing'" class="wb-row pd-row" data-testid="plugin-ops-row">
@@ -162,7 +177,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div>
           <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
-          <button v-if="p.source !== 'third_party' && p.state !== 'revoked' && p.editable" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+          <button v-if="(p.source !== 'third_party' || awayFromFolder(p)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
         </div>
         <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
       </template>
@@ -174,6 +189,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 .pd { display: flex; flex-direction: column; padding: 26px 0 28px; }
 .pd-card { margin-top: 18px; padding: 12px 14px; background: var(--paper); }
 .pd-card-t { margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.pd-card-t small { margin-left: 8px; color: var(--ink-faint); font-size: 12px; font-weight: 400; }
 .pd-acc { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 40px; padding: 6px 10px; border-radius: 8px; background: var(--paper-2); }
 .pd-acc + .pd-acc { margin-top: 6px; }
 .pd-acc .k { color: var(--ink-2); font-size: 12.5px; min-width: 5em; }

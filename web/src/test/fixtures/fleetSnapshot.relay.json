@@ -32,6 +32,17 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": true,
+                  "cost": true,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                }
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "claude_stream",
               "readOnlyWork": true,
@@ -144,6 +155,9 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "reason": "no_unattended_write"
+              },
               "sendNowMode": "join",
               "phaseShape": "codex_events",
               "readOnlyWork": true,
@@ -246,6 +260,18 @@
               ]
             },
             "caps": {
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": false,
+                  "cost": false,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                },
+                "readOnlyReason": "no_read_only"
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "no_lead_plan",
               "readOnlyWork": false,
@@ -320,6 +346,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "none",
               "phaseShape": "generic",
@@ -401,6 +430,17 @@
                 "model": true,
                 "effort": true,
                 "resume": false
+              },
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": true,
+                  "cost": true,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                }
               },
               "sendNowMode": "terminal_queue",
               "phaseShape": "claude_stream",
@@ -524,6 +564,9 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "reason": "no_unattended_write"
+              },
               "sendNowMode": "join",
               "phaseShape": "codex_events",
               "readOnlyWork": true,
@@ -638,6 +681,18 @@
           },
           {
             "caps": {
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": false,
+                  "cost": false,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                },
+                "readOnlyReason": "no_read_only"
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "no_lead_plan",
               "readOnlyWork": false,
@@ -764,6 +819,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "turn_end",
               "phaseShape": "generic",
@@ -980,6 +1038,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "none",
               "phaseShape": "generic",
@@ -1286,6 +1347,17 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": true,
+                  "cost": true,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                }
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "claude_stream",
               "readOnlyWork": true,
@@ -1398,6 +1470,9 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "reason": "no_unattended_write"
+              },
               "sendNowMode": "join",
               "phaseShape": "codex_events",
               "readOnlyWork": true,
@@ -1500,6 +1575,18 @@
               ]
             },
             "caps": {
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": false,
+                  "cost": false,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                },
+                "readOnlyReason": "no_read_only"
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "no_lead_plan",
               "readOnlyWork": false,
@@ -1574,6 +1661,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "none",
               "phaseShape": "generic",
@@ -1655,6 +1745,17 @@
                 "model": true,
                 "effort": true,
                 "resume": false
+              },
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": true,
+                  "cost": true,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                }
               },
               "sendNowMode": "terminal_queue",
               "phaseShape": "claude_stream",
@@ -1778,6 +1879,9 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "reason": "no_unattended_write"
+              },
               "sendNowMode": "join",
               "phaseShape": "codex_events",
               "readOnlyWork": true,
@@ -1892,6 +1996,18 @@
           },
           {
             "caps": {
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": false,
+                  "cost": false,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                },
+                "readOnlyReason": "no_read_only"
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "no_lead_plan",
               "readOnlyWork": false,
@@ -2018,6 +2134,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "turn_end",
               "phaseShape": "generic",
@@ -2234,6 +2353,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "none",
               "phaseShape": "generic",
@@ -2547,6 +2669,17 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": true,
+                  "cost": true,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                }
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "claude_stream",
               "readOnlyWork": true,
@@ -2659,6 +2792,9 @@
                 "effort": true,
                 "resume": false
               },
+              "automationWrite": {
+                "reason": "no_unattended_write"
+              },
               "sendNowMode": "join",
               "phaseShape": "codex_events",
               "readOnlyWork": true,
@@ -2761,6 +2897,18 @@
               ]
             },
             "caps": {
+              "automationWrite": {
+                "cap": {
+                  "carrier": "oneshot",
+                  "files": "write",
+                  "tools": false,
+                  "cost": false,
+                  "model": true,
+                  "effort": true,
+                  "resume": false
+                },
+                "readOnlyReason": "no_read_only"
+              },
               "sendNowMode": "terminal_queue",
               "phaseShape": "no_lead_plan",
               "readOnlyWork": false,
@@ -2835,6 +2983,9 @@
                 "model": false,
                 "effort": false,
                 "resume": false
+              },
+              "automationWrite": {
+                "reason": "no_unattended_write"
               },
               "sendNowMode": "none",
               "phaseShape": "generic",

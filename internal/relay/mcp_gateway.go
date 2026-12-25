@@ -564,7 +564,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 				if !opsAppCallMatches(previous, *call) {
 					return nil, a.mcpServiceError(state, mcpFailure("idempotency_conflict", "")), nil
 				}
-				return a.appReplayOpsCall(ctx, state, previous)
+				return a.appReplayOpsCall(ctx, state, previous, normalized)
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return nil, a.mcpServiceError(state, err), nil
@@ -595,7 +595,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		*call = opened
 		if opsIsTerminal(opened.Status) || opened.Status == "confirmed" || opened.Status == "running" {
 			if identity.app != nil {
-				return a.appReplayOpsCall(ctx, state, opened)
+				return a.appReplayOpsCall(ctx, state, opened, normalized)
 			}
 		}
 		if opsIsTerminal(opened.Status) {
@@ -627,24 +627,42 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		}
 		if reused {
 			*call = existing
-			return a.appReplayOpsCall(ctx, state, existing)
+			return a.appReplayOpsCall(ctx, state, existing, normalized)
 		}
 	} else if err := insertOpsCall(ctx, a.opsCalls().db, *call); err != nil {
 		call.Status = ""
 		return nil, a.mcpServiceError(state, err), nil
 	}
-	result, executionErr := a.executeOpsTool(ctx, *call, service, tool, normalized, identity.en)
-	if err := a.recordOpsOutcome(ctx, call, result, executionErr, "running"); err != nil {
+	result, executionErr := a.runOpsTool(ctx, *call, service, tool, normalized, identity.en)
+	record := boundOpsResult(result, identity.en, opsResultMaxBytes)
+	if err := a.recordOpsOutcome(ctx, call, record, executionErr, "running"); err != nil {
 		return nil, a.mcpServiceError(state, err), nil
 	}
-	if executionErr != nil {
+	if executionErr != nil && !opsRelayed(executionErr) {
 		return nil, a.mcpServiceError(state, executionErr), nil
 	}
-	return call.Result, nil, nil
+	// The caller of a read gets more than the record keeps, an application too.
+	// An application that changes something gets the record, which is all a
+	// repeat of its request can return: it is never run again.
+	if identity.app != nil && call.Risk != "read" {
+		return call.Result, nil, nil
+	}
+	return boundOpsResult(result, identity.en, opsAgentResultMaxBytes), nil, nil
 }
 
-// appReplayOpsCall returns the first outcome for one application call key.
-func (a *App) appReplayOpsCall(ctx context.Context, state *mcpServiceCallState, previous opsCall) (json.RawMessage, *wire.MCPServicesDenied, *wire.OpsNeedsConfirmation) {
+// appReplayOpsCall returns the first outcome for one application call key. A
+// read whose record holds only part of the result is read again, and the record
+// stays as it is.
+func (a *App) appReplayOpsCall(ctx context.Context, state *mcpServiceCallState, previous opsCall, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied, *wire.OpsNeedsConfirmation) {
+	if a.appRereadsOpsCall(ctx, state, previous) {
+		call := state.call
+		call.ID = previous.ID
+		result, err := a.runOpsTool(ctx, call, state.service, state.tool, args, state.identity.en)
+		if err != nil && !opsRelayed(err) {
+			return nil, a.mcpServiceError(state, err), nil
+		}
+		return boundOpsResult(result, state.identity.en, opsAgentResultMaxBytes), nil, nil
+	}
 	ids, err := a.opsCalls().listDecisions(ctx, previous.ID)
 	if err != nil {
 		return nil, a.mcpServiceError(state, err), nil
@@ -681,6 +699,16 @@ func (a *App) appReplayOpsCall(ctx context.Context, state *mcpServiceCallState, 
 		return nil, a.mcpServiceDenial(state, previous.Code), nil
 	}
 	return nil, a.mcpServiceDenial(state, "ops_call_settled"), nil
+}
+
+// appRereadsOpsCall requires a read both then and now, still allowed to run.
+func (a *App) appRereadsOpsCall(ctx context.Context, state *mcpServiceCallState, previous opsCall) bool {
+	if previous.Status != "succeeded" && previous.Status != "failed" || !opsResultCut(previous.Result) {
+		return false
+	}
+	identity, service, tool := state.identity, state.service, state.tool
+	return previous.Risk == "read" && opsRisk(tool) == "read" &&
+		opsGate(service, tool, state.call.Via, identity.attended, a.appCallerFor(ctx, identity.app, service)) == opsRun
 }
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
@@ -775,8 +803,11 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 		return
 	}
 	code, result := "ok", "ok"
-	if denied != nil {
+	switch {
+	case denied != nil:
 		code, result = denied.Code, "denied"
+	case call.Status == "failed": // the reply is the product's own refusal
+		code, result = call.Code, "denied"
 	}
 	details := map[string]any{"tool": t.ExposedName, "code": code, "elapsedMs": duration.Milliseconds(), "argumentBytes": argBytes,
 		"respBytes": respBytes, "egress": s.egressAuditPoint()}

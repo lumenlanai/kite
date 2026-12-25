@@ -152,11 +152,11 @@ it('行首的等待图标：按优先级只显示一种，忙着或出错时不�
     }
     const chip = () => row(ids[0]!).element.querySelector('.tt-chip')?.textContent
     expect(chip()).toBe('等你')
-    // 后台还有任务在跑、同时在等定时：行尾不写字，行首有图标；等待没了才写「后台在跑」。
+    // 后台还有任务在跑、同时在等定时：行尾不写字，行首有图标；等待没了换成后台的图标，行尾仍不写字。
     await relay({ ...phase, phase: 'ready', backgroundShells: 2, at: 200 })
     expect([kind(), chip()]).toEqual(['timer', undefined])
     await push({})
-    expect([kind(), chip()]).toEqual([undefined, '后台在跑'])
+    expect([kind(), chip(), spoken()]).toEqual(['background', undefined, '这一轮答完了，后台任务还在跑'])
     await relay({ ...phase, phase: 'ready', backgroundShells: 0, at: 300 })
     expect([kind(), spoken()]).toEqual(['rest', '已完成这一轮'])
   } finally {

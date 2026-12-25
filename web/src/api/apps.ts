@@ -2,7 +2,7 @@
 // 路径不带 /v1：config.apiBase 本身就是 relay 的 v1 基址。relay 只回码不回文案：错误按码查文案。
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { config } from './config'
-import type { AppCallReply, AppCallRequest, AppStateView, AppViewTicket } from '../wire/apps'
+import type { AppCallReply, AppCallRequest, AppLinks, AppLinksChange, AppStateView, AppViewTicket } from '../wire/apps'
 
 export class AppApiError extends Error {
   constructor(public code: string, public status = 0) {
@@ -52,5 +52,9 @@ export const appsApi = {
   },
   putState(installId: string, view: string, state: unknown): Promise<{ ok: boolean }> {
     return request('PUT', `/apps/${enc(installId)}/state/${enc(view)}`, { state })
+  },
+  /** 按增删合并关联表的一个键，回合并后的内容；增删都空时只是读回现状。 */
+  putLinks(installId: string, change: AppLinksChange): Promise<AppLinks> {
+    return request('PUT', `/apps/${enc(installId)}/links`, change)
   },
 }

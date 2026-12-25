@@ -1,40 +1,175 @@
-// kite/host.open：应用请宿主打开宿主自己的界面（只给自带应用）。这里只开界面，不执行任何操作；
-// 凭据、确认、报价都在宿主自己的弹框里完成，应用看不到。弹框关上之后才回包，回包里带「有没有改动」，应用据此重读。
-import { ref, type Ref } from 'vue'
+// kite/host.open：应用请宿主打开宿主自己的界面。这里只开界面，不替用户执行；谁能用哪个目标、能带哪些参数都在 TARGETS 一处。
+// 凭据、确认、报价都在宿主自己的弹框里完成，应用看不到。弹框关上之后才回包，回包里只有「有没有改动」，应用据此重读。
+// 打开对话、会话、待决事项、会话文件时立即回包，不等查找：有没有这个对象不告诉应用，从内容和快慢都看不出来。
+import { onScopeDispose, shallowRef, type Ref } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import { opsApi } from '../api/ops'
+import { AppApiError, appsApi } from '../api/apps'
+import { readDoc } from '../api/actionDossier'
+import type { ActionFilePreview } from '../api/actionFilePreview'
+import { getTaskRecord } from '../api/tasks'
+import { toast } from '../composables/useToast'
+import { t } from '../i18n'
+import { useAppsStore } from '../stores/apps'
+import { useAuthStore } from '../stores/auth'
+import { useFleetStore } from '../stores/fleet'
+import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { useDecisionsStore } from '../stores/decisions'
 import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
+import { APP_ERROR_CODES } from '../wire/apps'
 import type { OpsCatalogEntry, OpsConnection } from '../wire/events'
+import { codeList, linkOptions, linksKey, ownSession, plainText, type LinkOption } from './appLinks'
 
 /** 宿主弹框的当前状态；同一时刻只开一个。 */
 export type HostDialog =
   | { kind: 'connect'; catalogId: string; catalog: OpsCatalogEntry[]; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
+  | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
+  | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
+  | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
+  | { kind: 'link'; installId: string; key: string; options: LinkOption[]; cover: string; done: (changed: boolean) => void }
 
+/** 每个目标能带的参数；builtin 只许自带应用。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看。 */
+const TARGETS = new Map<string, { params: string[]; builtin?: boolean; ignore?: boolean }>(Object.entries({
+  plugin: { params: ['installId', 'focus'], builtin: true },
+  device: { params: ['machineId'], builtin: true },
+  'plugin.add': { params: [], builtin: true },
+  'ops.connect': { params: ['catalogId', 'replaceServiceId', 'credentialId', 'card'], builtin: true },
+  'server.terminal': { params: ['serverId', 'name', 'kind'], builtin: true },
+  'server.join': { params: ['serverId', 'name', 'address'], builtin: true },
+  'server.release': { params: ['serverId', 'name'], builtin: true },
+  session: { params: ['sessionId'] },
+  action: { params: ['actionId'] },
+  decision: { params: ['decisionId'] },
+  'action.file': { params: ['actionId', 'path', 'version'] },
+  'session.new': { params: ['prefill', 'key', 'role', 'covers'] },
+  'link.pick': { params: ['key', 'options', 'cover'] },
+  'app.permissions': { params: [], ignore: true },
+}))
+const MAX_PREFILL = 20_000
+
+interface HostApp { installId: string; title: string; builtin: boolean }
 interface HostOpenDeps {
   push: (to: RouteLocationRaw) => void
   here: () => { path: string; query: Record<string, string> }
+  /** 当前打开的应用：关联写到谁名下只看这里，应用在参数里写的安装编号不算数。 */
+  app: () => HostApp | undefined
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
-/** 打开宿主界面。返回 null = 不认识这个 target；否则返回一个在界面关上后给出 { changed } 的承诺。 */
-export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null } {
-  const dialog = ref<HostDialog | null>(null)
+/** 打开宿主界面。返回 null = 目标或参数不对；这个应用不能用时承诺以 AppApiError 拒绝；否则给出 { changed }。 */
+export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null; close: () => void } {
+  const dialog = shallowRef<HostDialog | null>(null)
+  const apps = useAppsStore()
+  const auth = useAuthStore()
+  const fleet = useFleetStore()
+  const routeDialogs = useRouteDialogsStore()
   const decisions = useDecisionsStore()
   const dock = useTerminalDockStore()
   const unchanged = Promise.resolve({ changed: false })
   const show = (make: (done: (changed: boolean) => void) => HostDialog) =>
     new Promise<{ changed: boolean }>((resolve) => {
-      dialog.value = make((changed) => { dialog.value = null; resolve({ changed }) })
+      // 已经开着一个：用户正在用它，不换掉。
+      if (dialog.value) { resolve({ changed: false }); return }
+      const mine = make((changed) => { if (dialog.value === mine) dialog.value = null; resolve({ changed }) })
+      dialog.value = mine
     })
+  const close = () => dialog.value?.done(false)
+
+  let gone = false
+  onScopeDispose(() => { gone = true })
+  /** 查找回来时用户已经离开这个应用，就不再打开任何东西。 */
+  const still = (app: HostApp) => !gone && deps.app()?.installId === app.installId
+  const allowed = (app: HostApp, id: 'conversations' | 'action_files') =>
+    apps.byInstall(app.installId)?.plugin.permissions.app?.some((p) => p.id === id && p.state === 'allowed') ?? false
+
+  /** 打开用户自己的一样东西：找不到只提示用户；应用得到的回应与找得到时相同。 */
+  function reveal(app: HostApp, find: () => Promise<(() => void) | null>) {
+    void find().catch(() => null).then((show) => {
+      if (!still(app)) return
+      if (show) show()
+      else toast(t('apps.open.missing'))
+    })
+    return unchanged
+  }
+
+  /** 应用请用户开的对话起来了：允许了查看对话才关联，而且只关联这一个。 */
+  async function linkStarted(app: HostApp, link: { key: string; role: string; covers: string[] }, sessionId: string): Promise<boolean> {
+    const go = { label: t('apps.start.open'), run: () => deps.push({ path: '/actions', query: { session: sessionId } }) }
+    await apps.load(true)
+    if (!allowed(app, 'conversations')) { toast(t('apps.start.done'), 6000, 'info', go); return false }
+    const added = { id: sessionId, roles: [link.role], ...(link.covers.length ? { covers: link.covers } : {}) }
+    try {
+      await appsApi.putLinks(app.installId, { key: link.key, add: { sessions: [added] }, remove: {} })
+    } catch {
+      toast(t('apps.start.notLinked'), 8000, 'error', go)
+      return false
+    }
+    toast(t('apps.start.done'), 6000, 'info', go)
+    return true
+  }
 
   function open(target: string, params: Record<string, unknown>) {
+    const app = deps.app()
+    const spec = TARGETS.get(target)
+    if (!app || !spec) return null
+    if (spec.builtin && !app.builtin) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+    if (!spec.ignore && Object.keys(params).some((k) => k !== 'installId' && !spec.params.includes(k))) return null
     switch (target) {
+      case 'session': {
+        const sessionId = str(params.sessionId)
+        if (!sessionId) return null
+        return reveal(app, async () => {
+          const s = await fleet.resolveSession(sessionId)
+          return s && ownSession(s, auth.user?.id ?? '') ? () => deps.push({ path: '/actions', query: { session: sessionId } }) : null
+        })
+      }
+      case 'action': {
+        const actionId = str(params.actionId)
+        if (!actionId) return null
+        return reveal(app, async () => {
+          await getTaskRecord(actionId)
+          return () => deps.push({ path: '/actions', query: { task: `task:${actionId}` } })
+        })
+      }
+      case 'decision': {
+        const decisionId = str(params.decisionId)
+        if (!decisionId) return null
+        return reveal(app, async () => {
+          await decisions.load()
+          return decisions.items.some((d) => d.id === decisionId) ? () => routeDialogs.open('waiting', { decision: decisionId }) : null
+        })
+      }
+      case 'action.file': {
+        const taskId = str(params.actionId)
+        const path = str(params.path)
+        const version = params.version
+        if (!taskId || !path || (version !== undefined && !(Number.isInteger(version) && (version as number) > 0))) return null
+        return reveal(app, async () => {
+          const doc = await readDoc(taskId, path, { version: version as number | undefined, limit: 1 })
+          return () => void show((done) => ({ kind: 'file', file: { taskId, path, version: doc.version, size: doc.size }, done }))
+        })
+      }
+      case 'session.new': {
+        const [prefill, key, role, covers] = [plainText(params.prefill, MAX_PREFILL), linksKey(params.key), plainText(params.role, 64), codeList(params.covers)]
+        if (!prefill || !key || !role || !covers) return null
+        return show((done) => ({ kind: 'start', app: app.title, prefill, started: (id) => { dialog.value = null; void linkStarted(app, { key, role, covers }, id).then(done) }, done }))
+      }
+      case 'link.pick': {
+        const [key, options] = [linksKey(params.key), linkOptions(params.options)]
+        const cover = str(params.cover)
+        if (!key || !options || (params.cover !== undefined && !options.some((o) => o.code === cover))) return null
+        return (async () => {
+          await apps.load(true)
+          if (!still(app)) return { changed: false }
+          if (!allowed(app, 'conversations') && !allowed(app, 'action_files')) throw new AppApiError(APP_ERROR_CODES.permissionRequired)
+          return show((done) => ({ kind: 'link', installId: app.installId, key, options, cover, done }))
+        })()
+      }
       case 'plugin': {
         const installId = str(params.installId)
         if (!installId) return null
@@ -80,9 +215,11 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         if (!serverId) return null
         return show((done) => ({ kind: 'release', serverId, name: str(params.name), done }))
       }
+      case 'app.permissions':
+        return show((done) => ({ kind: 'permissions', installId: app.installId, done }))
       default:
         return null
     }
   }
-  return { dialog, open }
+  return { dialog, open, close }
 }

@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -68,7 +70,37 @@ func addonHTTPResult(c *gin.Context, value any, err error) {
 	if problem.AvailableVersion != "" {
 		body["availableVersion"] = problem.AvailableVersion
 	}
+	if problem.CurrentVersion != nil {
+		body["currentVersion"] = *problem.CurrentVersion
+	}
 	c.JSON(status, body)
+}
+
+// addonAgentMessage says in words what went wrong where the code alone does
+// not tell an agent what to do.
+func addonAgentMessage(problem addonProblem, locale agenttext.Locale) string {
+	switch {
+	case problem.Code == "plugin_protocol_unsupported" && problem.NeedCore != "":
+		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported",
+			agenttext.P{"version": strings.TrimPrefix(problem.NeedCore, "v")})
+	case problem.Code == "plugin_protocol_unsupported":
+		return agenttext.T(locale, "mcp.error.plugin_protocol_unsupported.latest", nil)
+	case problem.Code == "plugin_dependency_update_first", problem.Code == "plugin_dependency_unavailable" && problem.Field != "":
+		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"name": strings.TrimPrefix(problem.Field, "dependencies.")})
+	case problem.CurrentVersion != nil:
+		return agenttext.T(locale, "mcp.error."+problem.Code, agenttext.P{"version": strconv.FormatInt(*problem.CurrentVersion, 10)})
+	case problem.Field != "url":
+		return ""
+	}
+	switch problem.Code {
+	case "mcp_upstream_cert_untrusted":
+		return agenttext.T(locale, "mcp.error.plugin_url.cert", nil)
+	case "mcp_upstream_unreachable", "mcp_upstream_timeout":
+		return agenttext.T(locale, "mcp.error.plugin_url.unreachable", nil)
+	case "mcp_upstream_bad_status":
+		return agenttext.T(locale, "mcp.error.plugin_url.status", agenttext.P{"status": problem.Reason})
+	}
+	return ""
 }
 
 func addonHTTPStatus(code string) int {
@@ -79,10 +111,14 @@ func addonHTTPStatus(code string) int {
 		return http.StatusServiceUnavailable
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
 		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",
-		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable":
+		"plugin_app_uses_forbidden", "plugin_requires_unsupported", "plugin_local_unreadable", "plugin_dependency_nested",
+		"plugin_dependency_update_first",
+		"app_data_reserved", "secret_like_content":
 		return http.StatusUnprocessableEntity
-	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale":
+	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale", "app_data_conflict":
 		return http.StatusConflict
+	case "app_data_too_large":
+		return http.StatusRequestEntityTooLarge
 	default:
 		return mcpWebStatus(code)
 	}
@@ -141,7 +177,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	if err != nil {
 		return nil, err
 	}
-	ctx = a.withRunnerAskedOnce(ctx)
+	ctx = withPluginIndex(a.withRunnerAskedOnce(ctx))
 	for _, install := range installed {
 		service, err := a.addonService(ctx, install.ID)
 		if err != nil {
@@ -203,11 +239,17 @@ func (a *App) httpInstallAddon(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input addonInstallInput
-	if decodeStrictJSONBody(c, 8192, &input) != nil || input.InspectID == "" {
+	// The choices travel beside the install input, never inside it.
+	var body struct {
+		addonInstallInput
+		Choices map[string]string `json:"choices"`
+	}
+	if decodeStrictJSONBody(c, 8192, &body) != nil || body.InspectID == "" {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "inspectId"})
 		return
 	}
+	input := body.addonInstallInput
+	input.choices = body.Choices
 	result, err := a.installAddon(c.Request.Context(), mcpCaller{member: actor, via: "web"}, input)
 	addonHTTPResult(c, result, err)
 }
@@ -250,6 +292,10 @@ func (a *App) httpChangeAddon(c *gin.Context) {
 		return
 	}
 	ctx, path := c.Request.Context(), c.Param("id")
+	if id, ok := strings.CutSuffix(path, ":set-permissions"); ok {
+		a.httpSetAppPermissions(c, actor, id)
+		return
+	}
 	if id, ok := strings.CutSuffix(path, ":set-state"); ok {
 		var input struct {
 			State string
@@ -314,13 +360,14 @@ func (a *App) httpUninstallAddon(c *gin.Context) {
 	}
 	id := c.Param("id")
 	ctx := c.Request.Context()
-	var err error
 	if addonCustomKind(id) != "" {
-		_, err = a.changeCustomAddonWeb(ctx, actor, id, "delete")
-	} else {
-		err = a.uninstallAddon(ctx, actor, id, "web")
+		_, err := a.changeCustomAddonWeb(ctx, actor, id, "delete")
+		addonHTTPResult(c, wire.PluginRemoved{InstallID: id, Removed: true}, err)
+		return
 	}
-	addonHTTPResult(c, gin.H{"installId": id, "removed": true}, err)
+	kept := a.keptPlugins(ctx, actor, id)
+	err := a.uninstallAddon(ctx, actor, id, "web")
+	addonHTTPResult(c, wire.PluginRemoved{InstallID: id, Removed: true, KeptPlugins: kept}, err)
 }
 
 func (a *App) httpAddonCatalog(c *gin.Context) {
@@ -342,6 +389,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 	a.addons.mu.RUnlock()
 	if index == nil {
 		if a.cfg.addonIndexURL == "" {
+			page.Unconfigured = true
 			return page, nil
 		}
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
@@ -378,8 +426,13 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 			continue
 		}
 		if category != "" && item.Category != category ||
-			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description), query) {
+			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description.ZH+" "+item.Description.EN), query) {
 			continue
+		}
+		// The cached listing is shared, and naming a dependency reads another one.
+		item.Dependencies = slices.Clone(item.Dependencies)
+		for i, dep := range item.Dependencies {
+			item.Dependencies[i].Name = a.pluginName(ctx, nil, dep.Plugin)
 		}
 		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
 			item.InstallID = installed.ID

@@ -42,6 +42,7 @@ func BotTools() []Tool {
 		return map[string]any{
 			"name": str(80), "brief": str(65536), "machineId": str(160), "agent": str(64), "model": str(120),
 			"effort": str(16), "workdir": str(512), "offline": enum("skip", "catch_up"),
+			"files":    enum(wire.BotFilesReadOnly, wire.BotFilesWrite),
 			"services": map[string]any{"type": "array", "items": str(160)},
 			"triggers": map[string]any{"type": "array", "minItems": 1, "maxItems": 4, "items": object(map[string]any{
 				"kind": enum("daily", "weekly", "interval", "once", "event"), "time": str(5), "weekdays": map[string]any{
@@ -51,8 +52,9 @@ func BotTools() []Tool {
 				"at":           str(16), "event": enum("group_mention", "session_waiting", "session_ended", "review_requested", "ci_failed", "session_stalled"),
 				"groupId": str(40), "taskId": str(64),
 			})},
-			"deliver": object(map[string]any{"groupId": str(40), "decide": boolean, "notify": boolean}),
-			"limits":  object(map[string]any{"runUsdMicros": integer(), "monthUsdMicros": integer(), "runMinutes": integer(), "monthRuns": integer()}),
+			"deliver": object(map[string]any{"groupId": str(40), "decide": boolean, "notify": boolean,
+				"notifyWhen": enum(wire.BotNotifyAlways, wire.BotNotifyIssues, wire.BotNotifyNever)}),
+			"limits": object(map[string]any{"runUsdMicros": integer(), "monthUsdMicros": integer(), "runMinutes": integer(), "monthRuns": integer()}),
 		}
 	}
 	bot := func() map[string]any { return map[string]any{"botId": str(40)} }
@@ -62,13 +64,18 @@ func BotTools() []Tool {
 	update["botId"], update["rev"] = str(40), integer()
 	configCodes := CodeBotInvalid + ", " + CodeBotEventUnknown + ", " + CodeBotMachineUnknown + ", " +
 		CodeBotAgentUnsupported + ", " + CodeBotGroupNotMember
+	// 能改文件的风险与确认：两个写入工具都写明。
+	fileRisk := " files=write lets the automation change and delete files on that computer and run commands without asking again; " +
+		"a group mention that triggers it is followed too. Tell the user this before asking. Creating such an automation, turning it on, or changing one that has it " +
+		"puts a card to the user and replies with decisionId; nothing is saved until they agree. Changing back to readOnly saves at once. " +
+		"Omit files or deliver.notifyWhen on update to keep the current value. notifyWhen: always, issues (only when something is wrong) or never (results only; failures, missed and paused runs are always reported)."
 	return []Tool{
 		botToolDefinition(BotList, "List the account’s automations.", map[string]any{}),
 		botToolDefinition(BotGet, "Read an automation. "+CodeBotNotFound+".", bot(), "botId"),
-		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone. timezoneSet is false until the account stores one.", map[string]any{}),
-		botToolDefinition(BotCreate, "Create an automation from an explicit schedule or event and a fixed computer. "+configCodes+", "+CodeBotTooMany+".",
+		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone. agents can run read-only; writeCap marks those that can also use files=write, writeReason why not. otherAgents cannot run read-only (writeCap: files=write only). timezoneSet is false until the account stores one.", map[string]any{}),
+		botToolDefinition(BotCreate, "Create an automation from an explicit schedule or event and a fixed computer. "+configCodes+", "+CodeBotTooMany+"."+fileRisk,
 			create, "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
-		botToolDefinition(BotUpdate, "Replace an automation configuration using its current revision. "+configCodes+", "+CodeBotRevConflict+".",
+		botToolDefinition(BotUpdate, "Replace an automation configuration using its current revision. "+configCodes+", "+CodeBotRevConflict+"."+fileRisk,
 			update, "botId", "rev", "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
 		botToolDefinition(BotPause, "Pause an automation and skip future triggers while paused.", bot(), "botId"),
 		botToolDefinition(BotResume, "Resume an automation from its next scheduled time. "+CodeBotOverLimit+".", bot(), "botId"),

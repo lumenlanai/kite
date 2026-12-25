@@ -13,7 +13,7 @@ import { useBotsStore } from '../../stores/bots'
 import { useFleetStore } from '../../stores/fleet'
 import { useModelLabels } from '../../composables/useModelLabels'
 import { modelDisplayName } from '../../util/modelLabel'
-import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
+import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotFiles, type BotNotifyWhen, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
 import { botTimeZone, botZone, zoneText } from './botTime'
 import AnchoredPopover from '../AnchoredPopover.vue'
 import TimeZoneDialog from '../TimeZoneDialog.vue'
@@ -46,7 +46,7 @@ function toWire(x: FTrigger): BotTrigger {
 
 interface Form {
   name: string; brief: string; triggers: FTrigger[]; machineId: string; agent: string; model: string; workdir: string; offline: 'skip' | 'catch_up'
-  services: string[]; deliverGroup: boolean; groupId: string; decide: boolean; notify: boolean
+  services: string[]; files: BotFiles | ''; deliverGroup: boolean; groupId: string; decide: boolean; notify: BotNotifyWhen
   runUsd: number; monthUsd: number; runMinutes: number; monthRuns: number
 }
 /** 电脑与智能体取实时机群：选项读失败、电脑上下线之后下拉都不会停在旧的；模型按「电脑 + 智能体」从选项里查，查不到就是空。 */
@@ -56,25 +56,29 @@ const machines = computed<BotOptionMachine[]>(() => fleet.machines
     machineId: m.id,
     name: m.displayName || m.hostname || m.id,
     online: m.online,
-    agents: m.agents.filter((a) => a.caps?.automation).map((a): BotOptionAgent => ({
+    agents: m.agents.filter((a) => a.caps?.automation || a.caps?.automationWrite).map((a): BotOptionAgent => ({
       agent: a.name,
       label: agentDisplayOf(a.name) ?? (a.vendor ? agentDisplayOf(a.vendor) : undefined) ?? a.name,
       models: st.options?.machines.find((x) => x.machineId === m.id)?.agents.find((x) => x.agent === a.name)?.models ?? [],
-      cap: a.caps!.automation!,
+      cap: a.caps?.automation,
+      write: a.caps?.automationWrite,
     })),
   })))
+const usable = (a: BotOptionAgent) => !!a.cap || !!a.write?.cap
+/** 默认选第一家两档都能用的，没有再退到只能选「可以改」的。 */
+const firstAgent = (m?: BotOptionMachine) => m?.agents.find((a) => a.cap) ?? m?.agents.find(usable)
 function blank(): Form {
   const m = machines.value.find((x) => x.online) ?? machines.value[0]
-  const a = m?.agents[0]
+  const a = firstAgent(m)
   return {
-    name: '', brief: '', triggers: [blankTrigger()], machineId: m?.machineId ?? '', agent: a?.agent ?? '', model: a?.cap.model ? (a.models[0] ?? '') : '', workdir: '~', offline: 'catch_up',
-    services: [], deliverGroup: false, groupId: st.options?.groups[0]?.groupId ?? '', decide: false, notify: true, runUsd: 1, monthUsd: 20, runMinutes: 30, monthRuns: 60,
+    name: '', brief: '', triggers: [blankTrigger()], machineId: m?.machineId ?? '', agent: a?.agent ?? '', model: (a?.cap ?? a?.write?.cap)?.model ? (a?.models[0] ?? '') : '', workdir: '~', offline: 'catch_up',
+    services: [], files: a && !a.cap ? '' : 'readOnly', deliverGroup: false, groupId: st.options?.groups[0]?.groupId ?? '', decide: false, notify: 'always', runUsd: 1, monthUsd: 20, runMinutes: 30, monthRuns: 60,
   }
 }
 function fromBot(x: BotView): Form {
   return {
-    name: x.name, brief: x.brief, triggers: x.triggers.map(fromWire), machineId: x.machineId, agent: x.agent, model: x.model ?? '', workdir: x.workdir, offline: x.offline, services: [...x.services],
-    deliverGroup: !!x.deliver.groupId, groupId: x.deliver.groupId ?? st.options?.groups[0]?.groupId ?? '', decide: x.deliver.decide, notify: x.deliver.notify,
+    name: x.name, brief: x.brief, triggers: x.triggers.map(fromWire), machineId: x.machineId, agent: x.agent, model: x.model ?? '', workdir: x.workdir, offline: x.offline, services: [...x.services], files: x.files ?? 'readOnly',
+    deliverGroup: !!x.deliver.groupId, groupId: x.deliver.groupId ?? st.options?.groups[0]?.groupId ?? '', decide: x.deliver.decide, notify: x.deliver.notifyWhen ?? (x.deliver.notify ? 'always' : 'never'),
     runUsd: x.limits.runUsdMicros / 1e6 || 1, monthUsd: x.limits.monthUsdMicros / 1e6 || 20, runMinutes: x.limits.runMinutes || 30, monthRuns: x.limits.monthRuns || 60,
   }
 }
@@ -130,16 +134,38 @@ const optionsBroken = computed(() => st.optionsFailed && !st.options && !machine
 watch(() => st.options, () => {
   if (!props.open || props.bot || form.value.machineId) return
   const d = blank()
-  Object.assign(form.value, { machineId: d.machineId, agent: d.agent, model: d.model, groupId: form.value.groupId || d.groupId })
+  Object.assign(form.value, { machineId: d.machineId, agent: d.agent, model: d.model, files: d.files, groupId: form.value.groupId || d.groupId })
 })
 
 const machine = computed(() => machines.value.find((m) => m.machineId === form.value.machineId))
-const agentRow = computed<BotOptionAgent | undefined>(() => machine.value?.agents.find((a) => a.agent === form.value.agent) ?? machine.value?.agents[0])
-const cap = computed(() => agentRow.value?.cap)
+const agentRow = computed<BotOptionAgent | undefined>(() => machine.value?.agents.find((a) => a.agent === form.value.agent) ?? firstAgent(machine.value))
+const cap = computed(() => (form.value.files === 'write' ? agentRow.value?.write?.cap : undefined) ?? agentRow.value?.cap ?? agentRow.value?.write?.cap)
 const agentCost = computed(() => cap.value?.cost ?? false)
 const agentName = computed(() => agentRow.value?.label ?? form.value.agent)
 // 换电脑后这台上没有原来的智能体：改选这台上的第一家；换智能体后模型不在新清单里：改选新清单第一项。
-watch(() => form.value.machineId, () => { if (machine.value && !machine.value.agents.some((a) => a.agent === form.value.agent)) form.value.agent = machine.value.agents[0]?.agent ?? '' })
+watch(() => form.value.machineId, () => { if (machine.value && !machine.value.agents.some((a) => a.agent === form.value.agent)) form.value.agent = firstAgent(machine.value)?.agent ?? '' })
+const canView = computed(() => !agentRow.value || !!agentRow.value.cap)
+const canWrite = computed(() => !!agentRow.value?.write?.cap)
+/** 某一档不能选的原因：码由服务端给，认不得的用通用说法。 */
+function filesReason(code?: string): string {
+  const key = `automations.form.files.reason.${code ?? ''}`
+  const text = b(key)
+  return code && text !== key ? text : b('automations.form.files.reason.other')
+}
+const filesWhy = computed(() => {
+  const a = agentRow.value
+  if (!a) return ''
+  if (!a.write) return b('automations.form.files.outdated', { machine: machine.value?.name ?? '' })
+  if (!usable(a)) return b('automations.form.files.unusable')
+  if (!a.write.cap) return filesReason(a.write.reason)
+  return a.cap ? '' : filesReason(a.write.readOnlyReason)
+})
+const warn = computed(() => form.value.files === 'write' && canWrite.value)
+// 用户换了电脑或智能体，原来选的那一档用不了：退回只看不改；只能「可以改」的不替用户选。刚打开时原样显示，不动已存的选择。
+watch([form, () => form.value.machineId, () => form.value.agent], ([f], [old]) => {
+  if (f !== old) return
+  if (f.files === 'write' ? !canWrite.value : !canView.value || !f.files) f.files = canView.value ? 'readOnly' : ''
+})
 const { labelsFor } = useModelLabels()
 // 下拉里写显示名（这台电脑上报的名字表优先），取值仍是各家的原值，提交的就是它。
 const modelOptions = computed(() => {
@@ -151,9 +177,10 @@ watch(() => form.value.agent, () => { if (!modelOptions.value.some((o) => o.valu
 const capLine = computed(() => {
   const c = cap.value
   if (!c) return ''
-  const parts = [b(`automations.cap.files.${c.files}`)]
+  const parts: string[] = []
   if (!c.tools) parts.push(b('automations.cap.tools.none'))
   if (!c.cost) parts.push(b('automations.cap.cost.none'))
+  if (!parts.length) return ''
   return parts.join(locale.value === 'zh' ? '；' : '. ') + (locale.value === 'zh' ? '。' : '.')
 })
 const kindOptions = computed(() => KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) })))
@@ -170,7 +197,8 @@ const scopeOptions = (ev: BotEventName) => (ev === 'group_mention'
   : [{ value: '', label: b('automations.trig.scope.anySession') }, ...fleet.sessions.filter((s) => s.purpose !== SESSION_PURPOSE_AUTOMATION).map((s) => ({ value: s.id, label: b('automations.trig.scope.session', { name: s.title || s.id }) }))])
 const groupOptions = computed(() => (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name })))
 const machineOptions = computed(() => machines.value.map((m) => ({ value: m.machineId, label: m.name, sub: m.online ? '' : b('automations.summary.offline', { machine: m.name }) })))
-const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label })))
+const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label, ...(usable(a) ? {} : { disabled: true, hint: b('automations.form.files.unusable'), sub: b('automations.form.files.unusable') }) })))
+const notifyOptions = computed(() => (['always', 'issues', 'never'] as const).map((v) => ({ value: v, label: b(`automations.form.notify.${v}`) })))
 // 云鸢自己恒可用（服务端清单里不列），排在最前、不可取消；其余是账号里接入的外部服务。
 const services = computed(() => [{ id: 'kite', name: b('automations.form.serviceKite'), fixed: true }, ...(st.options?.services ?? []).map((x) => ({ ...x, fixed: false }))])
 
@@ -195,17 +223,21 @@ function toggleService(v: string) {
 const valid = computed(() => {
   const f = form.value
   const triggersOk = f.triggers.length > 0 && f.triggers.every((x) => x.kind !== 'event' || x.event !== 'group_mention' || !!x.scope)
-  return !!(f.name.trim() && f.brief.trim() && f.machineId && f.agent && f.workdir.trim() && triggersOk && (f.deliverGroup ? !!f.groupId : true) && (f.deliverGroup || f.decide || f.notify))
+  return !!(f.name.trim() && f.brief.trim() && f.machineId && f.agent && f.files && f.workdir.trim() && triggersOk && (f.deliverGroup ? !!f.groupId : true))
 })
 /** 提交的字段：报花费的家按金额封顶（次数不限），不报花费的家按时长与次数封顶（金额记 0）。 */
 function payload(): BotInput {
   const f = form.value
+  // 旧任务没选过何时通知：没改就不带这一项，保持原来的行为；别的去向都去掉时要写明是「不通知结果」。
+  const was = props.bot?.deliver
+  const keepWhen = !!was && !was.notifyWhen && f.notify === (was.notify ? 'always' : 'never') && (was.notify || f.deliverGroup || f.decide)
   const fixed = new Set(services.value.filter((s) => s.fixed).map((s) => s.id))
   return {
     name: f.name.trim(), brief: f.brief.trim(), triggers: f.triggers.map(toWire), machineId: f.machineId, agent: f.agent, model: cap.value?.model && f.model ? f.model : undefined,
     ...(props.bot?.effort ? { effort: props.bot.effort } : {}), workdir: f.workdir.trim(), offline: f.offline,
     services: cap.value?.tools ? f.services.filter((x) => !fixed.has(x)) : [],
-    deliver: { groupId: f.deliverGroup ? f.groupId : undefined, decide: f.decide, notify: f.notify },
+    files: f.files || 'readOnly',
+    deliver: { groupId: f.deliverGroup ? f.groupId : undefined, decide: f.decide, notify: f.notify !== 'never', ...(keepWhen ? {} : { notifyWhen: f.notify }) },
     limits: agentCost.value
       ? { runUsdMicros: Math.round(f.runUsd * 1e6), monthUsdMicros: Math.round(f.monthUsd * 1e6), runMinutes: f.runMinutes, monthRuns: 0 }
       : { runUsdMicros: 0, monthUsdMicros: 0, runMinutes: f.runMinutes, monthRuns: f.monthRuns },
@@ -281,7 +313,7 @@ async function save() {
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :disabled="!cap?.model" :label="b('automations.form.model')" /></label>
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.workdir" class="bf-input" data-testid="bot-form-workdir" /></label>
         </div>
-        <span class="bf-hint" data-testid="bot-form-cap">{{ capLine }}</span>
+        <span v-if="capLine" class="bf-hint" data-testid="bot-form-cap">{{ capLine }}</span>
         <div class="bf-radio" role="radiogroup" :aria-label="b('automations.form.offline')">
           <span class="bf-sub">{{ b('automations.form.offline') }}</span>
           <label><input v-model="form.offline" type="radio" value="skip" /> {{ b('automations.form.offline.skip') }}</label>
@@ -295,8 +327,23 @@ async function save() {
         <ul class="bf-rules">
           <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
           <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
-          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b(`automations.cap.files.${cap?.files ?? 'readOnly'}`) }}</li>
         </ul>
+        <span class="bf-sub">{{ b('automations.form.files') }}</span>
+        <div class="ba-opts" role="radiogroup" :aria-label="b('automations.form.files')">
+          <label class="ba-opt" :class="{ on: form.files === 'readOnly', off: !canView }">
+            <input v-model="form.files" type="radio" value="readOnly" :disabled="!canView" data-testid="bot-form-files-view" />
+            <span>{{ b('automations.form.files.view') }}<small>{{ b('automations.form.files.viewHint') }}</small></span>
+          </label>
+          <label class="ba-opt" :class="{ on: form.files === 'write', off: !canWrite }">
+            <input v-model="form.files" type="radio" value="write" :disabled="!canWrite" data-testid="bot-form-files-write" />
+            <span>{{ b('automations.form.files.write') }}<small>{{ b('automations.form.files.writeHint') }}</small></span>
+          </label>
+        </div>
+        <!-- 警告与原因叠在同一格，始终参与排版、只切换可见性：切换选项时下面的内容不动。 -->
+        <div class="ba-slot">
+          <p class="ba-warn" :class="{ hid: !warn }" :aria-hidden="!warn" data-testid="bot-form-files-warn"><span class="ba-ico" aria-hidden="true"></span><span>{{ b('automations.form.files.risk') }}</span></p>
+          <p class="ba-why" :class="{ hid: warn || !filesWhy }" :aria-hidden="warn || !filesWhy" data-testid="bot-form-files-why">{{ filesWhy }}</p>
+        </div>
         <span class="bf-sub">{{ b('automations.form.services') }}</span>
         <div class="bf-checks">
           <label v-for="s in services" :key="s.id" :class="{ fixed: s.fixed }">
@@ -314,7 +361,9 @@ async function save() {
             <KSelect v-model="form.groupId" :options="groupOptions" variant="field" :disabled="!form.deliverGroup" :label="b('automations.form.deliver.group')" class="bf-group" />
           </label>
           <label><input v-model="form.decide" type="checkbox" /> {{ b('automations.form.deliver.decide') }}</label>
-          <label><input v-model="form.notify" type="checkbox" /> {{ b('automations.form.deliver.notify') }}</label>
+          <label class="bf-with">{{ b('automations.form.deliver.notify') }}
+            <KSelect v-model="form.notify" :options="notifyOptions" variant="field" :label="b('automations.form.deliver.notify')" class="bf-when" testid="bot-form-notify" />
+          </label>
         </div>
         <span class="bf-hint">{{ b('automations.form.deliverHint') }}</span>
       </section>
@@ -396,7 +445,21 @@ async function save() {
 .bf-checks label { display: flex; align-items: center; gap: 7px; }
 .bf-checks small { margin-left: 6px; color: var(--ink-2); font-size: 11.5px; }
 .bf-with .bf-group { width: 200px; margin-left: 6px; }
+.bf-with .bf-when { width: 200px; margin-left: 6px; }
+.ba-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ba-opt { display: flex; gap: 8px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); font-size: 13px; line-height: 1.5; color: var(--ink); }
+.ba-opt small { display: block; font-size: 12px; color: var(--ink-2); text-wrap: pretty; }
+.ba-opt input { margin-top: 3px; flex: none; }
+.ba-opt.off { background: var(--paper-3); }
+.ba-opt.off span { opacity: .7; }
+.ba-opt.on { border-color: var(--azure); background: var(--azure-wash); }
+.ba-slot { display: grid; }
+.ba-slot > * { grid-area: 1 / 1; margin: 0; font-size: 12.5px; line-height: 1.6; text-wrap: pretty; line-break: strict; }
+.ba-slot .hid { visibility: hidden; }
+.ba-warn { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--gold-wash); color: var(--gold-ink); }
+.ba-ico { flex: none; width: 14px; height: 14px; margin-top: 3px; background: currentColor; -webkit-mask: url('../../assets/icons/toast-warn.svg') center/contain no-repeat; mask: url('../../assets/icons/toast-warn.svg') center/contain no-repeat; }
+.ba-why { padding: 8px 0; color: var(--ink-2); }
 .bf-money { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); }
 .bf-try { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
-@media (max-width: 560px) { .bf-grid, .bf-grid2 { grid-template-columns: minmax(0, 1fr); } .bf-kind, .bf-scope { width: 100%; } }
+@media (max-width: 560px) { .bf-grid, .bf-grid2, .ba-opts { grid-template-columns: minmax(0, 1fr); } .bf-kind, .bf-scope { width: 100%; } }
 </style>

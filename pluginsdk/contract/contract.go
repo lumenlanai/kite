@@ -442,6 +442,14 @@ func hardCodedColors(body []byte) int {
 	return len(colorConstant.FindAllStringIndex(text, -1))
 }
 
+// appSelfSelectors only touch the application itself, so any publisher may
+// declare them.
+var appSelfSelectors = map[string]bool{
+	"kite:kite_get_app_data": true, "kite:get_app_data": true,
+	"kite:kite_set_app_data": true, "kite:set_app_data": true,
+	"kite:kite_get_plugin": true, "kite:get_plugin": true,
+}
+
 func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 	t.Helper()
 	if m.App == nil {
@@ -465,6 +473,7 @@ func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 		}
 	}
 	expanded := make(map[string]bool)
+	self := 0
 	for _, selector := range m.App.Uses {
 		switch {
 		case selector == "self:*":
@@ -473,6 +482,8 @@ func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 					expanded[name] = true
 				}
 			}
+		case appSelfSelectors[selector]:
+			self++
 		case strings.HasPrefix(selector, "kite:") || strings.HasPrefix(selector, "category:"):
 			t.Fatalf("third-party app uses %q", selector)
 		default:
@@ -483,7 +494,7 @@ func checkAppSection(t *testing.T, root string, m *manifest.Manifest) {
 			expanded[selector] = true
 		}
 	}
-	if len(expanded) == 0 {
+	if len(expanded) == 0 && self == 0 && len(m.Dependencies)+len(m.App.Permissions) == 0 {
 		t.Fatalf("app uses expands to no tools")
 	}
 	for name := range expanded {

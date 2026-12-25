@@ -65,6 +65,10 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 // clicks do not reach the directory's host.
 const addonDirectoryEvery = 30 * time.Second
 
+// addonDirectoryRetry is how long a failed read is shared: the directory may be
+// back a moment later.
+const addonDirectoryRetry = 3 * time.Second
+
 // addonDirectoryCheck joins the reads people ask for by checking for updates.
 type addonDirectoryCheck struct {
 	flights singleflight.Group
@@ -73,16 +77,19 @@ type addonDirectoryCheck struct {
 	err     error
 }
 
-// checkAddonDirectory reads the directory again and returns the newest version
-// it offers of an installed plugin. When it cannot be read, the copy at hand
-// still offers what it has; only "nothing newer" is not claimed from it.
-func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (string, bool, error) {
+// readAddonDirectory reads the directory again for someone checking for
+// updates; reads close together share one.
+func (a *App) readAddonDirectory(ctx context.Context) error {
 	state := &a.addons.directory
 	read := state.flights.DoChan("", func() (any, error) {
 		state.mu.Lock()
 		at, last := state.at, state.err
 		state.mu.Unlock()
-		if !at.IsZero() && time.Since(at) < addonDirectoryEvery {
+		shared := addonDirectoryEvery
+		if last != nil {
+			shared = addonDirectoryRetry
+		}
+		if !at.IsZero() && time.Since(at) < shared {
 			return nil, last
 		}
 		// The read outlives a caller that gives up: others may be waiting on it.
@@ -103,14 +110,23 @@ func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (st
 		state.mu.Unlock()
 		return nil, err
 	})
-	var readErr error
 	select {
 	case result := <-read:
-		readErr = result.Err
+		return result.Err
 	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// checkAddonDirectory reads the directory again and returns the newest version
+// it offers of an installed plugin. When it cannot be read, the copy at hand
+// still offers what it has; only "nothing newer" is not claimed from it.
+func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (string, bool, error) {
+	readErr := a.readAddonDirectory(ctx)
+	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}
-	unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+	unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: int(addonDirectoryRetry / time.Second)}
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
@@ -142,17 +158,25 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 			return wire.PluginView{}, err
 		}
 		found = found && newerAddonVersion(version, install.Version)
+	} else if addonLocalMachine(install.Origin) != "" {
+		// What a folder's app depends on comes from the directory, so that is
+		// read again too. The folder is still checked when the read fails.
+		_ = a.readAddonDirectory(ctx)
+		if ctx.Err() != nil {
+			return wire.PluginView{}, ctx.Err()
+		}
 	}
 	var candidate addonCandidate
 	var diff addon.PluginDiff
 	if found {
 		if candidate, diff, err = a.addonUpdateCandidate(ctx, actor, install, manifest, version); err != nil {
+			a.withdrawAddonUpdate(ctx, install, err)
 			return wire.PluginView{}, err
 		}
 	}
 	var offered sql.NullString
 	var changes []byte
-	if found && newerAddonVersion(candidate.Manifest.Version, install.Version) {
+	if found && (newerAddonVersion(candidate.Manifest.Version, install.Version) || addonFolderEdited(install, candidate)) {
 		offered = mcpNullableString(candidate.Manifest.Version)
 		changes, _ = json.Marshal(diff.Wire())
 	}
@@ -171,6 +195,12 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 		}
 	}
 	view := a.addonView(ctx, actor, install, service, manifest)
+	if candidate.Manifest != nil && view.AvailableDiff != nil {
+		// Which apps lose a tool is this person's answer, so it is not stored.
+		if view.AvailableDiff.AffectedApps, err = a.affectedApps(ctx, actor, install, candidate.Manifest); err != nil {
+			return wire.PluginView{}, err
+		}
+	}
 	if offered.Valid && install.AvailableVersion == offered {
 		// The person confirms exactly the update shown; it is not stored.
 		view.AvailablePreviewHash = candidate.preview(addonInstallInput{}).PreviewHash
@@ -310,6 +340,7 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		}
 		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version)
 		if err != nil {
+			a.withdrawAddonUpdate(ctx, install, err)
 			continue
 		}
 		if install.AvailableVersion.String != release.Version {
@@ -325,6 +356,23 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 			hash := candidate.preview(addonInstallInput{}).PreviewHash
 			_, _ = a.upgradeAddon(ctx, install.InstalledBy, install.ID, release.Version, hash, true)
 		}
+	}
+}
+
+// withdrawAddonUpdate stops offering any update once the newest release turns
+// out to need a later core: an older one still listed could no longer be
+// installed. A preparation under way keeps the row it started from.
+func (a *App) withdrawAddonUpdate(ctx context.Context, install addonInstall, cause error) {
+	var problem addonProblem
+	if !errors.As(cause, &problem) || problem.NeedCore == "" || !install.AvailableVersion.Valid ||
+		install.PrepareID.Valid || install.PendingVersion.Valid {
+		return
+	}
+	previous := install.UpdatedAtMS
+	install.UpdatedAtMS = mcpNow()
+	install.AvailableVersion, install.AvailableDiff = sql.NullString{}, nil
+	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil && !errors.Is(err, errAddonInstallChanged) {
+		a.log.Warn("unable to withdraw a plugin update", zap.String("install", install.ID), zap.Error(err))
 	}
 }
 

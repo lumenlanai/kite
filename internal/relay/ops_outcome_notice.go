@@ -23,7 +23,7 @@ import (
 // retry 非空是这次没查成，按补送失败记账退避。
 func (a *App) opsOutcomeDue(d AgentDecision) (call *opsCall, ops bool, retry error) {
 	var view wire.OpsCallView
-	if !isOpsDecision(d.ID) || json.Unmarshal([]byte(d.Context), &view) != nil || view.Kind != "call" && view.Kind != "connect" ||
+	if !isOpsDecision(d.ID) || json.Unmarshal([]byte(d.Context), &view) != nil || view.Kind != "call" && view.Kind != "connect" && view.Kind != appPermissionCard ||
 		a.mcp == nil || a.mcp.store.db == nil {
 		return nil, false, nil
 	}
@@ -32,7 +32,7 @@ func (a *App) opsOutcomeDue(d AgentDecision) (call *opsCall, ops bool, retry err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if view.Kind == "connect" {
+	if view.Kind != "call" {
 		return a.connectOutcomeDue(ctx, d), true, nil
 	}
 	found, err := a.opsCalls().get(ctx, view.CallID)

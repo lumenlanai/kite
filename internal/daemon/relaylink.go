@@ -384,6 +384,9 @@ type RelayLink struct {
 	fileTrees              atomic.Pointer[treeWatcher]
 	secretGuardUnavailable wire.SecretErrorCode
 	guardSinkAttached      bool
+	// lockedMemory 是两块锁页池的规格；secretPoolFailure 是守卫没锁成页的原因。
+	lockedMemory      lockedMemoryPlan
+	secretPoolFailure error
 	// secretOwner 是本机登录身份（账号 id）的来源与补救。
 	secretOwner *secretOwnerSub
 
@@ -421,6 +424,7 @@ type RelayLink struct {
 	fsPre             *fsPrecheck
 	remoteAgentMu     sync.Mutex
 	remoteAgentCancel map[string]context.CancelFunc
+	remoteAgentStops  map[string]*remoteAgentStop // 收帧时登记，见 proc_remote_exec.go
 	// remoteAgentKeepPorts 是一次性执行里执行方声明「收尾时留着」的调试服务端口，
 	// 键与 remoteAgentCancel 相同（reqId），同一把锁保护。见 proc_reap_spare.go。
 	remoteAgentKeepPorts map[string]map[int]bool
@@ -1341,6 +1345,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 			_ = ws.Close()
 		})
 	}
+	// 读循环退出（断线）后停掉能改文件的自动化；先登记的后执行，晚于 teardown。
+	defer l.stopAutomationWrites()
 	defer teardown()
 
 	// 写 pump（唯一写者）：JSON 队列 + 二进制 PTY 队列 + 周期心跳 ping。
@@ -2738,6 +2744,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				}
 				return
 			}
+			if req.OriginMachineID != "" {
+				// 别的电脑经服务端转来的请求不带放行权限：旧服务端（0.52）会原样转发这两项。
+				req.PermissionMode, req.ToolProfile = "", ""
+			}
+			l.admitRemoteAgent(req)
 			go l.handleRemoteAgent(req, receivedAt)
 		}
 	case wire.TypeRemoteAgentCancel:

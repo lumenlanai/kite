@@ -280,13 +280,14 @@ try {
       await tab.close()
     }
   }
-  // 等待图标：同一页里由网页连接的帧入口依次收到「休息 → 等观察 → 停住 → 结果已到 → 明天的定时」，
+  // 等待图标：同一页里由网页连接的帧入口依次收到「休息 → 等观察 → 停住 → 结果已到 → 明天的定时 → 只剩后台在跑」，
   // 侧栏成员行与页头的高度、名字起点与宽度都不变；角标不越过名字起点、不出行底，圆底与行底同色；减少动态效果时行里没有动画。
   const day = 86_400_000
   const held = { id: 'w_gate', label: '构建', state: 'running', deadlineAt: Date.now() + 1_800_000 }
   const holdStates = {
     rest: {}, watching: { watches: [held] }, paused: { watches: [{ ...held, state: 'paused', paused: true }] },
     handoff: { pendingWakes: 1 }, timer: { timers: [{ id: 'tm_gate', note: '回来看看', nextAt: Date.now() + day, maxWakes: 3, fired: 1 }] },
+    background: { backgroundShells: 2 },
   }
   for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
     const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN', colorScheme: theme, deviceScaleFactor: 2 })
@@ -313,8 +314,9 @@ try {
       if (kind === 'hover') await row.hover()
       let first = null
       for (const [state, extra] of Object.entries(holdStates)) {
-        const got = await tab.evaluate(async (payload) => {
+        const got = await tab.evaluate(async ({ backgroundShells = 0, ...payload }) => {
           const { kite } = await import('/src/api/ws.ts')
+          kite.dispatch(JSON.stringify({ type: 'session.phase', payload: { sessionId: 's_tools', runId: 'run_gate', phase: 'ready', waiting: false, backgroundShells, at: Date.now() + payload.rev } }))
           kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
           const el = document.querySelector('[data-session-row="s_tools"]')
@@ -351,9 +353,10 @@ try {
       }
     }
     await tab.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme })
-    for (const state of ['rest', 'watching', 'timer']) {
-      const moving = await tab.evaluate(async (payload) => {
+    for (const state of ['rest', 'watching', 'timer', 'background']) {
+      const moving = await tab.evaluate(async ({ backgroundShells = 0, ...payload }) => {
         const { kite } = await import('/src/api/ws.ts')
+        kite.dispatch(JSON.stringify({ type: 'session.phase', payload: { sessionId: 's_tools', runId: 'run_gate', phase: 'ready', waiting: false, backgroundShells, at: Date.now() + payload.rev } }))
         kite.dispatch(JSON.stringify({ type: 'session.watchlist', payload }))
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
         const el = document.querySelector('[data-session-row="s_tools"]')

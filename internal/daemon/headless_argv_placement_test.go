@@ -44,7 +44,7 @@ type headlessArgvGolden struct {
 // TestHeadlessArgvGoldenCoversEveryVendor 会盯着这一点。
 func headlessArgvGoldens() []headlessArgvGolden {
 	return []headlessArgvGolden{
-		{"claude-code", headlessPermissionAutomation, []string{"--tools", "Read,Glob,Grep", "-p", "PROMPT", "--output-format", "json"}},
+		{"claude-code", headlessPermissionAutomation, []string{"--tools", "Read,Glob,Grep,WebSearch", "--allowedTools", "WebSearch", "-p", "PROMPT", "--output-format", "json"}},
 		// grok 只开放自动这一档：dontAsk 与 --tools 两层都在，没有 web_fetch。
 		{"grok", headlessPermissionAutomation, []string{"--permission-mode", "dontAsk", "--tools", "web_search,read_file,grep,list_dir",
 			"--disallowed-tools", "search_tool,use_tool", "--no-subagents", "--no-memory", "-p", "PROMPT", "--output-format", "json"}},

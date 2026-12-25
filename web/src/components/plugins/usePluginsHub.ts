@@ -9,25 +9,29 @@
 //   ?plugin=<编号> 选中（旧 ?mcp=<服务编号> 等价）；再带 &focus=egress 直接打开该服务的编辑并定位到「从哪里访问」；
 //   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装（可带 &url=<地址>）；
 //   &confirm=third_party 带着 &url 直接读取并到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
+//   ?add=install&plugin=<目录里的名字> 直接到它的安装确认（应用缺它用到的插件时来）；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { lt } from '../../util/opsFormat'
-import type { OpsPolicy } from '../../wire/events'
-import { pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
+import { lt, opsList } from '../../util/opsFormat'
+import type { LocalText, OpsPolicy } from '../../wire/events'
+import type { PluginDependency } from '../../wire/plugins'
+import { isContentUpdate, upgradeOutcome, pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
 import { useAppsStore } from '../../stores/apps'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
+import { depQuery, type DepAct } from './dependency'
+import { pluginsLink } from './pluginsLink'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
-import { connectTodo, pluginStatus, pname, pt, siteText, unreadable } from './pluginText'
+import { canMoveRun, connectTodo, failureText, pluginStatus, pname, pt, siteText, unreadable, updateShort } from './pluginText'
 
 export type HubView =
   | { v: 'detail' }
-  | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; url?: string }
+  | { v: 'add'; confirm?: 'official' | 'third_party'; listing?: PluginListing; name?: string; url?: string }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
   | { v: 'signin'; id: string; auto?: boolean; /** 换过值的那一把：打开保管应用的框并预选它。 */ again?: string; method?: string }
@@ -75,6 +79,13 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   })
   // 分组在读取列表时定下，之后启用 / 停用 / 登录等状态变化只改这一项自己的状态点与副行，不在两组之间跳、不挤动别的行；下次读取列表再归位。
   const placed = ref<Record<string, HubGroup>>({})
+  // 只有「需要你处理」的事办好了（连上账号等）例外：那一项当场归到自己的节，不留在里面等下次读取。
+  function settlePlaces() {
+    for (const x of list.value ?? []) {
+      const at = placed.value[x.installId]
+      if (!at || (at === 'need' && x.state !== 'disabled')) placed.value[x.installId] = groupOf(x)
+    }
+  }
   const placeOf = (x: PluginView) => placed.value[x.installId] ?? groupOf(x)
   const off = (x: PluginView) => (x.state === 'disabled' ? 1 : 0)
   const groups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: matched.value.filter((x) => placeOf(x) === g).sort((a, b) => off(a) - off(b)) })).filter((g) => g.items.length))
@@ -110,6 +121,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     failed.value = false
     try {
       list.value = await pluginsApi.list()
+      changes++
       placed.value = Object.fromEntries(list.value.map((x) => [x.installId, groupOf(x)]))
       report()
       void hydrate()
@@ -120,8 +132,38 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
   function replace(p: PluginView) {
     if (!list.value) return
+    changes++
     list.value = list.value.some((x) => x.installId === p.installId) ? list.value.map((x) => (x.installId === p.installId ? p : x)) : [p, ...list.value]
+    settlePlaces()
     report()
+  }
+
+  /** 启停、连接、更新一个插件，会改变用到它的应用的状态：有这样的应用时悄悄重读一次列表。 */
+  async function refreshApps() {
+    if (list.value?.some((x) => x.dependencies?.length)) await refresh()
+  }
+  /** 悄悄重读列表：别处（对话里、另一台设备上）装上或卸载的也对得上。读的时候这里又改过，这一份就作废。 */
+  let changes = 0
+  async function refresh() {
+    if (!list.value) return
+    const mine = ++changes
+    try {
+      const next = await pluginsApi.list()
+      if (mine !== changes) return
+      list.value = next
+      settlePlaces()
+      report()
+      void hydrate()
+    } catch { /* 这次没读到，下次再归位 */ }
+  }
+  // 流程开着时不在背后换掉它手里的那一项（等授权的那一步自己会看结果）。
+  const onBack = () => { if (document.visibilityState === 'visible' && view.value.v === 'detail') void refresh() }
+  onMounted(() => { window.addEventListener('focus', onBack); document.addEventListener('visibilitychange', onBack) })
+  onBeforeUnmount(() => { window.removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack) })
+  /** 应用用到的插件那一行上的按钮：启用当场办，其余去那个插件自己的界面。 */
+  function onDep(d: PluginDependency, a: DepAct) {
+    if (a === 'enable') return void act('enable', d.installId)
+    router.push(pluginsLink(depQuery(d, a), { path: route.path, query: route.query })).catch(() => {})
   }
 
   const key = usePluginKey({ where: () => `${selId.value} ${viewKey.value}`, replace, changed: () => opts.onVault?.(), allowAgain: (id, again) => show({ v: 'signin', id, again }) })
@@ -134,23 +176,32 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     const name = pname(p)
     try {
       switch (a) {
-        case 'enable':
         case 'disable':
+        case 'enable':
+          // 有应用用着它：先列出受影响的应用，确认后才停用。
+          if (a === 'disable' && p.usedBy?.length) { show({ v: 'confirm', kind: 'disable', id: p.installId }); return }
           replace(await pluginsApi.setState(p.installId, a === 'enable' ? 'active' : 'disabled'))
           say(pt(a === 'enable' ? 'plugins.toast.enabled' : 'plugins.toast.disabled', { name }))
+          void refreshApps()
           return
         case 'retry':
           // 重新准备：再启动一次，结果由状态自己说话。
           say(pt('plugins.toast.retrying', { name }), 'info')
           replace(await pluginsApi.setState(p.installId, 'active'))
           return
-        case 'moveRun': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'uninstall': show({ v: 'confirm', kind: 'uninstall', id: p.installId }); return
         case 'upgrade':
-          if (upgrading.value?.id === p.installId) { say(pt('plugins.toast.upgrading', { name }), 'info'); return }
+          if (p.upgrading) { upgrading.value = p; say(pt('plugins.toast.upgrading', { name }), 'info'); return }
+          if (!p.availableVersion) {
+            // 从应用那边过来更新它，手里还没有新版本：先去看一次。
+            const next = await pluginsApi.checkUpdate(p)
+            replace(next)
+            if (!next.availableVersion) { say(pt('plugins.toast.upToDate', { name }), 'info'); return }
+          }
           show({ v: 'confirm', kind: 'upgrade', id: p.installId })
           return
-        case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
+        case 'moveRun':
+        case 'changeRunOn': if (canMoveRun(p)) show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
         case 'signin': show({ v: 'signin', id: p.installId }); return
         case 'replaceKey': await key.open(p); return
         case 'updateHost':
@@ -164,13 +215,14 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           replace(r.plugin ?? await pluginsApi.get(p.installId))
           const left = r.remoteRevoked === 'kept' ? 'Kept' : r.remoteRevoked === 'failed' ? 'Left' : ''
           say(siteText(`plugins.toast.disconnected${left}`, p), left ? 'info' : 'success')
+          void refreshApps()
           return
         }
         case 'edit': show(p.kind === 'custom_guide' ? { v: 'guide', id: p.installId } : { v: 'service', id: p.installId }); return
         case 'checkUpdate': {
           const next = await pluginsApi.checkUpdate(p)
           replace(next)
-          say(next.availableVersion ? `${name}：${pt('plugins.short.update', { v: next.availableVersion })}` : pt('plugins.toast.upToDate', { name }), 'info')
+          say(next.availableVersion ? pt('plugins.toast.checked', { name, what: updateShort(next) }) : pt('plugins.toast.upToDate', { name }), 'info')
           return
         }
         case 'refresh': {
@@ -190,8 +242,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           void router.push({ path: '/apps/ops', query: p.serviceId ? { service: p.serviceId } : {} })
           return
       }
-    } catch {
-      say(pt('plugins.toast.failed'), 'error')
+    } catch (e) {
+      say(failureText(e) || pt('plugins.toast.failed'), 'error')
     }
   }
   async function setPolicy(policy: OpsPolicy) {
@@ -221,37 +273,47 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
   /** 回到列表页（进来前的那个页签，搜索词与滚动位置不变）。 */
   function toList() { selId.value = ''; show({ v: 'detail' }) }
-  function onConfirmed(kind: ConfirmKind, p: PluginView | null) {
+  function onConfirmed(kind: ConfirmKind, p: PluginView | null, kept: LocalText[] = []) {
     const before = byId(view.value.v === 'confirm' ? view.value.id : '')
     const name = before ? pname(before) : ''
     if (kind === 'uninstall' && before) {
       // 卸载后回到列表页「已下载」。
+      changes++
       list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
       report()
       selId.value = ''
       tab.value = 'installed'
       back()
-      say(pt(before.kind === 'package' ? 'plugins.toast.uninstalled' : before.kind === 'custom_guide' ? 'plugins.toast.deleted' : 'plugins.toast.removed', { name }))
+      void refreshApps()
+      if (kept.length) say(pt('plugins.toast.uninstalledKept', { name, names: opsList(kept.map(lt)) }))
+      else say(pt(before.kind === 'package' ? 'plugins.toast.uninstalled' : before.kind === 'custom_guide' ? 'plugins.toast.deleted' : 'plugins.toast.removed', { name }))
       return
     }
     if (p) replace(p)
     back()
-    if (kind === 'upgrade' && p && before && p.version === before.version) {
-      upgrading.value = { id: p.installId, from: p.version ?? '', code: p.code }
+    void refreshApps()
+    if (kind === 'upgrade' && p?.upgrading && before) {
+      upgrading.value = before
       say(pt('plugins.toast.upgrading', { name }), 'info')
-    } else if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
+    } else if (kind === 'upgrade' && p) say(pt(before && isContentUpdate(before) ? 'plugins.toast.upgradedContent' : 'plugins.toast.upgraded', { name, v: p.version ?? '' }))
+    else if (kind === 'disable') say(pt('plugins.toast.disabled', { name }))
     else if (kind === 'runOn' && p) say(pt('plugins.toast.runOn', { name }))
   }
   /** 第三方新版本在确认时已经换了：换成最新内容；还有更新就留在确认视图让用户再看一遍，没有了就回去。 */
   function onUpdateChanged(p: PluginView) {
     replace(p)
     if (!p.availableVersion) back()
-    say(pt(p.availableVersion ? 'plugins.toast.updateChanged' : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
+    sayChanged(p)
+  }
+  function sayChanged(p: PluginView) {
+    const changed = isContentUpdate(p) ? 'plugins.toast.contentChanged' : 'plugins.toast.updateChanged'
+    say(pt(p.availableVersion ? changed : 'plugins.toast.upToDate', { name: pname(p), v: p.availableVersion ?? '' }), 'info')
   }
   function onSignedIn(p: PluginView) {
     key.forget(p.installId)
     replace(p)
     back()
+    void refreshApps()
     say(p.connection ? siteText('plugins.toast.connected', p) : pt('plugins.toast.signedIn', { name: pname(p) }))
   }
 
@@ -270,6 +332,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     if (q1('tab') === 'installed' || q1('tab') === 'all') tab.value = q1('tab') as ListTab
     if (q1('focus') === 'egress' && byId(id)?.kind === 'custom_tools') show({ v: 'service', id, focus: 'egress' })
     else if (own === 'service' || own === 'guide') show({ v: own })
+    // 要装的已经装着就停在它的详情。
+    else if (add === 'install' && raw) { const had = list.value?.find((x) => x.name === raw && x.kind === 'package'); if (had) pick(had.installId); else show({ v: 'add', confirm: 'official', name: raw }) }
     else if (add === 'find' || add === 'url' || add === 'own') {
       const c = q1('confirm')
       const cat = q1('category')
@@ -290,10 +354,10 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     for (const k of DEEP) delete rest[k]
     router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
   }
-  /** 提交了更新、等了一阵还没换过来的那一项：version 还是 from、code 没变，就是还在准备。 */
-  const upgrading = ref<{ id: string; from: string; code?: string } | null>(null)
-  // 正在安装或更新的那一项好了没有推送：详情开着就每隔几秒看一次，好了或没办成就地换过来。
-  const installing = computed(() => (sel.value && (upgrading.value?.id === sel.value.installId || sel.value.state === 'installing' && pluginStatus(sel.value).dot === 'running') ? sel.value.installId : ''))
+  /** 正在更新、页面接着看的那一项：存的是提交更新前的样子。 */
+  const upgrading = ref<PluginView | null>(null)
+  // 正在安装或更新的那一项好了没有推送：安装的详情开着时、更新的在列表页也一样，每隔几秒看一次，好了或没办成就地换过来。
+  const installing = computed(() => (sel.value?.state === 'installing' && pluginStatus(sel.value).dot === 'running' ? sel.value.installId : byId(upgrading.value?.installId)?.installId ?? ''))
   let timer: ReturnType<typeof setInterval> | undefined
   watch(installing, (id) => {
     clearInterval(timer)
@@ -304,9 +368,12 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
         if (installing.value !== id) return
         replace(p)
         const up = upgrading.value
-        if (up?.id !== id || (p.version === up.from && p.code === up.code)) return
+        if (up?.installId !== id) return
+        const outcome = upgradeOutcome(up, p)
+        if (outcome === 'underway') return
         upgrading.value = null
-        if (p.version === up.from && p.code) say(pt('plugins.toast.failed'), 'error')
+        if (outcome === 'failed') say(pt('plugins.toast.failed'), 'error')
+        else if (outcome === 'changed') sayChanged(p)
       } catch { /* 这次没读到，下次再看 */ }
     }, 2000)
   })
@@ -322,6 +389,6 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
 
   return {
     list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
-    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
+    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }

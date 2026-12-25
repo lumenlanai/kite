@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -700,6 +702,89 @@ func (s *addonStore) putAppState(ctx context.Context, owner, installID, view str
 		return err
 	}
 	return tx.Commit()
+}
+
+// updateAppState rewrites one state row from what it holds now; next receives
+// nil when there is none. Locking the install row first keeps two first writes
+// from both landing.
+func (s *addonStore) updateAppState(ctx context.Context, owner, installID, view string, now time.Time,
+	next func(body []byte) ([]byte, error)) error {
+	return s.updateAppStateFor(ctx, owner, installID, view, now, func(_, body []byte) ([]byte, error) { return next(body) })
+}
+
+// updateAppStateFor also hands next the manifest as it is under the lock, so an
+// upgrade cannot change what the row is checked against.
+func (s *addonStore) updateAppStateFor(ctx context.Context, owner, installID, view string, now time.Time,
+	next func(manifest, body []byte) ([]byte, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var manifest []byte
+	if err := tx.QueryRowContext(ctx, "SELECT manifest_json FROM addon_installs WHERE id=? FOR UPDATE", installID).
+		Scan(&manifest); err != nil {
+		return err
+	}
+	var body []byte
+	err = tx.QueryRowContext(ctx, "SELECT body FROM addon_app_state WHERE owner=? AND install_id=? AND view=?",
+		owner, installID, view).Scan(&body)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	updated, err := next(manifest, body)
+	if err != nil {
+		return err
+	}
+	if err := writeAppState(ctx, tx, owner, installID, view, updated, now.UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeAppState(ctx context.Context, tx mcpSQLWriter, owner, installID, view string, body []byte, at int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO addon_app_state (owner, install_id, view, body, bytes, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE body=VALUES(body), bytes=VALUES(bytes), updated_at_ms=VALUES(updated_at_ms)`,
+		owner, installID, view, body, len(body), at)
+	return err
+}
+
+// pruneAppGrants removes, from every member's choices for an install, what the
+// version taking over no longer asks for: asking again later asks the person again.
+func pruneAppGrants(ctx context.Context, tx *sql.Tx, installID string, asked []string, at int64) error {
+	rows, err := tx.QueryContext(ctx, "SELECT owner, body FROM addon_app_state WHERE install_id=? AND view=? FOR UPDATE",
+		installID, appGrantsView)
+	type row struct {
+		owner string
+		body  []byte
+	}
+	stored, err := mcpRows(rows, err, func(r interface{ Scan(...any) error }) (row, error) {
+		var out row
+		err := r.Scan(&out.owner, &out.body)
+		return out, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, member := range stored {
+		grants, err := parseAppGrants(member.body)
+		if err != nil {
+			return err
+		}
+		before := len(grants)
+		maps.DeleteFunc(grants, func(id string, _ appGrant) bool { return !slices.Contains(asked, id) })
+		if len(grants) == before {
+			continue
+		}
+		body, err := json.Marshal(grants)
+		if err != nil {
+			return err
+		}
+		if err := writeAppState(ctx, tx, member.owner, installID, appGrantsView, body, at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]string, error) {

@@ -16,6 +16,8 @@ import type {
 } from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 import type { OpsCallView } from './opsCalls'
+import type { AgentAutomationCap, AgentAutomationWriteCap, BotFiles, BotNotifyWhen } from './permission'
+export type { AgentAutomationCap, AgentAutomationWriteCap, BotFiles, BotNotifyWhen } from './permission'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -519,6 +521,7 @@ export interface RuntimeOptions {
   /** ACP 会话此刻能否把图片送给当前模型；缺省表示 PTY 或旧 daemon。DSH 需要仍在用握手时的模型。 */
   imageConn?: boolean
   sendNowMode?: SendNowMode
+  sendNowInTurn?: boolean
   /** 这条连接可执行的对话命令，与 ConvSupport.commands 同源。 */
   commands?: ConvCommand[]
   /** 交给智能体的审批档位键；default = 智能体自己的默认档。只在新起会话的首个快照写，之后沿用。 */
@@ -1248,6 +1251,8 @@ export interface RemoteAgentResponse {
   error?: string
   errorCode?: string
   detail?: { arg: string }
+  /** 进程正常退出却没有最终结果，errorCode 给的是认出的原因。 */
+  noFinalMessage?: boolean
   unappliedOptions?: string[]
   unappliedDetails?: UnappliedDetail[]
   /** 本次花费（美元）；这家不报花费时缺省。 */
@@ -1713,6 +1718,7 @@ export interface CreateConfirmView {
   music?: { title: string; styles: string[]; vocal: string; lyrics: string; lyricsSource: 'user' | 'written' | 'polished' | (string & {}); versions: number }
   /** 这次按什么尺寸画（纸张与自定义才有）；自定义的 mm 可能没有。 */
   canvas?: { id: string; kind: 'paper' | 'ratio' | 'custom'; label: { zh: string; en: string }; unit?: string; mm?: { width: number; height: number }; width: number; height: number }
+  ratio?: { id: string; label: { zh: string; en: string } }
 }
 
 export interface DecisionServerAccess {
@@ -2097,6 +2103,9 @@ export interface DecisionApproval {
   containerName?: string
   agent?: string
   goal?: string
+  /** 只有 bot_write 带：任务全文（保留换行）与什么时候跑。 */
+  brief?: string
+  triggers?: BotTrigger[]
   /** 请求那一刻这条行动在跑几路 / 上限几路。 */
   running: number
   max: number
@@ -3278,6 +3287,8 @@ export interface StagedList {
   /** 这家能在一轮中途收下消息（Claude Code / Codex 终端为 true；DeepSeek 为 false）。 */
   sendNow: boolean
   sendNowMode?: SendNowMode
+  /** 与 sendNowMode 成对：turn_end 下做完手上这一步就能读到。 */
+  sendNowInTurn?: boolean
 }
 /** daemon → relay only（审计线索）；fatal=这个会话已降级成只能看终端。 */
 export interface ConvShape {
@@ -3539,10 +3550,7 @@ export type TermWaitCode = 'waiting_previous' | 'waiting_start' | 'waiting_answe
 export type DshDeliverReason = 'uncertain' | 'rejected' | 'not_sent' | 'invalid' | 'key_missing' | 'agent_error'
 /** 模型选项状态码（ModelsRead.code，与 internal/wire/dsh_contract.go 的 DSHKeyMissing / DSHUpdateRequired 逐字一致）。 */
 export type DshModelsCode = 'dsh_key_missing' | 'dsh_update_required' | 'catalog_stale'
-/** 命令类已在终端里开始运行（outcome=delivered 的原因，不是失败）。与 Go wire.DeliverReasonShellRunning 同值。 */
-export const DELIVER_REASON_SHELL_RUNNING = 'shell_running'
-/** 已交给智能体，在下一次工具调用结束或这一轮结束时读到（waiting 的原因）：可撤回、可强制送达。与 Go wire.WaitTool 同值。 */
-export const DELIVER_REASON_WAITING_TOOL = 'waiting_tool'
+export * from './deliverReasons'
 export interface TermDelivered {
   sender?: string
   sessionId: string
@@ -3873,6 +3881,7 @@ export interface AgentSayHiCap {
 export interface AgentCaps {
   /** 这家能不能当自动化用、怎么跑；不能时缺省。 */
   automation?: AgentAutomationCap
+  automationWrite?: AgentAutomationWriteCap
   resumeKeepsContext?: boolean
   opaqueBackground?: boolean
   nativeSelectionCopy?: boolean
@@ -4805,23 +4814,14 @@ export interface BotDelivery {
   groupId?: string
   decide: boolean
   notify: boolean
+  /** 通知三档；缺省 = 旧任务，按 notify 的原有行为。给了它时服务端按它决定 notify。 */
+  notifyWhen?: BotNotifyWhen
 }
 export interface BotLimits {
   runUsdMicros: number
   monthUsdMicros: number
   runMinutes: number
   monthRuns: number
-}
-/** 那台电脑上报的这家智能体做自动化时能做到什么；界面能力行、模型下拉、「能用的服务」都据它写。 */
-export interface AgentAutomationCap {
-  carrier: 'oneshot' | 'acp'
-  /** 首期恒为 readOnly：做不到只看不改的家不进清单。 */
-  files: 'readOnly'
-  tools: boolean
-  cost: boolean
-  model: boolean
-  effort: boolean
-  resume: boolean
 }
 export interface BotRunBrief {
   runId: string
@@ -4850,6 +4850,8 @@ export interface BotView {
   effort?: string
   workdir: string
   offline: 'skip' | 'catch_up'
+  /** 缺省 = 只看不改。 */
+  files?: BotFiles
   services: string[]
   deliver: BotDelivery
   limits: BotLimits
@@ -4893,6 +4895,8 @@ export interface BotRunView {
   resultRef?: string
   delivered?: BotDeliveryReceipt[]
   unapplied?: string[]
+  /** 这一次用的权限；缺省 = 没记。 */
+  files?: BotFiles
   carrier: 'oneshot' | 'acp'
   sessionId?: string
   blocked?: string[]

@@ -221,6 +221,15 @@ type CreationCanvas struct {
 	Height int `json:"height"`
 }
 
+// CreationRatio 是这次按什么比例画（普通比例才有，与 Canvas 不同时出现）。
+type CreationRatio struct {
+	ID    string `json:"id"`
+	Label struct {
+		Zh string `json:"zh"`
+		En string `json:"en"`
+	} `json:"label"`
+}
+
 type CreationConfirmation struct {
 	Ref        string              `json:"ref"`
 	Subject    string              `json:"subject"`
@@ -249,6 +258,7 @@ type CreationConfirmation struct {
 	Reference       *CreationReference `json:"reference,omitempty"`
 	Music           *CreationMusic     `json:"music,omitempty"`
 	Canvas          *CreationCanvas    `json:"canvas,omitempty"`
+	Ratio           *CreationRatio     `json:"ratio,omitempty"`
 }
 
 var errInvalidPoints = errors.New("invalid confirmation points")

@@ -359,6 +359,8 @@ func (a *App) applyPolicyCall(ctx context.Context, call opsCall, svc mcpService,
 	if err != nil {
 		return call, err
 	}
+	// 答复过的卡在其它打开着的页面上也收起。
+	a.eachOpsCard(ctx, call.ID, a.broadcastDecision)
 	a.emitOpsSettlement(context.WithoutCancel(ctx), call.ID)
 	a.logOpsCallToAction(context.WithoutCancel(ctx), call)
 	if call.Status == "stale" {

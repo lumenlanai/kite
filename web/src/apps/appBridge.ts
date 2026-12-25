@@ -1,9 +1,10 @@
 // 应用界面 ⇄ 宿主的消息通道（D15 / P11）：不透明源的文档 origin 都是 "null"，宿主无法凭来源区分「原文档」和「它导航去的页面」，
 // 所以把通道绑到一个文档上：
-//   1. 首次 load 之前、来自本 iframe 窗口的第一条 ui/initialize 才受理，其余窗口消息一律丢弃；
+//   1. 来自本 iframe 窗口的第一条 ui/initialize 才受理，最晚到首次 load 之后 1 秒，其余窗口消息一律丢弃；
+//      （消息和 load 走不同的路，应用在 load 之前发的也可能晚到。框架能打开的地址由 frameLimit.ts 限制。）
 //   2. 宿主对 iframe 窗口只发一条不含数据的 kite/port，转移一个专属 MessagePort；此后（含 hostContext）一切消息只走这个端口；
 //   3. iframe 任何第二次 load（应用把自己导航走了）立即关端口、丢弃挂起的结果，状态转 left；
-//   4. 首次 load 时还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
+//   4. 首次 load 之后 1 秒还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
 import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
 import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
 import { AppApiError, type appsApi } from '../api/apps'
@@ -26,8 +27,6 @@ interface BridgeOptions {
   frame: HTMLIFrameElement
   installId: string
   view: string
-  /** 自带应用才能用 kite/host.open。 */
-  builtin: boolean
   api: Pick<typeof appsApi, 'call' | 'getCall' | 'getState' | 'putState'>
   hostVersion: string
   context: () => HostContextInput
@@ -36,7 +35,7 @@ interface BridgeOptions {
   /** 宿主画浮层确认卡，用户处理（或「稍后」）后返回。 */
   confirm: (decision: OpsNeedsConfirmation) => Promise<ConfirmOutcome>
   navigate: (path: string, query: Record<string, string>, replace: boolean) => void
-  /** 打开宿主自己的界面；不认识的目标返回 null，否则弹框关上后给出「有没有改动」。 */
+  /** 打开宿主自己的界面；目标或参数不对返回 null，这个应用不能用时以 AppApiError 拒绝，否则给出「有没有改动」。 */
   hostOpen: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null
   /** 浮层确认「将打开 {host}」；用户点打开才返回 true。 */
   openLink: (url: URL) => Promise<boolean>
@@ -73,6 +72,8 @@ const FAILED_RPC: Record<string, number> = {
   [APP_ERROR_CODES.decisionDeferred]: APP_RPC_CODES.deferred,
   [APP_ERROR_CODES.toolUndeclared]: APP_RPC_CODES.toolUndeclared,
   [APP_ERROR_CODES.notAllowed]: APP_RPC_CODES.notAllowed,
+  // 与「不能这样做」同一个数字码，靠 data.code 与 data.permission 区分：应用据此请用户去允许哪一项。
+  [APP_ERROR_CODES.permissionRequired]: APP_RPC_CODES.notAllowed,
   [APP_ERROR_CODES.opsNotAllowed]: APP_RPC_CODES.notAllowed,
   [APP_ERROR_CODES.unavailable]: APP_RPC_CODES.unavailable,
   [APP_ERROR_CODES.notFound]: APP_RPC_CODES.unavailable,
@@ -95,6 +96,9 @@ async function idempotencyKey(openSeq: string, rpcId: number | string): Promise<
   const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
   return `app:${hex.slice(0, 56)}`
 }
+
+/** 首次 load 之后还等多久 ui/initialize。 */
+const LATE_MS = 1000
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -163,7 +167,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
   }
 
   function onWindowMessage(event: MessageEvent) {
-    if (closed || loads !== 0 || initReceived || event.source !== frame.contentWindow) return
+    if (closed || loads > 1 || initReceived || event.source !== frame.contentWindow) return
     const m = event.data as Rpc
     if (m?.jsonrpc !== '2.0' || m.method !== APP_RPC_METHODS.initialize || m.id === undefined) return
     initReceived = true
@@ -180,7 +184,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     loads += 1
     if (closed) return
     if (loads >= 2) shut('left')
-    else if (!initReceived) shut('no_response')
+    else timers.push(setTimeout(() => { if (!initReceived) shut('no_response') }, LATE_MS))
   }
 
   async function onPortMessage(m: Rpc) {
@@ -234,7 +238,9 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (got.status === 'needs_confirmation' && got.decision) got = await settleAfterCard(got.decision)
     if (closed) return undefined
     if (got.status === 'done') return got.result ?? {}
-    throw failure(got.code ?? APP_ERROR_CODES.toolFailed)
+    const code = got.code ?? APP_ERROR_CODES.toolFailed
+    const permission = code === APP_ERROR_CODES.permissionRequired ? (got.result as { structuredContent?: { permission?: unknown } } | undefined)?.structuredContent?.permission : undefined
+    throw failure(code, typeof permission === 'string' ? { permission } : {})
   }
 
   // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。
@@ -302,11 +308,15 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
   }
 
   async function hostOpen(params: Record<string, unknown>) {
-    if (!o.builtin) throw new RpcFailure(APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
     const { target, ...rest } = params
     const done = typeof target === 'string' ? o.hostOpen(target, rest) : null
     if (!done) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
-    return await done
+    try {
+      return await done
+    } catch (e) {
+      if (e instanceof AppApiError) throw new RpcFailure(APP_RPC_CODES.notAllowed, e.code, o.errorText(e.code))
+      throw e
+    }
   }
 
   frame.addEventListener('load', onFrameLoad)

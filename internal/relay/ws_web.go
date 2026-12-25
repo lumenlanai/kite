@@ -317,8 +317,8 @@ func webReadsLegacyConv(c *gin.Context) bool {
 	if webWantsCap(c, wire.ConvFeatureStoredV1) {
 		return false
 	}
-	// 升级过渡：本次之前加载、还没刷新的网页已经会新读法，但只声明过下面三项。这一条可在
-	// 下一个版本线删除（届时旧页面早已按版本提示刷新过）。
+	// compat: T-31 (scripts/guards/transitions.md)，条件与到期版本见台账。
+	// 0.49.17 之前加载、还没刷新的网页已经会新读法，但只声明过下面三项。
 	return !(wantsDecisionKinds(c) && webWantsCap(c, wire.CapGroupsV1) && webWantsCap(c, wire.CapBotsV1))
 }
 

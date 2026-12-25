@@ -33,8 +33,9 @@ func (a *App) ConfiguredContainerProvider() containerprovider.Provider {
 }
 
 func (a *App) InstallWorkspaceRuntime(db *sql.DB, provider containerprovider.Provider, config ext.TeamWorkspaceRuntime) {
+	control := newContainerRuntime()
 	service := &containerService{
-		store: &containerStore{db: db}, provider: provider, providerName: "docker",
+		retries: control, store: &containerStore{db: db}, provider: provider, providerName: "docker",
 		policy: &containerPolicy{}, root: a.backgroundParent, async: true,
 		teamGatewayReady: config.GatewayReady, admit: config.Admission, bootstrap: a.containerBootstrap,
 		place: config.Place, image: config.Image, charge: config.Charge, beforeStop: config.BeforeStop,
@@ -64,7 +65,7 @@ func (a *App) InstallWorkspaceRuntime(db *sql.DB, provider containerprovider.Pro
 		service: service,
 		tickets: tickets,
 		frames:  &containerFrameExchange{},
-		control: newContainerRuntime(),
+		control: control,
 		ready:   provider != nil,
 	})
 }

@@ -8,7 +8,7 @@ import (
 
 // Delivery 是云鸢送出的一条用户消息（唯一真相）：气泡里的文字与附件只从这里取。
 // Path / Offset 是 daemon 把消息写进终端那一刻，原生记录文件的路径与当前字节数；
-// 配对只认这个偏移之后读到的人类来源输入。
+// 配对只认这个偏移之后读到的人类来源输入。At 是登记的时刻（毫秒）：偏移不可比时改用它，见 mayBe。
 type Delivery struct {
 	ID          string
 	Text        string
@@ -17,6 +17,17 @@ type Delivery struct {
 	Sender      wire.ConvSender
 	Path        string
 	Offset      int64
+	At          int64
+}
+
+// mayBe：记录文件 path 里偏移 off、自带时间 at 的这一行，会不会是登记之后才写下的这条送达。
+// 登记时的文件就是现在读的这份，按偏移比；不是（登记时还没找到文件、文件换过）就只认时间不早于登记的行，
+// 历史里的同一句话因此不算数。没带时间的行证明不了先后，不认。At 为 0 是没有下限（随启动参数送入的首条）。
+func (d *Delivery) mayBe(path string, off, at int64) bool {
+	if d.Path == path {
+		return off >= d.Offset
+	}
+	return at >= d.At
 }
 
 // PairEvent 是配对进展：queued = Claude 忙时先写了排队记录（已送达、排队中）；
@@ -114,8 +125,8 @@ func (pr *Pairing) Pending() int {
 
 // match 找出 [path, off] 之后的这条输入对应的送达并把它从待配对里取走（按正文配对，
 // 只给还在终端里送字的智能体用；codex 走 claim）。
-// 登记时的文件与现在读的不是同一份时，偏移不可比，只看文本与图片数。
-func (pr *Pairing) match(path string, off int64, text string, images int) *Delivery {
+// 哪些行算「登记之后」见 Delivery.mayBe。
+func (pr *Pairing) match(path string, off, at int64, text string, images int) *Delivery {
 	if pr == nil {
 		return nil
 	}
@@ -123,7 +134,7 @@ func (pr *Pairing) match(path string, off int64, text string, images int) *Deliv
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
 	for i, p := range pr.pending {
-		if p.Path == path && off < p.Offset {
+		if !p.mayBe(path, off, at) {
 			continue
 		}
 		if NormalizeUserText(p.Text) != norm || p.Images != images {
@@ -152,8 +163,17 @@ func (pr *Pairing) claim(id string) *Delivery {
 	return nil
 }
 
-// queued 是 Claude 忙时的 enqueue 记录：按规范化文本找最早的一条待配对，只返回编号、不取走。
-func (pr *Pairing) queued(text string) string {
+// Rebuilt：记录文件被换掉、从头重读，先前登记的偏移不再可比，改按时间认。
+func (pr *Pairing) Rebuilt() {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	for _, p := range pr.pending {
+		p.Path, p.Offset = "", 0
+	}
+}
+
+// queued 是 Claude 忙时的 enqueue 记录：与 match 同一把尺，找最早的一条待配对，只返回编号、不取走。
+func (pr *Pairing) queued(path string, off, at int64, text string) string {
 	if pr == nil {
 		return ""
 	}
@@ -161,7 +181,7 @@ func (pr *Pairing) queued(text string) string {
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
 	for _, p := range pr.pending {
-		if NormalizeUserText(p.Text) == norm {
+		if p.mayBe(path, off, at) && NormalizeUserText(p.Text) == norm {
 			return p.ID
 		}
 	}

@@ -1478,10 +1478,8 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 			resetPermissionReadback(&next, ev.RuntimeOptions)
 		}
 		next.ImageConn = copyBoolPtr(imageConn)
-		next.SendNowMode = prev.RuntimeOptions.SendNowMode
-		if ev.RuntimeOptions != nil && wire.ValidSendNowMode(ev.RuntimeOptions.SendNowMode) {
-			next.SendNowMode = ev.RuntimeOptions.SendNowMode
-		}
+		next.SendNowMode, next.SendNowInTurn = prev.RuntimeOptions.SendNowMode, prev.RuntimeOptions.SendNowInTurn
+		next.TakeSendNow(ev.RuntimeOptions)
 		next.Commands = nil
 		next.Choices = prev.RuntimeOptions.Choices
 		if ev.RuntimeOptions != nil {
@@ -2788,6 +2786,20 @@ func (s *SessionStore) hotBefore(sessionID string, beforeSeq int64, limit int) [
 		out = append(out, e)
 		if len(out) >= limit {
 			break
+		}
+	}
+	return out
+}
+
+// Select returns snapshots of the sessions match picks, unsorted. match runs
+// under the read lock, so it may only look at the session it is given.
+func (s *SessionStore) Select(match func(*Session) bool) []Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Session
+	for _, sess := range s.sessions {
+		if match(sess) {
+			out = append(out, *sess)
 		}
 	}
 	return out

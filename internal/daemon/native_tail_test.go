@@ -113,7 +113,7 @@ func (r *nativeRigCase) expect(t *testing.T, id, text string, images int) {
 		t.Fatal(err)
 	}
 	r.ps.pairExpect(cmd, attachmentSpecFor("claude-code"), images, nil)
-	r.ps.sup.watchDAB1DeliveryPair(r.ps, cmd, cmd.Generation, wire.DeliverWritten, "", "pty")
+	r.ps.sup.watchDAB1DeliveryPair(r.ps, cmd, cmd.Generation, wire.DeliverWritten, "", "pty")()
 }
 
 func (r *nativeRigCase) receipt(t *testing.T, id string) wire.TermDelivered {
