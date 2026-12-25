@@ -104,7 +104,7 @@ func (a *App) markFlowSent(ctx context.Context, runID, callID string, epoch int6
 }
 
 type flowCallResult struct {
-	status          string
+	status, code    string
 	output, created json.RawMessage
 }
 
@@ -117,8 +117,8 @@ func (a *App) readFlowCall(ctx context.Context, callID string) (flowCallResult, 
 		return out, errFlowNoCalls
 	}
 	var output, created []byte
-	err := db.QueryRowContext(ctx, "SELECT status,flow_output,flow_created FROM ops_calls WHERE id=? AND via='flow'", callID).
-		Scan(&out.status, &output, &created)
+	err := db.QueryRowContext(ctx, "SELECT status,COALESCE(code,''),flow_output,flow_created FROM ops_calls WHERE id=? AND via='flow'", callID).
+		Scan(&out.status, &out.code, &output, &created)
 	out.output, out.created = output, created
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errFlowMissing
@@ -131,6 +131,11 @@ func (t *flowTx) advance(step wire.FlowStep, row *flowRunStep, result flowCallRe
 	row.Created = result.created
 	switch result.status {
 	case "succeeded":
+		// Carried out, but the values later steps read were too big to keep:
+		// the step fails and what it may have cost stays reserved.
+		if result.code == "flow_output_too_large" {
+			return t.failStep(step, row, wire.FlowReasonStepFailed)
+		}
 		row.Output = result.output
 		t.doneStep(row, "")
 		if t.run.State == wire.FlowRunPaused && t.run.Code == wire.FlowReasonResultUnknown {

@@ -57,7 +57,7 @@ func (f *flowTestTools) prepare(ctx context.Context, _ flowRun, _ flowFrozen, st
 		if err != nil {
 			return err
 		}
-		call.Status, call.FinishedAt = "succeeded", mcpNow()
+		call.Status, call.FinishedAt, call.Code = "succeeded", mcpNow(), map[string]string{"two": "flow_output_too_large"}[step.ID]
 		return store.receipt(context.WithoutCancel(ctx), call, "running")
 	}}, "", nil
 }
@@ -185,8 +185,8 @@ func flowTakeoverCases(t *testing.T) {
 	run, steps = flowTestRead(t, old, id)
 	mcpCheck.Equal(t, int32(2), sends.Load())
 	mcpCheck.Equal(t, []string{"succeeded", "succeeded"}, flowTestCalls(t, old, steps, "one", "two"))
-	mcpCheck.Equal(t, wire.FlowRunFinishing, run.State)
-	mcpCheck.Equal(t, wire.FlowRunSucceeded, run.Outcome)
+	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
+	mcpCheck.Equal(t, wire.FlowReasonStepFailed, run.Code)
 	mcpCheck.Equal(t, int64(200), run.ReservedMinor)
 }
 
