@@ -79,7 +79,7 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 		},
 		PermissionSink: func(mode string) {
 			if s.sup != nil && carrierExact(s.convVendor) == carrierClaudeTx {
-				s.sup.observeClaudePermission(s.sessionID, mode)
+				s.sup.observeClaudePermission(s.sessionID, mode, 0)
 			}
 		},
 		ModelErrorSink: s.onConvModelError,
