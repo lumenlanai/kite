@@ -340,8 +340,8 @@ type Machine struct {
 	// UpgradeFailure says why the last update did not go through while
 	// UpgradeStatus is "failed": "download", "verify", "permission", "selfcheck"
 	// or "other". UpgradeRetryAt is when it is tried again by itself, if it is.
-	UpgradeFailure string     `json:"upgradeFailure,omitempty"`
-	UpgradeRetryAt *time.Time `json:"upgradeRetryAt,omitempty"`
+	UpgradeFailure      string      `json:"upgradeFailure,omitempty"`
+	UpgradeRetryAt      *time.Time  `json:"upgradeRetryAt,omitempty"`
 	Workspace           string      `json:"workspace,omitempty"`
 	Agents              []AgentInfo `json:"agents"`
 	CustomAgentsRev     *int64      `json:"customAgentsRev,omitempty"`

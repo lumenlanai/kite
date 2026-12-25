@@ -9,8 +9,8 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"sync"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
