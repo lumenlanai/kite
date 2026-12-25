@@ -116,7 +116,7 @@ describe('自动页', () => {
     // 打开一次运行：写明这次能不能改文件；旧记录没记就不写。
     useBotsStore().applyEvent({ kind: 'run.changed', botId: 'bot_a', run: { ...page1[0]!, summary: '## 摘要\n\n**全绿**', summaryText: '摘要\n\n全绿' } })
     await flushPromises()
-    expect(body.find('[data-testid="bot-run-r100"] .bt-ell').text()).toBe('摘要\n\n全绿')
+    expect(body.findAll('[data-testid="bot-run-r100"] .bt-ell').at(-1)!.text()).toBe('摘要\n\n全绿')
     const said: (string | undefined)[] = []
     for (const id of ['r100', 'r099', 'r098']) {
       await body.find(`[data-testid="bot-run-${id}"]`).trigger('click')
