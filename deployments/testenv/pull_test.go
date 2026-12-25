@@ -250,7 +250,7 @@ func TestBootstrapVerifiesBeforeExtraction(t *testing.T) {
 		{"valid", ""}, {"bootstrap sha", "bootstrap_sha256_mismatch"}, {"public key", "key_fingerprint_mismatch"},
 		{"signature", "sig_mismatch"}, {"tag mismatch", "version_mismatch"}, {"unstable", "not_stable"},
 		{"floor", "below_floor"}, {"package checksum", "asset_mismatch"},
-		{"candidate", ""}, {"candidate draft", "not_published"}, {"candidate of the floor", "below_floor"},
+		{"candidate", ""}, {"candidate unpublished", "download_failed"}, {"candidate of the floor", "below_floor"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newHostFixture(t)
@@ -278,8 +278,10 @@ func TestBootstrapVerifiesBeforeExtraction(t *testing.T) {
 			}
 			if extra == nil {
 				writeJSON(t, f.upstream+"/latest", apiRelease(tag, false, false, false))
-			} else {
-				writeJSON(t, f.upstream+"/tag-"+tag, apiRelease(tag, test.name == "candidate draft", true, false))
+			} else if test.name == "candidate unpublished" {
+				if err := os.Remove(f.upstream + "/tag-" + tag); err != nil {
+					t.Fatal(err)
+				}
 			}
 			f.distribution(t, tag, manifestTag, bundle, signer)
 			if test.name == "package checksum" {
@@ -402,10 +404,12 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		{"candidate before relay listens", candidate, "installed", "none", "slowrelay"},
 		{"candidate bad signature", candidate, "verify_failed", "verify_failed", "signature"},
 		{"candidate unhealthy", candidate, "rolled_back", "health_timeout", "unhealthy"},
-		{"candidate not found", "v2.8.9-rc1", "not_deployed", "download_failed", ""},
-		{"candidate draft", candidate, "not_deployed", "not_published", "draft"},
+		{"candidate on a first install", candidate, "installed", "none", "first-install"},
+		{"candidate not published", "v2.8.9-rc1", "not_deployed", "not_published", ""},
+		{"candidate lookup fails", candidate, "not_deployed", "download_failed", "api"},
 		{"candidate with old installed program", candidate, "not_deployed", "not_admitted", "oldrelay"},
-		{"candidate is not one", newVersion, "not_deployed", "candidate_invalid", ""},
+		{"candidate is not one", newVersion, "not_deployed", "candidate_invalid", "setup"},
+		{"candidate file unreadable", oldVersion, "not_deployed", "candidate_invalid", "directory"},
 		{"candidate and pin", candidate, "not_deployed", "config_conflict", "pin"},
 		{"candidate before setup", candidate, "not_deployed", "waiting_setup", "setup"},
 		{"candidate not declared", "", "", "", ""},
@@ -425,15 +429,19 @@ func TestPullReleaseAndRollback(t *testing.T) {
 				env = append(env, "TEST_BAD_VERSION="+candidate)
 			case "slowrelay":
 				env = append(env, "KITE_TESTENV_HEALTH_SECONDS=5")
-			case "draft":
-				writeJSON(t, f.upstream+"/tag-"+candidate, apiRelease(candidate, true, true, false))
+			case "first-install":
+				writeFixture(t, f.data+"/state/first-install", []byte(oldVersion+"\n"), 0600)
+			case "directory":
+				if err := os.Mkdir(f.config+"/candidate", 0755); err != nil {
+					t.Fatal(err)
+				}
 			case "pin":
 				writeFixture(t, f.config+"/pin", []byte(oldVersion+"\n"), 0644)
 			}
 			if test.config == "" {
 				// Even a release that lost its prerelease mark is not taken without being named.
 				writeJSON(t, f.upstream+"/latest", apiRelease(candidate, false, false, false))
-			} else {
+			} else if test.fault != "directory" {
 				writeFixture(t, f.config+"/candidate", []byte(test.config+"\n"), 0644)
 			}
 			f.invoke(t, "kite-testenv-pull", env)
@@ -488,6 +496,11 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		f.baseline(t)
 		writeFixture(t, f.config+"/candidate", []byte(candidate+"\n"), 0644)
 		f.invoke(t, "kite-testenv-pull", nil)
+		// A later failed pull does not take back the receipt of a running candidate.
+		f.invoke(t, "kite-testenv-pull", []string{"TEST_FAULT=api"})
+		if f.latest(t)["result"] != "installed" {
+			t.Fatalf("running candidate was rewritten: %v", f.latest(t))
+		}
 		f.invoke(t, "kite-testenv-pull", []string{"TEST_FAULT=setup"})
 		if f.latest(t)["result"] != "not_deployed" {
 			t.Fatal("refusal was not published")
@@ -495,6 +508,41 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		f.invoke(t, "kite-testenv-pull", nil)
 		if receipt := f.latest(t); receipt["result"] != "installed" || receipt["tag"] != candidate {
 			t.Fatalf("receipt=%v", receipt)
+		}
+	})
+
+	t.Run("candidate file without a tag follows releases", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.config+"/candidate", []byte("\n"), 0644)
+		f.invoke(t, "kite-testenv-pull", nil)
+		f.checkVersion(t, newVersion)
+	})
+
+	t.Run("removing a bad candidate file restores the receipt", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.config+"/candidate", []byte("oops\n"), 0644)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if err := os.Remove(f.config + "/candidate"); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, f.upstream+"/latest", apiRelease(oldVersion, false, false, false))
+		f.invoke(t, "kite-testenv-pull", nil)
+		if receipt := f.latest(t); receipt["result"] != "installed" || receipt["tag"] != oldVersion {
+			t.Fatalf("receipt=%v", receipt)
+		}
+	})
+
+	t.Run("interrupted refusal is not an attempt", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.config+"/candidate", []byte(candidate+"\n"), 0644)
+		f.invokeInterrupted(t, []string{"TEST_FAULT=setup", "TEST_INTERRUPT=receipt"})
+		f.invoke(t, "kite-testenv-pull", nil)
+		f.checkVersion(t, candidate)
+		if _, err := os.Stat(f.data + "/state/tags/" + candidate + ".json"); !os.IsNotExist(err) {
+			t.Fatalf("interrupted refusal used up an attempt: %v", err)
 		}
 	})
 }
@@ -648,7 +696,11 @@ printf 'curl %s\n' "$endpoint" >> "$TEST_ROOT/events"
 base="$TEST_ROOT/github"
 case "$endpoint" in
     */releases/latest) cat "$base/latest" > "$output" ;;
-    */releases/tags/*) cat "$base/tag-${endpoint##*/}" > "$output" ;;
+    */releases/tags/*)
+        [[ "${TEST_FAULT:-}" != api ]] || exit 22
+        if [[ -f "$base/tag-${endpoint##*/}" ]]; then cat "$base/tag-${endpoint##*/}" > "$output"
+        elif [[ -n "$write" ]]; then printf '404'; exit 0
+        else exit 22; fi ;;
     *'releases?per_page=30') cat "$base/list" > "$output" ;;
     */releases/download/*) cat "$base/${endpoint#*/download/}" > "$output" ;;
     */readyz)
@@ -707,6 +759,10 @@ esac
 
 const syncFixture = `#!/usr/bin/env bash
 set -eu
+if [[ "${TEST_INTERRUPT:-}" == receipt && "${2:-}" == */private/receipts/*.new.* ]]; then
+    kill -KILL "$TEST_PULL_PID"
+    exit 1
+fi
 if [[ -n "${TEST_INTERRUPT:-}" && "${2:-}" == "$TEST_ROOT/var/lib/kite-testenv/state" ]]; then
     file="$TEST_ROOT/var/lib/kite-testenv/state/txn.json"
     if [[ -f "$file" && "$(jq -r .phase "$file")" == "$TEST_INTERRUPT" ]]; then

@@ -191,9 +191,13 @@ finish() {
     "$self/kite-testenv-publish" || heartbeat publish_failed
 }
 
-begin() {
+new_attempt() {
     started=$(now)
     id="a-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 6)"
+}
+
+begin() {
+    new_attempt
     mkdir -p -- "$staging/$id"
     save_phase S1
 }
@@ -556,6 +560,7 @@ api_get() {
                 fi
             done < "$path.headers"
             printf '%s\n' "$etag" | atomic_write "$state/github-$key.etag" ;;
+        404) return 2 ;;
         *) return 1 ;;
     esac
 }
@@ -573,14 +578,30 @@ record_skipped() {
     done < <(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name | strings' "$state/github-list.json")
 }
 
+# A refusal that no longer describes the healthy running version is replaced. Neither receipt
+# is a deployment, so neither opens a transaction that recovery would count as an attempt.
+restore_receipt() {
+    jq -e '.result == "not_deployed"' "$data/public/latest.json" >/dev/null 2>&1 || return 0
+    tag=$prev
+    health_once "$tag" full || return 0
+    new_attempt
+    if daemon_seconds=0 wait_daemon; then daemon_release=ready; fi
+    finish installed none
+}
+
 # Nobody can log in to a test environment, so a candidate that cannot start still gets a public receipt.
 refuse() {
     tag=$candidate
     release_tag "$tag" || tag=$prev
+    # A candidate that is already running stays deployed, whatever a later pull runs into.
+    if [[ "$tag" == "$prev" ]] && candidate_tag "$prev" && health_once "$prev" full; then
+        restore_receipt
+        return
+    fi
     if jq -e --arg tag "$tag" --arg reason "$1" \
         '.tag == $tag and .result == "not_deployed" and .reasonCode == $reason' \
         "$data/public/latest.json" >/dev/null 2>&1; then return 0; fi
-    begin
+    new_attempt
     finish not_deployed "$1"
 }
 
@@ -599,16 +620,28 @@ run_pull() {
     prev=$(<"$opt/current/VERSION")
     release_tag "$prev"
     # The file both declares a candidate environment and names the one tag it may take.
-    if [[ -e "$etc/candidate" ]]; then candidate_set=true; candidate=$(<"$etc/candidate"); fi
+    # A file that names nothing declares nothing; one that cannot be read is a broken declaration.
+    if [[ -e "$etc/candidate" || -L "$etc/candidate" ]]; then
+        if [[ ! -f "$etc/candidate" ]] || ! candidate=$(cat -- "$etc/candidate" 2>/dev/null); then
+            candidate= candidate_set=true
+        elif [[ -n "$candidate" ]]; then
+            candidate_set=true
+        fi
+    fi
     if [[ -f "$state/broken" ]]; then halt broken; return; fi
     if [[ -s "$state/reclaim-notice" ]]; then halt reclaim_notice; return; fi
+    if "$candidate_set"; then
+        if [[ -s "$etc/pin" ]]; then halt config_conflict; return; fi
+        if ! candidate_tag "$candidate"; then halt candidate_invalid; return; fi
+    fi
     # A candidate is requested once at boot, possibly before relay is listening.
     deadline=$((SECONDS + health_seconds))
     until initialized; do
         if ! "$candidate_set" || ((SECONDS >= deadline)); then halt waiting_setup; return; fi
         sleep "$sleep_seconds"
     done
-    if [[ -f "$state/first-install" ]]; then
+    # A named candidate other than the installed version is deployed, not just the first install confirmed.
+    if [[ -f "$state/first-install" ]] && { ! "$candidate_set" || [[ "$candidate" == "$prev" ]]; }; then
         tag="$prev"
         if health_once "$tag" full; then
             begin
@@ -624,8 +657,6 @@ run_pull() {
     fi
     floor=$(<"$state/floor")
     if "$candidate_set"; then
-        if [[ -s "$etc/pin" ]]; then halt config_conflict; return; fi
-        if ! candidate_tag "$candidate"; then halt candidate_invalid; return; fi
         endpoint="/tags/$candidate"
         key="candidate-$candidate"
         allow=(--allow-candidate)
@@ -638,7 +669,11 @@ run_pull() {
         key="pin-$pin"
         pin_arg=(-pin)
     fi
-    if ! api_get "$endpoint" "$key"; then halt download_failed; return; fi
+    rc=0
+    api_get "$endpoint" "$key" || rc=$?
+    # Anonymous lookups answer 404 for a missing tag and for a draft alike.
+    if ((rc == 2)) && "$candidate_set"; then halt not_published; return; fi
+    if ((rc != 0)); then halt download_failed; return; fi
     tag=$(jq -er "$select_tag" "$state/github-$key.json") || { halt "$refusal"; return; }
     if ! "$candidate_set" &&
         { ! stable_tag "$tag" || [[ -n "$pin" && "$pin" != "$tag" ]] || ! "$verifier" release stable "$tag"; }; then
@@ -647,16 +682,13 @@ run_pull() {
     fi
     if ! "$verifier" release admit -tag "$tag" -current "$prev" -floor "$floor" "${pin_arg[@]}" "${allow[@]}"; then
         halt not_admitted
+        # Following releases again, a newer installed candidate simply has nothing to update to.
+        "$candidate_set" || restore_receipt
         return
     fi
     if [[ "$tag" == "$prev" ]]; then
         heartbeat no_update
-        # Replace an earlier refusal once the requested candidate is running.
-        if "$candidate_set" && jq -e '.result == "not_deployed"' "$data/public/latest.json" >/dev/null 2>&1 &&
-            health_once "$tag" full; then
-            begin
-            finish installed none
-        fi
+        restore_receipt
         return
     fi
     if [[ -f "$state/tags/$tag.json" ]]; then

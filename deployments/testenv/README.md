@@ -72,6 +72,7 @@ sudo systemctl start kite-testenv-pull.service
 
 没有登录入口的环境，由开机脚本执行同样两步。
 
+- 文件为空或只有换行等于没有写明，照常只跟正式版。
 - 只取文件里写的标签，不找最新版。签名、版本下限和包摘要照常核对，任何一项不过都不部署。
 - 删掉 `/etc/kite-testenv/candidate` 后恢复只跟正式版。它和 `/etc/kite-testenv/pin` 不能同时存在。
 - 准入用机器上已装的程序。已装版本太旧、认不得候选版时不部署，回执写 `not_admitted`。
@@ -93,7 +94,7 @@ sudo systemctl disable --now kite-testenv-pull.timer
 - `rolled_back` 表示新版未通过健康验证，旧版已恢复。若回执显示 `daemonAhead=true`，已升级的电脑可能仍在用新版。
 - `verify_failed` 表示签名或包校验失败。该标签会被拉黑。`exhausted` 表示已拉黑或用完两次尝试。
 - `download_failed`、`stage_failed`、`stop_failed`、`backup_failed` 分别指下载、预部署、停服或备份阶段失败。`interrupted` 表示该次操作中断后已处理。`broken` 表示自动恢复失败，拉取器停止切换版本。
-- `not_deployed` 只出现在写明了候选版的环境，表示还没开始部署就停下了。`reasonCode` 取 `candidate_invalid`（标签写得不对）、`config_conflict`（同时钉了版）、`download_failed`（取不到这个发布）、`not_published`（发布还是草稿或标签不符）、`not_admitted`（低于版本下限、低于已装版本，或已装版本太旧）、`waiting_setup`（站点没有就绪）、`health_timeout`、`reclaim_notice` 或 `broken`。
+- `not_deployed` 只出现在写明了候选版的环境，表示还没开始部署就停下了。`reasonCode` 取 `candidate_invalid`（标签写得不对）、`config_conflict`（同时钉了版）、`download_failed`（查询发布失败）、`not_published`（这个标签没有公开发布：不存在、仍是草稿或标签不符）、`not_admitted`（低于版本下限、低于已装版本，或已装版本太旧）、`waiting_setup`（站点没有就绪）、`health_timeout`、`reclaim_notice` 或 `broken`。
 - 其余结果的 `reasonCode` 固定取 `none`、`download_failed`、`asset_missing`、`verify_failed`、`stage_failed`、`nginx_test_failed`、`stop_failed`、`dump_failed`、`restore_check_failed`、`health_timeout`、`rollback_failed`、`interrupted`、`reclaim_notice` 或 `attempts_exhausted`。严重程度取 `info`、`warn` 或 `security`。
 
 需要排查时，在终端查阅 `/var/lib/kite-testenv/private/receipts/` 下对应 `attemptId` 的一份回执。准备阶段的心跳在 `/var/lib/kite-testenv/state/heartbeat.json`，例如 `waiting_setup` 或 `reclaim_notice`。源站保留最近 100 份本地回执。
