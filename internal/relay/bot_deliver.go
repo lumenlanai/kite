@@ -20,7 +20,12 @@ func (a *App) broadcastBotEvent(owner string, event wire.BotEvent) {
 }
 
 func (a *App) botChanged(row botRow, kind string) {
-	a.broadcastBotEvent(row.Owner, wire.BotEvent{Kind: kind, BotID: row.BotID, Bot: &row.BotView})
+	event := wire.BotEvent{Kind: kind, BotID: row.BotID}
+	// 与读接口给同一份视图：在线、本月次数、最近一次运行都是现算的，库里那一行没有。
+	if view, err := a.botView(a.backgroundParent(), row); err == nil {
+		event.Bot = &view
+	}
+	a.broadcastBotEvent(row.Owner, event)
 }
 
 func (a *App) botRunChanged(run botRunRow) {

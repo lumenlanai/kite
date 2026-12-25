@@ -93,8 +93,8 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   pointer-events: none;
   max-width: min(440px, calc(100vw - 32px));
 }
+/* 提示浮在顶栏上，点击穿过去落到下面的导航；只有提示自己的按钮接点击。 */
 .toast {
-  pointer-events: auto;
   background: var(--toast-bg);
   color: var(--ink);
   border: 1px solid var(--toast-line);
@@ -150,6 +150,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   margin-top: 0;
 }
 .toast-action {
+  pointer-events: auto;
   padding: 4px 12px;
   min-height: 28px;
   /* 次级按钮：文字色 10% 的淡底，不描边（留 1px 透明边，尺寸不变）；文字与正文同色。
