@@ -297,3 +297,107 @@ func TestWaitEventsRetired(t *testing.T) {
 		t.Fatalf("list_member_events must not wait: %+v %v", out, err)
 	}
 }
+
+// W5：成员一轮是怎么结束的，主持就收到什么：自己报错停下是「报错中断」并插进主持这一轮；正常做完、
+// 被叫停照旧；额度这类模型停下照旧。同一轮重放只记一条。
+func TestMemberTurnEndReportsErrorOnce(t *testing.T) {
+	secret := "sk-ant-api03-" + strings.Repeat("A1b2", 24)
+	// 电脑端实际发出的形态：顶层没有文字，原话在 Data 里。
+	inner, _ := json.Marshal(wire.TurnFailure{Code: -32603, Message: "upstream refused " + secret + "\n\tat stack frame"})
+	broken := wire.TurnDone{Code: "agent_error", Failure: &wire.TurnFailure{Code: -32603, Data: inner}}
+	quiet := memberNoticeDebounce
+	t.Cleanup(func() { memberNoticeDebounce = quiet })
+	memberNoticeDebounce = 0
+	for _, tc := range []struct {
+		name         string
+		done         wire.TurnDone
+		reliable     bool
+		setup        string
+		kind, notice string
+	}{
+		{name: "error", done: broken, kind: sessiontools.EventSessionStatus, notice: "报错中断了：upstream refused"},
+		{name: "error without text, reliable", done: wire.TurnDone{Code: wire.DSRErrorAgentQuotaExhausted}, reliable: true, kind: sessiontools.EventSessionStatus, notice: "报错中断了：智能体的额度用完了"},
+		{name: "host only wants turn ends", done: wire.TurnDone{Code: "refusal"}, setup: "turn ends only", kind: sessiontools.EventSessionStatus, notice: "报错中断了：模型拒绝回答"},
+		{name: "interrupted by a new message", done: broken, setup: "moved on", kind: sessiontools.EventSessionStatus},
+		{name: "completed", done: wire.TurnDone{Code: "completed", Message: "做完了"}, reliable: true, kind: sessiontools.EventSessionIdle, notice: "这一轮做完了"},
+		{name: "interrupted in the terminal", done: wire.TurnDone{Code: "cancelled"}, kind: sessiontools.EventSessionIdle, notice: "这一轮做完了"},
+		{name: "stopped by request, answered with an error", done: broken, setup: "stop", kind: sessiontools.EventSessionIdle, notice: "这一轮做完了"},
+		{name: "stop never left, then a real error", done: broken, setup: "offline stop", kind: sessiontools.EventSessionStatus, notice: "报错中断了：upstream refused"},
+		{name: "model stop", done: wire.TurnDone{ModelStop: &wire.ModelStop{Vendor: "claude-code", Class: wire.ModelStopClassGeneral, Code: wire.ModelStopCodeQuota, At: time.Now().UTC().Format(time.RFC3339Nano)}}, reliable: true, kind: sessiontools.EventSessionStalledByModel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dc, id, hostTurn := hostWakeFixture(t, true)
+			ctx := context.Background()
+			turn, ok := a.prepareTurnStarted("sMember")
+			if !ok {
+				t.Fatal("cannot open the member turn")
+			}
+			switch tc.setup {
+			case "stop":
+				if code := a.stopSessionAs("userA", "", "", "sMember", ""); code != "" {
+					t.Fatalf("stop = %s", code)
+				}
+			case "offline stop":
+				a.hub.removeDaemon("m1", dc)
+				if code := a.stopSessionAs("userA", "", "", "sMember", ""); code != "machine_offline" {
+					t.Fatalf("stop = %s", code)
+				}
+				a.hub.addDaemon("m1", dc)
+			case "turn ends only":
+				if err := a.memberPrefs.set(ctx, "userA", memberEventPrefs{TaskID: id, Events: []string{sessiontools.EventSessionIdle}, Version: 2}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := tc.done
+			done.SessionID, done.Generation = "sMember", turn.Generation
+			frame := mustFrame(t, wire.TypeTurnDone, done)
+			for range 2 {
+				if !tc.reliable {
+					a.handleDaemonFrame("m1", frame)
+				} else if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "m1", DeliveryID: "turn-end", SessionID: "sMember", Type: wire.TypeTurnDone, Frame: frame, ReceivedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kinds []string
+			for _, ev := range events {
+				if ev.SessionID == "sMember" {
+					kinds = append(kinds, ev.Kind)
+				}
+			}
+			if !slices.Equal(kinds, []string{tc.kind}) {
+				t.Fatalf("member events = %v, want only %s", kinds, tc.kind)
+			}
+			failed := tc.kind == sessiontools.EventSessionStatus
+			if tc.setup == "moved on" {
+				if _, ok := a.prepareTurnStarted("sMember"); !ok {
+					t.Fatal("cannot open the next member turn")
+				}
+				if err := a.dispatchMemberNotices(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := hostNotices(t, dc); len(got) != 0 {
+					t.Fatalf("notice about a member that is already working again: %+v", got)
+				}
+				return
+			}
+			if tc.notice == "" {
+				return
+			}
+			if !failed {
+				endTurn(t, a, "sLead", hostTurn)
+			}
+			if err := a.dispatchMemberNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := hostNotices(t, dc)
+			if len(got) != 1 || got[0].Join != failed || !strings.Contains(got[0].Text, tc.notice) ||
+				strings.Contains(got[0].Text, secret) || strings.Contains(got[0].Text, "stack frame") || strings.Contains(got[0].Text, "它自己说的") {
+				t.Fatalf("host notice = %+v, want %q", got, tc.notice)
+			}
+		})
+	}
+}

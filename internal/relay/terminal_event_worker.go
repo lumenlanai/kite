@@ -1038,7 +1038,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	}
 	if event.ModelStop != nil {
 		a.broadcastSessionEvent(event.SessionID, frame)
-		return a.storeLoopTurnDone(ctx, sess, event.Generation, event.Message, event.ModelStop, turnDoneSucceeded(event), event.Background...)
+		return a.storeLoopTurnDone(ctx, sess, event.Generation, event)
 	}
 	if err := a.notifyReliableTurnDone(ctx, inbox, sess, event); err != nil {
 		return err
@@ -1051,7 +1051,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	}
 	// Agent event persistence is part of applying the reliable fact; a DB error
 	// must leave the inbox retryable. The delivery ID also deduplicates old daemons.
-	return a.storeLoopTurnDone(ctx, sess, source, event.Message, nil, turnDoneSucceeded(event), event.Background...)
+	return a.storeLoopTurnDone(ctx, sess, source, event)
 }
 
 // notifyReliableTurnDone tells the session owner that a reliable turn.done arrived: the

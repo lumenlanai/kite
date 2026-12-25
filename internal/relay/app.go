@@ -2934,7 +2934,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		// 执行智能体这一轮停了：不论它有没有交报告，领队都该被叫醒去看一眼，而不是等满超时。
 		// 事件本身幂等，已交报告的那一轮领队也只是多收到一条「它停了」的事实。
 		a.emitWorkerTurnIdle(sess, ev.Generation)
-		if err := a.storeLoopTurnDone(frameCtx, sess, ev.Generation, ev.Message, ev.ModelStop, turnDoneSucceeded(ev), ev.Background...); err != nil {
+		if err := a.storeLoopTurnDone(frameCtx, sess, ev.Generation, ev); err != nil {
 			a.log.Warn("turn policy persistence failed", zap.Error(err))
 		}
 		if ev.ModelStop != nil {
@@ -6293,7 +6293,7 @@ func (a *App) stopSessionAs(actor, srcIP, ua, sessionID, auditExtra string) stri
 		Kind: AuditSessionStop, MachineID: machineID, SessionID: sessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
 	})
-	if !a.routeToDaemon(machineID, f) {
+	if !a.routeStop(machineID, sessionID, f) {
 		return "machine_offline"
 	}
 	return ""
