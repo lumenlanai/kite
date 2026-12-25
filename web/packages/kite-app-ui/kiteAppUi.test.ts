@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { applyHostContext, createKiteApp, type HostLink } from './src/kiteApp'
+import { applyHostContext, createKiteApp, KiteAppError, type HostLink } from './src/kiteApp'
 import { PortTransport } from './src/portTransport'
 import { METHODS, ROUTE_KEY, type JsonRpcMessage } from './src/protocol'
 import { APP_RPC_METHODS } from '../../src/wire/apps'
@@ -54,6 +54,10 @@ describe('kite-app-ui', () => {
     expect([root.getAttribute('data-theme'), root.getAttribute('lang'), app.theme, app.locale]).toEqual(['light', 'en-US', 'light', 'en-US'])
     expect(root.style.getPropertyValue('--color-text-primary')).toBe('#222222')
     expect(routes).toEqual(['/x?a=1', '/y?'])
+    await app.back({ path: '/list' })
+    expect(link.request).toHaveBeenLastCalledWith('kite/back', { fallback: { path: '/list', query: {} } })
+    const detail = { source: 'plugin', message: '不能这样写' }
+    expect(new KiteAppError('failed', 'invalid_params', -32008, { detail }).detail).toEqual(detail)
     root.removeAttribute('style')
   })
 

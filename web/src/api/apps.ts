@@ -53,7 +53,11 @@ export const appsApi = {
   putState(installId: string, view: string, state: unknown): Promise<{ ok: boolean }> {
     return request('PUT', `/apps/${enc(installId)}/state/${enc(view)}`, { state })
   },
-  /** 按增删合并关联表的一个键，回合并后的内容；增删都空时只是读回现状。 */
+  /** 读关联表的一个键，不改动任何内容。 */
+  getLinks(installId: string, key: string): Promise<AppLinks> {
+    return request('GET', `/apps/${enc(installId)}/links?key=${enc(key)}`)
+  },
+  /** 按增删合并关联表的一个键，回合并后的内容。 */
   putLinks(installId: string, change: AppLinksChange): Promise<AppLinks> {
     return request('PUT', `/apps/${enc(installId)}/links`, change)
   },

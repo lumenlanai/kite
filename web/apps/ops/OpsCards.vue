@@ -43,7 +43,7 @@ async function press(b: CardButton) {
     if (result.isError) throw failure(result)
     toast(t('ops.card.done', { action: lt(b.label) }))
   } catch (e) {
-    toast(errorText(e), { tone: 'bad' })
+    toast(errorText(e, lt(props.plugin.displayName)), { tone: 'bad' })
   } finally {
     busy.value = ''
   }
