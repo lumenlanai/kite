@@ -19,6 +19,8 @@ onBeforeUnmount(props.app.onHostContext((ctx) => setLocale(ctx.locale, ctx.timeZ
 const { place, go, back } = usePlace(props.app)
 const failed = () => toast(t('release.act.failed'), { tone: 'bad' })
 const visit = (url: string) => void props.app.openLink(url).catch(failed)
+/** 确认卡与授权弹框由云鸢画，这里只请它打开。 */
+const ask = (target: 'flow.card' | 'flow.grant', runId: string) => void props.app.hostOpen(target, { runId }).catch(failed)
 const write = () => void props.app.hostOpen('session.new', { prefill: t('release.none.prefill'), key: 'links:release', role: 'release', covers: [] }).catch(failed)
 </script>
 
@@ -26,10 +28,10 @@ const write = () => void props.app.hostOpen('session.new', { prefill: t('release
   <div class="release-root" data-testid="release-root">
     <KMain>
       <ReleaseProducts v-if="!place.product" :source="source" @pick="go({ product: $event })" @write="write()" />
-      <ReleaseProduct v-else-if="!place.run" :source="source" :product-id="place.product" @open="(run, step) => go({ product: place.product, run, step })" @visit="visit">
+      <ReleaseProduct v-else-if="!place.run" :source="source" :product-id="place.product" @open="(run, step) => go({ product: place.product, run, step })" @visit="visit" @card="ask('flow.card', $event)">
         <template #back><button type="button" class="release-back" :aria-label="t('release.back')" @click="back({})"><span class="k-ico" :style="iconSrc(backIcon)" aria-hidden="true"></span></button></template>
       </ReleaseProduct>
-      <ReleaseRun v-else :source="source" :output="output" :run-id="place.run" :step-id="place.step" @step="go({ ...place, step: $event }, true)" @visit="visit">
+      <ReleaseRun v-else :source="source" :output="output" :run-id="place.run" :step-id="place.step" @step="go({ ...place, step: $event }, true)" @visit="visit" @card="ask('flow.card', $event)" @grant="ask('flow.grant', $event)">
         <template #back><button type="button" class="release-back" :aria-label="t('release.back')" @click="back({ product: place.product })"><span class="k-ico" :style="iconSrc(backIcon)" aria-hidden="true"></span></button></template>
       </ReleaseRun>
     </KMain>

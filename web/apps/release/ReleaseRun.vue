@@ -14,7 +14,7 @@ import type { ReleaseSource, RunSteps } from './types'
 import { lasted, lookOf } from './view'
 
 const props = defineProps<{ source: ReleaseSource; output: Output; runId: string; stepId?: string }>()
-const emit = defineEmits<{ step: [stepId?: string]; visit: [url: string] }>()
+const emit = defineEmits<{ step: [stepId?: string]; visit: [url: string]; card: [runId: string]; grant: [runId: string] }>()
 const { data: run, failed, reload } = useBlock<RunSteps>(props.source, () => props.runId, () => props.source.run(props.runId), (e, x) => e.runId === props.runId && (!x || e.rev > x.rev))
 const content = ref(false)
 const columns = computed<KTableColumn[]>(() => [
@@ -27,13 +27,13 @@ const pick = (s: FlowStepView) => { if (s.attempt) emit('step', s.stepId) }
 
 <template>
   <KMainHead :title="title">
-    <template #actions><KButton v-if="run" size="sm" data-testid="release-content" @click="content = true">{{ t('release.content') }}</KButton></template>
+    <template #actions><KButton v-if="run?.state === 'succeeded'" size="sm" data-testid="release-grant" @click="emit('grant', run.runId)">{{ t(`release.grant.${run.kind}`) }}</KButton><KButton v-if="run" size="sm" data-testid="release-content" @click="content = true">{{ t('release.content') }}</KButton></template>
     <slot name="back" />
   </KMainHead>
   <KFailed v-if="failed" :message="t('release.failed')" :retry-label="t('release.reload')" @retry="reload()" />
   <div v-else-if="!run" class="release-loading" role="status">{{ t('release.loading') }}</div>
   <template v-else>
-    <div class="release-cards"><RunCard :run="run" :steps="run.steps" :kind="run.kind" :source="source" @visit="emit('visit', $event)" /></div>
+    <div class="release-cards"><RunCard :run="run" :steps="run.steps" :kind="run.kind" :source="source" @visit="emit('visit', $event)" @card="emit('card', $event)" /></div>
     <div class="release-table is-steps" data-testid="release-steplist">
       <KTable :columns="columns" :rows="run.steps" row-key="stepId">
         <template #cell-step="{ row }"><span class="release-last"><StepMark :look="lookOf(row.state, run)" /><span class="release-cut">{{ lt(row.label) }}</span></span></template>

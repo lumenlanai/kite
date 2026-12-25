@@ -11,7 +11,7 @@ import type { PastRun, ProductNow, ReleaseSource, Slot } from './types'
 import { isActive, stateOf } from './view'
 
 const props = defineProps<{ source: ReleaseSource; productId: string }>()
-const emit = defineEmits<{ back: []; open: [runId: string, stepId?: string]; visit: [url: string] }>()
+const emit = defineEmits<{ back: []; open: [runId: string, stepId?: string]; visit: [url: string]; card: [runId: string] }>()
 const OVER = ['succeeded', 'failed', 'undone', 'stopped', 'rejected', 'expired', 'stale']
 
 const { data: now, failed, reload } = useBlock<ProductNow>(
@@ -44,7 +44,7 @@ const minutes = (r: PastRun) => (r.startedAt && r.finishedAt ? t('release.minute
     <template v-else>
       <RunCard
         v-for="s in now.slots" :key="s.kind" :run="s.run" :kind="s.kind" :source="source" links @steps="s.run && emit('open', s.run.runId)"
-        @output="s.run && emit('open', s.run.runId, $event)" @visit="emit('visit', $event)" @reopen="starting = s"
+        @output="s.run && emit('open', s.run.runId, $event)" @visit="emit('visit', $event)" @card="emit('card', $event)" @reopen="starting = s"
       />
     </template>
   </div>

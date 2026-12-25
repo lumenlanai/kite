@@ -57,8 +57,9 @@ export interface ToolInfo {
   inputSchema?: unknown
 }
 
+/** 能请云鸢打开的界面。flow.card（runId）是自己名下这次运行正在等用户的那张卡，flow.grant（runId）是允许智能体自己开始的弹框；都只负责打开，同意与授权由用户在云鸢里做。 */
 export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'ops.policy' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
-  | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick' | 'app.permissions' | 'app.open'
+  | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick' | 'flow.card' | 'flow.grant' | 'app.permissions' | 'app.open'
 
 /** 为什么没收，已隐去像密钥的内容。只当纯文本显示，并写明是谁说的：plugin 是被调用的插件，kite 是云鸢。 */
 export interface RefusalDetail {

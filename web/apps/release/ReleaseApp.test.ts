@@ -12,9 +12,10 @@ import type { ReleaseSource } from './types'
 const asked: string[] = []
 let hidden = false
 let open: VueWrapper | undefined
+const opened: unknown[] = []
 function host(path: string, locale: string): HostLink {
   return {
-    request: async (method) => (method === 'ui/initialize' ? { hostContext: { theme: 'light', locale, timeZone: 'UTC', 'com.lumenlan.kite/route': { path, query: {} } } } : {}),
+    request: async (method, params) => (method === 'kite/host.open' ? (opened.push(params), { changed: false }) : method === 'ui/initialize' ? { hostContext: { theme: 'light', locale, timeZone: 'UTC', 'com.lumenlan.kite/route': { path, query: {} } } } : {}),
     notify() {}, onNotification() {}, close() {},
   }
 }
@@ -50,7 +51,7 @@ afterEach(() => { open?.unmount(); open = undefined; vi.restoreAllMocks() })
 describe('发布应用', () => {
   it('每种状态都写清结果、原因和能点的按钮', async () => {
     const cases: [string, string, string, string[]][] = [
-      ['awaiting_approval', '等你确认', '', ['停止']],
+      ['awaiting_approval', '等你确认', '', ['去确认', '停止']],
       ['running', '正在发布', '', ['暂停', '停止']],
       ['paused', '已暂停', '', ['继续', '停止']],
       ['finishing', '正在收尾', '正在停止，等「确认新版本已上线」返回', []],
@@ -68,7 +69,7 @@ describe('发布应用', () => {
       ['result_unknown', '已停下', '不确定这一步有没有生效', ['已经生效', '没有生效', '停止']],
       ['over_budget', '已停下', '价格超过了你同意的上限', ['停止']],
       ['price_unknown', '已停下', '查不到价格', ['重试', '停止']],
-      ['plugin_changed', '已停下', '代码仓 更新过，需要重新确认', ['停止']],
+      ['plugin_changed', '已停下', '代码仓 更新过，需要重新确认', ['继续', '停止']],
       ['dependency_blocked', '已停下', '用到的服务 现在不能用', ['继续', '停止']],
       ['target_not_owned', '已停下', '要删除的不是这次新建的，没有删除', ['停止']],
       ['policy_denied', '已停下', '你关闭了这项权限', ['继续', '停止']],
@@ -79,6 +80,8 @@ describe('发布应用', () => {
       ['by_agent', '已暂停', '', ['继续', '停止']],
       ['vendor_unreachable', '正在收尾', '连不上云厂商，没法确认服务器是否已关闭', ['我已在控制台确认']],
       ['closed', '已关闭', '', []],
+      ['asking', '等你确认', '', ['去确认', '停止']],
+      ['undoAsked', '正在发布', '', ['去确认', '暂停', '停止']],
       ['checkingOff', '正在收尾', '正在确认服务器已关闭', []],
     ]
     for (const [path, state, note, buttons] of cases) {
@@ -89,6 +92,9 @@ describe('发布应用', () => {
     const on = await show('/open')
     expect(on.get('[data-testid="release-note"]').text()).toMatch(/^\d\d:\d\d 自动关闭，已花约 ¥0\.12$/)
     expect(on.findAll('[data-testid="release-actions"] button').map((b) => b.text())).toEqual(['访问', '现在关闭'])
+    // 收尾里的步骤不算第几步
+    expect(on.get('[data-testid="release-card"]').text()).toContain('第 4 步，共 4 步')
+    expect((await show('/cleanup_failed')).get('[data-testid="release-card"]').text()).not.toContain('第')
     const en = await show('/step_failed', recorded(), 'en-US')
     expect(en.get('[data-testid="release-card"]').text()).toContain('Stopped and needs attention')
     expect(en.get('[data-testid="release-note"]').element.textContent).toBe('This step didn’t succeed\nCode host: there is no such workflow')
@@ -147,5 +153,9 @@ describe('发布应用', () => {
     asked.length = 0
     await click(w, '[data-testid="release-content"]')
     expect(asked).toEqual(['flow example-release'])
+    // 确认卡与授权弹框都请云鸢打开，只带这次运行的编号
+    await click(await show('/asking/asking-environment'), '[data-testid="release-card-open"]')
+    await click(await show('/succeeded/succeeded-release'), '[data-testid="release-grant"]')
+    expect(opened).toEqual([{ target: 'flow.card', runId: 'asking-environment' }, { target: 'flow.grant', runId: 'succeeded-release' }])
   })
 })

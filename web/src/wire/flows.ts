@@ -219,6 +219,10 @@ export interface FlowConfirmCard {
   expiresAt: string
 }
 
+/** Asks whether to roll a run back. */
+export interface FlowUndoCard { action: 'request_undo'; runId: string; planDigest: string }
+export type FlowCard = FlowRunCard | FlowConfirmCard | FlowUndoCard
+
 export interface FlowPage { flows: Flow[]; next?: string }
 export interface FlowDetail { flow: Flow; current: FlowVersion; diff?: FlowDiff }
 export interface FlowRunPage { runs: FlowRunSummary[]; next?: string }

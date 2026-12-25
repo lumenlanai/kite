@@ -15,8 +15,10 @@ const summary = (r: FlowRun): FlowRunSummary => ({
 function brief(r: FlowRun): RunBrief {
   const at = r.steps.findIndex((s) => s.state !== 'done')
   const index = at < 0 ? r.steps.length - 1 : at
+  // 收尾里的步骤不算第几步，总数里也没有它
+  const main = r.steps.filter((s) => s.stepId !== 'release')
   return {
-    ...summary(r), step: r.steps[index], stepAt: index + 1, stepCount: r.steps.length, outcome: r.outcome, spentEstimate: r.spentEstimate, releaseAt: r.releaseAt, address: r.address, actions: r.actions,
+    ...summary(r), step: r.steps[index], stepAt: index < main.length ? index + 1 : 0, stepCount: main.length, outcome: r.outcome, spentEstimate: r.spentEstimate, releaseAt: r.releaseAt, address: r.address, decisionId: r.decisionId, actions: r.actions,
   }
 }
 function page<T>(all: T[], after?: string): Page<T> {

@@ -77,7 +77,7 @@ function here() {
 const hostOpen = useHostOpen({
   push: (to) => void router.push(to),
   here,
-  app: () => app.value && { installId: app.value.installId, title: app.value.title, canOpen: app.value.plugin.app?.canOpen ?? [] },
+  app: () => app.value && { installId: app.value.installId, name: app.value.plugin.name, title: app.value.title, canOpen: app.value.plugin.app?.canOpen ?? [] },
 })
 
 function teardown() {

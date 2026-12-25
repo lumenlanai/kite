@@ -1,16 +1,16 @@
 <script setup lang="ts">
 // 一次运行的卡片：结果、正在做的那一步、一句说明、能点的按钮。各行高度都固定，状态变了只在原位换内容。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KButton, toast } from '../../packages/kite-app-ui/src'
 import type { FlowAction, FlowKind, FlowStepView } from '../../src/wire/flows'
 import { lt, stamp, t } from './i18n'
 import StepBar from './StepBar.vue'
 import StepMark from './StepMark.vue'
 import type { ReleaseSource, RunBrief } from './types'
-import { buttonsOf, lasted, lookOf, noteOf, stateOf } from './view'
+import { buttonsOf, hasCard, lasted, lookOf, noteOf, stateOf } from './view'
 
 const props = defineProps<{ run?: RunBrief; kind: FlowKind; source: ReleaseSource; /** 在产品页里：带「全部步骤」和「查看输出」 */ links?: boolean; /** 已经取过的全部步骤 */ steps?: FlowStepView[] }>()
-const emit = defineEmits<{ steps: []; output: [stepId: string]; visit: [url: string]; reopen: [] }>()
+const emit = defineEmits<{ steps: []; output: [stepId: string]; visit: [url: string]; reopen: []; card: [runId: string] }>()
 
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
@@ -37,6 +37,8 @@ async function names() {
   asking = true
   try { const { runId, rev, steps } = await props.source.run(r.runId); got.value = { runId, rev, steps } } catch { /* 先显示第几步，再看时重取 */ } finally { asking = false }
 }
+// 在收尾里：摘要说不出前面各步做到哪，进度条要的结果得取一次
+watch(() => props.run && !props.run.stepAt && props.run.rev, (at) => { if (at) void names() }, { immediate: true })
 const busy = ref(false)
 async function act(action: FlowAction) {
   if (busy.value || !props.run) return
@@ -60,7 +62,7 @@ async function act(action: FlowAction) {
       <template v-if="run?.step">
         <StepMark :look="lookOf(run.step.state, run)" />
         <span class="rc-label">{{ lt(run.step.label) }}</span>
-        <span class="rc-at">{{ t('release.position', { n: run.stepAt, total: run.stepCount }) }}</span>
+        <span v-if="run.stepAt" class="rc-at">{{ t('release.position', { n: run.stepAt, total: run.stepCount }) }}</span>
       </template>
       <span v-else-if="!run" class="k-dim">{{ t(`release.never.${kind}`) }}</span>
     </div>
@@ -70,7 +72,8 @@ async function act(action: FlowAction) {
       <KButton size="sm" data-testid="release-steps" @click="emit('steps')">{{ t('release.steps') }}</KButton>
       <KButton size="sm" data-testid="release-output" :disabled="!run.step?.attempt" @click="run.step && emit('output', run.step.stepId)">{{ t('release.output') }}</KButton>
     </span>
-    <span v-if="run" class="rc-acts" :class="{ 'is-three': buttons.length > 2 }" data-testid="release-actions">
+    <span v-if="run" class="rc-acts" :class="{ 'is-three': buttons.length + Number(hasCard(run)) > 2 }" data-testid="release-actions">
+      <KButton v-if="hasCard(run)" size="sm" variant="primary" data-testid="release-card-open" @click="emit('card', run.runId)">{{ t('release.confirm') }}</KButton>
       <KButton v-if="run.address && run.state === 'running'" size="sm" variant="primary" @click="emit('visit', run.address)">{{ t('release.open') }}</KButton>
       <KButton v-if="run.code === 'resource_lost' && links" size="sm" @click="emit('reopen')">{{ t('release.reopen') }}</KButton>
       <KButton v-for="a in buttons" :key="a" size="sm" :data-act="a" :disabled="busy" @click="act(a)">{{ t(`release.act.${a}`) }}</KButton>

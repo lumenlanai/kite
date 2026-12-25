@@ -8,13 +8,15 @@ export interface Page<T> { rows: T[]; next?: string }
 /** 一次运行的摘要，带正在进行（或停在）的那一步。 */
 export interface RunBrief extends FlowRunSummary {
   step?: FlowStepView
-  /** 第几步，从 1 起 */
+  /** 第几步，从 1 起；0 是收尾里的步骤，不算第几步 */
   stepAt: number
   stepCount: number
   outcome?: string
   spentEstimate: Money
   releaseAt?: string
   address?: string
+  /** 有退回请求在等用户 */
+  decisionId?: string
   actions: FlowAction[]
 }
 export interface RunSteps extends RunBrief { steps: FlowStepView[] }

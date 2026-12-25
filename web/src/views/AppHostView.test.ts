@@ -8,6 +8,7 @@ import { limitFrames } from '../apps/frameLimit'
 import { announceFlowRun } from '../apps/flowRuns'
 import { appsApi } from '../api/apps'
 import { answerDecision } from '../api/decisions'
+import { FlowApiError, flowsApi } from '../api/flows'
 import { pluginsApi } from '../api/plugins'
 import { readDoc } from '../api/actionDossier'
 import { getTaskRecord } from '../api/tasks'
@@ -505,6 +506,50 @@ describe('应用宿主', () => {
     }
     expect(push.mock.calls.map((c) => c[0])).toEqual([{ path: '/actions', query: { session: 's_1' } }, { path: '/actions', query: { task: 'task:t_1' } }])
     expect(dialogs.mock.calls).toEqual([['waiting', { decision: 'dq_1' }]])
+
+    // 自己名下的运行：打开此刻在等你的那张卡；不存在的、别的应用的一样打不开；参数只有运行编号
+    const run = (over = {}) => ({ runId: 'rn_1', app: 'ops', flowId: 'fl_1', kind: 'release', product: { id: 'p', name: 'Shop' }, versionLabel: '0.54.1', state: 'succeeded', actions: [], steps: [{ stepId: 'a', callId: 'call_1' }], plan: { cap: { total: { amountMinor: 0, currency: 'CNY' } }, asks: [{ stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, risk: 'write' }, { stepId: 'b', label: { zh: '查看', en: 'Look' }, risk: 'read' }] }, ...over }) as never
+    const read = vi.spyOn(flowsApi, 'run').mockImplementation(async (r) => { if (r === 'rn_x') throw new FlowApiError('flow_not_found'); return run(r === 'rn_other' ? { app: 'mail' } : {}) })
+    for (const target of ['flow.card', 'flow.grant']) {
+      for (const more of [{}, { runId: 'rn_1', callId: 'call_1' }, { runId: 'rn_1', maxRuns: 99 }]) expect((await ask(target, more)).error?.code).toBe(-32602)
+      for (const runId of ['rn_x', 'rn_other']) {
+        for (const x of useToasts().items.value) dismissToast(x.id)
+        expect((await ask(target, { runId })).result).toEqual({ changed: false })
+        await settle(() => useToasts().items.value.some((x) => x.message === '打不开这一项，它可能已经不在了'))
+      }
+    }
+    dialogs.mockClear()
+    const cards = useDecisionsStore().items
+    const flowCard = (cardId: string, action: string) => cards.push({ id: cardId, status: 'pending', kind: 'flow_run', context: JSON.stringify({ action, runId: 'rn_1', planDigest: 'd' }) } as never)
+    flowCard('fr_undo', 'request_undo')
+    cards.push({ id: 'mx_step', status: 'pending', opsCall: { callId: 'call_1' } } as never)
+    for (const next of ['mx_step', 'fr_go']) {
+      if (next === 'fr_go') flowCard('fr_go', 'confirm')
+      expect((await ask('flow.card', { runId: 'rn_1' })).result).toEqual({ changed: false })
+      await settle(() => dialogs.mock.lastCall?.[1]?.decision === next)
+    }
+
+    // 授权弹框：列出会自动做的事；填错标到那一项；关掉不建就是没有改动，建成了才算
+    vi.spyOn(flowsApi, 'grants').mockResolvedValue({ grants: [] })
+    const grant = vi.spyOn(flowsApi, 'grant').mockRejectedValueOnce(new FlowApiError('flow_invalid', { problems: [{ stepId: '', field: 'versions', code: 'invalid' }] })).mockResolvedValue({ grantId: 'gr_1', versions: '0.54.*', maxRuns: 10, usedRuns: 0, cap: { amountMinor: 0, currency: 'CNY' }, expiresAt: '2030-01-01T00:00:00Z', state: 'active' } as never)
+    const openGrant = async () => { const n = send('flow.grant', { runId: 'rn_1' }); await settle(() => q('flow-grant-does')); vi.advanceTimersByTime(500); await flushPromises(); await elapse(); return n }
+    const first = await openGrant()
+    expect([...q('flow-grant-does')!.children].map((x) => x.textContent)).toEqual(['切换版本'])
+    const versions = document.querySelector<HTMLInputElement>('[name="versions"]')!
+    versions.value = '0.5*'
+    versions.dispatchEvent(new Event('input'))
+    await click('flow-grant-allow')
+    await settle(() => document.querySelector('.fg-bad'))
+    expect(document.querySelector('[data-field="versions"] .fg-bad')!.textContent).toBe('填完整版本号，或在「.」「-」后面加 *，如 0.54.*')
+    await click('flow-grant-close')
+    expect((await app.reply(first)).result).toEqual({ changed: false })
+    const second = await openGrant()
+    await click('flow-grant-allow')
+    await settle(() => q('flow-grant-row'))
+    await click('flow-grant-close')
+    expect((await app.reply(second)).result).toEqual({ changed: true })
+    expect(grant.mock.calls.map((c) => [c[0].versions, c[0].maxRuns, c[0].days])).toEqual([['0.5*', 10, 30], ['0.54.*', 10, 30]])
+    read.mockRestore()
 
     // 新建对话：没允许查看对话就不写关联；允许了只写新建的这一个，写给宿主认定的应用
     send('session.new', start)

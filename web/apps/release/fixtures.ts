@@ -68,6 +68,9 @@ export const environmentPlan: FlowPlan = {
   keeps: [L('网络与安全组留着下次用', 'The network and security group are kept for next time')],
 }
 
+/** 中间有一步要你点头。 */
+const askingPlan: FlowPlan = { ...environmentPlan, steps: environmentPlan.steps.map((s) => (s.stepId === 'ready' ? { ...s, label: L('看过候选版本，可以继续', 'Looked at the candidate and ready to go on'), kind: 'confirm' as const } : s)) }
+
 const stepViews = (plan: FlowPlan, current: number, state: FlowStepState): FlowStepView[] =>
   plan.steps.map((step, i) => ({
     stepId: step.stepId, label: step.label, kind: step.kind,
@@ -91,7 +94,7 @@ function run(state: FlowRunState, patch: Partial<FlowRun> = {}, stepState: FlowS
 const allDone = (plan: FlowPlan) => ({ steps: stepViews(plan, plan.steps.length, 'done'), finishedAt: at(-1) })
 
 export const runsByState: Record<FlowRunState, FlowRun> = {
-  awaiting_approval: run('awaiting_approval', { decisionId: 'fr_example', startedAt: undefined, steps: stepViews(releasePlan, 0, 'pending'), actions: ['stop'] }),
+  awaiting_approval: run('awaiting_approval', { startedAt: undefined, steps: stepViews(releasePlan, 0, 'pending'), actions: ['stop'] }),
   running: run('running', { actions: ['pause', 'stop'] }),
   paused: run('paused', { code: 'by_user', actions: ['resume', 'stop'] }),
   finishing: run('finishing', { outcome: 'stopped' }),
@@ -125,7 +128,7 @@ export const runsByReason: Record<FlowReason, FlowRun> = {
   result_unknown: stopped('result_unknown', ['applied', 'not_applied', 'stop'], {}, 'unknown'),
   over_budget: stopped('over_budget', ['stop'], env, 'pending', 0),
   price_unknown: stopped('price_unknown', ['retry', 'stop'], env, 'pending', 0),
-  plugin_changed: stopped('plugin_changed', ['stop'], {}, 'pending', 1, ['代码仓', 'Code host']),
+  plugin_changed: stopped('plugin_changed', ['resume', 'stop'], {}, 'pending', 1, ['代码仓', 'Code host']),
   dependency_blocked: stopped('dependency_blocked', ['resume', 'stop'], {}, 'pending'),
   target_not_owned: stopped('target_not_owned', ['stop'], env, 'failed', 4),
   policy_denied: stopped('policy_denied', ['resume', 'stop']),
@@ -143,6 +146,10 @@ export const runsByReason: Record<FlowReason, FlowRun> = {
 export const environmentRuns = {
   /** 已打开，停在「保持打开」这一步。 */
   open: run('running', { ...env, address: 'https://test.example.com', actions: ['end_hold', 'stop'] }, 'running', 3),
+  /** 停在请你确认的那一步。 */
+  asking: stopped('needs_person', ['stop'], { ...env, plan: askingPlan }, 'running', 2),
+  /** 有人请求退回，等你答复。 */
+  undoAsked: run('running', { decisionId: 'fr_example', actions: ['pause', 'stop'] }),
   /** 已关闭。 */
   closed: run('succeeded', { ...env, ...allDone(environmentPlan) }),
   /** 正在停止，等在途的一步返回。 */

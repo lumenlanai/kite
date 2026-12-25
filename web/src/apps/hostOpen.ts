@@ -6,6 +6,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import { opsApi } from '../api/ops'
 import { AppApiError, appsApi } from '../api/apps'
+import { flowsApi } from '../api/flows'
 import { readDoc } from '../api/actionDossier'
 import type { ActionFilePreview } from '../api/actionFilePreview'
 import { getTaskRecord } from '../api/tasks'
@@ -21,6 +22,7 @@ import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
 import type { OpsConnection, OpsRisk } from '../wire/events'
 import { lt, RISK_KEY } from '../util/opsFormat'
+import { flowCardIdOf } from '../util/flowCard'
 import { isHostReservedQuery } from '../router/hostQuery'
 import { cleanSubpath } from './appBridge'
 import type { PluginAppPermission } from '../wire/plugins'
@@ -32,6 +34,7 @@ export type HostDialog =
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
   | { kind: 'policy'; installId: string; done: (changed: boolean) => void }
+  | { kind: 'grant'; runId: string; done: (changed: boolean) => void }
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
   | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
@@ -54,6 +57,8 @@ const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignor
   'action.file': { params: ['actionId', 'path', 'version'] },
   'session.new': { params: ['prefill', 'key', 'role', 'covers'] },
   'link.pick': { params: ['key', 'options', 'cover'] },
+  'flow.card': { params: ['runId'], strict: true },
+  'flow.grant': { params: ['runId'], strict: true },
   'app.permissions': { params: [], ignore: true },
   'app.open': { params: ['app', 'path', 'query'], strict: true },
 }))
@@ -61,7 +66,7 @@ const MAX_PREFILL = 20_000
 const MAX_OPEN_TEXT = 512
 const MAX_OPEN_QUERY = 8
 
-interface HostApp { installId: string; title: string; /** 清单里列出的、能打开的其它应用 */ canOpen: string[] }
+interface HostApp { installId: string; name: string; title: string; /** 清单里列出的、能打开的其它应用 */ canOpen: string[] }
 interface HostOpenDeps {
   push: (to: RouteLocationRaw) => void
   here: () => { path: string; query: Record<string, string> }
@@ -114,6 +119,19 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
       else toast(t('apps.open.missing'))
     })
     return unchanged
+  }
+
+  /** 当前应用自己名下的一次运行；归属只看服务端读回的，不是它的与不存在一样。 */
+  async function ownRun(app: HostApp, runId: string) {
+    const run = await flowsApi.run(runId)
+    return run.app === app.name ? run : null
+  }
+  /** 允许智能体自己开始这种运行：在云鸢的弹框里设，应用只知道有没有改。 */
+  async function openGrant(app: HostApp, runId: string): Promise<{ changed: boolean }> {
+    const run = await ownRun(app, runId).catch(() => null)
+    if (!still(app)) return { changed: false }
+    if (!run) { toast(t('apps.open.missing')); return { changed: false } }
+    return show((done) => ({ kind: 'grant', runId, done }))
   }
 
   /** 改一个运维服务允许做什么。列表里没有这个服务就重读一次，还没有只提示用户。 */
@@ -185,6 +203,21 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
           await decisions.load()
           return decisions.items.some((d) => d.id === decisionId) ? () => routeDialogs.open('waiting', { decision: decisionId }) : null
         })
+      }
+      case 'flow.card': {
+        const runId = str(params.runId)
+        if (!runId) return null
+        return reveal(app, async () => {
+          const run = await ownRun(app, runId)
+          if (!run) return null
+          await decisions.load()
+          const decision = flowCardIdOf(decisions.items, run)
+          return decision ? () => routeDialogs.open('waiting', { decision }) : null
+        })
+      }
+      case 'flow.grant': {
+        const runId = str(params.runId)
+        return runId ? openGrant(app, runId) : null
       }
       case 'action.file': {
         const taskId = str(params.actionId)

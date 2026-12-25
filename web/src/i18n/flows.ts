@@ -1,5 +1,8 @@
 // 发布步骤与验收环境：请求被拒时说给用户的话，一个码一句。
+import { flowCardsEn, flowCardsZh } from './flowCards'
+
 export const flowsZh = {
+  ...flowCardsZh,
   'flow.err.invalid': '步骤填写有问题，改好后再保存',
   'flow.err.versionConflict': '步骤刚被改过，请重新打开',
   'flow.err.planStale': '内容有变化，需要重新确认',
@@ -16,6 +19,7 @@ export const flowsZh = {
 }
 
 export const flowsEn: Record<keyof typeof flowsZh, string> = {
+  ...flowCardsEn,
   'flow.err.invalid': 'Some steps have problems. Fix them and save again',
   'flow.err.versionConflict': 'These steps were just changed. Open them again',
   'flow.err.planStale': 'Something changed. Please confirm again',

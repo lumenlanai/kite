@@ -17,6 +17,11 @@ const TONE: Record<FlowRunSummary['state'], Tone> = {
 const byHand = (code?: FlowReason) => !code || code === 'by_user' || code === 'by_agent'
 const isOpen = (r: RunBrief) => r.kind === 'environment' && r.state === 'running' && r.step?.kind === 'hold'
 
+/** 流程停在请你确认的那一步。 */
+const asksNow = (r: RunBrief) => r.state === 'paused' && r.code === 'needs_person' && r.step?.kind === 'confirm'
+/** 有一张卡在等你：开始前的确认、中途的确认，或请求退回。 */
+export const hasCard = (r: RunBrief) => r.state === 'awaiting_approval' || asksNow(r) || (isActive(r) && !!r.decisionId)
+
 /** 清单里的一次只有摘要，看不出环境开好了没有，写「进行中」。 */
 export function stateOf(r: FlowRunSummary | RunBrief): { text: string; tone: Tone } {
   const env = r.kind === 'environment'
@@ -27,6 +32,7 @@ export function stateOf(r: FlowRunSummary | RunBrief): { text: string; tone: Ton
     if ('stepAt' in r && isOpen(r)) tone = 'ok'
   }
   if (r.state === 'paused') { if (byHand(r.code)) tone = 'neutral'; else key = 'release.state.halted' }
+  if ('stepAt' in r && asksNow(r)) key = 'release.state.awaiting_approval'
   if (env && r.state === 'succeeded') { key = 'release.state.closed'; tone = 'neutral' }
   if (env && r.state === 'failed') key = 'release.state.notOpened'
   return { text: t(key), tone }
@@ -53,6 +59,7 @@ function reasonOf(code: FlowReason, r: RunBrief): string {
 export function noteOf(r: RunBrief): string {
   if (isOpen(r)) return t('release.note.open', { time: clock(r.releaseAt), amount: money(r.spentEstimate) })
   if (r.state === 'stale') return t('release.note.stale')
+  if (asksNow(r)) return ''
   if (r.state === 'cleanup_failed') return lt(r.step?.next) || lt(r.step?.reason) || t(`release.note.left.${r.kind}`)
   if (r.state === 'finishing') {
     if (r.code === 'result_unknown') return r.releaseAt && +new Date(r.releaseAt) > Date.now() ? t('release.note.maybeOn', { time: clock(r.releaseAt) }) : t('release.note.checkingOff')
