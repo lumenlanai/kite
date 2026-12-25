@@ -16,7 +16,10 @@ var releaseCommand = ext.RelaySubcommand{
 	Run:   func() { os.Exit(runRelease(os.Args[2:], os.Stdout, os.Stderr, release.OSSPublicKeyPEM())) },
 }
 
-var stableReleaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var (
+	stableReleaseTag    = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	candidateReleaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc(0|[1-9][0-9]*)$`)
+)
 
 func runRelease(args []string, stdout, stderr io.Writer, trustedPEM []byte) int {
 	if len(args) == 0 {
@@ -65,8 +68,13 @@ func runRelease(args []string, stdout, stderr io.Writer, trustedPEM []byte) int 
 		current := flags.String("current", "", "currently installed release tag")
 		floor := flags.String("floor", "", "locally trusted minimum release")
 		pin := flags.Bool("pin", false, "permit downgrades to the floor")
-		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || !stableReleaseTag.MatchString(*tag) ||
-			!stableReleaseTag.MatchString(*floor) || (*current != "" && !stableReleaseTag.MatchString(*current)) {
+		allowCandidate := flags.Bool("allow-candidate", false, "also accept a release candidate as the target")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || !stableReleaseTag.MatchString(*floor) {
+			return 3
+		}
+		// An installed candidate may always move forward; only taking one needs the flag.
+		if !stableReleaseTag.MatchString(*tag) && !(*allowCandidate && candidateReleaseTag.MatchString(*tag)) ||
+			*current != "" && !stableReleaseTag.MatchString(*current) && !candidateReleaseTag.MatchString(*current) {
 			return 3
 		}
 		if *pin {
