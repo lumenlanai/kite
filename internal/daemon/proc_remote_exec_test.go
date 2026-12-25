@@ -551,7 +551,7 @@ func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
 			name:     "plain answer quoting an error is not a reason",
 			script:   "#!/bin/sh\necho '{\"type\":\"error\",\"message\":\"unauthorized\"}'; echo unauthorized >&2; exit 1\n",
 			wantCode: wire.RemoteAgentErrorProcessFailed,
-			agent:    "amp",
+			agent:    "qwen-code",
 		},
 		{
 			name: "timeout", script: "#!/bin/sh\nsleep 3\n",
