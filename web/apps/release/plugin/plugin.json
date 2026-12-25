@@ -1,0 +1,52 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "release",
+  "version": "1.0.0",
+  "description": "Publish a version or open a test environment, step by step",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.4",
+      "toolPrefix": "release",
+      "displayName": {
+        "zh": "发布",
+        "en": "Releases"
+      },
+      "description": {
+        "zh": "发布新版本或打开验收环境，每一步走到哪里都看得见。",
+        "en": "Publish a version or open a test environment, and see where every step stands."
+      },
+      "category": "product",
+      "hosts": [],
+      "tools": {},
+      "app": {
+        "views": [
+          {
+            "name": "main",
+            "file": "com.lumenlan.kite/ui/main.html",
+            "title": {
+              "zh": "发布",
+              "en": "Releases"
+            }
+          }
+        ],
+        "entry": "main",
+        "uses": [
+          "kite:kite_list_flows",
+          "kite:kite_get_flow",
+          "kite:kite_preview_flow_run",
+          "kite:kite_request_flow_run",
+          "kite:kite_get_flow_run",
+          "kite:kite_list_flow_runs",
+          "kite:kite_control_flow_run"
+        ],
+        "nav": {
+          "default": "shown"
+        }
+      }
+    }
+  }
+}

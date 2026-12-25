@@ -445,6 +445,9 @@ func (a *App) mcpCallerOfUser(actor string) mcpCaller {
 }
 
 func mcpManagementToolError(err error, method string, en bool) gin.H {
+	if _, next, raw, refused := flowToolRefusal(err, en); refused {
+		return gin.H{"content": []any{gin.H{"type": "text", "text": next + "\n" + string(raw)}}, "isError": true, "structuredContent": raw}
+	}
 	_, next, detail := mcpManagementError(err, method, en)
 	return gin.H{"content": []any{gin.H{"type": "text", "text": next}}, "isError": true, "structuredContent": detail}
 }

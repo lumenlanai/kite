@@ -61,7 +61,7 @@ func auditCategoryOfProject(project ActionProject) string {
 // 前缀就够判——新增 kind 时落进哪一类由它的前缀决定，不必回来改这张表。
 func auditCategoryOfEvent(event string) string {
 	switch {
-	case strings.HasPrefix(event, string(AuditRelease)+"."):
+	case strings.HasPrefix(event, string(AuditRelease)+"."), strings.HasPrefix(event, "flow."):
 		return auditCategoryRelease
 	case strings.HasPrefix(event, "remote."):
 		return auditCategoryCrossMachine

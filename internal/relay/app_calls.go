@@ -29,11 +29,21 @@ type appIdentity struct {
 }
 
 // appSelfTools only ever touch the calling application itself, so an
-// application from any source may use them.
+// application from any source may use them. The flow tools reach the app's own
+// flows and runs; other applications' runs are read with flow_runs only.
 var appSelfTools = map[string]bool{
-	sessiontools.GetAppData: true,
-	sessiontools.SetAppData: true,
-	sessiontools.GetPlugin:  true,
+	sessiontools.GetAppData:     true,
+	sessiontools.SetAppData:     true,
+	sessiontools.GetPlugin:      true,
+	sessiontools.SaveFlow:       true,
+	sessiontools.ListFlows:      true,
+	sessiontools.GetFlow:        true,
+	sessiontools.PreviewFlowRun: true,
+	sessiontools.RequestFlowRun: true,
+	sessiontools.GetFlowRun:     true,
+	sessiontools.ListFlowRuns:   true,
+	sessiontools.ControlFlowRun: true,
+	sessiontools.ListFlowGrants: true,
 }
 
 type appRateWindow struct {
@@ -445,6 +455,11 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 		}
 	}
 	switch {
+	case sessiontools.IsFlow(name):
+		if !a.opsEnabled() {
+			return nil, mcpFailure("mcp_feature_off", "")
+		}
+		return a.callFlowTool(ctx, who, name, raw)
 	case sessiontools.IsOps(name):
 		if !a.opsEnabled() {
 			return nil, mcpFailure("mcp_feature_off", "")

@@ -82,6 +82,13 @@ func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolR
 	who := mcpCaller{member: identity.member, attended: identity.attended, en: identity.en, session: request.SessionID, via: identity.via}
 	data, err := a.mcpManagementCall(ctx, who, request.Method, request.Arguments)
 	if err != nil {
+		if code, next, raw, refused := flowToolRefusal(err, who.en); refused {
+			a.sendActionToolResponse(machine, wire.ActionToolResponse{
+				ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusError,
+				ErrorCode: code, Message: next, Detail: raw,
+			})
+			return
+		}
 		code, next, detail := mcpManagementError(err, request.Method, who.en)
 		var problem mcpError
 		var addonErr addonProblem
@@ -118,6 +125,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 			return nil, actionError("mcp_feature_off", "")
 		}
 		return a.callOpsTool(ctx, who, method, raw)
+	}
+	if sessiontools.IsFlow(method) {
+		if !a.opsEnabled() {
+			return nil, actionError("mcp_feature_off", "")
+		}
+		return a.callFlowTool(ctx, who, method, raw)
 	}
 	if method == sessiontools.CallMCPTool && a.opsEnabled() {
 		var machine string

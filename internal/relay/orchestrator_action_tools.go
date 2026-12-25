@@ -775,6 +775,10 @@ func maxActionToolArgumentBytes(method string) int {
 		return 400 << 10
 	}
 
+	if method == sessiontools.SaveFlow {
+		// A flow carries its scripts, so it is bounded as the web request is.
+		return flowBodyMax
+	}
 	if method == actionMethodSubmitWorkReport {
 		return maxSubmitWorkReportArgumentBytes
 	}

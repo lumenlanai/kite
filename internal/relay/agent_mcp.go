@@ -270,7 +270,7 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 	if !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
 		return false
 	}
-	if (sessiontools.IsOps(name) || name == sessiontools.CallMCPTool) && !a.opsEnabled() {
+	if (sessiontools.IsOps(name) || sessiontools.IsFlow(name) || name == sessiontools.CallMCPTool) && !a.opsEnabled() {
 		return false
 	}
 	if credential == nil {
