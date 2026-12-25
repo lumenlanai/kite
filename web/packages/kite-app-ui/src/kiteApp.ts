@@ -46,7 +46,7 @@ export interface ToolInfo {
   inputSchema?: unknown
 }
 
-export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
+export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'ops.policy' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
   | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick' | 'app.permissions' | 'app.open'
 
 /** 为什么没收，已隐去像密钥的内容。只当纯文本显示，并写明是谁说的：plugin 是被调用的插件，kite 是云鸢。 */

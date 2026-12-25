@@ -87,6 +87,14 @@ func lockPendingOpsCallsTx(ctx context.Context, tx *sql.Tx, serviceID string) ([
 	return mcpRows(rows, err, scanOpsCall)
 }
 
+// lockPendingAppOpsCallsTx locks the calls an application is still waiting on:
+// one member's, or everyone's when member is empty.
+func lockPendingAppOpsCallsTx(ctx context.Context, tx *sql.Tx, installID, member string) ([]opsCall, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE app_install_id=? AND status='awaiting_confirmation' AND (?='' OR member=?) ORDER BY id FOR UPDATE`, installID, member, member)
+	return mcpRows(rows, err, scanOpsCall)
+}
+
 func opsCallForDecisionTx(ctx context.Context, tx *sql.Tx, decisionID string) (string, error) {
 	var callID string
 	err := tx.QueryRowContext(ctx, "SELECT call_id FROM ops_call_decisions WHERE decision_id=?", decisionID).Scan(&callID)

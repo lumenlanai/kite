@@ -424,6 +424,25 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		appID := builtin.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
 		app.mcp.upstream.outbound.client.Transport = savedTransport
+		// An application that ships with the product is judged like any other:
+		// first the user allows it, then each service's setting applies.
+		unasked := call(appID, "gate:unasked", "opsfixture_get_account", gin.H{})
+		mcpCheck.Equal(t, "app_permission_required", unasked.Code)
+		granted := web.Request(http.MethodPost, "/v1/plugins/"+appID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow", "ops_act": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
+		setting := func(key, read, write string) {
+			t.Helper()
+			res := web.Request(http.MethodPatch, "/v1/ops/connections/"+service.ServiceID+"/policy", gin.H{"idempotencyKey": key,
+				"policy": gin.H{"read": read, "write": write, "cost": "ask", "delete": "ask", "unrated": "ask"}})
+			mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		}
+		setting("gate-off", "off", "off")
+		closed := call(appID, "gate:closed", "opsfixture_get_account", gin.H{})
+		mcpCheck.Equal(t, "ops_not_allowed", closed.Code)
+		setting("gate-ask", "direct", "ask")
+		askFirst := call(appID, "gate:ask-first", "opsfixture_stop_server", gin.H{"id": "i-fixture"})
+		mcpCheck.Equal(t, "needs_confirmation", askFirst.Status, askFirst.Code)
+		setting("gate-direct", "direct", "direct")
 		read := call(appID, "gate:read", "opsfixture_get_account", gin.H{})
 		mcpCheck.Equal(t, "done", read.Status, read.Code)
 		beforeReplay := upstreamCalls.Load()
@@ -451,12 +470,9 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "needs_confirmation", costCall.Status, costCall.Code)
 		policy := call(appID, "gate:policy", "kite_set_ops_policy", gin.H{
 			"serviceId": service.ServiceID,
-			"policy":    gin.H{"read": "direct", "write": "direct", "cost": "ask", "delete": "ask", "unrated": "ask"},
+			"policy":    gin.H{"read": "direct", "write": "direct", "cost": "ask", "delete": "direct", "unrated": "ask"},
 		})
-		mcpCheck.Equal(t, "done", policy.Status, policy.Code)
-		var writeMode string
-		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT write_mode FROM mcp_services WHERE id=?", service.ServiceID).Scan(&writeMode))
-		mcpCheck.Equal(t, "direct", writeMode)
+		mcpCheck.Equal(t, "app_tool_undeclared", policy.Code)
 		thirdDecl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"自建","en":"Own"}}],"entry":"main","uses":["self:*"]}`
 		thirdOrigin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "ownops", prefix: "ownops",
 			protocol: "1.1", category: "ops", tools: `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"health":{"risk":"read","role":"health","label":{"en":"Health"}}}`,

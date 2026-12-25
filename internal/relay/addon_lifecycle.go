@@ -1126,7 +1126,7 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	if files.Skill == "" && manifest.NeedsGuide() {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch", Field: "skills"}
 	}
-	if err := a.validateAddonAppManifest(manifest, wire.PluginSource(release.Source)); err != nil {
+	if err := a.validateAddonAppManifest(manifest); err != nil {
 		return addonCandidate{}, err
 	}
 	if manifest.App != nil {
@@ -1382,11 +1382,18 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	if install.State == "active" {
 		linked = "enabled"
 	}
+	var withdrawn []opsCall
 	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
-		return setAddonLinkedState(ctx, tx, service.ID, id, linked)
+		if err := setAddonLinkedState(ctx, tx, service.ID, id, linked); err != nil || install.State != "disabled" {
+			return err
+		}
+		var err error
+		withdrawn, err = withdrawAppOpsCallsTx(ctx, tx, id, "", actor, "web")
+		return err
 	}); err != nil {
 		return wire.PluginView{}, err
 	}
+	a.postWithdrawnOpsCalls(ctx, withdrawn)
 	if install.State == "disabled" {
 		a.addons.clearRetry(id)
 	}
@@ -1512,6 +1519,11 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 			if err != nil {
 				return err
 			}
+			asked, err := withdrawAppOpsCallsTx(ctx, tx, id, "", actor, via)
+			if err != nil {
+				return err
+			}
+			calls = append(calls, asked...)
 			return deleteAddonService(ctx, tx, service.ID, id)
 		})
 		if err != nil {
@@ -1531,10 +1543,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 	}
 	after := context.WithoutCancel(ctx)
 	a.closeAppPermissionCards(after, install.InstalledBy, install.ID, connectAnswerCanceled, decisionByRelay)
-	for _, call := range calls {
-		a.logOpsCallToAction(after, call)
-		a.emitOpsSettlement(after, call.ID)
-	}
+	a.postWithdrawnOpsCalls(after, calls)
 	if vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding); ok {
 		unbindCtx, cancel := context.WithTimeout(after, 10*time.Second)
 		defer cancel()
