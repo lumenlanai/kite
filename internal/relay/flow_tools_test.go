@@ -70,7 +70,9 @@ func TestFlowPreapproval(t *testing.T) {
 			data = gin.H{"created": []flowCreated{{Kind: "server", ID: "i-old"}}}
 		case "boot":
 			sent = append(sent, "boot")
-			data = gin.H{"id": "i-1", "created": []flowCreated{{"server", "i-1"}, {"disk", "d-1"}}}
+			var asked struct{ Params struct{ Arguments struct{ AutoReleaseAt string } } }
+			mcpCheck.NoError(t, json.Unmarshal(request, &asked))
+			data = gin.H{"id": "i-1", "releaseAt": asked.Params.Arguments.AutoReleaseAt, "created": []flowCreated{{"server", "i-1"}, {"disk", "d-1"}}}
 			if onBoot != nil {
 				onBoot()
 			}
