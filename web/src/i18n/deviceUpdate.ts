@@ -18,6 +18,12 @@ export const deviceUpdateZh = {
   'dev.update.dlg.repreview': '重新预览',
   'dev.update.err.backoff': '刚发过安装指令，{t} 后可以再试。',
   'dev.update.dlg.failedHere': '这个版本上次在这台电脑上没装好。',
+  'dev.update.failed.download': '更新失败：新版本没下载下来',
+  'dev.update.failed.verify': '更新失败：新版本没通过校验',
+  'dev.update.failed.permission': '更新失败：没有权限替换程序',
+  'dev.update.failed.selfcheck': '更新失败：新版本在这台电脑上启动不了',
+  'dev.update.failed.other': '更新失败',
+  'dev.update.failed.retry': '{why}。{t} 自动重试',
 } as const
 
 export const deviceUpdateEn: Record<keyof typeof deviceUpdateZh, string> = {
@@ -39,4 +45,10 @@ export const deviceUpdateEn: Record<keyof typeof deviceUpdateZh, string> = {
   'dev.update.dlg.repreview': 'Preview again',
   'dev.update.err.backoff': 'An install was just sent. Try again after {t}.',
   'dev.update.dlg.failedHere': 'This version did not install on this computer last time.',
+  'dev.update.failed.download': 'Update failed: the new version didn’t download',
+  'dev.update.failed.verify': 'Update failed: the new version didn’t pass verification',
+  'dev.update.failed.permission': 'Update failed: no permission to replace the program',
+  'dev.update.failed.selfcheck': 'Update failed: the new version can’t start on this computer',
+  'dev.update.failed.other': 'Update failed',
+  'dev.update.failed.retry': '{why}. Trying again at {t}',
 }
