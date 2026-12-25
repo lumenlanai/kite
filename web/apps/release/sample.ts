@@ -84,7 +84,7 @@ export function sampleSource({ empty = false } = {}): ReleaseSource & { push(e: 
     async flow(runId) {
       const r = get(runId)
       const steps = r.plan.steps.map((s) => ({ id: s.stepId, label: s.label, kind: s.kind, timeoutSec: 60 }))
-      return { version: { ...currentVersion, flowId: r.flowId, definition: { ...currentVersion.definition, kind: r.kind, steps } }, diff: r.plan.diff && { ...r.plan.diff, scripts: [{ path: 'scripts/release.sh', patch: '@@ -1,2 +1,3 @@\n set -eu\n+./check-version.sh "$1"\n ./publish.sh "$1"' }] } }
+      return { version: { ...currentVersion, flowId: r.flowId, definition: { ...currentVersion.definition, kind: r.kind, steps } }, diff: r.plan.diff && { ...r.plan.diff, scripts: [{ path: 'scripts/publish.sh', patch: '@@ -1,2 +1,3 @@\n set -eu\n+./check-version.sh "$1"\n ./upload.sh "$1"' }] } }
     },
     // 0.53.0 发布过；验收环境填 0.0.0 能看到「现在还不能开始」
     async preview(flowId, version) {

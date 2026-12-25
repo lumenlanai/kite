@@ -35,6 +35,7 @@
 .release-line[data-level='error'] { color: var(--k-bad); }
 .release-content { min-height: min(320px, calc(100dvh - 160px)); }
 .release-content ol { margin: 0 0 12px; padding-left: 22px; line-height: 30px; }
+.release-content .k-tag { line-height: 18px; vertical-align: middle; }
 .release-content pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--k-surface-2); font-family: var(--k-mono); font-size: 12px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .release-form label { display: block; color: var(--k-text-2); }
 .release-input { display: block; width: 100%; min-height: 34px; margin-top: 4px; padding: 6px 10px; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text); font: inherit; }
