@@ -41,6 +41,14 @@ func mcpErrorText(err error) string {
 	if errors.As(err, &stored) {
 		return stored.text
 	}
+	var field botFieldError
+	if errors.As(err, &field) {
+		key := "bot.field." + field.field
+		if want := agenttext.T(agenttext.ZH, key, nil); want != key {
+			return err.Error() + "：" + field.field + " " + want
+		}
+		return err.Error() + "：" + field.field
+	}
 	var missingDoc actionDocMissing
 	if errors.As(err, &missingDoc) {
 		if len(missingDoc.Suggestions) != 0 {
