@@ -447,9 +447,9 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
     return args.serviceId === 'svc_a' ? { connections: [h.conns[0]] } : new Promise(() => {})
   }
   const slow = await mountPage()
-  const rows = slow.findAll('[data-testid="ops-tile"]')
-  expect(rows.map((r) => r.find('b').text())).toEqual(['Cloud A', 'Cloud B'])
-  expect(rows[0]!.text()).toContain('¥25')
-  expect(rows[1]!.text()).toContain('正在读取…')
+  const tiles = slow.findAll('[data-testid="ops-tile"]')
+  expect(tiles.map((r) => r.find('b').text())).toEqual(['Cloud A', 'Cloud B'])
+  expect(tiles[0]!.text()).toContain('¥25')
+  expect(tiles[1]!.text()).toContain('正在读取…')
   slow.unmount()
 })
