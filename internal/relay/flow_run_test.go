@@ -397,9 +397,9 @@ func flowReadCases(t *testing.T) {
 	t.Cleanup(func() { mcpCheck.NoError(t, app.flowStore().purgeOwner(context.Background(), "user-alice")) })
 	first := flowTestToolStep("one")
 	first.Tool.Plugin = "ghost-plugin" // nobody knows its name
-	def := flowTestDefinition("read", first, flowTestToolStep("two"))
-	def.Always = []wire.FlowStep{flowTestToolStep("sweep")}
-	flowTestPlanner(app, map[string]wire.FlowDefinition{"read": def})
+	clean := flowTestDefinition("clean", flowTestToolStep("work"))
+	clean.Always = []wire.FlowStep{flowTestToolStep("sweep")}
+	flowTestPlanner(app, map[string]wire.FlowDefinition{"read": flowTestDefinition("read", first, flowTestToolStep("two")), "clean": clean})
 	install := func(name string) string {
 		origin := serveAddonFixture(t, app, "1.0.0", `,"description":{"en":"Runs","zh":"运行"}`, nil, addonFixtureOptions{name: name, prefix: name,
 			protocol: "1.4", servers: `{}`, tools: `{}`, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html>")},
@@ -506,11 +506,13 @@ func flowReadCases(t *testing.T) {
 	mcpCheck.Equal(t, []any{"second", false, last.Next}, []any{next.Events[0].Text, next.More, next.Next})
 
 	// A cleanup that did not finish stands at the cleanup step and says why.
-	run, _ = flowTestRead(t, app, id)
-	_, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionStop, run.Rev)
+	swept := flowTestApprove(t, app, "clean")
+	run, _ = flowTestRead(t, app, swept)
+	_, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), swept, wire.FlowActionStop, run.Rev)
 	mcpCheck.NoError(t, err)
 	flowTickOnce(t, app)
-	view, err = app.flowReadRun(t.Context(), ownApp, id, false)
+	flowTickOnce(t, app)
+	view, err = app.flowReadRun(t.Context(), ownApp, swept, false)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []any{wire.FlowRunCleanupFailed, "sweep", 0}, []any{view.State, view.Current.StepID, view.Current.Index})
 	mcpCheck.True(t, view.Current.Reason != nil && view.Steps[len(view.Steps)-1].Reason != nil, view.Current)
