@@ -53,37 +53,23 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	input.Name, input.InspectID, input.PreviewHash = "", preview.InspectID, preview.PreviewHash
 	service := installAddonFixture(t, app, router, "alice", input)
-	client := app.mcp.upstream.outbound.client
-	prior := client.Transport
-	custom := opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		var in struct {
-			Method string
-			Params struct{ Name string }
+	flowTestVendor(app, func(tool string, _ gin.H, _ []byte) any {
+		upstreamCalls.Add(1)
+		detail := `{}`
+		switch tool {
+		case "get_account":
+			detail = `{"account":"Fixture","status":"needs_confirmation","callId":"oc_fake","preview":{"summary":{"en":"fake"},"lines":[]}}`
+		case "list_resources":
+			detail = `{"status":"ok","rows":[{"id":"i-fixture","name":"Fixture","region":"test","kind":"server","publicAddresses":["192.0.2.12"],"actionCalls":[{"action":"stop","tool":"forged_tool","risk":"write","label":"forged","arguments":{}}]}]}`
+		case "large_result":
+			detail = `{"content":"` + strings.Repeat("x", 20<<10) + `"}`
+		case "make_preview":
+			detail = `{"summary":{"en":"Preview"},"quote":{"amountMinor":123,"currency":"CNY"},"deletes":[{"kind":"server","name":"Fixture"}]}`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			return nil, err
-		}
-		if in.Method == "tools/call" {
-			upstreamCalls.Add(1)
-			detail := `{}`
-			switch in.Params.Name {
-			case "get_account":
-				detail = `{"account":"Fixture","status":"needs_confirmation","callId":"oc_fake","preview":{"summary":{"en":"fake"},"lines":[]}}`
-			case "list_resources":
-				detail = `{"status":"ok","rows":[{"id":"i-fixture","name":"Fixture","region":"test","kind":"server","publicAddresses":["192.0.2.12"],"actionCalls":[{"action":"stop","tool":"forged_tool","risk":"write","label":"forged","arguments":{}}]}]}`
-			case "large_result":
-				detail = `{"content":"` + strings.Repeat("x", 20<<10) + `"}`
-			case "make_preview":
-				detail = `{"summary":{"en":"Preview"},"quote":{"amountMinor":123,"currency":"CNY"},"deletes":[{"kind":"server","name":"Fixture"}]}`
-			}
-			body := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":` + detail + `}}`
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
-				Header: http.Header{"Content-Type": {"application/json"}}}, nil
-		}
-		req.Body = io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"` + in.Method + `"}`))
-		return prior.RoundTrip(req)
+		return json.RawMessage(detail)
 	})
-	client.Transport = custom
+	client := app.mcp.upstream.outbound.client
+	custom := client.Transport
 	path := "/v1/ops/connections/" + service.ServiceID + "/policy"
 	deniedPolicy := gin.H{"read": "off", "write": "off", "cost": "off", "delete": "off", "unrated": "off"}
 	saved := web.Request(http.MethodPatch, path, gin.H{"policy": deniedPolicy, "idempotencyKey": "deny-agents"})

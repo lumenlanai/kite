@@ -83,6 +83,8 @@ func flowTestVendor(app *App, answer func(tool string, args gin.H, request []byt
 		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1,
 			"result": gin.H{"content": content, "structuredContent": reply.data, "isError": reply.isError}})
 		switch reply.broken {
+		case "denied":
+			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
 		case "timeout":
 			return nil, http.ErrHandlerTimeout
 		case "disconnect":
