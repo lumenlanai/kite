@@ -332,6 +332,9 @@ type FlowAsk struct {
 	Cap         *Money      `json:"cap,omitempty"`
 	Target      string      `json:"target,omitempty"`
 	Separate    bool        `json:"separate"`
+
+	// Deletes is the most a delete step may remove, and of which kinds.
+	Deletes *FlowDeletes `json:"deletes,omitempty"`
 }
 
 type FlowRunSummary struct {

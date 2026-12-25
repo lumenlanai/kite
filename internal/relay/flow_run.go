@@ -26,6 +26,10 @@ type flowFrozen struct {
 	App        string              `json:"app"`
 	Plan       wire.FlowPlan       `json:"plan"`
 	Definition wire.FlowDefinition `json:"definition"`
+	// Steps holds what each step is held to when it is sent, and Preflight the
+	// tools the checks before the run used.
+	Steps     []flowFrozenStep `json:"steps"`
+	Preflight []flowFrozenStep `json:"preflight,omitempty"`
 	// RequestedBy is who asked for the run.
 	RequestedBy wire.OpsActor `json:"requestedBy"`
 }

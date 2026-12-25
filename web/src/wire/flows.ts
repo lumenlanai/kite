@@ -105,6 +105,7 @@ export interface FlowAsk {
   cap?: Money
   target?: string
   separate: boolean
+  deletes?: FlowDeletes
 }
 export interface FlowRunSummary {
   runId: string

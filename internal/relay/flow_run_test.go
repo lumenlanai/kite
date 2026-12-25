@@ -385,6 +385,8 @@ func flowWaitingStepCases(t *testing.T) {
 	t.Cleanup(private.Close)
 	_, err = app.readFlowURL(t.Context(), private.URL)
 	mcpCheck.ErrorIs(t, err, errFlowCheckAddress)
+	_, err = app.flow.client.Get(private.URL) // as when a name resolves there
+	mcpCheck.ErrorIs(t, err, errFlowCheckAddress)
 	mcpCheck.Equal(t, int32(0), reached.Load())
 }
 

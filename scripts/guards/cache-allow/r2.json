@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/app.go::flowProbes::process-cache",
+      "category": "waiter",
+      "reason": "a preview waits here for the computer's answer to its probe; removed when the request ends"
+    }
+  ]
+}

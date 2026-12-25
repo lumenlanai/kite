@@ -71,7 +71,7 @@ func flowJobFor(run flowRun, frozen flowFrozen, steps []flowRunStep, step wire.F
 	if err != nil {
 		return job, err
 	}
-	if args, err = flowResolve(args, frozen.Plan.Inputs, steps); err != nil {
+	if args, err = flowResolve(args, frozen.Plan.Inputs, steps, ""); err != nil {
 		return job, err
 	}
 	job.Entry.Args, err = json.Marshal(args)
