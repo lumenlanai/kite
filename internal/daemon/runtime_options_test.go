@@ -261,6 +261,39 @@ func TestClaudePermissionReadback(t *testing.T) {
 	if _, reported := seen(); !slices.Equal(reported, append(wantTurns, "d1 done", "u2 running")) {
 		t.Fatalf("记录换过之后新的轮次应照常各报一次：%q", reported)
 	}
+
+	// 一轮结束钩子带的权限档走真实入口：钩子子命令写事件文件，daemon 再消费。
+	t.Setenv(waitEventsSocketEnv, "")
+	events := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(events, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	offset := 0
+	fire := func(field string) {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond) // 钩子时刻按毫秒比先后
+		runTUIEvent([]string{"--event-file", events, "--token", "tk", "--vendor", vendor,
+			`{"hook_event_name":"Stop","session_id":"native-permission","background_tasks":[]` + field + `}`})
+	}
+	consume := func() {
+		time.Sleep(2 * time.Millisecond)
+		offset = sup.consumeTUICompletionFile(sid, vendor, events, "tk", offset)
+	}
+	want = append(want, "plan true", "acceptEdits true")
+	for _, field := range []string{`,"permission_mode":"acceptEdits"`, ``, `,"permission_mode":"someFutureMode"`} {
+		fire(field)
+		consume()
+		if modes, _ := seen(); !slices.Equal(modes, want) {
+			t.Fatalf("钩子载荷 %q 之后的权限读回 = %q，应为 %q", field, modes, want)
+		}
+	}
+	fire(`,"permission_mode":"default"`) // 钩子先触发，记录里更新的值先读到
+	time.Sleep(2 * time.Millisecond)
+	write(os.O_APPEND, line("auto"))
+	consume()
+	if modes, _ := seen(); !slices.Equal(modes, append(want, "auto true")) {
+		t.Fatalf("晚到的钩子值不该改回更新的记录值：%q", modes)
+	}
 }
 
 // 显式带上模型时快照是 startup（具体值），不是 unknown。
