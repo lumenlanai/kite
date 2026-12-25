@@ -165,15 +165,15 @@ it('刷新：看不见时不取，回来立即补上；首页不取里层才用�
 it('只有发布过的才写「已发布」：比最新版旧的照里程碑的状态写，首页、来时路、历程和发布那一段一致', async () => {
   const milestone = (id: string, v: string, status: string) => ({ id, name: `${v} · 某一版`, status, criteria: { total: 2, met: 1, handedOff: 0 } })
   const release = (tag: string) => ({ tag_name: tag, published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false })
-  // 最近一页只有新的，v0.5.0 的发布记录要往前翻才有
-  const recent = [release('v1.0.0'), ...Array.from({ length: 63 }, (_, i) => ({ ...release(`v0.0.1-rc${i}`), prerelease: true }))]
+  // 最近一页只有新的，v1.5.0 的发布记录要往前翻才有
+  const recent = [release('v2.0.0'), ...Array.from({ length: 63 }, (_, i) => ({ ...release(`v1.0.1-rc${i}`), prerelease: true }))]
   const over = {
     robin_list_milestones: plugin({ items: [
-      milestone('m5', 'v0.5', 'closed'), milestone('m6', 'v0.6', 'planned'), milestone('m7', 'v0.7', 'suspended'), milestone('m8', 'v0.8', 'closed'), milestone('m1', 'v1.0', 'closed'), milestone('m2', 'v1.1', 'active'),
+      milestone('m5', 'v1.5', 'closed'), milestone('m6', 'v1.6', 'planned'), milestone('m7', 'v1.7', 'suspended'), milestone('m8', 'v1.8', 'closed'), milestone('m1', 'v2.0', 'closed'), milestone('m2', 'v2.1', 'active'),
     ] }),
-    github_list_releases: ({ page: n = 1 }: Args) => plugin(n === 1 ? recent : [release('v0.5.0')]),
+    github_list_releases: ({ page: n = 1 }: Args) => plugin(n === 1 ? recent : [release('v1.5.0')]),
   }
-  const want: [string, string, string][] = [['v0.5.0', '已发布', '发布'], ['v0.6.0', '还没开始', '还没开始'], ['v0.7.0', '已暂停', '还没开始'], ['v0.8.0', '已完成', '没有发布记录'], ['v1.0.0', '已发布', '发布']]
+  const want: [string, string, string][] = [['v1.5.0', '已发布', '发布'], ['v1.6.0', '还没开始', '还没开始'], ['v1.7.0', '已暂停', '还没开始'], ['v1.8.0', '已完成', '没有发布记录'], ['v2.0.0', '已发布', '发布']]
   for (const [v, state, stage] of want) {
     page?.unmount()
     await mounted(`/kite/${v}`, over)
@@ -183,7 +183,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照里程碑的�
     expect(page.find('.dr-stage[data-at="3"]').text(), v).toContain(stage)
     expect(page.findAll('[data-testid="trail-stop"]').map((x) => x.attributes('aria-label')!).find((x) => x.startsWith(v)), v).toContain(`，${state}`)
     page.unmount()
-    await mounted(`/kite/v1.1.0/journey/${v}`, over)
+    await mounted(`/kite/v2.1.0/journey/${v}`, over)
     await vi.advanceTimersByTimeAsync(50)
     expect(page.find('[data-testid="journey-stop"] .k-tag').text(), v).toBe(state)
   }

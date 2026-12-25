@@ -27,7 +27,9 @@ const failures = []
 let checks = 0
 let stage = '启动'
 const at = (s) => { stage = s; console.log(`· ${s}`) }
-const check = (ok, msg) => (checks++, ok || failures.push(msg))
+// 失败当场也打一行：整片超时被砍时，日志里仍看得到原因
+const fail = (msg) => { failures.push(msg); console.log(`  ✗ ${msg}`) }
+const check = (ok, msg) => (checks++, ok || fail(msg))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const near = (a, b) => a.length === b.length && a.every((x, i) => (typeof x === 'number' && typeof b[i] === 'number' ? Math.abs(x - b[i]) <= 0.5 : x === b[i]))
 const watchdog = setTimeout(async () => {
@@ -116,6 +118,8 @@ async function session(size, theme, lang, url, body, own) { // own：换上哪�
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
+  const noise = []
+  page.on('console', (m) => { if (m.type() === 'error') noise.push(m.text()) })
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
   const calls = []
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: `/v1/apps/views/${/ad_relcal/.test(r.request().url()) ? 'third' : 'ops'}`, expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
@@ -130,7 +134,8 @@ async function session(size, theme, lang, url, body, own) { // own：换上哪�
     if (url.startsWith('/apps/')) await page.locator(T('app-frame')).waitFor({ state: 'attached', timeout: 60_000 })
     await body(page, tag, { calls, links })
   } catch (e) {
-    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
+    const notice = await page.locator(T('app-notice')).textContent({ timeout: 500 }).catch(() => '')
+    fail(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}；${notice}；调过 ${calls.slice(0, 12)}；控制台 ${noise.slice(0, 5).join(' | ').slice(0, 600)}`)
     await page.screenshot({ path: path.join(out, `error-${/case=([\w-]+)/.exec(url)?.[1] ?? ''}${size}-${theme}-${lang}.png`) }).catch(() => undefined)
   }
   check(errors.length === 0, `${tag} 页面有脚本错误：${errors.join(' | ')}`)
@@ -462,7 +467,7 @@ at('产品交付')
 await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(async ([theme, lang]) => {
   const run = (over, full, body) => session(size, theme, lang, `${APP}?mock=1&apps=1`, async (page, tag) => {
     const F = page.frameLocator(T('app-frame'))
-    await F.locator(T('delivery-home')).waitFor({ timeout: 60_000 })
+    await F.locator(T('delivery-home')).waitFor({ timeout: 25_000 })
     await body(page, F, tag)
   }, { html: deliveryHtml, reply: deliveryReply(full, over) })
   const goto = (page, to) => page.evaluate((to) => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(to), `${APP}${to}${to.includes('?') ? '&' : '?'}mock=1&apps=1`)

@@ -108,14 +108,14 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
 	// Answered in one place, the card closes on every other open page.
-	var closed []string
+	var pushed []string
 	for _, frame := range collectDaemonFrames(page) {
-		var card wire.DecisionView
+		var card decisionView
 		if frame.Type == wire.TypeDecisionUpdated && frame.Decode(&card) == nil {
-			closed = append(closed, card.ID+" "+card.Status)
+			pushed = append(pushed, card.ID+" "+card.Status)
 		}
 	}
-	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, closed)
+	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, pushed)
 	stored, err := app.opsCalls().get(t.Context(), first.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "succeeded", stored.Status)
