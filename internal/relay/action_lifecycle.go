@@ -61,7 +61,7 @@ func (a *App) awaitingUpgradeResume(s Session, now time.Time) bool {
 	}
 	switch r.Result {
 	case upgradeResumePlanned: // 等电脑更新完
-		return now.Sub(r.DecidedAt) <= fleetUpdatePolicy.ResumeTTL
+		return now.Sub(r.DecidedAt) <= a.updatePolicy.ResumeTTL
 	case upgradeResumePending: // 已发出接回，等对话起来
 		return now.Sub(r.At) <= a.upgradeActionResumeConfirm
 	}

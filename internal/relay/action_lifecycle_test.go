@@ -163,7 +163,7 @@ func TestActionStaysHostedAcrossComputerUpdate(t *testing.T) {
 				return
 			}
 			if scenario == "overdue" {
-				elapsed.Store(int64(fleetUpdatePolicy.ResumeTTL + time.Minute))
+				elapsed.Store(int64(a.updatePolicy.ResumeTTL + time.Minute))
 				check("过了时限", actionStateUnhosted, 1)
 				check("再清扫一轮", actionStateUnhosted, 1)
 				return
@@ -206,7 +206,7 @@ func TestActionStaysHostedAcrossComputerUpdate(t *testing.T) {
 			conn, frames := dialShutdownDaemon(t, a, machine, to, nil, wire.CapMemberEventsV1, wire.CapTermDeliverJoinV1)
 			check("新版接入、还没报健康", actionStateActive, 0)
 			sendHealthyFrame(t, conn, to)
-			resumed := expectResumed(t, frames, []string{"sLead", "sMember"})
+			resumed := expectResumed(t, a, frames, []string{"sLead", "sMember"})
 			check("已发出接回", actionStateActive, 0)
 			sendSessionStarted(t, conn, resumed, "sLead", "sMember")
 			waitFor(t, func() bool { return mustResumeRecord(t, a, "sLead").Result == "ok" }, "host was not resumed")
