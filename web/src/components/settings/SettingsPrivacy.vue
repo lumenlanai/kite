@@ -26,6 +26,8 @@ async function confirmLogout() {
   askLogout.value = false
   try {
     await auth.logout()
+  } catch {
+    auth.markUnauthed() // 服务端没退成也离开控制台：登录页见到已登录的人会直接送走
   } finally {
     // 注销成功即离开控制台——设置弹框须一并关掉，否则会浮在登录页之上（迁入弹框后新增的收尾，
     // 原 PrivacyRightsView 是整页、跳转即天然销毁，无此问题）。
