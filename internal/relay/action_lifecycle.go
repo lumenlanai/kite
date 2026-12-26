@@ -12,6 +12,7 @@ import (
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // 代号行动的生命周期：没人主持、回到进行中和 24 小时提醒。
@@ -46,6 +47,26 @@ func sessionHosts(s Session) bool {
 	return false
 }
 
+// awaitingUpgradeResume：电脑更新关掉了这个对话，它在关停名单上、还等着接回。
+// 只看落库的名单记录和时刻，relay 重启后同样成立；过了时限就不再算数。
+func (a *App) awaitingUpgradeResume(s Session, now time.Time) bool {
+	r := s.AutoUpgradeResume
+	if r == nil || r.ListKey == "" {
+		return false
+	}
+	// 已结束的只认更新造成的结束：用户自己结束的、接不回来的不在此列。
+	if s.EndedAt != nil && (!s.Resumable || s.Code != wire.DSRErrorDaemonUpgrading && s.Code != "daemon_restart") {
+		return false
+	}
+	switch r.Result {
+	case upgradeResumePlanned: // 等电脑更新完
+		return now.Sub(r.DecidedAt) <= fleetUpdatePolicy.ResumeTTL
+	case upgradeResumePending: // 已发出接回，等对话起来
+		return now.Sub(r.At) <= a.upgradeActionResumeConfirm
+	}
+	return false
+}
+
 // mainHosted：行动此刻有没有主对话在主持。
 func (a *App) mainHosted(t AgentTask) bool {
 	if t.MainSessionID == "" {
@@ -56,7 +77,8 @@ func (a *App) mainHosted(t AgentTask) bool {
 		// 刚派出去、daemon 还没回 session.started：算主持中，别抢在它前面判没人主持。
 		return a.sessions.HasPendingTaskDispatch(t.ID)
 	}
-	return sessionHosts(s) || reconcileAbsentRecoverable(s, a.sessions.now())
+	now := a.sessions.now()
+	return sessionHosts(s) || reconcileAbsentRecoverable(s, now) || a.awaitingUpgradeResume(s, now)
 }
 
 // mainLive：主对话此刻能收输入（在跑），用于决定提醒 / 答复往哪投。

@@ -1,0 +1,12 @@
+{
+  "baseline": "99b0ae4cac1266d650353851dac584330dfe1933",
+  "lanes": {
+    "HOSTED": {
+      "newFunctions": 1,
+      "maxNewFunctions": 2,
+      "netTestLines": 113,
+      "maxNetTestLines": 200,
+      "reason": "电脑更新重启后主持接回期间不算没人主持：一条按真实收帧顺序走更新关停与接回的用例，覆盖过了时限与用户自己结束两种照常提醒。"
+    }
+  }
+}

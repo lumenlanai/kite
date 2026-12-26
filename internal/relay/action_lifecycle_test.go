@@ -5,9 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // ── N2：交接 / 主持没了时，还没送出的成员提醒怎么办 ──────────────────────────────
@@ -67,3 +73,110 @@ func TestResumePackNamesUnreadablePart(t *testing.T) {
 }
 
 // ── 收编 ────────────────────────────────────────────────────────────────────
+
+// 电脑更新重启：主持对话被更新关掉、等着接回的这段时间仍算有人主持；过了时限或用户自己结束才提醒。
+// 帧的先后照真实更新：旧版收到关停 → 回 session.done → 断开 → 新版接入并报健康 → 接回。
+func TestActionStaysHostedAcrossComputerUpdate(t *testing.T) {
+	for _, scenario := range []string{"resumed", "overdue", "user_ended"} {
+		t.Run(scenario, func(t *testing.T) {
+			const machine, from, to = "m1", "v0.1.0", "v9.9.9"
+			ctx := context.Background()
+			a := newTestApp()
+			var elapsed atomic.Int64
+			start := a.sessions.now()
+			a.sessions.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+			a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion = true, to
+			seedOwnedMachine(a, "userA", machine, "")
+			a.registry.SetDaemonVersion(machine, from, "")
+			a.registry.SetUpgradeBlockers(machine, nil)
+			taskID := seedCodenameTask(t, a, "更新接回")
+			// check 先跑一轮清扫，再看行动状态与发给用户的提醒条数。
+			check := func(step, state string, unhosted int) {
+				t.Helper()
+				a.taskEmptySweepLast = time.Time{}
+				a.syncEmptyCompanionTasksThrottled()
+				task, _ := a.taskOf(taskID)
+				rows, err := testLocalNotificationCenter(t, a.notifyStore).List(ctx, "userA", notify.CategorySession, "", 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := 0
+				for _, row := range rows {
+					if strings.Contains(string(row.Payload), "action_unhosted") || strings.Contains(string(row.Payload), "action_submission") {
+						got++
+					}
+				}
+				if task.codenameState() != state || got != unhosted {
+					t.Fatalf("%s: state=%s notices=%d, want %s %d", step, task.codenameState(), got, state, unhosted)
+				}
+			}
+			old := openDaemonWS(t, a, machine)
+			read := make(chan struct{}, 1)
+			old.SetPongHandler(func(string) error { read <- struct{}{}; return nil })
+			writeDaemonFrame(t, old, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Version: from,
+				HasRunningSessions: true, RunningSessions: []string{"sLead", "sMember"},
+				Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2}}))
+			writeDaemonFrame(t, old, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+			startDaemonFrameLog(old).wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeSessionUpgradeDrain }, 5*time.Second)
+			// done 发出对话结束帧，并等云端读完它。
+			done := func(id, code string) {
+				t.Helper()
+				writeDaemonFrame(t, old, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: id, Code: code, Resumable: true}))
+				if err := old.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-read:
+				case <-time.After(5 * time.Second):
+					t.Fatal("session.done was not read")
+				}
+			}
+			if scenario == "user_ended" {
+				done("sLead", wire.SessionEndCloseForced)
+				check("用户结束主持对话", actionStateUnhosted, 1)
+				return
+			}
+			done("sLead", wire.DSRErrorDaemonUpgrading)
+			done("sMember", wire.DSRErrorDaemonUpgrading)
+			_ = old.Close()
+			waitFor(t, func() bool { return !a.hub.DaemonOnline(machine) }, "old daemon still online")
+			check("更新中", actionStateActive, 0)
+			if scenario == "overdue" {
+				elapsed.Store(int64(fleetUpdatePolicy.ResumeTTL + time.Minute))
+				check("过了时限", actionStateUnhosted, 1)
+				check("再清扫一轮", actionStateUnhosted, 1)
+				return
+			}
+			member, _ := a.sessions.Get("sMember")
+			if got := a.memberRecipient(member); got != holdRecipient(taskID) {
+				t.Fatalf("更新中的成员提醒应暂存在会话名下: %q", got)
+			}
+			task, _ := a.taskOf(taskID)
+			if err := a.notifyCredentialSubmission(task, ActionWorkRecord{ID: "sub1", Version: 1}, actionSubmission{LaneKey: "J", Kind: "report"}); err != nil {
+				t.Fatal(err)
+			}
+			check("更新中交来成果", actionStateActive, 0)
+			conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
+			check("新版接入、还没报健康", actionStateActive, 0)
+			sendHealthyFrame(t, conn, to)
+			resumed := expectResumed(t, frames, []string{"sLead", "sMember"})
+			check("已发出接回", actionStateActive, 0)
+			sendSessionStarted(t, conn, resumed, "sLead", "sMember")
+			waitFor(t, func() bool { return mustResumeRecord(t, a, "sLead").Result == "ok" }, "host was not resumed")
+			check("接回后", actionStateActive, 0)
+			entries, err := a.dossier.ListLogTail(ctx, "userA", taskID, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.Contains(entry.Body, "没人主持") {
+					t.Fatalf("状态记录里出现过没人主持: %s", entry.Body)
+				}
+			}
+			member, _ = a.sessions.Get("sMember")
+			if got := a.memberRecipient(member); got != "sLead" {
+				t.Fatalf("接回后的成员提醒应送到主持: %q", got)
+			}
+		})
+	}
+}
