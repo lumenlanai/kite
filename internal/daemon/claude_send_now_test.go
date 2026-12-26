@@ -650,7 +650,7 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 			link := &RelayLink{sup: sup, ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 64)}
 			sup.emit = func(f wire.Frame) { link.send <- linkItem{Frame: f} }
 			sup.interjectFallback = func(cmd wire.TermDeliver) { link.termDeliveries.fallbackInterjection(link, cmd) }
-			dispatch := func(kind string, payload any) {
+			dispatch := func(kind wire.Type, payload any) {
 				t.Helper()
 				frame, err := wire.NewFrame(kind, payload)
 				if err != nil {
