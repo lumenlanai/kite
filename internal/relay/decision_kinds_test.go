@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -934,4 +935,207 @@ func decisionCardRouter(a *App, id Identity) http.Handler {
 	r.POST("/v1/decisions/:id/answer", set, a.postDecisionAnswer)
 	r.POST("/v1/decisions/:id/dismiss", set, a.postDecisionDismiss)
 	return r
+}
+
+// handoffAuth：按票给身份。phone 是手机应用里的本人，phone-other 是另一个账号，other-product 是别的产品的委托票。
+type handoffAuth struct{ stubWebAuthn }
+
+func (handoffAuth) VerifyIdentity(_ context.Context, token string) (Identity, error) {
+	id := Identity{Actor: adminFixtureOwner, Kind: ext.CredentialDelegated, SessionKey: token,
+		Scopes: []string{scopeFleetRead, scopeApprovalsRead, scopeApprovalsWrite}}
+	switch token {
+	case "web":
+		return Identity{Actor: adminFixtureOwner, Kind: credentialWeb}, nil
+	case "phone", "other-product":
+		return id, nil
+	case "phone-other":
+		id.Actor = "user-other"
+		return id, nil
+	}
+	return Identity{}, ErrWebTokenInvalid
+}
+
+type handoffPolicy struct{ managementDelegatedPolicy }
+
+func (handoffPolicy) AppDecisionIdentity(id Identity, scope string) bool {
+	return strings.HasPrefix(id.SessionKey, "phone") && slices.Contains(id.Scopes, scope)
+}
+
+type handoffQuotes struct {
+	ext.RelayPlugin
+	absentHooks
+	reads *int
+}
+
+func (p handoffQuotes) RelayDecisions() ext.RelayDecisions { return p }
+func (p handoffQuotes) DecisionRoute(id string) string {
+	if strings.HasPrefix(id, "pmq_") {
+		return decisionKindMediaQuote
+	}
+	return p.absentHooks.DecisionRoute(id)
+}
+func (p handoffQuotes) ListMediaQuotes(context.Context, string, string) ([]ext.DecisionProjection, error) {
+	*p.reads++
+	return nil, nil
+}
+
+type handoffPlans struct{ ext.DisconnectedProjects }
+
+func (handoffPlans) AcceptancePlans(_ context.Context, owner, _ string) ([]ext.AcceptancePlanConfirmation, error) {
+	if owner != adminFixtureOwner {
+		return nil, nil
+	}
+	return []ext.AcceptancePlanConfirmation{{
+		ConfirmationID: "pc_1", ProjectName: "机密项目名", Digest: "digest-secret", CardVersion: 1,
+		ExpiresAt: time.Date(2099, 1, 2, 3, 4, 5, 0, time.UTC),
+		Items:     []ext.AcceptancePlanItem{{ID: "C1", Statement: "机密方案正文"}},
+	}}, nil
+}
+
+// 只能去网页办的卡：手机应用里的本人声明认得时列得到，只带约定字段，且仍不能在那里答。
+func TestPhoneAppListsWebOnlyCards(t *testing.T) {
+	f := newAdminRelayFixture(t)
+	useTestWebAuthn(f.a, handoffAuth{})
+	f.a.delegatedPolicy = handoffPolicy{}
+	reads := 0
+	f.a.plugins = append(f.a.plugins, handoffQuotes{reads: &reads})
+	f.a.mediaQuotesConfigured = true
+	f.a.projectDocuments = handoffPlans{}
+	f.a.agentKeys = newAgentKeyService(newMemAgentKeyRepo(), &agentKeyStub{state: agentKeyState("rb_keyname", 1, true)})
+
+	if err := f.a.sessions.Start(wire.SessionStarted{SessionID: "s-handoff", MachineID: adminFixtureMachine, Agent: "claude", Vendor: "claude-code", StartedBy: adminFixtureOwner, TUI: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.sessions.SetTitle("s-handoff", "整理服务器"); err != nil {
+		t.Fatal(err)
+	}
+	cred := f.credential()
+	cred.ID, cred.Source, cred.Scopes = "session:s-handoff", "session", []string{"sessions.write"}
+	out, err := f.request(cred, "handoff-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := out["runId"].(string)
+	f.expectDown(wire.TypeAdminRunPrepare)
+	f.a.handleDaemonFrame(adminFixtureMachine, mustFrame(t, wire.TypeAdminRunPrepared, wire.AdminRunPrepared{
+		RunID: runID, Display: wire.AdminRunDisplay{Summary: map[string]string{"zh": "清掉 ¥98,765 的账单", "en": "Clear ¥98,765"}, Command: "wipe-secret-command", Full: "wipe-secret-command --all"},
+		Fingerprint: strings.Repeat("e", 64), TimeoutSeconds: 30,
+	}))
+	ids := map[string]string{"acceptance_plan": "apc_pc_1", "access": "am_" + runID}
+	for kind, in := range map[string]agentKeyRequest{"agent_key.fill": {Agent: "deepseek", Intent: "replace"}, "agent_key.stop": {Agent: "deepseek"}} {
+		tool := "request"
+		if kind == "agent_key.stop" {
+			tool = "stop"
+		}
+		reply, err := f.a.agentKeys.RequestDecision(context.Background(), adminFixtureOwner, "caller", tool, in)
+		if err != nil || reply.DecisionID == "" {
+			t.Fatalf("%s: %+v %v", kind, reply, err)
+		}
+		ids[kind] = reply.DecisionID
+	}
+
+	list := func(token, query string) (map[string]map[string]any, map[string]any, string) {
+		t.Helper()
+		w := f.web(http.MethodGet, "/v1/decisions?"+query, token, "")
+		var body map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("%s %s: %d %s", token, query, w.Code, w.Body.String())
+		}
+		cards := map[string]map[string]any{}
+		for _, raw := range body["decisions"].([]any) {
+			card := raw.(map[string]any)
+			cards[card["id"].(string)] = card
+		}
+		return cards, body, w.Body.String()
+	}
+	cards, body, raw := list("phone", "kind=all&status=all&caps=other,web_handoff")
+	if len(cards) != 4 || body["unavailableSources"] != nil || !reflect.DeepEqual(body["accessPending"], map[string]any{"total": 1.0, "complete": true}) {
+		t.Errorf("phone list: %s", raw)
+	}
+	want := map[string]map[string]any{
+		"acceptance_plan": {"question": "有一份验收方案等你确认", "createdAt": "0001-01-01T00:00:00Z", "expiresAt": "2099-01-02T03:04:05Z", "asker": map[string]any{"kind": "agent", "name": "Acceptance app"}},
+		"agent_key.fill":  {"question": "智能体请你填写一个密钥", "asker": map[string]any{"kind": "agent", "name": ""}},
+		"agent_key.stop":  {"question": "智能体请你停用一个密钥", "asker": map[string]any{"kind": "agent", "name": ""}},
+		"access":          {"question": "有一项管理员操作等你确认", "sessionId": "s-handoff", "sessionTitle": "整理服务器", "asker": map[string]any{"kind": "agent", "name": "Fixture"}},
+	}
+	for kind, fields := range want {
+		card := cards[ids[kind]]
+		fields["id"], fields["kind"], fields["status"], fields["handoff"] = ids[kind], kind, "pending", "web"
+		// 这几类卡的时刻由服务端当场生成：只要求带着。
+		for _, key := range []string{"createdAt", "expiresAt"} {
+			if _, fixed := fields[key]; !fixed {
+				if _, err := time.Parse(time.RFC3339Nano, fmt.Sprint(card[key])); err != nil {
+					t.Errorf("%s %s: %v", kind, key, card[key])
+				}
+				fields[key] = card[key]
+			}
+		}
+		if !reflect.DeepEqual(card, fields) {
+			t.Errorf("%s card = %v, want %v", kind, card, fields)
+		}
+		if single, _, _ := list("phone", "kind="+kind+"&caps=web_handoff"); len(single) != 1 || single[ids[kind]] == nil {
+			t.Errorf("kind=%s: %v", kind, single)
+		}
+	}
+	for _, secret := range []string{"98,765", "wipe-secret-command", "机密项目名", "机密方案正文", "digest-secret", "rb_keyname", "deepseek"} {
+		if strings.Contains(raw, secret) {
+			t.Errorf("phone list leaks %q: %s", secret, raw)
+		}
+	}
+	if quotes, _, _ := list("phone", "kind=media_quote&caps=web_handoff"); len(quotes) != 0 || reads != 0 {
+		t.Errorf("phone media quotes: %v, reads %d", quotes, reads)
+	}
+	list("web", "kind=media_quote&caps=web_handoff")
+	if reads != 1 {
+		t.Errorf("web media quote reads = %d", reads)
+	}
+
+	// 不带 caps、别的账号、别的产品：一张也没有。
+	for _, tc := range [][2]string{{"phone", ""}, {"phone-other", "&caps=web_handoff"}, {"other-product", "&caps=web_handoff"}} {
+		if got, _, raw := list(tc[0], "kind=all"+tc[1]); len(got) != 0 {
+			t.Errorf("%v: %s", tc, raw)
+		}
+	}
+	// 网页本人带不带 caps 一样。
+	_, _, plain := list("web", "kind=all")
+	if _, _, with := list("web", "kind=all&caps=web_handoff"); with != plain || !strings.Contains(plain, "wipe-secret-command") {
+		t.Errorf("web list changed with caps:\n%s\n%s", plain, with)
+	}
+	// 远程凭据进不了这个入口；即便带着凭据身份走到这里也不多列。
+	if w := f.web(http.MethodGet, "/v1/decisions?kind=all&caps=web_handoff", "remote-credential", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("remote credential: %d %s", w.Code, w.Body.String())
+	}
+	agent := gin.New()
+	agent.GET("/v1/decisions", func(c *gin.Context) { c.Set("agentCredential", true) }, f.a.webAuth(), f.a.getDecisions)
+	req := httptest.NewRequest(http.MethodGet, "/v1/decisions?kind=all&caps=web_handoff", nil)
+	req.Header.Set("Authorization", "Bearer phone")
+	w := httptest.NewRecorder()
+	agent.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"decisions":[]`) {
+		t.Errorf("agent context: %d %s", w.Code, w.Body.String())
+	}
+
+	// 列得到不等于能答：答复入口仍回原来的拒绝码。
+	for _, tc := range []struct {
+		id, op string
+		status int
+		code   string
+	}{
+		{ids["acceptance_plan"], "answer", 403, "answer_in_app"},
+		{ids["acceptance_plan"], "dismiss", 409, "decision_kind_mismatch"},
+		{ids["agent_key.fill"], "answer", 409, "decision_kind_mismatch"},
+		{ids["agent_key.fill"], "dismiss", 403, "execution_denied"},
+		{ids["agent_key.stop"], "answer", 409, "decision_kind_mismatch"},
+		{ids["agent_key.stop"], "dismiss", 403, "execution_denied"},
+		{ids["access"], "answer", 409, "decision_kind_mismatch"},
+		{ids["access"], "dismiss", 409, "decision_kind_mismatch"},
+		// 报价的答复由云版处理；核心这份没装它，照旧回找不到。
+		{"pmq_mq_1", "answer", 404, "not_found"},
+		{"pmq_mq_1", "dismiss", 409, "decision_kind_mismatch"},
+	} {
+		w := f.web(http.MethodPost, "/v1/decisions/"+tc.id+"/"+tc.op, "phone", `{"answer":"confirm"}`)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), `"error":"`+tc.code+`"`) {
+			t.Errorf("%s %s: %d %s", tc.op, tc.id, w.Code, w.Body.String())
+		}
+	}
 }

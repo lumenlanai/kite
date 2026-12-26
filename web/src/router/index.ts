@@ -1,14 +1,14 @@
 import { createRouter, createWebHistory, type LocationQueryRaw, type RouteLocationRaw, type RouteRecordRaw, type RouteRecordSingleView, type Router } from 'vue-router'
 import { config } from '../api/config'
 import { isNarrowViewport } from '../composables/useViewport'
-import { isMobileKeptRoute } from '../util/mobileHandoff'
+import { consoleOpensHere, isMobileKept, trackMobileVisit } from '../util/mobileHandoff'
 import { useAuthStore } from '../stores/auth'
 import { legacyRedirectRoutes } from './legacyRedirects'
 import { homeLocation } from './home'
 import { campaignQuery } from './campaignQuery'
 import { settingsIntentLanding } from '../lib/notifyTarget'
 import type { KitePlugin } from '@lumenlanai/kite-web'
-import { analyticsHook, kiteCap, shellsHook } from '@lumenlanai/kite-web/hooks'
+import { analyticsHook } from '@lumenlanai/kite-web/hooks'
 
 // 公开路由（不入登录守卫）：登录入口 + OAuth 回调 + 政策全文（微信爬虫 / 未登录可读，
 // 同意门链接 /policy/:kind 须在未登录态也能打开）。
@@ -43,8 +43,9 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // MCP 服务「网页登录授权」的回调（需登录；整页、不套控制台外壳）：完成绑定后跳回设置里对应服务的绑定弹框。
     { path: '/mcp/oauth/callback/:issuerKey?', name: 'mcp-oauth-callback', component: () => import('../views/McpOAuthCallback.vue'), meta: { gate: true } },
     // 首页：有机器 → 行动页，没有机器 → 设备页（空态教你安装与连入）；query（弹框意图等）原样带过去。
+    // 手机上带着「等你决定」来的留在这里只开弹框，不分流。
     // 机器列表已到就在守卫里直接分流；还没到先落「正在打开」占位页，到了再 replace（不设超时、不先跳错页）。
-    { path: '/', name: 'home', component: () => import('../views/HomeGate.vue'), beforeEnter: (to) => homeLocation(to.query) ?? true },
+    { path: '/', name: 'home', component: () => import('../views/HomeGate.vue'), beforeEnter: (to) => (!consoleOpensHere() && isMobileKept(to)) || (homeLocation(to.query) ?? true) },
     // 设备页由版本插件登记（公网：电脑与语音助手设备硬件并成一页；团队：只列工作空间），这里没有。
     // 会话并进行动：会话页退役，每个会话都是行动列表里的一行；/session 是一跳重定向（legacyRedirects.ts）。
     // 机器文件管理：现在在设备页打开那台机器的文件。旧深链薄重定向 → 设备页带选中机 + 打开文件的意图，不 404。
@@ -144,12 +145,16 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 窄屏上控制台整体交给手机应用：未登录的人在手机上打开云鸢，先把他送去登录页是错的——
     // 他此刻要的是「手机上用什么」，不是一个登录框（生产实测就是这样：手机上打开看到的是登录框）。
     // 放行后由 App.vue 渲染手机应用入口页；功能性页面（登录 / 回调 / 政策 / 帮助 / 邀请 / 支付回跳 /
-    // 调试地址失效）不在此列，照旧要求登录——分享邀请正是靠这条链在手机上承接的。
-    if (shellsHook().zhaoye && !kiteCap('narrowKeepsConsole') && isNarrowViewport() && !isMobileKeptRoute(to.name)) return true
+    // 调试地址失效）与带着明确目的的地址不在此列，照旧要求登录——分享邀请正是靠这条链在手机上承接的。
+    if (!consoleOpensHere() && !isMobileKept(to)) return true
     // 推广参数跟着去登录页：之后记来源时读的是登录页自己的地址，参数只留在 redirect 里就丢了。
     // 暂时连不上账号中心 / 本人在账号中心断开了本应用：把原因带给登录门，不当成普通未登录。
     const reason = auth.unreachable ? 'unreachable' : auth.loginReason
     return { name: 'login', query: { redirect: to.fullPath, ...(reason ? { reason } : {}), ...campaignQuery(to.query) } }
+  })
+
+  router.afterEach((to, _from, failure) => {
+    if (!failure) trackMobileVisit(to)
   })
 
   // 埋点 page_view：导航完成后上报，page = 路由 name（稳定、不含 id/query 敏感值）。

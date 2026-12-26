@@ -7,6 +7,7 @@ import { useConnStore } from '../stores/conn'
 import { useFleetStore } from '../stores/fleet'
 import { setUnauthorizedHandler, type AuthProvider } from './auth'
 import type { KitePlugin } from './plugin'
+import { returnAddress } from '../util/mobileHandoff'
 import { bootKiteApp, createKiteApp, kiteRouterOf } from './createKiteApp'
 
 /** 一个版本的入口：身份提供方、插件，以及挂载前要先加载的版本资源。 */
@@ -55,6 +56,6 @@ export function installUnauthorizedRedirect(app: App): void {
     auth.markUnauthed()
     const cur = router.currentRoute.value
     if (cur.name === 'login' || cur.name === 'callback') return
-    void router.replace({ name: 'login', query: { redirect: cur.fullPath, reason: reason === 'disconnected' ? 'disconnected' : 'expired' } })
+    void router.replace({ name: 'login', query: { redirect: returnAddress(cur), reason: reason === 'disconnected' ? 'disconnected' : 'expired' } })
   })
 }

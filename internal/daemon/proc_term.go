@@ -908,10 +908,10 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		ps.lifecycleRunID = meta.lifecycleRunID
 		ps.configureConv(meta.vendor, opencodeVersionRe.FindString(ocFeatures.Version))
 		if emitStarted && !resuming {
-			if meta.initialDeliveryID == "" {
+			if meta.initialDeliveryID == "" && meta.initialPrompt != "" {
 				ps.expectInitialPrompt(meta.initialPrompt, meta.initialPromptClass)
 			} else if initialCmd.DeliveryID == "" {
-				// 首条没随启动参数送入（超长、智能体不支持）：云端随后按送达发来，配对只在那时登记一份。
+				// 首条没随启动参数送入（超长、智能体不支持、带暂存附件——后者启动帧里只有类别）：云端随后按送达发来，配对只在那时登记一份。
 				ps.initialClass = meta.initialPromptClass
 			} else {
 				var asFile []string

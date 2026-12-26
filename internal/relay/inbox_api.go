@@ -69,6 +69,7 @@ func (a *App) extraDecisionKinds() []string {
 //	kind=release 只列智能体请你确认的发布 / 退回；
 //	kind=secret 只列智能体请你粘贴的密钥请求（只给本人网页或手机应用用户委托身份，只有元数据）；kind=all 全都列。
 //	各张表各按 limit 取再合并，待看记录与申请不会挤掉提问。
+//	caps=web_handoff 且为手机应用里的账号本人时，另列出只能去网页办的验收方案、密钥填写 / 停用与管理员操作（只含约定字段，只列待办）。
 //	委托短票读待看记录须另持有 fleet.read（与 /debug-asks 同档），否则 403。
 func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	kind := strings.TrimSpace(c.DefaultQuery("kind", decisionKindAsk))
@@ -102,12 +103,17 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	ctx := c.Request.Context()
 	out := []decisionView{}
 	var unavailableSources []string
-	if (kind == decisionKindAcceptancePlan || kind == "all") && a.isUserWebSession(c) {
+	handoff := a.wantsWebHandoff(c)
+	if (kind == decisionKindAcceptancePlan || kind == "all") && (a.isUserWebSession(c) || handoff) {
 		plans, err := a.listAcceptancePlans(ctx, actor)
 		if err != nil {
 			unavailableSources = append(unavailableSources, "flicker")
 		} else {
-			out = append(out, acceptancePlanViews(plans, a.textOverlay.Unit("eco.rt.decision.acceptance_asker", nil))...)
+			views := acceptancePlanViews(plans, a.textOverlay.Unit("eco.rt.decision.acceptance_asker", nil))
+			if handoff {
+				views = a.webHandoffViews(ctx, actor, views)
+			}
+			out = append(out, views...)
 		}
 	}
 	if (kind == decisionKindCreateConfirm || kind == "all") && a.decisionUser(c, scopeApprovalsRead) {
@@ -192,13 +198,20 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		}
 		out = append(out, list...)
 	}
-	if a.agentKeys != nil && a.isUserWebSession(c) && (kind == "all" || kind == "agent_key.fill" || kind == "agent_key.stop") {
-		list, err := a.listAgentKeyDecisions(ctx, actor, status == "pending", kind)
-		if err != nil {
+	if a.agentKeys != nil && (a.isUserWebSession(c) || handoff) && (kind == "all" || kind == "agent_key.fill" || kind == "agent_key.stop") {
+		list, err := a.listAgentKeyDecisions(ctx, actor, handoff || status == "pending", kind)
+		switch {
+		case err != nil && handoff:
+			// 附带列出的来源读不到，不连累手机应用本来就看得到的卡。
+			unavailableSources = append(unavailableSources, "agent_keys")
+		case err != nil:
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
 			return
+		case handoff:
+			out = append(out, a.webHandoffViews(ctx, actor, list)...)
+		default:
+			out = append(out, list...)
 		}
-		out = append(out, list...)
 	}
 	// 老行动里在等你答复的提问：只有本人网页或手机应用用户委托身份列得到（其它委托票、远程凭据不列；答复也只给本人）。
 	withActionAsks := (kind == decisionKindActionAsk || kind == "all") && a.decisionUser(c, scopeApprovalsRead)
