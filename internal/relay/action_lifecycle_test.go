@@ -111,25 +111,17 @@ func TestActionStaysHostedAcrossComputerUpdate(t *testing.T) {
 				}
 			}
 			old := openDaemonWS(t, a, machine)
-			read := make(chan struct{}, 1)
-			old.SetPongHandler(func(string) error { read <- struct{}{}; return nil })
 			writeDaemonFrame(t, old, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Version: from,
 				HasRunningSessions: true, RunningSessions: []string{"sLead", "sMember"},
 				Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2}}))
 			writeDaemonFrame(t, old, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 			startDaemonFrameLog(old).wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeSessionUpgradeDrain }, 5*time.Second)
-			// done 发出对话结束帧，并等云端读完它。
+			// done 发出对话结束帧，并等云端处理完：帧是异步处理的，整个处理过程持有电脑的生命周期锁。
 			done := func(id, code string) {
 				t.Helper()
 				writeDaemonFrame(t, old, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: id, Code: code, Resumable: true}))
-				if err := old.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
-					t.Fatal(err)
-				}
-				select {
-				case <-read:
-				case <-time.After(5 * time.Second):
-					t.Fatal("session.done was not read")
-				}
+				waitFor(t, func() bool { s, _ := a.sessions.Get(id); return s.EndedAt != nil }, "session.done was not applied")
+				a.lockMachineLifecycle(machine)()
 			}
 			if scenario == "user_ended" {
 				done("sLead", wire.SessionEndCloseForced)
