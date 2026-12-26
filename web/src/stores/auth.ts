@@ -1,10 +1,12 @@
+import { toRaw } from 'vue'
 import { defineStore } from 'pinia'
 import type { AuthProvider, KiteUser, Session } from '@lumenlanai/kite-web'
 
+// 键取原始对象：开发时 pinia 每次调用动作都换一层新代理当 this，直接拿 this 当键就找不回来。
 const providers = new WeakMap<object, { provider: AuthProvider; unsubscribe?: () => void }>()
 
 function providerFor(store: object): AuthProvider {
-  const binding = providers.get(store)
+  const binding = providers.get(toRaw(store))
   if (!binding) throw new Error('Kite auth provider is not configured')
   return binding.provider
 }
@@ -32,13 +34,13 @@ export const useAuthStore = defineStore('auth', {
   },
   actions: {
     useProvider(provider: AuthProvider) {
-      providers.get(this)?.unsubscribe?.()
+      providers.get(toRaw(this))?.unsubscribe?.()
       this.user = null
       const unsubscribe = provider.subscribe?.((session) => {
         this.user = session?.user ?? null
         if (session) this.unreachable = false
       })
-      providers.set(this, { provider, unsubscribe })
+      providers.set(toRaw(this), { provider, unsubscribe })
     },
 
     // bootstrap：首屏静默续登。返回是否已登录。无论结果都置 ready=true（守卫已可判定）。
