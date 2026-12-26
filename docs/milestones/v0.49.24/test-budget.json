@@ -1,0 +1,12 @@
+{
+  "baseline": "2d542e299041ed91552cd9669c1471d8c975edd8",
+  "lanes": {
+    "MEMBER_NOTICE_QUEUE": {
+      "newFunctions": 1,
+      "maxNewFunctions": 2,
+      "netTestLines": 112,
+      "maxNetTestLines": 160,
+      "reason": "成员提醒没被当前轮取走时不再进用户消息队列：一条走真实收帧入口的用例，覆盖换编号与同编号两种重送，钉住提醒只写一次、之后的用户消息能送进终端；已有用例里补用户立即发送仍按原样退回的断言。"
+    }
+  }
+}
