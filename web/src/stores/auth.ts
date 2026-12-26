@@ -96,12 +96,8 @@ export const useAuthStore = defineStore('auth', {
     },
 
     async logout() {
-      // 服务端没退成也清掉本地登录态：登录页见到已登录的人会直接送走，主动退出的人就停不下来了。
-      try {
-        await providerFor(this).logout()
-      } finally {
-        this.user = null
-      }
+      await providerFor(this).logout()
+      this.user = null
     },
   },
 })

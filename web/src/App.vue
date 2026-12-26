@@ -76,6 +76,8 @@ const idleGuard = useIdleTimeout({
 async function doIdleLogout() {
   try {
     await auth.logout()
+  } catch {
+    auth.markUnauthed() // 服务端没退成也锁上：登录页见到已登录的人会直接送走
   } finally {
     void router.push({ name: 'login', query: { reason: 'idle' } })
   }

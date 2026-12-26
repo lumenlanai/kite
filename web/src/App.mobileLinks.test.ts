@@ -1,12 +1,11 @@
 // 手机上打开带着明确目的的地址：没登录先登录、回到完整原地址，再直接看到那件事；没有目的的首页仍是手机应用下载页。
 // 走真实的路由、守卫与 App；整页去账号中心再回来 = 卸掉应用、从回调地址重新启动。
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { h, onMounted, type App } from 'vue'
 import { useRoute } from 'vue-router'
 import { kiteRouterOf, type AuthProvider, type KitePlugin } from '@lumenlanai/kite-web'
 import { config } from './api/config'
 import { bootKiteApp, createKiteApp } from './kite-core/createKiteApp'
-import { useAuthStore } from './stores/auth'
 
 const user = { id: 'u1', nickname: 'Lin', avatarUrl: '', role: 'user', adminLevel: '' }
 const at = '2026-12-20T09:00:00Z'
@@ -36,6 +35,7 @@ const plugin: KitePlugin = {
   secrets: { answering: () => false, openRequest: () => {}, openRequestById },
 }
 const login = vi.fn(async (_returnTo?: string) => {})
+const logout = vi.fn(async () => {})
 let app: App | undefined
 async function open(address: string, signedIn: boolean) {
   app?.unmount()
@@ -44,7 +44,7 @@ async function open(address: string, signedIn: boolean) {
   const auth: AuthProvider = {
     bootstrap: async () => (signedIn ? { user } : null),
     login,
-    logout: async () => { localStorage.removeItem('kite.auth.signedIn'); throw new Error('offline') },
+    logout,
     accessToken: async () => 'tok',
     issuer: () => ({ baseURL: 'https://account.test', host: 'account.test', clientId: 'kiteapp' }),
     completeLogin: async () => ({ session: { user }, redirect: login.mock.calls.at(-1)?.[0] ?? '/' }),
@@ -57,6 +57,7 @@ const find = (selector: string) => document.body.querySelector<HTMLElement>(sele
 const seen = (selector: string) => vi.waitFor(() => expect(find(selector), selector).not.toBeNull(), { timeout: 20_000 })
 const width = (px: number) => Object.defineProperty(window, 'innerWidth', { value: px, configurable: true })
 
+beforeAll(() => import('./views/LoginView.vue')) // 首次载入页面代码的耗时不算进某一条用例
 beforeEach(() => {
   config.mock = false
   login.mockClear()
@@ -70,6 +71,7 @@ beforeEach(() => {
 afterEach(() => {
   app?.unmount()
   app = undefined
+  window.__KITE_RUNTIME__ = undefined
   localStorage.clear()
   sessionStorage.clear()
   vi.unstubAllGlobals()
@@ -127,10 +129,27 @@ it('已登录的人打开登录页直接去站内的目标，站外写法一律�
   expect(login).not.toHaveBeenCalled()
   expect(sessionStorage.getItem('kite.auth.autoResumeAt')).toBeNull()
 
-  const router = kiteRouterOf(app!)
-  await app!.runWithContext(() => useAuthStore()).logout().catch(() => {})
-  await router.push({ name: 'login' })
-  await seen('button.login__btn')
-  expect(router.currentRoute.value.name).toBe('login')
+  // 头像菜单里退出；空闲太久自动退出，退出请求没成也一样停在登录页，不被送回控制台。
+  const leave = {
+    menu: async () => {
+      await seen('[data-testid="user-menu"]')
+      find('[data-testid="user-menu"]')!.click()
+      await seen('[data-testid="user-menu-list"] .logout')
+      logout.mockImplementationOnce(async () => { localStorage.removeItem('kite.auth.signedIn') })
+      find('[data-testid="user-menu-list"] .logout')!.click()
+    },
+    idle: async () => {
+      logout.mockRejectedValueOnce(new Error('offline'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    },
+  }
+  for (const how of ['menu', 'idle'] as const) {
+    window.__KITE_RUNTIME__ = how === 'idle' ? { idleTimeoutMs: 1, strictAuth: true } : undefined
+    const router = await open('/debug', true)
+    await seen('[data-testid="debug-hub"]')
+    await leave[how]()
+    await seen('button.login__btn')
+    expect(router.currentRoute.value.name, how).toBe('login')
+  }
   expect(login).not.toHaveBeenCalled()
 }, 60_000)
