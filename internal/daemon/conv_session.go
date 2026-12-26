@@ -106,9 +106,7 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 // 记录里读到那一条输入时按登记的类别认成云鸢送的话，并落配对账本——重启 / 重放后不会变回用户气泡。
 // 类别不认识、或没有类别（用户自己写的首条）就不登记。
 func (s *ptySession) expectInitialPrompt(prompt, class string) {
-	switch class {
-	case wire.ConvClassResume, wire.ConvClassDispatch, wire.ConvClassHandoff:
-	default:
+	if !isKiteInitialClass(class) {
 		return
 	}
 	if s.convPairing == nil || strings.TrimSpace(prompt) == "" {
@@ -116,6 +114,15 @@ func (s *ptySession) expectInitialPrompt(prompt, class string) {
 	}
 	// 不带路径与偏移：首条 prompt 是这个会话记录里最早的输入，只按文字配。
 	s.convPairing.Expect(convproj.Delivery{ID: "start:" + s.sessionID, Text: prompt, Sender: wire.ConvSender{Kind: wire.ConvSenderSystem, Class: class}})
+}
+
+// isKiteInitialClass：这类首条 prompt 是云鸢替用户送入的话。
+func isKiteInitialClass(class string) bool {
+	switch class {
+	case wire.ConvClassResume, wire.ConvClassDispatch, wire.ConvClassHandoff:
+		return true
+	}
+	return false
 }
 
 // convPairer 把送达事务的「待配对」登记交给对话投影：气泡里的文字与附件从这里取，配对进展由 PairSink 回到 pairNote。
