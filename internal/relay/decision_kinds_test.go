@@ -793,7 +793,7 @@ func TestCreationConfirmationCanvas(t *testing.T) {
 	}
 }
 
-// handoffAuth：按票给身份。zhaoye 是手机应用里的本人，zhaoye-other 是另一个账号，other-product 是别的产品的委托票。
+// handoffAuth：按票给身份。phone 是手机应用里的本人，phone-other 是另一个账号，other-product 是别的产品的委托票。
 type handoffAuth struct{ stubWebAuthn }
 
 func (handoffAuth) VerifyIdentity(_ context.Context, token string) (Identity, error) {
@@ -802,9 +802,9 @@ func (handoffAuth) VerifyIdentity(_ context.Context, token string) (Identity, er
 	switch token {
 	case "web":
 		return Identity{Actor: adminFixtureOwner, Kind: credentialWeb}, nil
-	case "zhaoye", "other-product":
+	case "phone", "other-product":
 		return id, nil
-	case "zhaoye-other":
+	case "phone-other":
 		id.Actor = "user-other"
 		return id, nil
 	}
@@ -814,7 +814,7 @@ func (handoffAuth) VerifyIdentity(_ context.Context, token string) (Identity, er
 type handoffPolicy struct{ managementDelegatedPolicy }
 
 func (handoffPolicy) AppDecisionIdentity(id Identity, scope string) bool {
-	return strings.HasPrefix(id.SessionKey, "zhaoye") && slices.Contains(id.Scopes, scope)
+	return strings.HasPrefix(id.SessionKey, "phone") && slices.Contains(id.Scopes, scope)
 }
 
 type handoffQuotes struct {
@@ -904,7 +904,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		}
 		return cards, body, w.Body.String()
 	}
-	cards, body, raw := list("zhaoye", "kind=all&status=all&caps=other,web_handoff")
+	cards, body, raw := list("phone", "kind=all&status=all&caps=other,web_handoff")
 	if len(cards) != 4 || body["unavailableSources"] != nil || !reflect.DeepEqual(body["accessPending"], map[string]any{"total": 1.0, "complete": true}) {
 		t.Errorf("phone list: %s", raw)
 	}
@@ -929,7 +929,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		if !reflect.DeepEqual(card, fields) {
 			t.Errorf("%s card = %v, want %v", kind, card, fields)
 		}
-		if single, _, _ := list("zhaoye", "kind="+kind+"&caps=web_handoff"); len(single) != 1 || single[ids[kind]] == nil {
+		if single, _, _ := list("phone", "kind="+kind+"&caps=web_handoff"); len(single) != 1 || single[ids[kind]] == nil {
 			t.Errorf("kind=%s: %v", kind, single)
 		}
 	}
@@ -938,7 +938,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 			t.Errorf("phone list leaks %q: %s", secret, raw)
 		}
 	}
-	if quotes, _, _ := list("zhaoye", "kind=media_quote&caps=web_handoff"); len(quotes) != 0 || reads != 0 {
+	if quotes, _, _ := list("phone", "kind=media_quote&caps=web_handoff"); len(quotes) != 0 || reads != 0 {
 		t.Errorf("phone media quotes: %v, reads %d", quotes, reads)
 	}
 	list("web", "kind=media_quote&caps=web_handoff")
@@ -947,7 +947,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 	}
 
 	// 不带 caps、别的账号、别的产品：一张也没有。
-	for _, tc := range [][2]string{{"zhaoye", ""}, {"zhaoye-other", "&caps=web_handoff"}, {"other-product", "&caps=web_handoff"}} {
+	for _, tc := range [][2]string{{"phone", ""}, {"phone-other", "&caps=web_handoff"}, {"other-product", "&caps=web_handoff"}} {
 		if got, _, raw := list(tc[0], "kind=all"+tc[1]); len(got) != 0 {
 			t.Errorf("%v: %s", tc, raw)
 		}
@@ -964,7 +964,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 	agent := gin.New()
 	agent.GET("/v1/decisions", func(c *gin.Context) { c.Set("agentCredential", true) }, f.a.webAuth(), f.a.getDecisions)
 	req := httptest.NewRequest(http.MethodGet, "/v1/decisions?kind=all&caps=web_handoff", nil)
-	req.Header.Set("Authorization", "Bearer zhaoye")
+	req.Header.Set("Authorization", "Bearer phone")
 	w := httptest.NewRecorder()
 	agent.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"decisions":[]`) {
@@ -989,7 +989,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		{"pmq_mq_1", "answer", 404, "not_found"},
 		{"pmq_mq_1", "dismiss", 409, "decision_kind_mismatch"},
 	} {
-		w := f.web(http.MethodPost, "/v1/decisions/"+tc.id+"/"+tc.op, "zhaoye", `{"answer":"confirm"}`)
+		w := f.web(http.MethodPost, "/v1/decisions/"+tc.id+"/"+tc.op, "phone", `{"answer":"confirm"}`)
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), `"error":"`+tc.code+`"`) {
 			t.Errorf("%s %s: %d %s", tc.op, tc.id, w.Code, w.Body.String())
 		}
