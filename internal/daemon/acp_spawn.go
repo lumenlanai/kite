@@ -335,7 +335,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		NoteConvShape: p.noteConvShape,
 	})
 	s.turnArbiter = p.sessionTurnArbiter(sessionID, meta.vendor)
-	s.lifecycleRunID = meta.lifecycleRunID
+	s.lifecycleRunID, s.initialClass = meta.lifecycleRunID, meta.initialPromptClass
 	deferredTerminal := meta.run != nil && meta.run.runID != ""
 	if deferredTerminal {
 		s.terminalOwner.Store(acpTerminalDeferred)
@@ -984,7 +984,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		// Compatibility with pre-upgrade state files. Remove in the next release.
 		launchModel = st.Model
 	}
-	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed, initialPromptClass: st.InitialPromptClass}
 	if cmd.PermissionResolve {
 		meta.applyResolvedPermission(permission, fingerprint)
 	}

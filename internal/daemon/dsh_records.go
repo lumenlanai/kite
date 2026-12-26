@@ -443,6 +443,8 @@ type dshStateDoc struct {
 	Workspace      string         `json:"workspace,omitempty"`
 	Asks           []dshAskRecord `json:"asks,omitempty"`
 	IgnoredUpdates map[string]int `json:"ignoredUpdates,omitempty"`
+	// InitialPromptClass：首条开场的类别。开场还没送到就重启时，接回后靠它认出这一条。
+	InitialPromptClass string `json:"initialPromptClass,omitempty"`
 }
 
 // errDSHStateCorrupt：dsh-state 存在但读不出来。续接据此显式失败并说明原因，而不是装作没有记录。

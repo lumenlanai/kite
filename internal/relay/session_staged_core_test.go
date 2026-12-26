@@ -778,3 +778,56 @@ func TestStagedNativeQueueWithdrawCorePath(t *testing.T) {
 		t.Fatalf("OpenCode 应恰好两帧 ESC：%v", keys)
 	}
 }
+
+// 撤回没确认（落「请求撤回」时记录已经变了）：网页与 MCP 都如实回 withdraw_unconfirmed，不下发撤回帧。
+func TestWithdrawUnconfirmedSaysSo(t *testing.T) {
+	e := newStagedCoreEnv(t)
+	if code, out := e.call(http.MethodPost, "", map[string]any{"id": "m1", "text": "先看测试"}); code != http.StatusAccepted {
+		t.Fatalf("发送 %d %v", code, out)
+	}
+	if code, out := e.call(http.MethodPost, "/m1/send", map[string]any{"rev": e.rev}); code != http.StatusOK {
+		t.Fatalf("立即发送 %d %v", code, out)
+	}
+	d, ok := e.delivery("m1")
+	if !ok {
+		t.Fatal("m1 没有交给送达入口")
+	}
+	did := daemonDeliveryID(d)
+	e.daemonSays(wire.TermDelivered{DeliveryID: did, Outcome: wire.DeliverReady})
+	gen := e.awaitGeneration(did)
+	e.daemonSays(wire.TermDelivered{DeliveryID: did, Generation: gen, Outcome: wire.DeliverWritten})
+	e.waitDelivery("m1", "应记为已写入", func(d sessionDelivery) bool { return d.State == "done" && d.Outcome == wire.DeliverWritten })
+	collectDaemonFrames(e.dc)
+
+	// 时钟接缝：handler 读出记录之后、写入之前，让记录在它手里过期（别处把它改回了在途）。
+	store := e.app.deliveries
+	key := deliveryKey("user-"+stagedCoreUser, e.sid, "m1")
+	setState := func(state string) {
+		if store.mu.TryLock() {
+			row := store.deliveries[key]
+			row.State = state
+			store.deliveries[key] = row
+			store.mu.Unlock()
+		}
+	}
+	later := time.Now().Add(2 * writtenWithdrawAfter)
+	store.now = func() time.Time { setState("inflight"); return later }
+
+	req := httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+e.sid+"/messages/m1", nil)
+	req.Header.Set("Authorization", "Bearer "+stagedCoreUser)
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
+	if w.Code != http.StatusGatewayTimeout || !strings.Contains(w.Body.String(), `"withdraw_unconfirmed"`) {
+		t.Fatalf("网页撤回应 504 withdraw_unconfirmed，got %d %s", w.Code, w.Body.String())
+	}
+	setState("done")
+	_, err := e.app.sessionToolWrite(context.Background(), "user-"+stagedCoreUser, sessiontools.Withdraw, json.RawMessage(`{"sessionId":"s1","deliveryId":"m1"}`))
+	if err == nil || err.Error() != "withdraw_unconfirmed" || mcpErrorText(err) == err.Error() {
+		t.Fatalf("MCP 撤回应回 withdraw_unconfirmed 并带说明，got %v / %q", err, mcpErrorText(err))
+	}
+	for _, f := range collectDaemonFrames(e.dc) {
+		if f.Type == wire.TypeTermDeliveryCancel {
+			t.Fatal("撤回没确认时不该下发撤回帧")
+		}
+	}
+}

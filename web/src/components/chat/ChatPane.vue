@@ -666,7 +666,9 @@ async function onWithdraw(deliveryId: string) {
   // 停在 Claude 排队里的：退回待发送，不往输入框里放。
   if (queueWithdrawView.value !== 'none' && isInNativeQueue(rec)) return withdrawQueue(id, deliveryId)
   const r = await deliveries.cancel(id, deliveryId)
-  if (r !== 'withdrawn' || id !== sid.value) return
+  if (id !== sid.value) return
+  if (typeof r === 'object' && r.refused === 'withdraw_unconfirmed') toastError(chatWords.value.delWithdrawUnconfirmed)
+  if (r !== 'withdrawn') return
   restoreDraftFrom(rec, deliveryId)
 }
 
