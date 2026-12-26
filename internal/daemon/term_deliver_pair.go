@@ -147,10 +147,14 @@ func (s *ptySession) pairExpect(cmd wire.TermDeliver, spec attachmentSpec, paste
 	if s.pairer == nil {
 		return
 	}
+	sender := convSenderOf(cmd.Source)
+	if cmd.Initial && isKiteInitialClass(s.initialClass) {
+		sender = wire.ConvSender{Kind: wire.ConvSenderSystem, Class: s.initialClass}
+	}
 	s.pairer.Expect(pairExpectation{
 		ID: cmd.DeliveryID, Text: cmd.Text, Images: pasted,
 		Attachments: convAttachmentsOf(cmd.Attachments, spec, asFile),
-		Sender:      convSenderOf(cmd.Source),
+		Sender:      sender,
 	})
 }
 
