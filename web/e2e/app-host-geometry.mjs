@@ -592,12 +592,12 @@ await Promise.all(Object.keys(SIZES).flatMap((size) => COMBOS.map(([theme, lang]
     await F.locator(sel).first().waitFor({ timeout: 10_000 })
   }
   const checks = (name, open) => deliveryChecks(page, F, tag, name, open, 'release')
-  const PARTS = '.rc, .rc > *, .sb > i, .release-table, .release-table tr'
+  const PARTS = '.rc, .rc > *, .rc-title, .rc-time, .rc-acts, .rc-link, .sb > i, .release-table, .release-table tr'
   const spots = () => rects(F, PARTS)
   await F.locator(T('release-products')).waitFor({ timeout: 25_000 })
   await checks('products')
   let first
-  for (const name of ['running', 'step_failed', 'result_unknown', 'vendor_unreachable', 'maybeOn', 'cleanup_failed', 'open', 'awaiting_approval', 'long']) {
+  for (const name of ['running', 'step_failed', 'result_unknown', 'vendor_unreachable', 'maybeOn', 'cleanup_failed', 'open', 'awaiting_approval', 'three', 'succeeded', 'long']) {
     await goto(`/${name}`, `.rc[data-state]`)
     await F.locator(`${T('release-history')} tr`).first().waitFor()
     await checks(name)

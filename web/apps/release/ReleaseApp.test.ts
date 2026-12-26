@@ -89,12 +89,15 @@ describe('发布应用', () => {
       const w = await show(`/${path}`)
       const seen = [w.get('[data-testid="release-state"]').text(), w.get('[data-testid="release-note"]').element.textContent, w.findAll('[data-testid="release-actions"] button').map((b) => b.text())]
       expect(seen, path).toEqual([state, note, buttons])
+      // 最该点的最多一个，停止类从不突出
+      expect(w.findAll('[data-testid="release-actions"] .is-primary').map((b) => b.text()), path).toEqual(buttons.slice(0, 1).filter((b) => !['暂停', '停止'].includes(b)))
     }
     const on = await show('/open')
     expect(on.get('[data-testid="release-note"]').text()).toMatch(/^\d\d:\d\d 自动关闭，已花约 ¥0\.12$/)
     expect(on.findAll('[data-testid="release-actions"] button').map((b) => b.text())).toEqual(['打开', '现在关闭'])
     // 收尾里的步骤不算第几步
     expect(on.get('[data-testid="release-card"]').text()).toContain('第 4 步，共 4 步')
+    expect(on.get('[data-testid="release-time"]').text()).toMatch(/^验收环境\d+月\d+日 \d\d:\d\d · 用时 \d\d:\d\d$/)
     const left = await show('/cleanup_failed')
     expect(left.get('[data-testid="release-card"]').text()).not.toContain('第')
     // 没清理完仍占着，不能再开始一次
@@ -161,7 +164,7 @@ describe('发布应用', () => {
     await click(w, '[data-testid="release-content"]')
     expect(took()).toEqual(['get_flow_run example-release plan', 'get_flow example/release'])
     // 确认卡与授权弹框都请云鸢打开，只带这次运行的编号
-    await click(await show('/asking/asking-environment'), '[data-testid="release-card-open"]')
+    await click(await show('/asking/asking-environment'), '[data-act="card"]')
     await click(await show('/succeeded/succeeded-release'), '[data-testid="release-grant"]')
     expect(opened).toEqual([{ target: 'flow.card', runId: 'asking-environment' }, { target: 'flow.grant', runId: 'succeeded-release' }])
   })

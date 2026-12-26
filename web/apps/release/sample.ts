@@ -27,6 +27,8 @@ export function sampleHost({ empty = false, no = '', act = '' } = {}) {
   const long = runsByState.running
   const scenes: Record<string, FlowRun[]> = {
     example: [runsByState.running, environmentRuns.open], ...Object.fromEntries(Object.entries({ ...runsByState, ...runsByReason, ...environmentRuns }).map(([k, r]) => [k, [r]])),
+    // 有步骤、一次都没跑过；能点的有三个
+    never: [runsByState.running, environmentRuns.open], three: [{ ...runsByReason.step_failed, needsUser: true }],
     long: [{ ...long, steps: Array.from({ length: 40 }, (_, i) => ({ ...long.steps[i < 23 ? 0 : i === 23 ? 2 : 3], stepId: `s${i + 1}`, label: { zh: `第 ${i + 1} 项检查`, en: `Check ${i + 1}` } })) }],
   }
   const products = Object.entries(scenes).map(([id, list], i) => {
@@ -46,7 +48,7 @@ export function sampleHost({ empty = false, no = '', act = '' } = {}) {
   const refuse = (code: string): never => { throw Object.assign(new Error(code), { code }) }
   function past(productId: string): FlowRunSummary[] {
     const p = find(productId)
-    if (!p) return []
+    if (!p || productId === 'never') return []
     const over = p.list.map((r) => runs.get(r.runId)!).filter((r) => ENDED.includes(r.state)).map(summary)
     return [...over, ...Array.from({ length: 47 }, (_, i): FlowRunSummary => {
       const kind = p.list[i % p.list.length].kind, start = 1440 * (i + 1)
@@ -70,7 +72,7 @@ export function sampleHost({ empty = false, no = '', act = '' } = {}) {
 
   const tools: Record<string, (a: Args) => unknown> = {
     kite_list_flows({ after, limit }) {
-      const all = empty ? [] : products.flatMap((p) => p.list.map((r) => ({ ...(r.kind === 'release' ? releaseFlow : environmentFlow), flowId: r.flowId, product: p.product, lastRun: { ...summary(runs.get(r.runId)!), current: undefined } })))
+      const all = empty ? [] : products.flatMap((p) => p.list.map((r) => ({ ...(r.kind === 'release' ? releaseFlow : environmentFlow), flowId: r.flowId, product: p.product, lastRun: p.product.id === 'never' ? undefined : { ...summary(runs.get(r.runId)!), current: undefined } })))
       const { rows, next } = page(all, after, limit)
       return { flows: rows, next }
     },
