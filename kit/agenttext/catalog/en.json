@@ -821,6 +821,7 @@
   "decision.handoff.agent_key_fill": "An agent asks you to enter a key",
   "decision.handoff.agent_key_stop": "An agent asks you to stop using a key",
   "decision.handoff.admin_run": "An admin action is waiting for you",
+  "decision.handoff.flow_run": "A release or test environment is waiting for you",
   "access.tool.approving": "The user allowed this computer and Kite is waiting for it to finish connecting. This is not connected yet: keep checking with kite_get_machine_enrollment; only enrolled means connected.",
   "access.tool.enrolled": "This computer is connected.",
   "access.tool.failed": "This connection attempt did not finish. Start again when needed and ask the user again.",

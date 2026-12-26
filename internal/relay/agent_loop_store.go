@@ -69,6 +69,8 @@ type AgentDecisionStore interface {
 	GetDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error)
 	// ListDecisions 按创建时间倒序；pendingOnly 只列仍在等的。
 	ListDecisions(ctx context.Context, owner string, pendingOnly bool, limit int) ([]AgentDecision, error)
+	// ListDecisionsHidingRunCards 同 ListDecisions，但不含运行确认卡；keepPending 时仍含还在等的那些。
+	ListDecisionsHidingRunCards(ctx context.Context, owner string, pendingOnly, keepPending bool, limit int) ([]AgentDecision, error)
 	// ListPendingDecisions 列出所有账号仍在等的待决项（relay 启动时恢复内存索引用）。
 	ListPendingDecisions(ctx context.Context, limit int) ([]AgentDecision, error)
 	// ResolveDecision 只在 pending 时迁到结束态；changed=false 表示它已经结束了（返回结束后的那份）。
@@ -180,12 +182,22 @@ func (s *memAgentDecisionStore) UpdatePending(_ context.Context, owner, id, body
 }
 
 func (s *memAgentDecisionStore) ListDecisions(_ context.Context, owner string, pendingOnly bool, limit int) ([]AgentDecision, error) {
+	return s.listWhere(owner, pendingOnly, limit, func(AgentDecision) bool { return true })
+}
+
+func (s *memAgentDecisionStore) ListDecisionsHidingRunCards(_ context.Context, owner string, pendingOnly, keepPending bool, limit int) ([]AgentDecision, error) {
+	return s.listWhere(owner, pendingOnly, limit, func(d AgentDecision) bool {
+		return !isFlowRunRef(d.ID) || keepPending && d.pending()
+	})
+}
+
+func (s *memAgentDecisionStore) listWhere(owner string, pendingOnly bool, limit int, keep func(AgentDecision) bool) ([]AgentDecision, error) {
 	limit = normalizeDecisionLimit(limit)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []AgentDecision{}
 	for _, d := range s.rows {
-		if d.Owner != owner || (pendingOnly && !d.pending()) {
+		if d.Owner != owner || (pendingOnly && !d.pending()) || !keep(d) {
 			continue
 		}
 		out = append(out, cloneDecision(d))
@@ -544,6 +556,20 @@ func (s *mysqlAgentDecisionStore) ListDecisions(ctx context.Context, owner strin
 	}
 	return s.queryDecisions(ctx, `SELECT `+agentDecisionColumns+` FROM agent_decisions
 		WHERE owner=? ORDER BY created_at DESC, id DESC LIMIT ?`, owner, limit)
+}
+
+func (s *mysqlAgentDecisionStore) ListDecisionsHidingRunCards(ctx context.Context, owner string, pendingOnly, keepPending bool, limit int) ([]AgentDecision, error) {
+	where, args := `owner=?`, []any{owner}
+	if pendingOnly {
+		where, args = where+` AND status=?`, append(args, decisionPending)
+	}
+	if keepPending {
+		where, args = where+` AND (id NOT LIKE ? OR status=?)`, append(args, flowRunCardPattern, decisionPending)
+	} else {
+		where, args = where+` AND id NOT LIKE ?`, append(args, flowRunCardPattern)
+	}
+	return s.queryDecisions(ctx, `SELECT `+agentDecisionColumns+` FROM agent_decisions
+		WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT ?`, append(args, normalizeDecisionLimit(limit))...)
 }
 
 func (s *mysqlAgentDecisionStore) ListPendingDecisions(ctx context.Context, limit int) ([]AgentDecision, error) {

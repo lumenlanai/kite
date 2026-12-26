@@ -59,6 +59,8 @@ func (a *App) webHandoffViews(ctx context.Context, owner string, views []decisio
 			card.Question = agenttext.T(locale, "decision.handoff.agent_key_stop", nil)
 		case decisionKindAccess:
 			card.Question = agenttext.T(locale, "decision.handoff.admin_run", nil)
+		case decisionKindFlowRun:
+			card.Question = agenttext.T(locale, "decision.handoff.flow_run", nil)
 		}
 		if s, ok := a.sessions.Get(v.SessionID); ok {
 			card.SessionTitle = strings.TrimSpace(s.Title)

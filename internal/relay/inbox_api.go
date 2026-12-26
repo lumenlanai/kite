@@ -69,7 +69,8 @@ func (a *App) extraDecisionKinds() []string {
 //	kind=release 只列智能体请你确认的发布 / 退回；
 //	kind=secret 只列智能体请你粘贴的密钥请求（只给本人网页或手机应用用户委托身份，只有元数据）；kind=all 全都列。
 //	各张表各按 limit 取再合并，待看记录与申请不会挤掉提问。
-//	caps=web_handoff 且为手机应用里的账号本人时，另列出只能去网页办的验收方案、密钥填写 / 停用与管理员操作（只含约定字段，只列待办）。
+//	caps=web_handoff 且为手机应用里的账号本人时，另列出只能去网页办的验收方案、密钥填写 / 停用、管理员操作与发布 / 验收环境确认（只含约定字段，只列待办）。
+//	发布 / 验收环境确认卡的完整内容只给网页本人：手机应用不带该 caps、以及其它委托票一张也不列。
 //	委托短票读待看记录须另持有 fleet.read（与 /debug-asks 同档），否则 403。
 func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	kind := strings.TrimSpace(c.DefaultQuery("kind", decisionKindAsk))
@@ -135,18 +136,12 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		}
 	}
 	if kind == decisionKindAsk || kind == decisionKindMachineRemoval || kind == decisionKindMachineMerge || kind == decisionKindServerAccess || kind == "machine_quota" || a.contributedDecisionKind(kind) || kind == decisionKindOpsSwitch || kind == decisionKindCustomAgent || kind == decisionKindMCPChange || kind == decisionKindSkillChange || kind == decisionKindDossierExpand || kind == decisionKindPermissionSwitch || kind == decisionKindFlowRun || kind == "all" {
-		list, err := a.decisions.ListDecisions(ctx, actor, status == "pending", limit)
+		list, err := a.tableDecisionViews(c, actor, kind, status == "pending", limit, handoff)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
 			return
 		}
-		a.warnInboxTruncated(decisionKindAsk, len(list), limit)
-		for _, d := range list {
-			v := a.decisionViewOf(d)
-			if kind == "all" || v.Kind == kind {
-				out = append(out, v)
-			}
-		}
+		out = append(out, list...)
 	}
 	if withViews {
 		filter := viewFilterPending
@@ -264,6 +259,36 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		resp["accessPending"] = gin.H{"total": accessPending, "complete": true}
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// tableDecisionViews 读提问表那一支：按种类挑出要列的卡，运行确认卡按来人给完整卡、约定字段或不列。
+func (a *App) tableDecisionViews(c *gin.Context, actor, kind string, pendingOnly bool, limit int, handoff bool) ([]decisionView, error) {
+	ctx := c.Request.Context()
+	var list []AgentDecision
+	var err error
+	if a.isUserWebSession(c) {
+		list, err = a.decisions.ListDecisions(ctx, actor, pendingOnly, limit)
+	} else {
+		// 运行确认卡的完整内容只给网页本人：别人列不出的在取数时就排除，不占 limit 的名额。
+		handoffCards := handoff && (kind == decisionKindFlowRun || kind == "all")
+		list, err = a.decisions.ListDecisionsHidingRunCards(ctx, actor, pendingOnly, handoffCards, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.warnInboxTruncated(decisionKindAsk, len(list), limit)
+	out := []decisionView{}
+	for _, d := range list {
+		v := a.decisionViewOf(d)
+		switch {
+		case kind != "all" && v.Kind != kind:
+		case handoff && v.Kind == decisionKindFlowRun:
+			out = append(out, a.webHandoffViews(ctx, actor, []decisionView{v})...)
+		default:
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 // warnInboxTruncated：某一类待决卡取满了单次上限——多半还有更多没列出来。网页拿这份当「全部在等你的」，
