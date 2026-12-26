@@ -272,7 +272,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 }
 
 // broadcastDecision 把待决项的新状态推给这个账号所有在线网页（网页重连后自行 GET 纠偏）。
-// 运行确认卡不推给手机应用的连接：它在那里只经列表给约定字段。
+// 运行确认卡只推给本人的网页连接：手机应用与其它委托票的连接都不收。
 func (a *App) broadcastDecision(owner string, d AgentDecision) {
 	if a.hub == nil || owner == "" {
 		return
@@ -282,7 +282,7 @@ func (a *App) broadcastDecision(owner string, d AgentDecision) {
 		return
 	}
 	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool {
-		if isFlowRunRef(d.ID) && c.delegated && c.decisionApp {
+		if isFlowRunRef(d.ID) && !c.userWeb {
 			return false
 		}
 		return c.actor == owner || isDevEscapeActor(owner)

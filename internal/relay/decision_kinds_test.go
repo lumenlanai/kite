@@ -125,8 +125,8 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 		if !slices.Equal(mine, []string{"dq_" + suffix}) {
 			t.Fatalf("due = %v", mine)
 		}
-		// The app's list leaves run cards out before the limit is applied, so they take no other card's place.
-		owner := "app-" + suffix
+		// Run cards are left out before the limit is applied, so they take no other card's place.
+		owner := "hidden-" + suffix
 		for i, id := range []string{"dq_app", "fr_wait", "fr_done"} {
 			if _, _, err := store.CreateDecision(t.Context(), AgentDecision{ID: id + suffix, Owner: owner, Question: "?", Persistent: true, CreatedAt: past.Add(time.Duration(i) * time.Second)}); err != nil {
 				t.Fatal(err)
@@ -136,10 +136,10 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 		if _, _, err := store.ResolveDecision(t.Context(), owner, "fr_done"+suffix, decisionWithdrawn, "", owner, "web", time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		for runCards, want := range map[bool]string{false: "dq_app", true: "fr_wait"} {
-			got, err := store.ListAppDecisions(t.Context(), owner, false, runCards, 1)
+		for keep, want := range map[bool]string{false: "dq_app", true: "fr_wait"} {
+			got, err := store.ListDecisionsHidingRunCards(t.Context(), owner, false, keep, 1)
 			if err != nil || len(got) != 1 || got[0].ID != want+suffix {
-				t.Fatalf("app list (run cards %v) = %+v %v", runCards, got, err)
+				t.Fatalf("list hiding run cards (keep pending %v) = %+v %v", keep, got, err)
 			}
 		}
 	})
@@ -1156,7 +1156,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		}
 	}
 
-	// 发布 / 验收环境确认卡：手机应用同样只拿约定字段，结清的不列；网页本人仍是完整卡。
+	// 发布 / 验收环境确认卡：手机应用只拿约定字段、结清的不列，其它委托票看不到；网页本人仍是完整卡。
 	now := time.Now().UnixMilli()
 	for _, id := range []string{"fr_waiting", "fr_done"} {
 		card, err := newFlowCard(id, adminFixtureOwner, "发布机密版本 v9.8.7？", wire.FlowRunCard{
@@ -1196,14 +1196,25 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 			t.Errorf("phone without caps (%s): %s", query, raw)
 		}
 	}
+	for _, query := range []string{"kind=all&status=all&caps=web_handoff", "kind=flow_run&status=all"} {
+		if got, _, raw := list("other-product", query); got["fr_waiting"] != nil || got["fr_done"] != nil {
+			t.Errorf("another delegated ticket (%s): %s", query, raw)
+		}
+	}
+	for _, token := range []string{"phone", "other-product"} {
+		if w := f.web(http.MethodGet, "/v1/decisions/fr_waiting", token, ""); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "v9.8.7") {
+			t.Errorf("%s single card: %d %s", token, w.Code, w.Body.String())
+		}
+	}
 	if got, _, raw := list("web", "kind=flow_run&status=all&caps=web_handoff"); len(got) != 2 || got["fr_waiting"]["handoff"] != nil || !strings.Contains(raw, "v9.8.7") {
 		t.Errorf("web flow cards: %s", raw)
 	}
-	// 实时推送同一口径：手机应用的连接收不到完整卡。
-	web, phone := fakeWebConn(adminFixtureOwner, false), fakeWebConn(adminFixtureOwner, false)
-	web.userWeb, phone.delegated, phone.decisionApp = true, true, true
-	f.a.hub.addWeb(web)
-	f.a.hub.addWeb(phone)
+	// 实时推送同一口径：完整卡只到本人网页的连接。
+	web, phone, other := fakeWebConn(adminFixtureOwner, false), fakeWebConn(adminFixtureOwner, false), fakeWebConn(adminFixtureOwner, false)
+	web.userWeb, phone.delegated, phone.decisionApp, other.delegated = true, true, true, true
+	for _, conn := range []*wsConn{web, phone, other} {
+		f.a.hub.addWeb(conn)
+	}
 	f.a.announceFlowCards(t.Context(), adminFixtureOwner, []string{"fr_waiting"})
 	updates := func(c *wsConn) (n int) {
 		for _, frame := range collectDaemonFrames(c) {
@@ -1213,7 +1224,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		}
 		return n
 	}
-	if w, p := updates(web), updates(phone); w != 1 || p != 0 {
-		t.Errorf("flow card pushes: web %d, phone %d", w, p)
+	if w, p, o := updates(web), updates(phone), updates(other); w != 1 || p != 0 || o != 0 {
+		t.Errorf("flow card pushes: web %d, phone %d, other ticket %d", w, p, o)
 	}
 }

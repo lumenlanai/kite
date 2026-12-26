@@ -29,18 +29,13 @@ type webHandoffCard struct {
 	Handoff      string         `json:"handoff"`
 }
 
-// phoneAppOwner：手机应用里的账号本人。智能体的远程凭据先排除。
-func (a *App) phoneAppOwner(c *gin.Context) bool {
-	if _, agent := c.Get("agentCredential"); agent {
+// wantsWebHandoff：手机应用里的账号本人，且声明认得这些卡。智能体的远程凭据先排除。
+func (a *App) wantsWebHandoff(c *gin.Context) bool {
+	if _, agent := c.Get("agentCredential"); agent || !webWantsCap(c, capWebHandoff) {
 		return false
 	}
 	id, ok := webIdentityOf(c)
 	return ok && id.IsDelegated() && a.appDecisionIdentity(id, scopeApprovalsRead)
-}
-
-// wantsWebHandoff：手机应用里的账号本人，且声明认得这些卡。
-func (a *App) wantsWebHandoff(c *gin.Context) bool {
-	return webWantsCap(c, capWebHandoff) && a.phoneAppOwner(c)
 }
 
 // webHandoffViews 把完整投影换成只含约定字段的卡。question 只用按账号语言写好的话，不取卡上任何原文。
