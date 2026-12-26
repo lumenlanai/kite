@@ -27,7 +27,7 @@ func (s *acpSession) logLedgerErr(step string, err error) {
 }
 func (s *acpSession) deliveryCoreLocked() *deliveryCore {
 	return &deliveryCore{
-		id: s.id, mu: &s.mu, clock: s.clock, led: &s.led, fifo: &s.fifo, inflight: &s.inflight,
+		id: s.id, initialClass: s.initialClass, mu: &s.mu, clock: s.clock, led: &s.led, fifo: &s.fifo, inflight: &s.inflight,
 		held: &s.held, steering: &s.steering, abortSteer: s.abortSteerLocked, steer: s.steerLocked, prompts: &s.turnPrompts, joinReady: s.joinReadyLocked, joinGate: s.joinAllowedLocked, join: s.deliverJoinLocked,
 		save:       func() error { err := s.saveLedgerLocked(); s.logLedgerErr("delivery", err); return err },
 		closed:     func() bool { return s.state == dshClosed },

@@ -446,13 +446,20 @@ func (a *App) listAccessDecisions(c *gin.Context, owner string, pendingOnly bool
 		}
 	}
 	var adminDone []decisionView
-	if a.isUserWebSession(c) {
+	// 管理员操作：本人网页拿完整卡；手机应用声明认得时只拿约定字段、只拿待办。
+	handoff := a.wantsWebHandoff(c)
+	if handoff || a.isUserWebSession(c) {
 		for _, r := range a.adminRuns.ownersRuns(owner) {
 			if !r.card || !a.adminOwns(owner, r.machineID) {
 				continue
 			}
 			dv := a.adminDecisionView(r, false)
-			if dv.Status == decisionPending {
+			if handoff {
+				if dv.Status == decisionPending {
+					dv.SessionID = r.initiator.session
+					out = append(out, a.webHandoffViews(ctx, owner, []decisionView{dv})...)
+				}
+			} else if dv.Status == decisionPending {
 				out = append(out, dv)
 			} else if !pendingOnly {
 				adminDone = append(adminDone, dv)

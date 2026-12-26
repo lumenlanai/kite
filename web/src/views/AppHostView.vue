@@ -17,6 +17,8 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
 import AppNotReady from '../apps/AppNotReady.vue'
+import PhoneOpsConnect from '../apps/PhoneOpsConnect.vue'
+import { consoleOpensHere, isMobileKept } from '../util/mobileHandoff'
 import AppPermissionDialog from '../components/plugins/AppPermissionDialog.vue'
 import { neverAsked } from '../components/plugins/appPermissions'
 import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome } from '../apps/appBridge'
@@ -42,6 +44,8 @@ const rest = computed(() => {
   return (Array.isArray(r) ? r.join('/') : String(r ?? '')).replace(/^\/+/, '')
 })
 const app = computed(() => apps.byName(name.value))
+// 手机上带着「去连接」卡过来：办的是云鸢自己的连接弹框，不装应用界面。进页面时定一次（参数随后抹掉）。
+const phoneConnect = !consoleOpensHere() && isMobileKept(route)
 const block = ref<Block | null>(null)
 const opened = ref(false)
 /** 第一次打开时问权限的弹框开着。 */
@@ -126,7 +130,7 @@ async function open() {
       : 'broken'
   }
 }
-watch(name, () => { retriedTicket = false; hostOpen.close(); void open() }, { immediate: true })
+watch(name, () => { retriedTicket = false; hostOpen.close(); if (!phoneConnect) void open() }, { immediate: true })
 // 要用到的插件还没准备好：隔几秒看一次（页面在前台时），准备好了自己打开应用。
 const look = () => { if (!document.hidden) void apps.load(true) }
 let lookTimer: ReturnType<typeof setInterval> | undefined
@@ -358,7 +362,8 @@ const notice = computed(() => {
 </script>
 
 <template>
-  <div class="ah" data-testid="app-host">
+  <PhoneOpsConnect v-if="phoneConnect" />
+  <div v-else class="ah" data-testid="app-host">
     <AppNotReady v-if="block === 'notReady' && app" :app="app.title" :plugin="app.plugin" :here="here" @look="look" />
     <div v-else-if="notice" class="ah-empty" data-testid="app-notice" :data-block="block">
       <p>{{ notice.text }}</p>
