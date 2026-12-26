@@ -866,7 +866,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	cred := f.credential()
-	cred.ID, cred.Source = "session:s-handoff", "session"
+	cred.ID, cred.Source, cred.Scopes = "session:s-handoff", "session", []string{"sessions.write"}
 	out, err := f.request(cred, "handoff-run")
 	if err != nil {
 		t.Fatal(err)
