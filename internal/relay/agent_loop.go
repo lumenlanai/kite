@@ -272,6 +272,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 }
 
 // broadcastDecision 把待决项的新状态推给这个账号所有在线网页（网页重连后自行 GET 纠偏）。
+// 运行确认卡不推给手机应用的连接：它在那里只经列表给约定字段。
 func (a *App) broadcastDecision(owner string, d AgentDecision) {
 	if a.hub == nil || owner == "" {
 		return
@@ -280,7 +281,12 @@ func (a *App) broadcastDecision(owner string, d AgentDecision) {
 	if err != nil {
 		return
 	}
-	a.hub.BroadcastFiltered(f, func(actor string) bool { return actor == owner || isDevEscapeActor(owner) })
+	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool {
+		if isFlowRunRef(d.ID) && c.delegated && c.decisionApp {
+			return false
+		}
+		return c.actor == owner || isDevEscapeActor(owner)
+	})
 }
 
 // decisionInjectText 是送回发问会话的那条输入：给智能体看的，带来源标注。正文只写结论，待决项编号放在 Refs 里；

@@ -69,7 +69,8 @@ func (a *App) extraDecisionKinds() []string {
 //	kind=release 只列智能体请你确认的发布 / 退回；
 //	kind=secret 只列智能体请你粘贴的密钥请求（只给本人网页或手机应用用户委托身份，只有元数据）；kind=all 全都列。
 //	各张表各按 limit 取再合并，待看记录与申请不会挤掉提问。
-//	caps=web_handoff 且为手机应用里的账号本人时，另列出只能去网页办的验收方案、密钥填写 / 停用与管理员操作（只含约定字段，只列待办）。
+//	caps=web_handoff 且为手机应用里的账号本人时，另列出只能去网页办的验收方案、密钥填写 / 停用、管理员操作与发布 / 验收环境确认（只含约定字段，只列待办）。
+//	手机应用里的账号本人不带该 caps 时，这几类一张也不列。
 //	委托短票读待看记录须另持有 fleet.read（与 /debug-asks 同档），否则 403。
 func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	kind := strings.TrimSpace(c.DefaultQuery("kind", decisionKindAsk))
@@ -135,7 +136,15 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		}
 	}
 	if kind == decisionKindAsk || kind == decisionKindMachineRemoval || kind == decisionKindMachineMerge || kind == decisionKindServerAccess || kind == "machine_quota" || a.contributedDecisionKind(kind) || kind == decisionKindOpsSwitch || kind == decisionKindCustomAgent || kind == decisionKindMCPChange || kind == decisionKindSkillChange || kind == decisionKindDossierExpand || kind == decisionKindPermissionSwitch || kind == decisionKindFlowRun || kind == "all" {
-		list, err := a.decisions.ListDecisions(ctx, actor, status == "pending", limit)
+		var list []AgentDecision
+		var err error
+		if a.phoneAppOwner(c) {
+			// 运行确认卡在手机应用里答不了：列不出的在取数时就排除，不占 limit 的名额。
+			runCards := handoff && (kind == decisionKindFlowRun || kind == "all")
+			list, err = a.decisions.ListAppDecisions(ctx, actor, status == "pending", runCards, limit)
+		} else {
+			list, err = a.decisions.ListDecisions(ctx, actor, status == "pending", limit)
+		}
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
 			return
@@ -143,7 +152,11 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		a.warnInboxTruncated(decisionKindAsk, len(list), limit)
 		for _, d := range list {
 			v := a.decisionViewOf(d)
-			if kind == "all" || v.Kind == kind {
+			switch {
+			case kind != "all" && v.Kind != kind:
+			case handoff && v.Kind == decisionKindFlowRun:
+				out = append(out, a.webHandoffViews(ctx, actor, []decisionView{v})...)
+			default:
 				out = append(out, v)
 			}
 		}

@@ -821,6 +821,7 @@
   "decision.handoff.agent_key_fill": "智能体请你填写一个密钥",
   "decision.handoff.agent_key_stop": "智能体请你停用一个密钥",
   "decision.handoff.admin_run": "有一项管理员操作等你确认",
+  "decision.handoff.flow_run": "有一次发布或验收环境在等你确认",
   "access.tool.approving": "用户已经同意接入，正在等那台电脑完成接入。这还不是已接入：用 kite_get_machine_enrollment 继续查，只有 enrolled 才算接入完成。",
   "access.tool.enrolled": "这台电脑已经接入。",
   "access.tool.failed": "这次接入没有完成。需要时重新发起，再请用户处理。",

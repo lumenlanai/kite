@@ -125,6 +125,23 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 		if !slices.Equal(mine, []string{"dq_" + suffix}) {
 			t.Fatalf("due = %v", mine)
 		}
+		// The app's list leaves run cards out before the limit is applied, so they take no other card's place.
+		owner := "app-" + suffix
+		for i, id := range []string{"dq_app", "fr_wait", "fr_done"} {
+			if _, _, err := store.CreateDecision(t.Context(), AgentDecision{ID: id + suffix, Owner: owner, Question: "?", Persistent: true, CreatedAt: past.Add(time.Duration(i) * time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = pg.db.Exec("DELETE FROM agent_decisions WHERE id=?", id+suffix) })
+		}
+		if _, _, err := store.ResolveDecision(t.Context(), owner, "fr_done"+suffix, decisionWithdrawn, "", owner, "web", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for runCards, want := range map[bool]string{false: "dq_app", true: "fr_wait"} {
+			got, err := store.ListAppDecisions(t.Context(), owner, false, runCards, 1)
+			if err != nil || len(got) != 1 || got[0].ID != want+suffix {
+				t.Fatalf("app list (run cards %v) = %+v %v", runCards, got, err)
+			}
+		}
 	})
 	t.Run("persisted confirmation cards", func(t *testing.T) {
 		const old = `{"acceptancePlan":{"confirmationId":"c","project":"p","projectName":"Project","deerlightProjectId":"linked","version":"v1","planId":"plan","digest":"digest","cardVersion":3,"round":2,"preview":{"total":1,"redline":1,"preRelease":1,"postRelease":0,"supersedesRevision":1},"expiresAt":"2030-01-01T00:00:00Z","items":[{"id":"1","statement":"ship","ownership":"team","verifyStage":"pre_release","redline":true}],"itemsTruncated":false,"webUrl":""},
@@ -1137,5 +1154,66 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), `"error":"`+tc.code+`"`) {
 			t.Errorf("%s %s: %d %s", tc.op, tc.id, w.Code, w.Body.String())
 		}
+	}
+
+	// 发布 / 验收环境确认卡：手机应用同样只拿约定字段，结清的不列；网页本人仍是完整卡。
+	now := time.Now().UnixMilli()
+	for _, id := range []string{"fr_waiting", "fr_done"} {
+		card, err := newFlowCard(id, adminFixtureOwner, "发布机密版本 v9.8.7？", wire.FlowRunCard{
+			Action:       wire.FlowCardRun,
+			RunID:        "run_secret",
+			VersionLabel: "v9.8.7",
+			Cap:          wire.FlowCap{Total: wire.Money{AmountMinor: 7654321, Currency: "CNY"}},
+			Steps:        []wire.FlowCardStep{{StepID: "one", Label: wire.LocalText{ZH: "机密步骤"}}},
+		}, now, now+time.Hour.Milliseconds())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.a.decisions.CreateDecision(t.Context(), card); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := f.a.decisions.ResolveDecision(t.Context(), adminFixtureOwner, "fr_done", decisionAnswered, "reject", adminFixtureOwner, "web", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"kind=all&caps=web_handoff", "kind=all&status=all&caps=web_handoff", "kind=flow_run&status=all&caps=web_handoff"} {
+		got, _, raw := list("phone", query)
+		card := got["fr_waiting"]
+		want := map[string]any{"id": "fr_waiting", "kind": "flow_run", "status": "pending", "handoff": "web",
+			"question": "有一次发布或验收环境在等你确认", "asker": map[string]any{"kind": "session", "name": ""},
+			"createdAt": card["createdAt"], "expiresAt": card["expiresAt"]}
+		if card["createdAt"] == nil || card["expiresAt"] == nil || !reflect.DeepEqual(card, want) || got["fr_done"] != nil {
+			t.Errorf("phone flow card (%s): %s", query, raw)
+		}
+		for _, secret := range []string{"v9.8.7", "7654321", "机密步骤", "run_secret"} {
+			if strings.Contains(raw, secret) {
+				t.Errorf("phone list leaks %q: %s", secret, raw)
+			}
+		}
+	}
+	for _, query := range []string{"kind=all&status=all", "kind=flow_run&status=all"} {
+		if got, _, raw := list("phone", query); got["fr_waiting"] != nil || got["fr_done"] != nil {
+			t.Errorf("phone without caps (%s): %s", query, raw)
+		}
+	}
+	if got, _, raw := list("web", "kind=flow_run&status=all&caps=web_handoff"); len(got) != 2 || got["fr_waiting"]["handoff"] != nil || !strings.Contains(raw, "v9.8.7") {
+		t.Errorf("web flow cards: %s", raw)
+	}
+	// 实时推送同一口径：手机应用的连接收不到完整卡。
+	web, phone := fakeWebConn(adminFixtureOwner, false), fakeWebConn(adminFixtureOwner, false)
+	web.userWeb, phone.delegated, phone.decisionApp = true, true, true
+	f.a.hub.addWeb(web)
+	f.a.hub.addWeb(phone)
+	f.a.announceFlowCards(t.Context(), adminFixtureOwner, []string{"fr_waiting"})
+	updates := func(c *wsConn) (n int) {
+		for _, frame := range collectDaemonFrames(c) {
+			if frame.Type == wire.TypeDecisionUpdated {
+				n++
+			}
+		}
+		return n
+	}
+	if w, p := updates(web), updates(phone); w != 1 || p != 0 {
+		t.Errorf("flow card pushes: web %d, phone %d", w, p)
 	}
 }
