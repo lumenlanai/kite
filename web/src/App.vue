@@ -6,6 +6,8 @@ import { getActivePinia } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import SettingsDialog from './components/settings/SettingsDialog.vue'
 import RouteDialogHost from './components/RouteDialogHost.vue'
+import OpPasswordDialog from './components/OpPasswordDialog.vue'
+import WaitingOnlyPage from './components/agentloop/WaitingOnlyPage.vue'
 import BrowserOnlyHint from './components/BrowserOnlyHint.vue'
 import ToastHost from './components/ToastHost.vue'
 import { installInboxArrival } from './composables/useInboxArrival'
@@ -17,7 +19,6 @@ import { useUiModeStore } from './stores/uiMode'
 import { useUiModeGate } from './composables/useUiModeGate'
 import { useSettingsUiStore, isSettingsTab } from './stores/settingsUi'
 import { useRouteDialogsStore, isRouteDialog, parseDialogFocus } from './stores/routeDialogs'
-import { useAgentKeyStore } from './stores/agentKey'
 import { useAgentQuotaStore } from './stores/agentQuota'
 import { useDecisionsStore } from './stores/decisions'
 import { runPluginSetups, secretsHook, shellsHook, useUsageGate } from '@lumenlanai/kite-web/hooks'
@@ -58,6 +59,7 @@ if (import.meta.env.DEV && config.mock && !auth.user && new URLSearchParams(loca
 // 版本自己的全站弹框从插槽来。
 const usage = useUsageGate()
 const rootDialogs = surfaceComponent(SURFACE.rootDialogs)
+const afterOpPassword = surfaceComponent(SURFACE.shellAfterOpPassword)
 const appNotice = surfaceComponent(SURFACE.appNotice)
 const uiMode = useUiModeStore()
 const agentQuota = useAgentQuotaStore()
@@ -106,14 +108,10 @@ function onContextMenu(e: MouseEvent) {
 // 挂哪个外壳（登录门页 / 创作台 / 手机应用页 / 窄屏功能页 / 控制台），判断顺序见 layouts/shellKind.ts。
 const shell = computed(() => shellOf(route, narrow.value))
 preloadOtherShell(() => shell.value, () => narrow.value, { creator: loadCreatorShell, console: loadConsoleShell })
-// 创作台与控制台共用的全局弹层：只在这两个外壳下挂（窄屏的手机应用页、功能页、登录门页都不挂）。
+// 办事要用的弹框（操作密码、升级与购买、等你决定、密钥）：除登录门页外每个外壳都挂，手机上也能办完。
+const hasTaskDialogs = computed(() => shell.value !== 'gate')
+// 设置与协议同意：只在创作台与控制台下挂（窄屏的手机应用页、功能页、登录门页都不挂）。
 const hasDialogs = computed(() => shell.value === 'creator' || shell.value === 'console')
-// 「等你决定」弹框：桌面在创作台与控制台都挂；窄屏没有入口，只为通知与授权页里已有的跳转补挂。
-const showRouteDialogs = computed(() =>
-  narrow.value
-    ? routeDialogs.active === 'waiting' || !!secrets?.answering() || !!agentKeyStore.dialog
-    : hasDialogs.value,
-)
 
 // 启动骨架：真模式下 bootstrap 未跑完（!ready）时渲 KITE 骨架而非整页空白。
 // mock 模式 main.ts 不跑 bootstrap、ready 永 false——必须排除，否则永卡骨架。
@@ -177,7 +175,6 @@ const routeDialogs = useRouteDialogsStore()
 const decisions = useDecisionsStore()
 // 密钥请求的粘贴框由版本给（公网）；没有时下面的深链只抹掉参数，不打开任何东西。
 const secrets = secretsHook()
-const agentKeyStore = useAgentKeyStore()
 // 新事到达：顶栏入口提示一次 + 标签页标题带上件数（不弹提示层）。
 installInboxArrival()
 watch(
@@ -197,13 +194,13 @@ watch(
   },
   { immediate: true },
 )
-// 推送里的「去粘贴」深链 /keys?request=sr_…：桌面由密钥页自己承接（KeysView.vue）；窄屏没有密钥页（整体交给手机应用），
-// 就在这里开同一个粘贴框（SecretRequestHost，窄屏下由上面的 RouteDialogHost 补挂），已经处理过的给一句提示。
+// 推送里的「去粘贴」深链 /keys?request=sr_…：桌面、以及窄屏上由云鸢渲染的页面，都由那一页自己承接；窄屏上整体交给手机应用的，
+// 页面不会挂上，就在这里开同一个粘贴框（SecretRequestHost），已经处理过的给一句提示。
 // 没登录时不读请求，与其它控制台页一样先看到手机应用页。
 watch(
   () => [route.query.request, narrow.value, auth.isAuthed] as const,
   async ([v, isNarrow, authed]) => {
-    if (!isNarrow || typeof v !== 'string' || !v.startsWith('sr_')) return
+    if (!isNarrow || shell.value === 'narrow' || typeof v !== 'string' || !v.startsWith('sr_')) return
     if (!authed && !config.mock) return
     const q = { ...route.query }
     delete q.request
@@ -217,8 +214,9 @@ watch(
   { immediate: true },
 )
 // 视口缩到窄屏：桌面弹框随桌面壳一起卸掉，状态也清掉，免得放大回来时凭空弹出。
+// 只办「等你决定」的那一屏不关：弹框就是它的全部内容。
 watch(narrow, (isNarrow) => {
-  if (isNarrow) routeDialogs.close()
+  if (isNarrow && shell.value !== 'waiting') routeDialogs.close()
 })
 
 // WS 连接闸：仅登录成功后连一次（mock 模式由 main.ts 启动时已连）。登出则断开。
@@ -317,15 +315,20 @@ runPluginSetups({ uiModeActive })
          窄屏的控制台整体交给手机应用，功能性页面例外、仍由云鸢自己渲染（清单在 util/mobileHandoff.ts，与守卫共用同一份）。 -->
     <router-view v-if="shell === 'gate' || shell === 'narrow'" />
     <component :is="CreatorShell" v-else-if="shell === 'creator' && CreatorShell" />
+    <WaitingOnlyPage v-else-if="shell === 'waiting'" />
     <component :is="ZhaoyeDownloadView" v-else-if="shell === 'zhaoye' && ZhaoyeDownloadView" />
     <ConsoleShell v-else />
-    <!-- 创作台与控制台共用的全局弹层，全站只挂这一份。 -->
-    <template v-if="hasDialogs">
+    <!-- 全局弹层，全站只挂这一份。 -->
+    <template v-if="hasTaskDialogs">
+      <OpPasswordDialog />
+      <component :is="afterOpPassword" v-if="afterOpPassword" />
       <component :is="rootDialogs" v-if="rootDialogs" />
+    </template>
+    <template v-if="hasDialogs">
       <SettingsDialog v-if="settingsUi.present" />
       <ConsentGate v-if="consentGateVisible" />
     </template>
-    <RouteDialogHost v-if="showRouteDialogs" />
+    <RouteDialogHost v-if="hasTaskDialogs" />
   </template>
   <!-- 受限能力诚实降级卡：全局单挂、跨 gate/main 常驻；挂在 App 顶层 = 无 transform 祖先，保 position:fixed 不退化飘走。 -->
   <BrowserOnlyHint />
