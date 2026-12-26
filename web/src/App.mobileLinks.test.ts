@@ -11,9 +11,10 @@ const user = { id: 'u1', nickname: 'Lin', avatarUrl: '', role: 'user', adminLeve
 const at = '2026-12-20T09:00:00Z'
 const ask = (id: string) => ({ id, kind: 'ask', status: 'pending', question: `问题 ${id}`, options: ['好', '不好'], asker: { kind: 'session', name: 'Claude Code' }, createdAt: at })
 const page = { id: 'vw_1', kind: 'view', status: 'pending', question: '', asker: { kind: 'session', name: 'Claude Code' }, createdAt: at, view: { port: 5173, title: '预约页', machineId: 'm1', machineLabel: '书房电脑', revision: 1 } }
+const run = { id: 'fr_1', kind: 'flow_run', status: 'pending', question: '开始这次发布？', options: ['confirm', 'reject'], context: JSON.stringify({ action: 'confirm', kind: 'release', runId: 'rn_1', planDigest: 'd', stepId: 's1' }), createdAt: at }
 const cloudflare = { id: 'cloudflare', name: { zh: 'Cloudflare', en: 'Cloudflare' }, blurb: { zh: '', en: '' }, source: 'official', authKind: 'token', fields: [], provides: ['resources'], tools: [], help: { zh: '', en: '' } }
 const replies: Record<string, unknown> = {
-  '/api/decisions': { decisions: [ask('d1'), ask('d2'), page], kinds: ['ask', 'view'], accessPending: { total: 0, complete: true } },
+  '/api/decisions': { decisions: [ask('d1'), ask('d2'), page, run], kinds: ['ask', 'view', 'flow_run'], accessPending: { total: 0, complete: true } },
   '/api/me/ui-prefs': { uiMode: 'easy', focus: 'developer', revision: 1, setBy: 'user' },
   '/api/debug-tunnels': { tunnels: [], enabled: true },
   '/api/ops/catalog': { entries: [cloudflare] },
@@ -83,6 +84,7 @@ it.each([
   { address: '/waiting?decision=d2', original: '/?dialog=waiting&dialogFocus=decision:d2', shows: `${top} [data-decision-id="d2"]` },
   { address: '/waiting?view=vw_1', original: '/?dialog=waiting&dialogFocus=view:vw_1', shows: `${top} .vc` },
   { address: '/waiting?session=s_9', original: '/?dialog=waiting&dialogFocus=session:s_9', shows: `${top} [data-decision-id="d1"]` },
+  { address: '/?dialog=waiting&dialogFocus=decision:fr_1', shows: `${top} [data-decision-id="fr_1"] [data-testid="flow-card-web"]` },
   { address: '/keys?request=sr_abcdefgh', shows: '[data-testid="keys-page"]' },
   { address: '/debug', shows: '[data-testid="debug-hub"]' },
   { address: '/ops?connect=cloudflare&card=mx_1', original: '/apps/ops?connect=cloudflare&card=mx_1', shows: '[data-testid="ops-add-dialog"]' },
