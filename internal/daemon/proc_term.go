@@ -894,8 +894,11 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		ps.lifecycleRunID = meta.lifecycleRunID
 		ps.configureConv(meta.vendor, opencodeVersionRe.FindString(ocFeatures.Version))
 		if emitStarted && !resuming {
-			if initialCmd.DeliveryID == "" {
+			if meta.initialDeliveryID == "" {
 				ps.expectInitialPrompt(meta.initialPrompt, meta.initialPromptClass)
+			} else if initialCmd.DeliveryID == "" {
+				// 首条没随启动参数送入（超长、智能体不支持）：云端随后按送达发来，配对只在那时登记一份。
+				ps.initialClass = meta.initialPromptClass
 			} else {
 				var asFile []string
 				for _, a := range meta.initialAttachments {
@@ -904,8 +907,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 				ps.pairs.register(initialCmd.DeliveryID)
 				if ps.pairer != nil {
 					sender := wire.ConvSender{Kind: wire.ConvSenderUser}
-					switch meta.initialPromptClass {
-					case wire.ConvClassResume, wire.ConvClassDispatch, wire.ConvClassHandoff:
+					if isKiteInitialClass(meta.initialPromptClass) {
 						sender = wire.ConvSender{Kind: wire.ConvSenderSystem, Class: meta.initialPromptClass}
 					}
 					ps.pairer.Expect(pairExpectation{ID: initialCmd.DeliveryID, Text: initialCmd.Text, Attachments: convAttachmentsOf(initialCmd.Attachments, attachmentSpecFor(meta.vendor), asFile), Sender: sender, Since: ps.spawnedAt})
