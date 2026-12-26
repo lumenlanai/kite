@@ -4,9 +4,9 @@
     "HOSTED": {
       "newFunctions": 1,
       "maxNewFunctions": 2,
-      "netTestLines": 103,
+      "netTestLines": 172,
       "maxNetTestLines": 200,
-      "reason": "电脑更新重启后主持接回期间不算没人主持：一条按真实收帧顺序走更新关停与接回的用例，覆盖过了时限与用户自己结束两种照常提醒。"
+      "reason": "电脑更新重启后主持接回期间不算没人主持：一条按真实收帧顺序走更新关停与接回的用例，覆盖云端中途重启、等接回期间的成果提醒接回后送达一次（含数据库队列），以及过了时限、用户自己结束、接不回来三种照常提醒。"
     },
     "MOBILE_LINKS": {
       "newFunctions": 3,
