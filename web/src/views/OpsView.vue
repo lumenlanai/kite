@@ -12,6 +12,8 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { useDecisionsStore } from '../stores/decisions'
+import { useRouteDialogsStore } from '../stores/routeDialogs'
+import { finishMobileVisit } from '../util/mobileHandoff'
 import { HEALTH_KEY, RISK_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, opsTime, vaultParams } from '../util/opsFormat'
 import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
@@ -282,6 +284,7 @@ function routeConnect(id: string, card: string) {
   else if (mine.health !== 'ok') openAdd(id, credential, mine)
   else {
     fromCard.value = ''
+    backToWaiting(true)
     toast(t('ops.toast.alreadyConnected', { name: mine.name }))
     void opsApi.test(mine.serviceId).catch(() => {})
   }
@@ -299,15 +302,23 @@ watch([pendingConnect, phase], ([p, ph]) => {
   pendingConnect.value = null
   routeConnect(p.id, p.card)
 }, { immediate: true })
+// 手机上从卡过来的：连好了回到「等你决定」；没连就关掉时只收起页面。
+const routeDialogs = useRouteDialogsStore()
+function backToWaiting(connected: boolean) {
+  if (!finishMobileVisit() || !connected) return
+  if (decisions.count + decisions.viewCount > 0) routeDialogs.open('waiting')
+}
 function onConnected(catalogId: string) {
   void load(true, catalogId)
   if (!catalogId || !fromCard.value) return
   toast(t('ops.add.toast.askerTold'))
+  backToWaiting(true)
   fromCard.value = ''
 }
 function closeAdd() {
   addOpen.value = false
   fromCard.value = ''
+  backToWaiting(false)
 }
 
 function terminalTarget(row: OpsResource): DockTarget | undefined {

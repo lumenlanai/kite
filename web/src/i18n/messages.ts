@@ -3820,6 +3820,9 @@ const zh = {
   // ── 等你决定 / 智能体在做的事 ──
   'decision.queue.title': '等你决定',
   'waiting.empty': '现在没有要你决定的事。',
+  'waiting.rest.none': '没有要处理的了',
+  'waiting.rest.more': '还有 {n} 件在等你',
+  'waiting.rest.continue': '继续处理',
   'waiting.scope.only': '只看这条会话',
   'waiting.scope.all': '看全部',
   'waiting.deck.prev': '上一张',
@@ -8268,6 +8271,9 @@ const en: Record<keyof typeof zh, string> = {
   // ── Waiting for you / What agents are doing ──
   'decision.queue.title': 'Waiting for you',
   'waiting.empty': 'Nothing is waiting for you right now.',
+  'waiting.rest.none': 'Nothing else needs you',
+  'waiting.rest.more': '{n} more waiting',
+  'waiting.rest.continue': 'Continue',
   'waiting.scope.only': 'Only this session',
   'waiting.scope.all': 'Show all',
   'waiting.deck.prev': 'Previous',

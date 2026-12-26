@@ -296,3 +296,8 @@ span.md-path.md-path-link { cursor: text; }
 .md-embed[data-layout='block'] { display: inline-flex; max-width: 100%; }
 /* 行内签连同紧挨着的标点不断行（标点不落到行首 / 行末）。 */
 .md-embed-glue { white-space: nowrap; }
+/* 手机上单独打开的工作台页（没有顶栏）：上下排，主区在前、列表在后，整页一起滚动。高度盖过页面写的行内高度。 */
+.wb-shell.wb-phone { display: flex; flex-direction: column; height: auto !important; min-height: 100dvh; overflow: visible; box-sizing: border-box; }
+.wb-shell.wb-phone > .wb-list { order: 1; flex: none; }
+.wb-shell.wb-phone > .wb-main { flex: none; }
+.wb-shell.wb-phone .wb-list-scroll, .wb-shell.wb-phone .wb-main-body { overflow: visible; }
