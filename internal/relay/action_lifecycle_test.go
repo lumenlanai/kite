@@ -15,7 +15,6 @@ import (
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap/zaptest"
 )
 
 // ── N2：交接 / 主持没了时，还没送出的成员提醒怎么办 ──────────────────────────────
@@ -212,10 +211,8 @@ func TestActionStaysHostedAcrossComputerUpdate(t *testing.T) {
 			sendSessionStarted(t, conn, resumed, "sLead", "sMember")
 			waitFor(t, func() bool { return mustResumeRecord(t, a, "sLead").Result == "ok" }, "host was not resumed")
 			check("接回后", actionStateActive, 0)
-			a.log = zaptest.NewLogger(t)
-			dispatch()
-			lead, _ := a.sessions.Get("sLead")
-			t.Logf("DBG rows=%+v lead=%s/%v/%v pending=%d", submission(), lead.Phase, lead.Running, lead.TUI, len(a.memberQueue.pending))
+			dispatch() // 改投回主持
+			dispatch() // 下一轮送出
 			var notice wire.MemberNotice
 			frames.wait(t, func(f wire.Frame) bool {
 				return f.Type == wire.TypeMemberNotice && f.Decode(&notice) == nil && notice.SessionID == "sLead" &&
