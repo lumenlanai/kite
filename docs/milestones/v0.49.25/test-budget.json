@@ -1,12 +1,19 @@
 {
   "baseline": "99b0ae4cac1266d650353851dac584330dfe1933",
   "lanes": {
+    "MOBILE_LINKS": {
+      "newFunctions": 3,
+      "maxNewFunctions": 6,
+      "netTestLines": 325,
+      "maxNetTestLines": 420,
+      "reason": "手机上打开带明确目的的地址：真实路由、守卫与应用逐个地址走「没登录 → 登录 → 回到原地址 → 看到那件事」，首页仍是下载页；已登录的人打开登录页直接去站内目标；浏览器门走「同意要操作密码的卡 → 弹框恰好一个 → 输对后完成」，桌面、创作台、窄屏亮暗都看。"
+    },
     "OPENING": {
       "newFunctions": 2,
       "maxNewFunctions": 3,
-      "netTestLines": 131,
+      "netTestLines": 146,
       "maxNetTestLines": 240,
-      "reason": "开场没随启动参数送入时的发送者身份（超长、带暂存附件、ACP 对话）与普通新建仍记为用户，走真实起会话与送达；撤回没确认时网页与 MCP 返回的错误码走真实撤回入口。"
+      "reason": "开场没随启动参数送入时的发送者身份（超长、带暂存附件、ACP 对话）与普通新建仍记为用户、重启接回后类别不丢，走真实起会话、接回与送达；撤回没确认时网页与 MCP 返回的错误码走真实撤回入口。"
     }
   }
 }
