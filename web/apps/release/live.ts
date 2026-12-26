@@ -6,7 +6,7 @@ import type { Page, ReleaseSource } from './types'
 export function onUpdate(source: ReleaseSource, matters: (e: FlowRunEvent) => boolean, reload: () => unknown) {
   let missed = false
   const off = source.watch((e) => {
-    if (!matters(e)) return
+    if (e && !matters(e)) return
     if (document.hidden) missed = true
     else void reload()
   })
@@ -17,7 +17,8 @@ export function onUpdate(source: ReleaseSource, matters: (e: FlowRunEvent) => bo
 
 export function useBlock<T>(source: ReleaseSource, key: () => string, load: (old?: T) => Promise<T>, matters: (e: FlowRunEvent, now?: T) => boolean) {
   const data = shallowRef<T>()
-  const failed = ref(false)
+  /** 没读到的原因；已有内容时不算 */
+  const failed = shallowRef<unknown>()
   let turn = 0, busy = false, again = false
   async function reload(): Promise<void> {
     if (busy) { again = true; return }
@@ -25,16 +26,16 @@ export function useBlock<T>(source: ReleaseSource, key: () => string, load: (old
     const mine = turn
     try {
       const got = await load(data.value)
-      if (mine === turn) { data.value = got; failed.value = false }
-    } catch {
+      if (mine === turn) { data.value = got; failed.value = undefined }
+    } catch (e) {
       // 已有内容就留着旧的，等下一次更新
-      if (mine === turn) failed.value = !data.value
+      if (mine === turn) failed.value = data.value ? undefined : e
     }
     if (mine !== turn) return
     busy = false
     if (again) { again = false; await reload() }
   }
-  watch(key, () => { turn++; busy = again = false; data.value = undefined; failed.value = false; void reload() }, { immediate: true })
+  watch(key, () => { turn++; busy = again = false; data.value = failed.value = undefined; void reload() }, { immediate: true })
   onUpdate(source, (e) => matters(e, data.value), reload)
   onBeforeUnmount(() => { turn++ })
   return { data, failed, reload }

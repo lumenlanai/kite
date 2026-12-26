@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { stamp, t } from './i18n'
 import { usePages } from './live'
 import type { ProductRow, ReleaseSource } from './types'
-import { stateOf } from './view'
+import { sayOf, stateOf } from './view'
 
 const props = defineProps<{ source: ReleaseSource }>()
 const emit = defineEmits<{ pick: [productId: string]; write: [] }>()
@@ -20,7 +20,7 @@ const columns = computed<KTableColumn[]>(() => [
 
 <template>
   <KMainHead :title="t('release.name')" />
-  <KFailed v-if="failed" :message="t('release.failed')" :retry-label="t('release.reload')" @retry="reload()" />
+  <KFailed v-if="failed" :message="sayOf(failed, 'release.failed')" :retry-label="t('release.reload')" @retry="reload()" />
   <div v-else-if="!data" class="release-loading" role="status">{{ t('release.loading') }}</div>
   <KEmpty v-else-if="!data.rows.length" :title="t('release.none')" data-testid="release-none">
     <template #actions><KButton variant="primary" @click="emit('write')">{{ t('release.none.act') }}</KButton></template>

@@ -220,6 +220,10 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	mcpCheck.True(t, view.Current.Reason != nil && slices.ContainsFunc(view.Steps, func(s wire.FlowStepView) bool {
 		return s.StepID == "flaky" && s.Reason != nil
 	}), view.Steps)
+	// Only a reader who cannot do it is told that the user can.
+	agents, err := app.flowReadRun(ctx, flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, false)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, []bool{false, false, true, true}, []bool{view.NeedsUser, view.Current.NeedsUser, agents.NeedsUser, agents.Current.NeedsUser})
 	mcpCheck.Equal(t, wire.FlowErrRunActive, again("write-out").Error())
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, control(flows.CallerAgent, wire.FlowActionRetry).Error())
 	// Retries on their own stay quiet; failing after the user's retry is told.
@@ -359,9 +363,12 @@ func flowFinishCases(t *testing.T, app *App, web relaytest.Client, v *flowVendor
 	vendor(false)
 	clock.pass(flowProbeEvery)
 	turn(2)
-	refused(wire.FlowErrUserOnly, flows.CallerAgent, wire.FlowActionRetry)
+	refused(wire.FlowErrActionNotAllowed, flows.CallerWeb, wire.FlowActionRetry)
+	refused(wire.FlowErrUserOnly, flows.CallerAgent, wire.FlowActionApplied, wire.FlowActionNotApplied)
+	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionNotApplied))
+	turn(20) // made again, unknown again, and looked up once it cannot be on its way
 	mcpCheck.NoError(t, control(flows.CallerWeb, wire.FlowActionApplied))
-	over(turn(2), wire.FlowRunSucceeded, "point")
+	over(turn(2), wire.FlowRunSucceeded, "point", "point")
 
 	// Once something was seen to be made it is not made again, and a result a
 	// later hold reads cannot be taken as given.

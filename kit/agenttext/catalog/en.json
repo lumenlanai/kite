@@ -143,7 +143,7 @@
   "mcp.scope.team": "Team",
   "mcp.scope.user": "Mine",
   "mcp.result.hidden": "[hidden]",
-  "flow.next.policy_denied": "Change permission",
+  "flow.next.policy_denied": "Turn it back on, then select Resume",
   "flow.next.resource_lost": "Open again",
   "flow.reason.step_failed": "This step didn’t succeed",
   "flow.reason.step_timed_out": "This took too long",

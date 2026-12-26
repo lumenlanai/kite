@@ -596,6 +596,7 @@ func flowReadCases(t *testing.T) {
 	view, err = app.flowReadRun(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, false)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []string{wire.FlowActionStop}, view.Actions)
+	mcpCheck.False(t, view.NeedsUser)
 	mcpCheck.ElementsMatch(t, []string{own, other}, told().Installs)
 
 	// Who may see it cannot be read: the page is told to fetch again, nothing else.

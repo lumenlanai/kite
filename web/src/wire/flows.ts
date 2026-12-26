@@ -134,6 +134,8 @@ export interface FlowRunCurrent {
   index: number
   total: number
   actions: FlowAction[]
+  /** The user can do something on the web that the reader cannot. */
+  needsUser: boolean
   releaseAt?: string
   address?: string
 }
@@ -149,6 +151,8 @@ export interface FlowRun extends FlowRunSummary {
   notifySession?: string
   decisionId?: string
   actions: FlowAction[]
+  /** As in FlowRunCurrent. */
+  needsUser: boolean
 }
 export interface FlowStepView {
   stepId: string
@@ -218,6 +222,10 @@ export interface FlowConfirmCard {
   label: LocalText
   expiresAt: string
 }
+
+/** Asks whether to roll a run back. */
+export interface FlowUndoCard { action: 'request_undo'; runId: string; planDigest: string }
+export type FlowCard = FlowRunCard | FlowConfirmCard | FlowUndoCard
 
 export interface FlowPage { flows: Flow[]; next?: string }
 export interface FlowDetail { flow: Flow; current: FlowVersion; diff?: FlowDiff }

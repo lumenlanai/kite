@@ -653,7 +653,7 @@ func testDeliveryWalkthrough(t *testing.T) {
 	manifest := shipped("plugin/plugin.json")
 	var pack struct{ Version string }
 	mcpCheck.NoError(t, json.Unmarshal(manifest, &pack))
-	serveSignedAddonFixture(t, app, "official", pack.Version, "", addonFixtureOptions{name: "delivery", protocol: "1.3",
+	serveSignedAddonFixture(t, app, "official", pack.Version, "", addonFixtureOptions{name: "delivery", protocol: "1.4",
 		views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")},
 		assets: map[string][]byte{"plugin.json": manifest, "mcp.json": shipped("plugin/mcp.json"),
 			"skills/delivery/SKILL.md": shipped("plugin/skills/delivery/SKILL.md")}})

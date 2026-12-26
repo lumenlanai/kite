@@ -375,6 +375,7 @@ type FlowRunCurrent struct {
 	Index     int        `json:"index"`
 	Total     int        `json:"total"`
 	Actions   []string   `json:"actions"`
+	NeedsUser bool       `json:"needsUser"` // the user can do something on the web that the reader cannot
 	ReleaseAt string     `json:"releaseAt,omitempty"`
 	Address   string     `json:"address,omitempty"`
 }
@@ -392,6 +393,7 @@ type FlowRun struct {
 	NotifySession string         `json:"notifySession,omitempty"`
 	DecisionID    string         `json:"decisionId,omitempty"`
 	Actions       []string       `json:"actions"`
+	NeedsUser     bool           `json:"needsUser"` // as in FlowRunCurrent
 }
 
 type FlowStepView struct {

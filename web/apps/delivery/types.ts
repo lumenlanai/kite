@@ -7,7 +7,7 @@ export type StepKey =
 
 /** 主按钮与次按钮能做的事。 */
 export type DeliveryAct =
-  | 'mapProjects' | 'writeMilestone' | 'startDev' | 'openSession' | 'enterCandidate' | 'startAcceptance' | 'separate' | 'openPlan' | 'enterEnvironment'
+  | 'mapProjects' | 'writeMilestone' | 'startDev' | 'openSession' | 'enterCandidate' | 'startAcceptance' | 'separate' | 'openPlan' | 'openEnvironment' | 'enterEnvironment'
   | 'openReview' | 'connectRepo' | 'release' | 'fixFirst' | 'reaccept' | 'recordFixes' | 'createFix' | 'supplement' | 'startFix' | 'viewRelease' | 'retry'
 
 /** 要求：里程碑里的一条。 */

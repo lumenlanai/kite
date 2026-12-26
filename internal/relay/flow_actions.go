@@ -41,8 +41,8 @@ type flowUndoAnswer struct {
 }
 
 // flowUsersOwn lists the actions only the user takes, on the web. Trying again
-// is theirs too while cleaning up, after an unknown result, and once the
-// retries the step declares are used up.
+// is theirs too while cleaning up, and once the retries the step declares are
+// used up.
 var flowUsersOwn = []string{wire.FlowActionApplied, wire.FlowActionNotApplied, wire.FlowActionHandled, wire.FlowActionConsoleChecked}
 
 // flowActionsFor is flowActions for one kind of caller.
@@ -91,7 +91,8 @@ func flowMade(raw json.RawMessage) bool {
 
 // flowStoppedActions are the ways past a step that failed or whose result is
 // unknown. Nothing is made again once it is seen to have made something, and
-// what spends never is after an unknown result.
+// what spends never is after an unknown result. An unknown result is judged, not
+// retried: saying it did not apply is what makes the step again.
 func flowStoppedActions(frozen flowFrozen, step wire.FlowStep, row flowRunStep, book flowBook) (actions []string) {
 	spends := flowSpends(frozen, step)
 	unknown := row.State == wire.FlowStepUnknown
@@ -100,10 +101,10 @@ func flowStoppedActions(frozen flowFrozen, step wire.FlowStep, row flowRunStep, 
 		return nil
 	}
 	redo := !flowMade(row.Created) && (!spends || !unknown && !book.Made[step.ID])
-	if redo {
-		actions = append(actions, wire.FlowActionRetry)
-	}
 	if !unknown {
+		if redo {
+			actions = append(actions, wire.FlowActionRetry)
+		}
 		return actions
 	}
 	if !flowReadLater(frozen.Definition, step.ID) {

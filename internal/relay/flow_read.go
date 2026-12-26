@@ -127,6 +127,7 @@ func (a *App) flowReadRun(ctx context.Context, who flows.Caller, runID string, w
 	view.Actions = []string{}
 	if scope.own(r.frozen.App) {
 		view.Actions = flowActionsFor(scope.kind, r.frozen, r.run, r.steps)
+		view.NeedsUser = flowNeedsUser(view.Actions, r)
 	}
 	current, _, standing := flowStandsAt(r)
 	def := r.frozen.Definition
@@ -144,6 +145,15 @@ func (a *App) flowReadRun(ctx context.Context, who flows.Caller, runID string, w
 	}
 	a.flowStanding(ctx, scope, r, &view.FlowRunSummary)
 	return view, nil
+}
+
+// flowNeedsUser reports whether the user has a way past where the run stands that
+// a reader offered these actions does not: judging a result, trying again, or
+// vouching for what was left behind.
+func flowNeedsUser(offered []string, r flowSnapshot) bool {
+	return slices.ContainsFunc(flowActionsFor(flows.CallerWeb, r.frozen, r.run, r.steps), func(action string) bool {
+		return (action == wire.FlowActionRetry || slices.Contains(flowUsersOwn, action)) && !slices.Contains(offered, action)
+	})
 }
 
 // flowStandsAt is the step a run that has not ended stands at: the one in
@@ -187,6 +197,7 @@ func (a *App) flowStanding(ctx context.Context, scope flowRunScope, r flowSnapsh
 	current.Reason, current.Next = a.flowWords(ctx, r, step, current.Code)
 	if scope.own(r.frozen.App) {
 		current.Actions = flowActionsFor(scope.kind, r.frozen, r.run, r.steps)
+		current.NeedsUser = flowNeedsUser(current.Actions, r)
 	}
 	out.Current = current
 	out.Ready = r.run.Kind == wire.FlowKindEnvironment && step.Kind == wire.FlowStepHold && row.State == wire.FlowStepRunning &&

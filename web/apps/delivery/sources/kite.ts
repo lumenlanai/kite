@@ -4,15 +4,16 @@ import type { KiteApp, RefusalDetail, ToolResult } from '../../../packages/kite-
 import type { AppConversation, AppData, AppFileLayer, LinkedSession, LinkedWork } from '../../../src/wire/apps'
 import type { Candidate } from '../facts'
 import type { LocalText } from '../../../src/wire/events'
+import type { FlowRun, FlowRunPage } from '../../../src/wire/flows'
 import { both, lt, t, type MessageKey } from '../i18n'
-import { size, stamp } from '../texts'
+import { size, stamp, versionIn } from '../texts'
 import type { DeliveryFile, DeliveryOpen, DeliverySession, DeliveryTodo, OutputLine, WaitReason } from '../types'
 
 export type Caller = Pick<KiteApp, 'callTool'>
 /** 没读到的原因：没有允许、来源没装或没连、内容没有了、其他。 */
 export type Why = 'sessions' | 'files' | 'absent' | 'gone' | 'failed'
 export class Unread extends Error {
-  constructor(readonly why: Why) { super(why) }
+  constructor(readonly why: Why, readonly code = '') { super(why) }
 }
 
 type Failure = { code?: string; data?: { permission?: string; toolCode?: string; detail?: RefusalDetail } }
@@ -28,7 +29,7 @@ function whyOf(e: unknown): Why {
 /** 调一个工具，取回结构化结果。结果前后可能夹着说明文字；内容太长被截断的一律算没读到，不拿半份内容用。 */
 export async function read<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T> {
   let result
-  try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e)) }
+  try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e), codeOf(e)) }
   if (result.isError) throw new Unread(whyOf({ code: (result.structuredContent as { code?: string } | undefined)?.code }))
   return contentOf<T>(result)
 }
@@ -97,7 +98,7 @@ export interface ProductSetting {
   branchPattern?: string; candidatePattern?: string; releasePattern?: string; environmentUrl?: string
 }
 interface Stored { values: Record<string, unknown>; version: number }
-export interface Settings { /** 读到的原样，写的时候带着它的版本 */ stored: Stored; products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string }> }
+export interface Settings { /** 读到的原样，写的时候带着它的版本 */ stored: Stored; products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string; /** 「发布」里开着的验收环境，和用户填的地址分开放 */ environmentUrl?: string; environmentRun?: string }> }
 export async function settings(app: Caller): Promise<Settings> {
   return settingsOf(await read<AppData>(app, 'kite_get_app_data', {}))
 }
@@ -105,8 +106,8 @@ export function settingsOf({ values, version }: Pick<AppData, 'values' | 'versio
   const rounds: Settings['rounds'] = {}
   for (const [key, value] of Object.entries(values ?? {})) {
     if (!key.startsWith('round:')) continue
-    const { candidate, commit, build, fixFirst } = value as Record<string, string>
-    rounds[key.slice(6)] = { name: candidate, commit, build, fixFirst }
+    const { candidate, commit, build, fixFirst, environmentUrl, environmentRun } = value as Record<string, string>
+    rounds[key.slice(6)] = { name: candidate, commit, build, fixFirst, environmentUrl, environmentRun }
   }
   return { stored: { values: values ?? {}, version }, products: (values?.products as ProductSetting[] | undefined) ?? [], rounds }
 }
@@ -165,6 +166,38 @@ export async function saveRound(app: Caller, from: Stored, id: string, fields: {
   const old = Object.entries(now.values).filter(([k]) => k.startsWith('round:') && k !== key).sort(([, a], [, b]) => ((b as Kept).at ?? '').localeCompare((a as Kept).at ?? '')).slice(ROUNDS - 1)
   await clear(app, now, old.map(([k]) => k))
 }
+
+// ── 「发布」里的运行 ──
+export interface Environment { /** 「产品:版本」 */ id: string; run: string; url: string }
+/** 正开着、已经有地址的验收环境。没有允许看运行时是空的。 */
+export async function environments(app: Caller, product: string): Promise<Environment[]> {
+  const { runs } = await read<FlowRunPage>(app, 'kite_list_flow_runs', { productId: product, kind: 'environment', active: true, limit: 50 })
+  return runs.flatMap((r) => {
+    const v = versionIn(r.versionLabel)
+    return v && isOn(r.state) && r.current?.kind === 'hold' && r.current.address ? [{ id: `${product}:${v}`, run: r.runId, url: r.current.address }] : []
+  })
+}
+/** 开始收尾就不能再用了 */
+const isOn = (state: string) => state === 'running' || state === 'paused'
+/** 明确回了没有这一次（收回了允许，或已经删掉）也算关闭；连不上之类的不算，下次再看 */
+export const closed = (app: Caller, runId: string) => read<{ run: FlowRun }>(app, 'kite_get_flow_run', { runId, limit: 1 }).then(({ run }) => !isOn(run.state), (e) => {
+  if (e instanceof Unread && e.code === 'flow_not_found') return true
+  throw e
+})
+/** 这个产品用「发布」发布过没有；没有允许看、读不到都当没有。 */
+export const releasedThere = (app: Caller, product: string) => read<FlowRunPage>(app, 'kite_list_flow_runs', { productId: product, kind: 'release', limit: 1 }).then((x) => x.runs.length > 0, () => false)
+/** 记下或清掉自动得到的地址；清的时候只清这一次运行写的，不碰用户填的。 */
+export function saveEnvironment(app: Caller, from: Stored, id: string, run: string, url?: string): Promise<Stored> {
+  return put(app, from, `round:${id}`, (x) => {
+    const was = (x ?? {}) as Record<string, unknown>
+    if (url) return { ...was, environmentUrl: url, environmentRun: run, at: new Date().toISOString() }
+    if (was.environmentRun !== run) return x ?? null
+    const { environmentUrl: _url, environmentRun: _run, at, ...rest } = was
+    return Object.values(rest).some(Boolean) ? { ...rest, at } : null
+  })
+}
+/** 请「发布」打开这个产品，填好版本，由用户在那里开始。 */
+export const goRelease = (app: Opener, product: string, start: 'release' | 'environment', version: string) => ask(app, 'app.open', { app: 'release', path: `/${encodeURIComponent(product)}`, query: { start, version: version.replace(/^v/i, '') } })
 const linksKey = (id: string) => `links:${id}`
 export interface Links { actions: string[]; /** 有对话既开发又验收 */ sameSession: boolean }
 export async function links(app: Caller, id: string): Promise<Links> {

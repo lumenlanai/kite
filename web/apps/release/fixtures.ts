@@ -68,6 +68,9 @@ export const environmentPlan: FlowPlan = {
   keeps: [L('网络与安全组留着下次用', 'The network and security group are kept for next time')],
 }
 
+/** 中间有一步要你点头。 */
+const askingPlan: FlowPlan = { ...environmentPlan, steps: environmentPlan.steps.map((s) => (s.stepId === 'ready' ? { ...s, label: L('看过候选版本，可以继续', 'Looked at the candidate and ready to go on'), kind: 'confirm' as const } : s)) }
+
 const stepViews = (plan: FlowPlan, current: number, state: FlowStepState): FlowStepView[] =>
   plan.steps.map((step, i) => ({
     stepId: step.stepId, label: step.label, kind: step.kind,
@@ -83,7 +86,7 @@ function run(state: FlowRunState, patch: Partial<FlowRun> = {}, stepState: FlowS
   return {
     runId: `run_${state}`, flowId: plan.flowId, app: 'release', product, kind: environment ? 'environment' : 'release',
     versionLabel: plan.inputs.version, state, rev: 5, startedAt: at(-6), by: { kind: 'me', name: '' }, ready: false, plan,
-    steps: stepViews(plan, current, stepState), spentEstimate: cny(0), deadline: at(54), eventsNext: 3, actions: [],
+    steps: stepViews(plan, current, stepState), spentEstimate: cny(0), deadline: at(54), eventsNext: 3, actions: [], needsUser: false,
     ...patch,
   }
 }
@@ -91,58 +94,63 @@ function run(state: FlowRunState, patch: Partial<FlowRun> = {}, stepState: FlowS
 const allDone = (plan: FlowPlan) => ({ steps: stepViews(plan, plan.steps.length, 'done'), finishedAt: at(-1) })
 
 export const runsByState: Record<FlowRunState, FlowRun> = {
-  awaiting_approval: run('awaiting_approval', { decisionId: 'fr_example', startedAt: undefined, steps: stepViews(releasePlan, 0, 'pending'), actions: ['stop'] }),
+  awaiting_approval: run('awaiting_approval', { startedAt: undefined, steps: stepViews(releasePlan, 0, 'pending'), actions: ['stop'] }),
   running: run('running', { actions: ['pause', 'stop'] }),
   paused: run('paused', { code: 'by_user', actions: ['resume', 'stop'] }),
   finishing: run('finishing', { outcome: 'stopped' }),
   succeeded: run('succeeded', allDone(releasePlan)),
-  failed: run('failed', { code: 'step_failed', finishedAt: at(-1) }, 'failed'),
+  failed: { ...stopped('step_failed', [], { state: 'failed', finishedAt: at(-1) }, 'failed', 2, ['这一步没有成功', 'This step didn’t succeed']), runId: 'run_failed' },
   undone: run('undone', { finishedAt: at(-1) }, 'failed'),
   stopped: run('stopped', { finishedAt: at(-1) }, 'skipped'),
   rejected: run('rejected', { startedAt: undefined, finishedAt: at(-1), steps: stepViews(releasePlan, 0, 'skipped') }),
   expired: run('expired', { startedAt: undefined, finishedAt: at(-1), steps: stepViews(releasePlan, 0, 'skipped') }),
   stale: run('stale', { startedAt: undefined, finishedAt: at(-1), steps: stepViews(releasePlan, 0, 'skipped') }),
-  cleanup_failed: run('cleanup_failed', { plan: environmentPlan, outcome: 'failed', releaseAt: at(120), actions: ['retry', 'handled'] }, 'failed', 4),
+  cleanup_failed: run('cleanup_failed', { plan: environmentPlan, outcome: 'failed', releaseAt: at(120), actions: [], needsUser: true }, 'failed', 4),
 }
 
 /** 停下的那一步带原因码与服务端给的说明。 */
 function stopped(
   code: FlowReason, actions: FlowAction[], patch: Partial<FlowRun> = {}, stepState: FlowStepState = 'failed',
-  current = 1, reason?: [string, string],
+  current = 1, reason?: [string, string], next?: [string, string],
 ): FlowRun {
   const out = run(patch.state ?? 'paused', { code, actions, ...patch }, stepState, current)
   out.runId = `run_${code}`
-  out.steps = out.steps.map((step, i) => (i === current ? { ...step, code, reason: reason && L(...reason), tail: 'exit status 1' } : step))
+  out.steps = out.steps.map((step, i) => (i === current ? { ...step, code, reason: reason && L(...reason), next: next && L(...next) } : step))
   return out
 }
 
 const env = { plan: environmentPlan, releaseAt: at(95), spentEstimate: cny(12) }
 
+/** 原因都是服务端给的整句，带上服务名；能点的动作是服务端给应用的那几种，只能本人做的不在里面。 */
 export const runsByReason: Record<FlowReason, FlowRun> = {
-  step_failed: stopped('step_failed', ['retry', 'stop'], {}, 'failed', 1, ['代码仓：没有这个工作流', 'Code host: there is no such workflow']),
-  step_timed_out: stopped('step_timed_out', ['retry', 'stop'], {}, 'failed', 2),
-  check_mismatch: stopped('check_mismatch', ['retry', 'stop'], {}, 'failed', 2),
-  result_unknown: stopped('result_unknown', ['applied', 'not_applied', 'stop'], {}, 'unknown'),
-  over_budget: stopped('over_budget', ['stop'], env, 'pending', 0),
-  price_unknown: stopped('price_unknown', ['retry', 'stop'], env, 'pending', 0),
-  plugin_changed: stopped('plugin_changed', ['stop'], {}, 'pending', 1, ['代码仓', 'Code host']),
-  dependency_blocked: stopped('dependency_blocked', ['resume', 'stop'], {}, 'pending'),
-  target_not_owned: stopped('target_not_owned', ['stop'], env, 'failed', 4),
-  policy_denied: stopped('policy_denied', ['resume', 'stop']),
-  machine_offline: stopped('machine_offline', ['stop'], {}, 'running', 3),
-  script_mismatch: stopped('script_mismatch', ['stop'], {}, 'pending', 3),
-  resource_lost: stopped('resource_lost', [], { ...env, state: 'finishing' }, 'failed', 3),
-  needs_person: stopped('needs_person', ['resume', 'stop'], {}, 'failed', 3),
+  step_failed: stopped('step_failed', ['retry', 'stop'], {}, 'failed', 1, ['这一步没有成功', 'This step didn’t succeed']),
+  step_timed_out: stopped('step_timed_out', ['retry', 'stop'], {}, 'failed', 2, ['等了太久没有结果', 'This took too long']),
+  check_mismatch: stopped('check_mismatch', ['retry', 'stop'], {}, 'failed', 2, ['检查结果与预期不符', 'The check didn’t match what was expected']),
+  result_unknown: stopped('result_unknown', ['stop'], { needsUser: true }, 'unknown', 1, ['不确定这一步有没有生效', 'We can’t tell if this step took effect']),
+  over_budget: stopped('over_budget', ['resume', 'stop'], env, 'pending', 0, ['价格超过了你同意的上限', 'The price is above the limit you agreed to']),
+  price_unknown: stopped('price_unknown', ['resume', 'stop'], env, 'pending', 0, ['查不到价格', 'Price not available']),
+  plugin_changed: stopped('plugin_changed', ['resume', 'stop'], {}, 'pending', 1, ['代码仓 更新过，需要重新确认', 'Code host was updated. Please confirm again']),
+  dependency_blocked: stopped('dependency_blocked', ['resume', 'stop'], {}, 'pending', 1, ['代码仓 现在不能用', 'Code host isn’t available right now']),
+  target_not_owned: stopped('target_not_owned', ['stop'], env, 'failed', 4, ['要删除的不是这次新建的，没有删除', 'This wasn’t created in this run, so it wasn’t deleted']),
+  policy_denied: stopped('policy_denied', ['resume', 'stop'], {}, 'pending', 1, ['你关闭了这项权限', 'You turned this permission off'], ['重新打开这项权限后，点「继续」', 'Turn it back on, then select Resume']),
+  machine_offline: stopped('machine_offline', ['resume', 'stop'], {}, 'running', 3, ['工作站 不在线', 'Workstation is offline']),
+  script_mismatch: stopped('script_mismatch', ['resume', 'stop'], {}, 'pending', 3, ['脚本与你确认的不一致', 'The script differs from the one you confirmed']),
+  resource_lost: stopped('resource_lost', [], { ...env, state: 'finishing' }, 'failed', 3, ['服务器被示例云收回了', 'Example Cloud took the server back'], ['重新打开', 'Open again']),
+  needs_person: stopped('needs_person', ['retry', 'stop'], {}, 'failed', 3, ['需要你处理', 'Needs you']),
   by_user: stopped('by_user', ['resume', 'stop'], {}, 'pending'),
   by_agent: stopped('by_agent', ['resume', 'stop'], {}, 'pending'),
-  vendor_unreachable: stopped('vendor_unreachable', ['console_checked'], { ...env, state: 'finishing', releaseAt: at(-15) }, 'running', 4),
-  release_overdue: stopped('release_overdue', [], { ...env, state: 'finishing', releaseAt: at(-15) }, 'running', 4),
+  vendor_unreachable: stopped('vendor_unreachable', [], { ...env, needsUser: true, state: 'finishing', releaseAt: at(-15) }, 'running', 4, ['连不上示例云，没法确认服务器是否已关闭', 'Can’t reach Example Cloud to check that the server is off']),
+  release_overdue: stopped('release_overdue', [], { ...env, state: 'finishing', releaseAt: at(-15) }, 'running', 4, ['服务器过了 17:20 还没关闭，请到示例云控制台关闭', 'The server is still on after 17:20. Turn it off in the Example Cloud console']),
 }
 
 /** 不靠原因码区分的几种样子。 */
 export const environmentRuns = {
   /** 已打开，停在「保持打开」这一步。 */
-  open: run('running', { ...env, address: 'https://test.example.com', actions: ['end_hold', 'stop'] }, 'running', 3),
+  open: run('running', { ...env, address: 'https://test.example.com', actions: ['pause', 'end_hold', 'stop'] }, 'running', 3),
+  /** 停在请你确认的那一步。 */
+  asking: stopped('needs_person', ['stop'], { ...env, plan: askingPlan }, 'running', 2),
+  /** 有人请求退回，等你答复。 */
+  undoAsked: run('running', { decisionId: 'fr_example', actions: ['pause', 'stop'] }),
   /** 已关闭。 */
   closed: run('succeeded', { ...env, ...allDone(environmentPlan) }),
   /** 正在停止，等在途的一步返回。 */

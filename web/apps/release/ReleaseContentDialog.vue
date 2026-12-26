@@ -4,6 +4,7 @@ import { KDialog, KFailed, KTag } from '../../packages/kite-app-ui/src'
 import { lt, t } from './i18n'
 import { useBlock } from './live'
 import type { FlowContent, ReleaseSource } from './types'
+import { sayOf } from './view'
 
 const props = defineProps<{ runId: string; source: ReleaseSource }>()
 const emit = defineEmits<{ close: [] }>()
@@ -16,7 +17,7 @@ const change = (id: string) => data.value?.diff?.steps.find((s) => s.stepId === 
   <div class="release-wide">
     <KDialog open :title="t('release.content')" :close-label="t('release.close')" @close="emit('close')">
       <div class="release-content">
-        <KFailed v-if="failed" :message="t('release.failed')" :retry-label="t('release.reload')" @retry="reload()" />
+        <KFailed v-if="failed" :message="sayOf(failed, 'release.failed')" :retry-label="t('release.reload')" @retry="reload()" />
         <div v-else-if="!data" class="release-loading" role="status">{{ t('release.loading') }}</div>
         <template v-else>
           <ol>
