@@ -1266,6 +1266,8 @@ func deliveryAPIError(c *gin.Context, err error) {
 		status = 400
 	case "delivery_conflict", "draft_conflict", "delivery_queue_full", "unsupported_session", "session_unavailable", "delivery_unsupported", "delivery_not_failed", "delivery_already_resent", "daemon_upgrading":
 		status = 409
+	case "withdraw_unconfirmed":
+		status = withdrawErrorStatus(code)
 	}
 	// Unknown storage errors are never returned with SQL or internal details.
 	if status == 503 {

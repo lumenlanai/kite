@@ -336,6 +336,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	})
 	s.turnArbiter = p.sessionTurnArbiter(sessionID, meta.vendor)
 	s.lifecycleRunID = meta.lifecycleRunID
+	s.initialClass = meta.initialPromptClass
 	deferredTerminal := meta.run != nil && meta.run.runID != ""
 	if deferredTerminal {
 		s.terminalOwner.Store(acpTerminalDeferred)

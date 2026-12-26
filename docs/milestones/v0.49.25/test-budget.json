@@ -1,0 +1,12 @@
+{
+  "baseline": "99b0ae4cac1266d650353851dac584330dfe1933",
+  "lanes": {
+    "OPENING": {
+      "newFunctions": 2,
+      "maxNewFunctions": 3,
+      "netTestLines": 131,
+      "maxNetTestLines": 240,
+      "reason": "开场没随启动参数送入时的发送者身份（超长、带暂存附件、ACP 对话）与普通新建仍记为用户，走真实起会话与送达；撤回没确认时网页与 MCP 返回的错误码走真实撤回入口。"
+    }
+  }
+}
