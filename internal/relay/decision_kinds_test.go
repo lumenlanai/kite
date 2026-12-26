@@ -133,7 +133,7 @@ func TestDecisionKindsSingleSource(t *testing.T) {
 			}
 			t.Cleanup(func() { _, _ = pg.db.Exec("DELETE FROM agent_decisions WHERE id=?", id+suffix) })
 		}
-		if _, _, err := store.ResolveDecision(t.Context(), owner, "fr_done"+suffix, decisionWithdrawn, "", owner, "web", time.Now()); err != nil {
+		if _, _, err := store.ResolveDecision(t.Context(), owner, "fr_done"+suffix, decisionWithdrawn, "", "user", "web", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		for keep, want := range map[bool]string{false: "dq_app", true: "fr_wait"} {
