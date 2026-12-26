@@ -1266,8 +1266,6 @@ func deliveryAPIError(c *gin.Context, err error) {
 		status = 400
 	case "delivery_conflict", "draft_conflict", "delivery_queue_full", "unsupported_session", "session_unavailable", "delivery_unsupported", "delivery_not_failed", "delivery_already_resent", "daemon_upgrading":
 		status = 409
-	case "withdraw_unconfirmed":
-		status = withdrawErrorStatus(code)
 	}
 	// Unknown storage errors are never returned with SQL or internal details.
 	if status == 503 {
@@ -1477,7 +1475,7 @@ func (a *App) cancelSessionMessage(c *gin.Context) {
 		if writtenWithdraw {
 			changed, err := a.deliveries.refine(ctx, d, isACPSession(s))
 			if err != nil || !changed {
-				deliveryAPIError(c, errors.New("withdraw_unconfirmed"))
+				c.JSON(withdrawErrorStatus("withdraw_unconfirmed"), gin.H{"error": "withdraw_unconfirmed"})
 				return
 			}
 		} else if err := a.deliveries.update(ctx, d); err != nil {
