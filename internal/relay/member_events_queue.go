@@ -194,7 +194,8 @@ func (a *App) rerouteMemberNotice(ctx context.Context, row, next memberNoticeRow
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err == nil && existingCursor > next.Event.Cursor {
+		// A superseded row with the same event is one rerouted away earlier; revive it on the way back.
+		if err == nil && (existingCursor > next.Event.Cursor || existingCursor == next.Event.Cursor && existingStatus == "superseded") {
 			// Do not overwrite a newer event that has yet to be delivered.
 			// Leave the old row open and try after that event is settled.
 			if existingStatus == "failed" {
@@ -235,7 +236,7 @@ func (a *App) rerouteMemberNotice(ctx context.Context, row, next memberNoticeRow
 	defer q.mu.Unlock()
 	oldKey := row.Owner + "/" + row.Recipient + "/" + row.Member
 	newKey := next.Owner + "/" + next.Recipient + "/" + next.Member
-	if old, ok := q.rows[newKey]; ok && old.Event.Cursor > next.Event.Cursor {
+	if old, ok := q.rows[newKey]; ok && (old.Event.Cursor > next.Event.Cursor || old.Event.Cursor == next.Event.Cursor && old.Status == "superseded") {
 		if old.Status == "failed" {
 			old.Status = "pending"
 			q.rows[newKey] = old

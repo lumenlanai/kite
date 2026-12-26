@@ -862,12 +862,12 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	}
 }
-func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []string) (*websocket.Conn, *daemonFrameLog) {
+func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []string, caps ...string) (*websocket.Conn, *daemonFrameLog) {
 	t.Helper()
 	conn := openDaemonWS(t, a, machine)
 	hello, _ := wire.NewFrame(wire.TypeHello, wire.Hello{
 		MachineID: machine, Hostname: "test", Version: version, FailedVersions: failed,
-		Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2},
+		Caps:               append([]string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2}, caps...),
 		HasRunningSessions: true, ResumableSessions: []string{"sLead", "sSolo", "sWait", "sMember"},
 	})
 	writeDaemonFrame(t, conn, hello)
