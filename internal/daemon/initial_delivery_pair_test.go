@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,19 +121,33 @@ func TestACPOpeningDeliveryShowsItsClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, class := range []string{wire.ConvClassHandoff, wire.ConvClassDispatch, ""} {
-		t.Run("class="+class, func(t *testing.T) {
+	for _, tc := range []struct {
+		class   string
+		restart bool // 开场还没送到电脑端就重启，接回后才送达
+	}{{wire.ConvClassHandoff, false}, {wire.ConvClassDispatch, false}, {"", false}, {wire.ConvClassHandoff, true}} {
+		class := tc.class
+		t.Run(fmt.Sprintf("class=%s restart=%t", class, tc.restart), func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", "conv_ingest")
 			t.Setenv("KITE_ACP_FAKE_TRACE", filepath.Join(dir, "trace.jsonl"))
-			p := NewProcSupervisor(t.Context(), &Config{Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}, func(wire.Frame) {}, nil, zap.NewNop())
-			t.Cleanup(p.CloseAll)
+			start := func() *ProcSupervisor {
+				return NewProcSupervisor(t.Context(), &Config{Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}, func(wire.Frame) {}, nil, zap.NewNop())
+			}
+			p := start()
+			t.Cleanup(func() { releaseAndWaitTestSessions(t, p, p.CloseAll) })
 			sid, err := p.StartAgent(wire.SessionStart{Agent: "agy", Workspace: dir, Transport: wire.SessionTransportACP, RunID: "opening",
 				InitialPromptClass: class, InitialDeliveryID: "initial:opening"})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.restart {
+				releaseAndWaitTestSessions(t, p, p.CloseAll)
+				p = start()
+				if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: "resumed"}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			s := p.acpSessionFor(sid)
 			if s == nil {
