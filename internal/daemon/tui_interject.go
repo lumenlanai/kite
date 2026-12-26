@@ -174,6 +174,7 @@ func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool, onl
 	}
 	var fallback, remaining []wire.TermDeliver
 	var results []wire.TermDelivered
+	changed := false
 	for _, cmd := range ps.interjectInbox {
 		_, entry := ledger.entry(cmd.DeliveryID)
 		gen := cmd.Generation
@@ -187,6 +188,7 @@ func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool, onl
 		if entry == nil || entry.Stage != interjectPendingStage {
 			continue
 		}
+		changed = true
 		expired := !entry.Deadline.IsZero() && !p.deliveryTime().Before(entry.Deadline)
 		if ended || expired {
 			reason := "session_ended"
@@ -201,6 +203,11 @@ func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool, onl
 				entry.DroppedGeneration = entry.Generation
 			}
 			entry.Stage, entry.Outcome, entry.Reason, entry.Generation = "waiting", "", "", ""
+			// 成员提醒不进用户消息的队列：插入时已向云端回过 busy，由云端等对话空闲后重送。
+			// 队列里没人给它补轮次标记，进去就会永远堵在队首。
+			if cmd.Source == memberNoticeSource {
+				continue
+			}
 			cmd.Join, cmd.NativeQueue, cmd.WhenBusy = false, false, ""
 			cmd.Generation = ""
 			if !entry.Deadline.IsZero() {
@@ -211,7 +218,7 @@ func (p *ProcSupervisor) settlePendingInterjects(ps *ptySession, ended bool, onl
 			results = append(results, entry.report(ps.sessionID))
 		}
 	}
-	if len(fallback)+len(results) > 0 && saveDeliveryLedger(dir, ledger) != nil {
+	if changed && saveDeliveryLedger(dir, ledger) != nil {
 		ps.deliveryMu.Unlock()
 		return
 	}

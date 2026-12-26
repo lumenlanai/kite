@@ -148,7 +148,8 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 		}
 		var fallback []wire.TermDeliver
 		sup.interjectFallback = func(cmd wire.TermDeliver) { fallback = append(fallback, cmd) }
-		deliver("ordinary", "original message", "")
+		deliver("notice:unclaimed", "notice body", memberNoticeSource)
+		deliver("ordinary", "original message", "web")
 		sup.settlePendingInterjects(ps, false, "")
 		sup.settlePendingInterjects(ps, false, "")
 		if len(fallback) != 1 || fallback[0].Text != "original message" || fallback[0].Join || fallback[0].NativeQueue {
@@ -307,7 +308,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			fallback := make(chan wire.TermDeliver, 3)
 			if scenario == "local" {
 				sup.interjectFallback = func(cmd wire.TermDeliver) { fallback <- cmd }
-				cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "pending-local", Text: "主持发来的一条消息", Join: true, NativeQueue: true, WhenBusy: "interject", Generation: gen}
+				cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "pending-local", Text: "主持发来的一条消息", Source: "web", Join: true, NativeQueue: true, WhenBusy: "interject", Generation: gen}
 				link.termDeliveries.enqueue(link, cmd)
 				awaitFrame(func(f wire.Frame) bool {
 					var r wire.TermDelivered
@@ -620,6 +621,117 @@ func TestHookHeldResendLeavesTheQueue(t *testing.T) {
 			}
 			if left != 0 || len(link.send) != 0 {
 				t.Fatalf("hook-held resend must leave the queue after exactly one receipt: left=%d extra=%d", left, len(link.send))
+			}
+		})
+	}
+}
+
+// 成员提醒没被当前轮取走：不进用户消息队列，云端重送（换没换编号都一样）只写一次，之后的用户消息照常送进终端。
+func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
+	idle, err := os.ReadFile("testdata/claude_delivery/2.1.332/slash-cost/00-startup.raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, resendID := range map[string]string{"new batch ID": "notice:host:1:2", "same ID": "notice:host:1"} {
+		t.Run(name, func(t *testing.T) {
+			const sid, notice, message = "s-unclaimed-notice", "member update body", "user message body"
+			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+			sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+			be := &termReplayBackend{}
+			ps := newPTYSession(sup, sid, ttySpecFor("claude-code"), "", be, 100, 30)
+			be.ps = ps
+			t.Cleanup(func() { closeFixtureEmulator(ps) })
+			ps.configureConv("claude-code", "2.1.352")
+			ps.hookInterject = true
+			ps.memberWorking.Store(true)
+			be.feed(idle)
+			sup.sessions[sid] = ps
+			sup.sessMeta[sid] = sessionMeta{agent: "claude-code", vendor: "claude-code", completionToken: "fixture-hook"}
+			link := &RelayLink{sup: sup, ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 64)}
+			sup.emit = func(f wire.Frame) { link.send <- linkItem{Frame: f} }
+			sup.interjectFallback = func(cmd wire.TermDeliver) { link.termDeliveries.fallbackInterjection(link, cmd) }
+			dispatch := func(kind string, payload any) {
+				t.Helper()
+				frame, err := wire.NewFrame(kind, payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				link.dispatch(frame)
+			}
+			await := func(accept func(wire.Frame) bool) {
+				t.Helper()
+				timeout := time.After(5 * time.Second)
+				for {
+					select {
+					case f := <-link.send:
+						if accept(f.Frame) {
+							return
+						}
+					case <-timeout:
+						t.Fatal("expected receipt did not arrive")
+					}
+				}
+			}
+			noticeReceipt := func(cmd wire.MemberNotice, status string) {
+				t.Helper()
+				dispatch(wire.TypeMemberNotice, cmd)
+				await(func(f wire.Frame) bool {
+					var r wire.MemberNoticeReceipt
+					if f.Type != wire.TypeMemberNoticeReceipt || f.Decode(&r) != nil {
+						return false
+					}
+					if r.NoticeID != cmd.NoticeID || r.Status != status {
+						t.Fatalf("notice receipt = %+v, want %s %s", r, cmd.NoticeID, status)
+					}
+					return true
+				})
+			}
+			noticeReceipt(wire.MemberNotice{SessionID: sid, NoticeID: "notice:host:1", Text: notice, Generation: "g1", Join: true, NativeQueue: true}, "busy")
+			sup.settlePendingInterjects(ps, false, "")
+			ps.memberWorking.Store(false)
+			sup.claimInterjects(sid, "fixture-hook", func(body string) bool {
+				if body != "" {
+					t.Fatalf("settled notice was still handed to the hook: %q", body)
+				}
+				return true
+			})
+
+			paint := func(text string) {
+				line := strings.Repeat("─", 90)
+				be.feed([]byte("\x1b[?2004h\x1b[2J\x1b[H\r\n" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
+			}
+			paint("")
+			be.mu.Lock()
+			be.afterWrite = func(data []byte) {
+				switch text := strings.TrimSuffix(strings.TrimPrefix(string(data), bracketedPasteStart), bracketedPasteEnd); text {
+				case "\r":
+					paint("")
+				case notice, message:
+					paint(text)
+				}
+			}
+			be.mu.Unlock()
+			resend := wire.MemberNotice{SessionID: sid, NoticeID: resendID, Text: notice, Generation: "g2"}
+			noticeReceipt(resend, "injected")
+			noticeReceipt(resend, "injected")
+
+			user := wire.TermDeliver{SessionID: sid, DeliveryID: "user-message", Text: message, Source: "web"}
+			receipt := func(outcome string) {
+				t.Helper()
+				await(func(f wire.Frame) bool {
+					var r wire.TermDelivered
+					return f.Type == wire.TypeTermDelivered && f.Decode(&r) == nil && r.DeliveryID == user.DeliveryID && r.Outcome == outcome
+				})
+			}
+			dispatch(wire.TypeTermDeliver, user)
+			receipt(wire.DeliverReady)
+			user.Generation = "g3"
+			dispatch(wire.TypeTermDeliver, user)
+			receipt(wire.DeliverWritten)
+			for _, body := range []string{notice, message} {
+				if n := len(writesOf(&be.promptWriteRecorder, bracketedPasteStart+body+bracketedPasteEnd)); n != 1 {
+					t.Fatalf("%q written %d times, want once", body, n)
+				}
 			}
 		})
 	}
