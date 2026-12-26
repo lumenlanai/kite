@@ -109,6 +109,7 @@ type ptySession struct {
 	switchApproval        atomic.Pointer[switchApproval]
 	owedDraft             atomic.Pointer[switchOwedDraft] // 换模型没能确认收尾、草稿还欠着没放回（term_switch_model.go）
 	pairs                 pairBook                        // 等记录配对的送达（term_deliver_pair.go）
+	initialClass          string                          // 首条改走送达时它的类别，起进程后不再改
 	pairer                deliveryPairer
 	recordsRead           recordsReadLatch // 进程退出后记录读取器已退出（term_deliver_pair.go）
 	startupPaste          *startupPaste    // 启动期贴进去、还没见到的正文（持 deliveryMu，term_deliver_startup.go）
