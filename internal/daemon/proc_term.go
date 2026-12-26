@@ -911,8 +911,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 			if meta.initialDeliveryID == "" && meta.initialPrompt != "" {
 				ps.expectInitialPrompt(meta.initialPrompt, meta.initialPromptClass)
 			} else if initialCmd.DeliveryID == "" {
-				// 首条没随启动参数送入（超长、智能体不支持、带暂存附件）：云端随后按送达发来，配对只在那时登记一份。
-				// 带暂存附件时启动帧里没有正文和首条编号，只有类别。
+				// 首条没随启动参数送入（超长、智能体不支持、带暂存附件——后者启动帧里只有类别）：云端随后按送达发来，配对只在那时登记一份。
 				ps.initialClass = meta.initialPromptClass
 			} else {
 				var asFile []string
