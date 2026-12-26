@@ -1475,7 +1475,7 @@ func (a *App) cancelSessionMessage(c *gin.Context) {
 		if writtenWithdraw {
 			changed, err := a.deliveries.refine(ctx, d, isACPSession(s))
 			if err != nil || !changed {
-				deliveryAPIError(c, errors.New("withdraw_unconfirmed"))
+				c.JSON(withdrawErrorStatus("withdraw_unconfirmed"), gin.H{"error": "withdraw_unconfirmed"})
 				return
 			}
 		} else if err := a.deliveries.update(ctx, d); err != nil {

@@ -391,6 +391,8 @@ type deliveryCore struct {
 	emit       func(wire.TermDelivered)
 	view       func(*deliveryItem, string, string)
 	filter     func(string) string
+	// initialClass：首条开场改走送达时它的类别，空 = 用户自己写的。
+	initialClass string
 }
 
 func findDeliveryItem(items []*deliveryItem, id string) *deliveryItem {
@@ -588,8 +590,7 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 		return fail("ledger_full")
 	}
 	it := &deliveryItem{id: cmd.DeliveryID, cmd: cmd, hash: hash, acceptedAt: now, stage: deliveryStageAccepted, attachments: cmd.Attachments}
-	if cmd.Source == memberNoticeSource || cmd.Source == resumeTextSource {
-		sender := convSenderOf(cmd.Source)
+	if sender := deliverySenderOf(cmd, c.initialClass); sender.Kind == wire.ConvSenderSystem {
 		it.sender = &sender
 	}
 	if has {

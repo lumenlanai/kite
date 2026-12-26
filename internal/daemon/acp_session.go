@@ -159,6 +159,7 @@ type acpSession struct {
 	agent                string
 	requestID            string
 	clock                dshClock
+	initialClass         string // 首条改走送达时它的类别，起会话时定下
 	log                  *zap.Logger
 	ledgerDir            string
 	handshakeTimeout     time.Duration
