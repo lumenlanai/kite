@@ -6,6 +6,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import { opsApi } from '../api/ops'
 import { AppApiError, appsApi } from '../api/apps'
+import { flowsApi } from '../api/flows'
 import { readDoc } from '../api/actionDossier'
 import type { ActionFilePreview } from '../api/actionFilePreview'
 import { getTaskRecord } from '../api/tasks'
@@ -19,7 +20,13 @@ import { useDecisionsStore } from '../stores/decisions'
 import { useTerminalDockStore } from '../stores/terminalDock'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { APP_ERROR_CODES } from '../wire/apps'
-import type { OpsConnection } from '../wire/events'
+import type { OpsConnection, OpsRisk } from '../wire/events'
+import type { FlowRun } from '../wire/flows'
+import { lt, RISK_KEY } from '../util/opsFormat'
+import { flowCardIdOf } from '../util/flowCard'
+import { isHostReservedQuery } from '../router/hostQuery'
+import { cleanSubpath } from './appBridge'
+import type { PluginAppPermission } from '../wire/plugins'
 import { codeList, linkOptions, linksKey, ownSession, plainText, type LinkOption } from './appLinks'
 
 /** 宿主弹框的当前状态；同一时刻只开一个。 */
@@ -27,31 +34,42 @@ export type HostDialog =
   | { kind: 'connect'; catalogId: string; replacement?: OpsConnection; credential?: OpsCredentialRef; done: (changed: boolean) => void }
   | { kind: 'join'; serverId: string; name: string; address: string; done: (changed: boolean) => void }
   | { kind: 'release'; serverId: string; name: string; done: (changed: boolean) => void }
+  | { kind: 'policy'; installId: string; done: (changed: boolean) => void }
+  | { kind: 'grant'; runId: string; done: (changed: boolean) => void }
+  | { kind: 'settle'; run: FlowRun; done: (changed: boolean) => void }
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
   | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
   | { kind: 'link'; installId: string; key: string; options: LinkOption[]; cover: string; done: (changed: boolean) => void }
 
-/** 每个目标能带的参数；builtin 只许自带应用。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看。 */
-const TARGETS = new Map<string, { params: string[]; builtin?: boolean; ignore?: boolean }>(Object.entries({
-  plugin: { params: ['installId', 'focus'], builtin: true },
-  device: { params: ['machineId'], builtin: true },
-  'plugin.add': { params: [], builtin: true },
-  'ops.connect': { params: ['catalogId', 'replaceServiceId', 'credentialId', 'card'], builtin: true },
-  'server.terminal': { params: ['serverId', 'name', 'kind'], builtin: true },
-  'server.join': { params: ['serverId', 'name', 'address'], builtin: true },
-  'server.release': { params: ['serverId', 'name'], builtin: true },
+/** 每个目标能带的参数；needs 是用户得先允许给这个应用的权限，与应用从哪里来无关。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看；strict 的连安装编号也不许带。 */
+type OpsPermission = 'ops_view' | 'ops_act'
+const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignore?: boolean; strict?: boolean }>(Object.entries({
+  plugin: { params: ['installId', 'focus'], needs: 'ops_view' },
+  device: { params: ['machineId'], needs: 'ops_view' },
+  'plugin.add': { params: [], needs: 'ops_view' },
+  'ops.connect': { params: ['catalogId', 'replaceServiceId', 'credentialId', 'card'], needs: 'ops_act' },
+  'ops.policy': { params: ['serviceId'], needs: 'ops_act' },
+  'server.terminal': { params: ['serverId', 'name', 'kind'], needs: 'ops_view' },
+  'server.join': { params: ['serverId', 'name', 'address'], needs: 'ops_act' },
+  'server.release': { params: ['serverId', 'name'], needs: 'ops_act' },
   session: { params: ['sessionId'] },
   action: { params: ['actionId'] },
   decision: { params: ['decisionId'] },
   'action.file': { params: ['actionId', 'path', 'version'] },
   'session.new': { params: ['prefill', 'key', 'role', 'covers'] },
   'link.pick': { params: ['key', 'options', 'cover'] },
+  'flow.card': { params: ['runId'], strict: true },
+  'flow.grant': { params: ['runId'], strict: true },
+  'flow.settle': { params: ['runId'], strict: true },
   'app.permissions': { params: [], ignore: true },
+  'app.open': { params: ['app', 'path', 'query'], strict: true },
 }))
 const MAX_PREFILL = 20_000
+const MAX_OPEN_TEXT = 512
+const MAX_OPEN_QUERY = 8
 
-interface HostApp { installId: string; title: string; builtin: boolean }
+interface HostApp { installId: string; name: string; title: string; /** 清单里列出的、能打开的其它应用 */ canOpen: string[] }
 interface HostOpenDeps {
   push: (to: RouteLocationRaw) => void
   here: () => { path: string; query: Record<string, string> }
@@ -61,8 +79,17 @@ interface HostOpenDeps {
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
+/** 要打开的应用里的地址；不合要求返回 null，宿主保留的参数去掉。 */
+function placeIn(path: unknown, query: unknown): { path: string; query: Record<string, string> } | null {
+  if (typeof path !== 'string' || path.length > MAX_OPEN_TEXT || !cleanSubpath(path)) return null
+  if (typeof query !== 'object' || query === null || Array.isArray(query)) return null
+  const all = Object.entries(query as Record<string, unknown>)
+  if (all.length > MAX_OPEN_QUERY || all.some(([, v]) => typeof v !== 'string' || v.length > MAX_OPEN_TEXT)) return null
+  return { path: path === '/' ? '' : path, query: Object.fromEntries(all.filter(([k]) => !isHostReservedQuery(k))) as Record<string, string> }
+}
+
 /** 打开宿主界面。返回 null = 目标或参数不对；这个应用不能用时承诺以 AppApiError 拒绝；否则给出 { changed }。 */
-export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null; close: () => void } {
+export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null; close: () => void; policyOff: (serviceId: string, risk: OpsRisk) => void } {
   const dialog = shallowRef<HostDialog | null>(null)
   const apps = useAppsStore()
   const auth = useAuthStore()
@@ -84,8 +111,8 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
   onScopeDispose(() => { gone = true })
   /** 查找回来时用户已经离开这个应用，就不再打开任何东西。 */
   const still = (app: HostApp) => !gone && deps.app()?.installId === app.installId
-  const allowed = (app: HostApp, id: 'conversations' | 'action_files') =>
-    apps.byInstall(app.installId)?.plugin.permissions.app?.some((p) => p.id === id && p.state === 'allowed') ?? false
+  const asked = (app: HostApp, id: PluginAppPermission['id']) => apps.byInstall(app.installId)?.plugin.permissions.app?.find((p) => p.id === id)
+  const allowed = (app: HostApp, id: PluginAppPermission['id']) => asked(app, id)?.state === 'allowed'
 
   /** 打开用户自己的一样东西：找不到只提示用户；应用得到的回应与找得到时相同。 */
   function reveal(app: HostApp, find: () => Promise<(() => void) | null>) {
@@ -95,6 +122,37 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
       else toast(t('apps.open.missing'))
     })
     return unchanged
+  }
+
+  /** 当前应用自己名下的一次运行；归属只看服务端读回的，不是它的与不存在一样。 */
+  async function ownRun(app: HostApp, runId: string, plan = false) {
+    const run = await flowsApi.run(runId, plan)
+    return run.app === app.name ? run : null
+  }
+  /** 允许智能体自己开始这种运行，或处理停下的这一次：都在云鸢的弹框里做，应用只知道有没有改。 */
+  async function openRun(app: HostApp, runId: string, kind: 'grant' | 'settle'): Promise<{ changed: boolean }> {
+    const run = await ownRun(app, runId, kind === 'settle').catch(() => null)
+    if (!still(app)) return { changed: false }
+    if (!run) { toast(t('apps.open.missing')); return { changed: false } }
+    return show((done) => (kind === 'grant' ? { kind, runId, done } : { kind, run, done }))
+  }
+
+  /** 改一个运维服务允许做什么。列表里没有这个服务就重读一次，还没有只提示用户。 */
+  async function openPolicy(app: HostApp, serviceId: string): Promise<{ changed: boolean }> {
+    const find = () => apps.plugins?.find((p) => p.serviceId === serviceId && p.category === 'ops' && p.policy)
+    if (!find()) await apps.load(true)
+    const plugin = find()
+    if (!still(app)) return { changed: false }
+    if (!plugin) { toast(t('apps.open.missing')); return { changed: false } }
+    return show((done) => ({ kind: 'policy', installId: plugin.installId, done }))
+  }
+  /** 应用要做的事被这个服务的权限挡住了：说清是哪一项，并给「改权限」。 */
+  function policyOff(serviceId: string, risk: OpsRisk) {
+    const app = deps.app()
+    const plugin = apps.plugins?.find((p) => p.serviceId === serviceId)
+    if (!app || !plugin) return
+    const go = plugin.category === 'ops' ? { label: t('apps.policy.go'), run: () => void openPolicy(app, serviceId) } : undefined
+    toast(t('apps.policy.off', { name: lt(plugin.displayName), risk: t(RISK_KEY[risk] ?? RISK_KEY.unrated) }), 8000, 'error', go)
   }
 
   /** 应用请用户开的对话起来了：允许了查看对话才关联，而且只关联这一个。 */
@@ -117,8 +175,13 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     const app = deps.app()
     const spec = TARGETS.get(target)
     if (!app || !spec) return null
-    if (spec.builtin && !app.builtin) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
-    if (!spec.ignore && Object.keys(params).some((k) => k !== 'installId' && !spec.params.includes(k))) return null
+    if (spec.needs) {
+      // 能改先得能看：ops_act 两项都要允许。
+      const needs: OpsPermission[] = spec.needs === 'ops_act' ? ['ops_view', 'ops_act'] : ['ops_view']
+      if (needs.some((id) => !asked(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+      if (needs.some((id) => !allowed(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.permissionRequired))
+    }
+    if (!spec.ignore && Object.keys(params).some((k) => (spec.strict || k !== 'installId') && !spec.params.includes(k))) return null
     switch (target) {
       case 'session': {
         const sessionId = str(params.sessionId)
@@ -143,6 +206,22 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
           await decisions.load()
           return decisions.items.some((d) => d.id === decisionId) ? () => routeDialogs.open('waiting', { decision: decisionId }) : null
         })
+      }
+      case 'flow.card': {
+        const runId = str(params.runId)
+        if (!runId) return null
+        return reveal(app, async () => {
+          const run = await ownRun(app, runId)
+          if (!run) return null
+          await decisions.load()
+          const decision = flowCardIdOf(decisions.items, run)
+          return decision ? () => routeDialogs.open('waiting', { decision }) : null
+        })
+      }
+      case 'flow.grant':
+      case 'flow.settle': {
+        const runId = str(params.runId)
+        return runId ? openRun(app, runId, target === 'flow.grant' ? 'grant' : 'settle') : null
       }
       case 'action.file': {
         const taskId = str(params.actionId)
@@ -216,11 +295,26 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
         if (!serverId) return null
         return show((done) => ({ kind: 'release', serverId, name: str(params.name), done }))
       }
+      case 'app.open': {
+        const name = str(params.app)
+        const to = placeIn(params.path ?? '/', params.query ?? {})
+        if (!name || !to) return null
+        if (!app.canOpen.includes(name)) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+        // 打不开时去它在插件页里的位置；应用得到的回应一样，看不出装没装。
+        const there = apps.byName(name)
+        if (there && there.state !== 'disabled' && there.state !== 'revoked') deps.push({ path: `/apps/${name}${to.path}`, query: to.query })
+        else deps.push(pluginsLink(there ? { plugin: there.installId } : { add: 'install', plugin: name }, deps.here()))
+        return unchanged
+      }
+      case 'ops.policy': {
+        const serviceId = str(params.serviceId)
+        return serviceId ? openPolicy(app, serviceId) : null
+      }
       case 'app.permissions':
         return show((done) => ({ kind: 'permissions', installId: app.installId, done }))
       default:
         return null
     }
   }
-  return { dialog, open, close }
+  return { dialog, open, close, policyOff }
 }

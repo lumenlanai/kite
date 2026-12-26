@@ -45,11 +45,30 @@ type appPermission struct {
 	tools []string
 }
 
-// appPermissionTable holds read-only tools only: nothing that changes a plugin
-// or a permission may ever be asked for.
+// appPermissionTable is every core tool an application can ask to use. Nothing
+// that changes a plugin, a permission or a grant may ever be in it, and only the
+// operations permissions reach anything that changes something: besides these,
+// the tools of connected operations plugins (addOpsUses).
 var appPermissionTable = []appPermission{
 	{id: "conversations", tools: []string{sessiontools.GetLinkedWork, sessiontools.ReadConversation}},
 	{id: "action_files", tools: []string{sessiontools.ListActionFiles}},
+	{id: "ops_view", tools: []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources,
+		sessiontools.ListOpsTools, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsCredentials,
+		sessiontools.ListPluginCards, sessiontools.ListPlugins, "kite_list_servers", "kite_get_server"}},
+	{id: "ops_act", tools: []string{sessiontools.TestOpsConnection}},
+	// Reading other applications' runs; there is nothing to read yet.
+	{id: "flow_runs"},
+}
+
+func appOpsPermission(id string) bool { return id == "ops_view" || id == "ops_act" }
+
+// appPermissionNeeds is what has to be allowed for a permission to count:
+// changing a service starts from seeing it.
+func appPermissionNeeds(id string) []string {
+	if id == "ops_act" {
+		return []string{"ops_view", "ops_act"}
+	}
+	return []string{id}
 }
 
 // appToolPermission returns the permission that opens a tool.
@@ -65,6 +84,9 @@ func appToolPermission(tool string) (string, bool) {
 type appGrant struct {
 	State string `json:"state"`
 	At    int64  `json:"at"`
+	// From is "upgrade" for what the upgrade to permissions allowed by itself
+	// (migration 0374); the user's own choice clears it.
+	From string `json:"from,omitempty"`
 }
 
 func parseAppGrants(body []byte) (map[string]appGrant, error) {
@@ -73,7 +95,20 @@ func parseAppGrants(body []byte) (map[string]appGrant, error) {
 		return grants, nil
 	}
 	err := json.Unmarshal(body, &grants)
+	dropUnmetGrants(grants)
 	return grants, err
+}
+
+// dropUnmetGrants turns what is allowed without the permission it needs into
+// refused, so allowing that one again brings nothing back by itself.
+func dropUnmetGrants(grants map[string]appGrant) {
+	for id, grant := range grants {
+		for _, need := range appPermissionNeeds(id) {
+			if grant.State == wire.PluginPermissionAllowed && grants[need].State != wire.PluginPermissionAllowed {
+				grants[id] = appGrant{State: wire.PluginPermissionDenied, At: grant.At}
+			}
+		}
+	}
 }
 
 // appGrants reads a member's choices; no entry means not decided yet.
@@ -97,18 +132,26 @@ func (a *App) appPermissionAllowed(ctx context.Context, member, installID, permi
 	if err != nil {
 		return false, err
 	}
-	if manifest.App == nil || !slices.Contains(manifest.App.Permissions, permission) {
+	if !slices.Contains(askedPermissions(manifest), permission) {
 		return false, nil
 	}
 	grants, err := a.appGrants(ctx, member, installID)
-	return err == nil && grants[permission].State == wire.PluginPermissionAllowed, err
+	if err != nil {
+		return false, err
+	}
+	for _, need := range appPermissionNeeds(permission) {
+		if grants[need].State != wire.PluginPermissionAllowed {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func askedPermissions(manifest *addon.Manifest) []string {
-	if manifest == nil || manifest.App == nil {
+	if manifest == nil {
 		return nil
 	}
-	return manifest.App.Permissions
+	return manifest.AppPermissions()
 }
 
 // callAppPermissionTool is the one place deciding whether an application may
@@ -142,11 +185,16 @@ func (a *App) checkAppPermission(ctx context.Context, actor string, app *appIden
 		a.auditAppUndeclared(actor, app, name, app.view)
 		return addonProblem{Code: wire.AppErrToolUndeclared}
 	}
-	allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
-	if err == nil && !allowed {
-		err = addonProblem{Code: wire.AppErrPermissionRequired, Permission: permission}
+	for _, need := range appPermissionNeeds(permission) {
+		allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, need)
+		if err == nil && !allowed {
+			err = addonProblem{Code: wire.AppErrPermissionRequired, Permission: need}
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // appPermissionViews lists what a manifest asks for with the member's choices.
@@ -154,7 +202,8 @@ func appPermissionViews(manifest *addon.Manifest, grants map[string]appGrant) []
 	var out []wire.PluginAppPermission
 	for _, id := range askedPermissions(manifest) {
 		out = append(out, wire.PluginAppPermission{ID: id, Name: addon.PermissionText(id, "name"),
-			Detail: addon.PermissionText(id, "detail"), State: cmp.Or(grants[id].State, wire.PluginPermissionPending)})
+			Detail: addon.PermissionText(id, "detail"), State: cmp.Or(grants[id].State, wire.PluginPermissionPending),
+			FromUpgrade: grants[id].From == "upgrade"})
 	}
 	return out
 }
@@ -209,6 +258,7 @@ func mergeAppGrants(body []byte, choices map[string]string, at int64) ([]byte, e
 	for id, choice := range choices {
 		grants[id] = appGrant{State: appChoiceStates[choice], At: at}
 	}
+	dropUnmetGrants(grants)
 	return json.Marshal(grants)
 }
 
@@ -268,7 +318,33 @@ func (a *App) httpSetAppPermissions(c *gin.Context, actor, installID string) {
 	}
 	a.auditAppPermissions(actor, install, input.Choices)
 	a.settleAppPermissionCards(ctx, actor, install.ID, decisionByUser)
+	// The choice is stored first: if this fails nothing stays allowed, and
+	// choosing again withdraws what is still waiting.
+	if input.Choices["ops_view"] == "deny" || input.Choices["ops_act"] == "deny" {
+		if err := a.withdrawAppOpsCalls(ctx, actor, install.ID); err != nil {
+			addonHTTPResult(c, nil, err)
+			return
+		}
+	}
 	addonHTTPResult(c, a.addonView(ctx, actor, install, service, manifest), nil)
+}
+
+// withdrawAppOpsCalls takes back the confirmations a member has not answered
+// yet for what this application asked to do.
+func (a *App) withdrawAppOpsCalls(ctx context.Context, member, installID string) error {
+	if a.mcp == nil || a.mcp.store.db == nil {
+		return nil
+	}
+	var calls []opsCall
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		calls, err = withdrawAppOpsCallsTx(ctx, tx, installID, member, member, "web")
+		return err
+	})
+	if err == nil {
+		a.postWithdrawnOpsCalls(ctx, calls)
+	}
+	return err
 }
 
 func (a *App) auditAppPermissions(member string, install addonInstall, choices map[string]string) {

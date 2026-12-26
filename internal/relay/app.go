@@ -296,6 +296,7 @@ type App struct {
 	releaseAccess                ext.ReleaseAccess
 	webReleaseGate               releaseGate
 	daemonRelease                *daemonReleaseCheck
+	installRelease               *daemonReleaseCheck // only with a site key: replaces daemonRelease for first installs, never for updates
 	restrictedDaemons            restrictedDaemons
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
@@ -595,6 +596,7 @@ type App struct {
 	sshDialContext func(context.Context, string, string) (net.Conn, error)
 	hostedTerms    hostedTerminalState
 	mcp            *mcpRuntime
+	flow           flowState // release flows and test environments
 	addonRuntime
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id
 	// 6 位口令 + 短时效放行 grant，挂删机器 / 发起分享。总非 nil。
@@ -668,6 +670,8 @@ type App struct {
 	startLifecycleExtensions []func(context.Context, *lifecycleWorker)
 	controlJobExtensions     []func(schedule.Budget) schedule.Job
 	onMachineJobStatus       func(string, wire.JobStatus)
+	flowProbes               sync.Map // machine and job id of a probe -> chan of its answer
+	flowJobs                 flowJobStore
 
 	projectDocuments        projectDocuments
 	acceptancePlans         acceptancePlanCache
@@ -1544,6 +1548,9 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	if daemonReleaseKey != nil {
 		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
 	}
+	if cfg.InstallPublicKey != nil {
+		app.installRelease = newDaemonReleaseCheck(cfg.InstallPublicKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
+	}
 	if err := app.initInfStates(); err != nil {
 		panic(err)
 	}
@@ -1573,6 +1580,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	if pg != nil {
 		app.planBackend.(*builtinProjectPlans).db = pg.db
 	}
+	app.flowJobs = flowRunJobs{app}
 	for _, plugin := range app.plugins {
 		if provider, ok := plugin.(ext.ProjectPlansProvider); ok {
 			if plans := provider.ProjectPlans(); plans != nil {
@@ -2307,12 +2315,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		}
 	case wire.TypeJobStatus:
 		// 发布机任务的回执与主动上报：按机器 + 任务号合并，按 seq 取最新、终态粘性。
-		if a.onMachineJobStatus != nil {
-			var js wire.JobStatus
-			if f.Decode(&js) == nil {
-				a.onMachineJobStatus(machineID, js)
-			}
-		}
+		a.routeJobStatus(machineID, f)
 
 	case wire.TypeAgentInstallResult:
 		var result wire.AgentInstallResult
@@ -2358,7 +2361,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		// connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
 		// Only not_ready_first_turn can still recover in the same run; every other reason means the
 		// tools will not attach, and the member notice says so.
-		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.54.0, once the production hello
+		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.57.0, once the production hello
 		// statistics show no daemon whose core library is below 0.49.
 		legacyTools, legacyUnavailable := false, false
 		for _, detail := range event.UnappliedDetails {

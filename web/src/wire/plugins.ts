@@ -34,10 +34,12 @@ export interface PluginPermissions {
 
 /** 应用申请看的一样东西，以及本人的选择。 */
 export interface PluginAppPermission {
-  id: 'conversations' | 'action_files'
+  id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs'
   name: LocalText
   detail: LocalText
   state: 'pending' | 'allowed' | 'denied'
+  /** 升级时按原来能做的保留下来的允许，不是本人选的；本人选过就没有了。 */
+  fromUpgrade?: boolean
 }
 
 /** 应用看到的内容可能去哪：联网地址、它自己的程序、别的插件。 */
@@ -158,6 +160,8 @@ export interface PluginApp {
   navDefault: 'shown' | 'hidden'
   uses: string[]
   opens: string
+  /** 清单里列出的、这个应用能打开的其它应用。 */
+  canOpen?: string[]
   needsMachine?: string
 }
 

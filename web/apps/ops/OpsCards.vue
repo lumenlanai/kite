@@ -5,13 +5,14 @@ import { computed, ref, watch } from 'vue'
 import { KButton, KTag, toast, type KiteApp } from '../../packages/kite-app-ui/src'
 import { lt } from './format'
 import { t } from './i18n'
-import { errorText, failure, plain } from './ops'
+import { failure, plain, useOpsState } from './ops'
 import type { LocalText } from '../../src/wire/events'
 import type { PluginView } from '../../src/wire/plugins'
 
 interface CardData { id: string; status: string; data?: Record<string, unknown> }
 interface CardButton { id: string; label: LocalText; tool: string; args: Record<string, unknown> }
 const props = defineProps<{ app: KiteApp; plugin: PluginView }>()
+const ops = useOpsState()
 
 const defs = computed(() => props.plugin.cards.filter((c) => c.position === 'ops_connection'))
 const data = ref<Record<string, CardData>>({})
@@ -43,7 +44,7 @@ async function press(b: CardButton) {
     if (result.isError) throw failure(result)
     toast(t('ops.card.done', { action: lt(b.label) }))
   } catch (e) {
-    toast(errorText(e), { tone: 'bad' })
+    await ops.refused(e, lt(props.plugin.displayName), true)
   } finally {
     busy.value = ''
   }

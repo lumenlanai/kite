@@ -19,6 +19,14 @@ export interface AppCallReply {
   callId?: string
   decision?: OpsNeedsConfirmation
   code?: string
+  detail?: AppCallDetail
+}
+export interface AppCallDetail {
+  source: 'plugin' | 'kite'
+  message: string
+  field?: string
+  reason?: string
+  vendorCode?: string
 }
 export interface OpsNeedsConfirmation {
   status: 'needs_confirmation'
@@ -205,6 +213,7 @@ export const APP_RPC_METHODS = {
   setViewState: 'ui/set-view-state',
   logMessage: 'notifications/message',
   navigate: 'kite/navigate',
+  back: 'kite/back',
   hostOpen: 'kite/host.open',
   port: 'kite/port',
 } as const

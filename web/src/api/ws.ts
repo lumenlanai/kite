@@ -31,7 +31,7 @@ import { useSessionPhaseStore } from '../stores/sessionPhase'
 import { useSessionWatchlistStore } from '../stores/sessionWatchlist'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, SessionWatchlist, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, FlowRunEvent, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, SessionWatchlist, GroupEvent, BotEvent, FileTreeDelta, FileTreeUnwatch } from '../wire/events'
 import { CapBotsV1, CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
@@ -82,6 +82,7 @@ import { SessionHistoryWindows } from './sessionHistoryWindows'
 import { dropMockBlocker } from './machinePurposesMock'
 import { TermMouseCoalescer } from '../util/termMouseCoalescer'
 import { viewingSession } from '../util/viewingSession'
+import { announceFlowRun } from '../apps/flowRuns'
 import { resolveNotifyTarget } from '../lib/notifyTarget'
 
 // ?sessionSync=reloadFail 用：每个会话已经取过几次最新一窗（只在 dev mock 下读写）。
@@ -484,6 +485,8 @@ export class KiteSocket {
       void this.attach.refresh()
       // 版本自己连上时要做的事（公网：密钥请求、运营确认、发布页的纠偏）。
       realtimeOpen({ reconnect: this.openedBefore, pinia: this.pinia })
+      // 断线期间的运行更新收不到了：让开着的应用自己按第几版补取。
+      if (this.openedBefore) announceFlowRun(null)
       this.openedBefore = true
       // 重连成功 = 连接类故障恢复：之后再失败要重新提示。
       this.resetInputNotices()
@@ -881,6 +884,9 @@ export class KiteSocket {
           const resolved = f.payload as ReviewResolved
           if (resolved?.status === 'answered' && resolved.reqId) this.decisions.forget(resolved.reqId)
         }
+        break
+      case 'flow.run':
+        announceFlowRun((f.payload as FlowRunEvent).missed ? null : (f.payload as FlowRunEvent))
         break
       case 'decision.updated':
         // 待决项变化：pending 插入/更新，其它状态从「等你决定」拿掉，会话页评审卡同步收。

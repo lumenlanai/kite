@@ -54,9 +54,11 @@ func IsDelegatedRequest(c *gin.Context) bool {
 // EcosystemOpsScope returns the hub grant required for an operations tool.
 func EcosystemOpsScope(name string) string {
 	switch name {
-	case GetOpsOverview, ListOpsResources, ListOpsCalls, GetOpsCall, ListOpsTools, TestOpsConnection, ListPluginCards, SearchPlugins, ListPlugins, GetPlugin, OpenApp, ListOpsCredentials, GetAppData, GetLinkedWork:
+	case GetOpsOverview, ListOpsResources, ListOpsCalls, GetOpsCall, ListOpsTools, TestOpsConnection, ListPluginCards, SearchPlugins, ListPlugins, GetPlugin, OpenApp, ListOpsCredentials, GetAppData, GetLinkedWork,
+		ListFlows, GetFlow, PreviewFlowRun, GetFlowRun, ListFlowRuns, ListFlowGrants:
 		return "kite:mcp.read"
-	case CallMCPTool, WithdrawDecision, InstallPlugin, UpgradePlugin, SetPluginState, UninstallPlugin, SetPluginConnection, SetAppData:
+	case CallMCPTool, WithdrawDecision, InstallPlugin, UpgradePlugin, SetPluginState, UninstallPlugin, SetPluginConnection, SetAppData,
+		SaveFlow, RequestFlowRun, ControlFlowRun:
 		return "kite:mcp.operate"
 	default:
 		return ""

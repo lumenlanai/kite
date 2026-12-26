@@ -15,12 +15,20 @@
         "mcp_store.go",
         "mcp_limits.go",
         "mcp_quota.go",
+        "flow_call.go",
         "ops_calls.go",
         "ops_http.go",
         "ops_store.go",
         "vault_store.go"
       ],
       "patterns": []
+    },
+    "fl": {
+      "files": [],
+      "patterns": [
+        "flow_*.go",
+        "table_policy_flow.go"
+      ]
     },
     "wt": {
       "files": [

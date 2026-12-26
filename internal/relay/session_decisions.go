@@ -111,6 +111,14 @@ func (a *App) resolveSessionReview(actor string, f wire.Frame, via string, userA
 	if a.decisionHooks().DecisionRoute(cmd.ReqID) == decisionRouteAgentKey {
 		return false
 	}
+	if isOpsDecision(cmd.ReqID) {
+		// 运维确认卡只由网页的确认接口答复：这里只会把卡答掉，调用本身仍没人同意，流程会停在那里。
+		return false
+	}
+	if isFlowRunRef(cmd.ReqID) {
+		// 运行确认卡只由确认接口答复。
+		return false
+	}
 	if isPermissionAskRef(cmd.ReqID) {
 		// 换权限的申请卡（ps_）：只有对话主人本人的网页能答（answerPermissionAsk）；WS、语音、委托短票、智能体都不行。
 		return false

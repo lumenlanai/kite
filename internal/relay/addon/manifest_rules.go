@@ -637,7 +637,7 @@ func protocolMinor(protocol string) (uint64, bool) {
 		return 0, false
 	}
 	minor, err := strconv.ParseUint(v[2], 10, 64)
-	return minor, err == nil && minor <= 3
+	return minor, err == nil && minor <= 4
 }
 
 // Validate checks the manifest and fills defaults, including remote hosts.
@@ -930,7 +930,9 @@ func (m *Manifest) validateApp(minor uint64) error {
 	if len(app.Uses) < 1 && (minor < 3 || len(m.Dependencies)+len(app.Permissions) == 0) || len(app.Uses) > 64 {
 		return &InputError{Field: "app.uses"}
 	}
-	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, 2, appPermissionKnown) {
+	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, 5, func(id string) bool { return appPermissionKnown(id, minor) }) ||
+		// Changing a service starts from seeing it.
+		slices.Contains(app.Permissions, "ops_act") && !slices.Contains(app.Permissions, "ops_view") {
 		return &InputError{Field: "app.permissions"}
 	}
 	if !distinct(app.Opens, 4, namePattern.MatchString) || slices.Contains(app.Opens, m.Name) {
@@ -939,7 +941,8 @@ func (m *Manifest) validateApp(minor uint64) error {
 	for _, selector := range app.Uses {
 		switch {
 		case selector == "self:*":
-		case selector == "category:ops":
+		// From 1.4 operations are asked for in permissions.
+		case selector == "category:ops" && minor < 4:
 		case strings.HasPrefix(selector, "category:"):
 			return &InputError{Field: "app.uses"}
 		case strings.HasPrefix(selector, "kite:"):
@@ -960,7 +963,15 @@ func (m *Manifest) validateApp(minor uint64) error {
 
 // appPermissionKnown lists what an app may ask for. Adding one takes a new
 // protocol minor version.
-func appPermissionKnown(id string) bool { return id == "conversations" || id == "action_files" }
+func appPermissionKnown(id string, minor uint64) bool {
+	switch id {
+	case "conversations", "action_files":
+		return true
+	case "ops_view", "ops_act", "flow_runs":
+		return minor >= 4
+	}
+	return false
+}
 
 func validSemver(version string) bool {
 	match := semverPattern.FindStringSubmatch(version)

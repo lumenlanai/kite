@@ -217,6 +217,15 @@ type OpsQuote struct {
 	Bandwidth       *Money `json:"bandwidth,omitempty"`
 	MonthlyEstimate *Money `json:"monthlyEstimate,omitempty"`
 	RevalidatedAt   string `json:"revalidatedAt,omitempty"`
+	// The three below bound what a run may spend before it is confirmed.
+	MaxPerHour *Money           `json:"maxPerHour,omitempty"`
+	Traffic    *OpsQuoteTraffic `json:"traffic,omitempty"`
+	VendorTime string           `json:"vendorTime,omitempty"`
+}
+
+type OpsQuoteTraffic struct {
+	UnitPerGB     Money `json:"unitPerGB"`
+	BandwidthMbps int   `json:"bandwidthMbps"`
 }
 
 type OpsPreviewItem struct {
@@ -226,6 +235,11 @@ type OpsPreviewItem struct {
 	Note    *LocalText `json:"note,omitempty"`
 	Cost    *Money     `json:"cost,omitempty"`
 	CostPer string     `json:"costPer,omitempty"`
+	// ID, ParentID and Auto let a deletion be checked against what a run
+	// created. They are not shown.
+	ID       string `json:"id,omitempty"`
+	ParentID string `json:"parentId,omitempty"`
+	Auto     bool   `json:"auto,omitempty"`
 }
 
 type OpsPreview struct {

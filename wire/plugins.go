@@ -34,12 +34,15 @@ type PluginPermissions struct {
 	Reach []PluginReach         `json:"reach,omitempty"`
 }
 
-// PluginAppPermission is one thing an app asks to see, and the member's choice.
+// PluginAppPermission is one thing an app asks to see or do, and the member's choice.
 type PluginAppPermission struct {
 	ID     string    `json:"id"`
 	Name   LocalText `json:"name"`
 	Detail LocalText `json:"detail"`
 	State  string    `json:"state"` // pending|allowed|denied
+	// FromUpgrade marks what the upgrade allowed so that nothing stopped
+	// working; the member's own choice clears it.
+	FromUpgrade bool `json:"fromUpgrade,omitempty"`
 }
 
 const (
@@ -214,6 +217,7 @@ type PluginApp struct {
 	NavDefault   string          `json:"navDefault"`             // shown | hidden
 	Uses         []string        `json:"uses"`                   // 展开前的选择器，原样
 	Opens        string          `json:"opens"`                  // "/apps/<name>"，网页直接用
+	CanOpen      []string        `json:"canOpen,omitempty"`      // 清单 app.opens：这个应用能打开的其它应用
 	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
 }
 

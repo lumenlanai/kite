@@ -572,8 +572,6 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		service, err := app.mcp.store.getService(ctx, added.ServiceID)
 		mcpCheck.NoError(t, err)
 		awaitAddonActive(t, app, service.AddonInstallID)
-		client := app.mcp.upstream.outbound.client
-		prior := client.Transport
 		previewCalls, runs := 0, 0
 		omitQuote, timeoutWrite := false, false
 		var firstPreview, executedPreview, executedArgs json.RawMessage
@@ -581,29 +579,17 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			CallID, Status     string
 			Arguments, Preview json.RawMessage
 		}
-		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-			raw, err := io.ReadAll(req.Body)
-			if err != nil {
-				return nil, err
-			}
+		flowTestVendor(app, func(tool string, _ gin.H, raw []byte) any {
 			var request struct {
-				Method string
 				Params struct {
-					Name      string
 					Arguments json.RawMessage
 					Meta      map[string]json.RawMessage `json:"_meta"`
 				}
 			}
-			if err := json.Unmarshal(raw, &request); err != nil {
-				return nil, err
-			}
-			if request.Method != "tools/call" {
-				req.Body = io.NopCloser(bytes.NewReader(raw))
-				return prior.RoundTrip(req)
-			}
+			mcpCheck.NoError(t, json.Unmarshal(raw, &request))
 			data := gin.H{}
 			failed := false
-			switch request.Params.Name {
+			switch tool {
 			case "plan":
 				previewCalls++
 				if previewCalls == 1 {
@@ -624,7 +610,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 					Arguments, Preview json.RawMessage
 				}
 				if err := json.Unmarshal(request.Params.Meta["com.lumenlan.kite/reconcile"], &in); err != nil {
-					return nil, err
+					mcpCheck.NoError(t, err)
 				}
 				reconciled = append(reconciled, in)
 				data["status"] = "succeeded"
@@ -635,17 +621,13 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 				failed, data["code"], data["field"] = true, "mcp_input_invalid", "region"
 			case "change":
 				if timeoutWrite {
-					return nil, context.DeadlineExceeded
+					return flowTestReply{broken: "deadline"}
 				}
 				fallthrough
 			case "report":
 				failed, data["code"] = true, "ops_outcome_unknown"
 			}
-			body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{
-				"content": []gin.H{}, "structuredContent": data, "isError": failed,
-			}})
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)),
-				Header: http.Header{"Content-Type": {"application/json"}}}, err
+			return flowTestReply{data: data, isError: failed}
 		})
 		host := app.MCP().Ops()
 		quote := &ext.OpsServerQuote{

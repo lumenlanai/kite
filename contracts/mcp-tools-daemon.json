@@ -98,6 +98,9 @@
       "name": "kite_close_session"
     },
     {
+      "name": "kite_control_flow_run"
+    },
+    {
       "name": "kite_create_action_draft"
     },
     {
@@ -165,6 +168,12 @@
     },
     {
       "name": "kite_get_dispatch_policy"
+    },
+    {
+      "name": "kite_get_flow"
+    },
+    {
+      "name": "kite_get_flow_run"
     },
     {
       "name": "kite_get_linked_work"
@@ -374,6 +383,15 @@
       "name": "kite_list_decisions"
     },
     {
+      "name": "kite_list_flow_grants"
+    },
+    {
+      "name": "kite_list_flow_runs"
+    },
+    {
+      "name": "kite_list_flows"
+    },
+    {
       "name": "kite_list_history"
     },
     {
@@ -462,6 +480,9 @@
     },
     {
       "name": "kite_pause_release"
+    },
+    {
+      "name": "kite_preview_flow_run"
     },
     {
       "name": "kite_preview_machine_restart"
@@ -599,6 +620,9 @@
       "name": "kite_request_dossier_expansion"
     },
     {
+      "name": "kite_request_flow_run"
+    },
+    {
       "name": "kite_request_permission_switch"
     },
     {
@@ -666,6 +690,9 @@
     },
     {
       "name": "kite_run_ssh_command"
+    },
+    {
+      "name": "kite_save_flow"
     },
     {
       "name": "kite_save_project_plan"

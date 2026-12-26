@@ -15,7 +15,7 @@ description: 看清一版产品走到哪一步、谁在做、验收怎样，并�
 
 ## 1. 开始
 
-1. `kite_get_app_data`（`app: "delivery"`）读产品设置：`products` 是数组，每项 `id`、`name`、`robinProjectId`、`flickerProject`、`repo`、`branchPattern`、`candidatePattern`、`releasePattern`、`environmentUrl`。`round:<产品 id>:<版本>` 存这一版的 `candidate`、`commit`、`build`、`fixFirst`。
+1. `kite_get_app_data`（`app: "delivery"`）读产品设置：`products` 是数组，每项 `id`、`name`、`robinProjectId`、`flickerProject`、`repo`、`branchPattern`、`candidatePattern`、`releasePattern`、`environmentUrl`。`round:<产品 id>:<版本>` 存这一版的 `candidate`、`commit`、`build`、`fixFirst`；`environmentUrl` 与 `environmentRun` 是「发布」里打开的验收环境的地址和那一次运行，由产品交付自己写入、关闭后清掉，不要改。
 2. 版本写成三段，如 `v1.3.0`；里程碑以名称开头的版本号认。
 3. 看哪一版：最新正式版还停在 `reflow`、`blocked` 或 `mismatch` 就看它；否则看没关闭、没放弃、版本号比最新正式版大的最小一版；都没有就看最新正式版。用户指定了版本就按用户的。
 4. 写设置用 `kite_set_app_data`：`key`、`value`，带上读到的版本号 `expectedVersion`。版本不符就重读再写。
@@ -27,6 +27,8 @@ description: 看清一版产品走到哪一步、谁在做、验收怎样，并�
 - **方案**：`flicker_get_briefing` 只给项目里最新一版；它的 `version` 不是正在看的这一版时，当作还没有方案和轮次。`plans.draft.state` 为 `pending_confirmation` 是等确认；否则有 `plans.effective` 是有效；否则草稿对应的 `latestConfirmation` 被拒或过期是被拒；其余是没有方案。
 - **代码仓**：产品写了 `repo` 且 GitHub 插件能读，才算看得到。
 - **当前候选**：`github_list_tags` 里合 `candidatePattern`（默认 `v*-rc*`）、序号最大的这一版标签，和 `round:` 里手填的那个，取序号大的；看不到代码仓时只有手填的。
+- **验收环境地址**：产品设置里的 `environmentUrl` 是用户填的，优先用；没有时用这一版 `round:` 里的 `environmentUrl`。绝不用自动得到的地址改写用户填的。
+- **发布与验收环境的运行**：`kite_list_flow_runs`，`productId` 用产品的 `id`，`kind` 为 `release` 或 `environment`。写步骤、开始一次都按「发布」的说明做，产品编号也用这个 `id`。
 - **已发布**：`github_list_releases` 里有这一版的正式版（合 `releasePattern`，默认 `v*`，不是草稿、预发布或候选）；或里程碑服务里这一版的里程碑已关闭。
 - **当前轮**：`flicker_get_round` 读到的那一轮，构建标识等于当前候选的 `build`（没写 `build` 时，提交或构建标识等于候选提交）。方案在开轮后改过的（`plan.basisChanged`，或结束原因是 `plan_superseded`）不算。
 - **最近一轮**：这一版最后开的一轮。
@@ -57,10 +59,10 @@ description: 看清一版产品走到哪一步、谁在做、验收怎样，并�
 | 12 | `confirm` | `confirm` | 验收 | 方案在等用户确认 | 用户 | 请用户确认方案，然后停下等 |
 | 13 | `supplement` | `supplement` | 验收 | 当前轮结论是「无法判断」 | 智能体 | 补齐材料，换一个构建标识重开一轮 |
 | 14 | `fix` | `fix` | 开发 | 当前轮挡发布，没过的条目都已记到里程碑服务 | 智能体 | 派开发对话修复，出下一个候选版本 |
-| 15 | `release` | `passed` | 发布 | 当前轮通过 | 用户 | 请用户发布 |
-| 16 | `release` | `releasable` | 发布 | 当前轮没通过，但不挡发布 | 用户 | 列出没过的条目，请用户决定发布还是先修好再发 |
+| 15 | `release` | `passed` | 发布 | 当前轮通过 | 用户 | 请用户发布；用「发布」发布过的产品就在那里开始 |
+| 16 | `release` | `releasable` | 发布 | 当前轮没通过，但不挡发布 | 用户 | 列出没过的条目，请用户决定发布还是先修好再发；用「发布」发布过的产品就在那里开始 |
 | 17 | `review` | `review` | 验收 | 当前轮的材料已交齐，还没有结论 | 用户 | 请用户到验收网页复核、定案，然后停下等 |
-| 18 | `environment` | `environment` | 验收 | 产品设置里没有验收环境地址 | 智能体 | 取得验收环境地址，写进产品设置 |
+| 18 | `environment` | `environment` | 验收 | 产品设置里没有验收环境地址，这一版也没有开着的验收环境 | 智能体 | 产品写过验收环境的步骤就按「发布」的说明打开一个，没有就取得地址写进产品设置 |
 | 19 | `verify` | `verify` | 验收 | 以上都不是 | 智能体 | 开一轮验收（已经开过就接着做），逐条交材料 |
 <!-- steps:end -->
 

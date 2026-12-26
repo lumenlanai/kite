@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/flows"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -199,9 +200,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 				continue
 			}
 			if a.opsEnabled() && opsPolicyFor(s, tool) == "off" {
-				if identity.app == nil || a.appCallerFor(ctx, identity.app, s) {
-					continue
-				}
+				continue
 			}
 			mine := e.toolState(s, tool, access)
 			if mine == "needs_grant" || mine == "grant_revoked" || mine == "unknown" {
@@ -311,6 +310,16 @@ type mcpServiceCallState struct {
 	tool     mcpCatalogTool
 	call     opsCall
 	ops      bool
+}
+
+// refusalWords returns what a plugin said when it refused an application's
+// call. Agents keep getting the code alone.
+func (state *mcpServiceCallState) refusalWords(err error) json.RawMessage {
+	var problem addonProblem
+	if state.identity.app == nil || !errors.As(err, &problem) || problem.said == "" || problem.Next != "" {
+		return nil
+	}
+	return json.RawMessage(problem.said)
 }
 
 func (a *App) mcpServiceDenial(state *mcpServiceCallState, code string) *wire.MCPServicesDenied {
@@ -535,7 +544,7 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 			d.Next = agenttext.T(locale, "mcp.rate."+window+".next", agenttext.P{
 				"n": fmt.Sprint(d.RetryAfterSec), "h": fmt.Sprint(max(1, (d.RetryAfterSec+3599)/3600)),
 			})
-			if a.hasRole(identity.member, RoleSystemAdmin) {
+			if identity.app == nil && a.hasRole(identity.member, RoleSystemAdmin) {
 				d.Next += " " + agenttext.T(locale, "mcp.rate.admin.next", nil)
 			}
 			return d
@@ -552,9 +561,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		return nil, a.mcpServiceError(state, err), nil
 	}
 	call.setTool(service, tool, normalized)
-	agent := true
 	if identity.app != nil {
-		agent = a.appCallerFor(ctx, identity.app, service)
 		call.IdemKey = identity.idemKey
 		if call.IdemKey == "" {
 			call.IdemKey = call.ID
@@ -571,12 +578,13 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 			}
 		}
 	}
-	verdict := opsGate(service, tool, call.Via, identity.attended, agent)
+	// An application's call is judged like an agent's.
+	verdict := opsGate(service, tool, call.Via, identity.attended, true)
 	if verdict == opsDeny {
 		return nil, a.mcpServiceDenial(state, "ops_not_allowed"), nil
 	}
 	confirm := verdict == opsAsk
-	if agent && !confirm && call.Risk != "read" {
+	if !confirm && call.Risk != "read" {
 		confirm, err = a.opsCalls().priorUnknown(ctx, *call)
 		if err != nil {
 			return nil, a.mcpServiceError(state, err), nil
@@ -639,7 +647,7 @@ func (a *App) runMCPServiceOpsCall(ctx context.Context, state *mcpServiceCallSta
 		return nil, a.mcpServiceError(state, err), nil
 	}
 	if executionErr != nil && !opsRelayed(executionErr) {
-		return nil, a.mcpServiceError(state, executionErr), nil
+		return state.refusalWords(executionErr), a.mcpServiceError(state, executionErr), nil
 	}
 	// The caller of a read gets more than the record keeps, an application too.
 	// An application that changes something gets the record, which is all a
@@ -659,7 +667,7 @@ func (a *App) appReplayOpsCall(ctx context.Context, state *mcpServiceCallState, 
 		call.ID = previous.ID
 		result, err := a.runOpsTool(ctx, call, state.service, state.tool, args, state.identity.en)
 		if err != nil && !opsRelayed(err) {
-			return nil, a.mcpServiceError(state, err), nil
+			return state.refusalWords(err), a.mcpServiceError(state, err), nil
 		}
 		return boundOpsResult(result, state.identity.en, opsAgentResultMaxBytes), nil, nil
 	}
@@ -708,7 +716,7 @@ func (a *App) appRereadsOpsCall(ctx context.Context, state *mcpServiceCallState,
 	}
 	identity, service, tool := state.identity, state.service, state.tool
 	return previous.Risk == "read" && opsRisk(tool) == "read" &&
-		opsGate(service, tool, state.call.Via, identity.attended, a.appCallerFor(ctx, identity.app, service)) == opsRun
+		opsGate(service, tool, state.call.Via, identity.attended, true) == opsRun
 }
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
@@ -750,6 +758,10 @@ func mcpFailureCode(err error) string {
 	var result mcpError
 	if errors.As(err, &result) {
 		return result.code
+	}
+	var refused *flows.Error
+	if errors.As(err, &refused) {
+		return refused.Code
 	}
 	return "mcp_upstream_error"
 }

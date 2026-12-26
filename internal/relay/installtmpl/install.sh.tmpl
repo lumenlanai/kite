@@ -20,7 +20,7 @@ set -eu
 {{/* # ── 模板注入（relay 渲染，禁脚本端硬编码域名 / 下载源）── */}}
 RELAY_WS="{{.RelayWS}}"               # wss://<relay-host>/v1/daemon/connect
 RELEASE_BASE="{{.DaemonReleaseBase}}"{{/* # daemon 二进制下载基址，由 relay 环境配置提供 */}}
-VERSION="{{.DaemonVersion}}"{{/* # 固定的发行标签，留空时使用最新版本 */}}
+VERSION="{{.DaemonVersion}}"{{/* # 已验签清单里的确定版本 */}}
 
 INSTALL_DIR="${KITE_INSTALL_DIR:-/usr/local/bin}"{{/* # launcher 装这（可能需一次 sudo，之后永不自更新） */}}
 BIN_NAME="kite-daemon"
@@ -141,35 +141,25 @@ fi
 
 {{/* # 资产名固定不带版本号：kite-<comp>-<os>-<arch>（版本由 Release tag / latest 别名经 URL 路径体现， */}}
 {{/* # 不进文件名——与 build-daemon.sh / release.yml 同款命名；带版本会让 latest/download 别名永远命不中）。 */}}
-{{/* # asset_url <资产基名> → 回完整下载 URL（按 VERSION pin / latest 分支）。 */}}
+{{/* # asset_url <资产基名> → 回完整下载 URL。 */}}
 asset_url() {
-  _asset="$1-${GOOS}-${GOARCH}"
-  if [ -n "$VERSION" ]; then
-    echo "${RELEASE_BASE%/}/download/${VERSION}/${_asset}"
-  else
-    echo "${RELEASE_BASE%/}/latest/download/${_asset}"
-  fi
+  echo "${RELEASE_BASE%/}/download/${VERSION}/$1-${GOOS}-${GOARCH}"
 }
 DAEMON_URL="$(asset_url "$BIN_NAME")"
 LAUNCHER_URL="$(asset_url "$LAUNCHER_NAME")"
 
-{{/* # ── 2. 下载二进制（.new 原子 mv -f 覆盖，重入安全）── */}}
-{{/* # launcher 装 INSTALL_DIR（可能需一次 sudo）；daemon payload 落 PAYLOAD_DIR（用户家目录、用户态可写， */}}
-{{/* # **绝不** sudo——daemon 跑用户态、自更新要能覆盖自己；root-owned 则自更新不可用）。配置同样不 sudo。 */}}
-need_sudo=""
-if [ ! -w "$INSTALL_DIR" ]; then
-  if [ "$(id -u)" -ne 0 ]; then
-{{if .Unattended}}
-    if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
-      need_sudo="sudo -n"
-    else
-      INSTALL_DIR="$HOME/.local/bin"
-    fi
-{{else}}
-    command -v sudo >/dev/null 2>&1 || die "{{t "need_root"}}"
-    need_sudo="sudo"
-{{end}}
-  fi
+{{/* # 摘要来自服务端验过签的清单。没有校验工具就停下，不跳过核对。 */}}
+case "$GOOS-$GOARCH" in
+{{range .Programs}}  {{.OS}}-{{.Arch}}) daemon_sum='{{.Daemon}}'; launcher_sum='{{.Launcher}}' ;;
+{{end}}esac
+if command -v sha256sum >/dev/null 2>&1; then
+  file_sha256() { sha256sum < "$1" | cut -d ' ' -f 1; }
+elif command -v shasum >/dev/null 2>&1; then
+  file_sha256() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
+elif command -v openssl >/dev/null 2>&1; then
+  file_sha256() { openssl dgst -sha256 < "$1" | sed 's/^.*= *//'; }
+else
+  die "{{t "sh_no_checksum"}}"
 fi
 
 dl() {
@@ -190,25 +180,52 @@ download() {
   die "{{t "sh_download_failed"}}"
 }
 
-{{/* # 2a. launcher → INSTALL_DIR（防变砖兜底 supervisor，装一次、永不自更新）。 */}}
-ltmp="$(mktemp)"
+{{/* # ── 2. 先下载并核对两个程序；都通过之前不建目标目录、不提权、不安装 ── */}}
+download_dir=""
+trap 'rm -rf "$download_dir"' EXIT
+trap 'exit 1' HUP INT TERM
+download_dir="$(mktemp -d "${TMPDIR:-/tmp}/kite-install.XXXXXX")" || die "{{t "sh_create_download_dir"}}"
 log "{{t "sh_download_launcher"}}"
-download "$LAUNCHER_URL" "$ltmp"
-chmod +x "$ltmp"
+download "$LAUNCHER_URL" "$download_dir/$LAUNCHER_NAME"
+log "{{t "sh_download_daemon"}}"
+download "$DAEMON_URL" "$download_dir/$BIN_NAME"
+[ "$(file_sha256 "$download_dir/$LAUNCHER_NAME")" = "$launcher_sum" ] || die "{{t "install_mismatch"}}"
+[ "$(file_sha256 "$download_dir/$BIN_NAME")" = "$daemon_sum" ] || die "{{t "install_mismatch"}}"
+chmod +x "$download_dir/$LAUNCHER_NAME" "$download_dir/$BIN_NAME"
+
+{{/* # launcher 装 INSTALL_DIR（可能需一次 sudo）；daemon payload 落 PAYLOAD_DIR（用户家目录、用户态可写， */}}
+{{/* # **绝不** sudo——daemon 跑用户态、自更新要能覆盖自己；root-owned 则自更新不可用）。配置同样不 sudo。 */}}
+need_sudo=""
+if [ ! -w "$INSTALL_DIR" ]; then
+  if [ "$(id -u)" -ne 0 ]; then
+{{if .Unattended}}
+    if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+      need_sudo="sudo -n"
+    else
+      INSTALL_DIR="$HOME/.local/bin"
+    fi
+{{else}}
+    command -v sudo >/dev/null 2>&1 || die "{{t "need_root"}}"
+    need_sudo="sudo"
+{{end}}
+  fi
+fi
+
+{{/* # 2a. launcher → INSTALL_DIR（防变砖兜底 supervisor，装一次、永不自更新）。 */}}
 log "{{t "sh_install_launcher"}}"
 $need_sudo mkdir -p "$INSTALL_DIR"
-$need_sudo mv -f "$ltmp" "$INSTALL_DIR/$LAUNCHER_NAME"
+$need_sudo mv -f "$download_dir/$LAUNCHER_NAME" "$INSTALL_DIR/$LAUNCHER_NAME"
 LAUNCHER_PATH="$INSTALL_DIR/$LAUNCHER_NAME"
 
 {{/* # 2b. daemon payload → PAYLOAD_DIR（用户可写，自更新对象；**不 sudo**）。 */}}
 mkdir -p "$PAYLOAD_DIR"
 dtmp="$(mktemp "$PAYLOAD_DIR/.kite-install.XXXXXX")"
-log "{{t "sh_download_daemon"}}"
-download "$DAEMON_URL" "$dtmp"
-chmod +x "$dtmp"
 log "{{t "sh_install_daemon"}}"
+mv -f "$download_dir/$BIN_NAME" "$dtmp"
 mv -f "$dtmp" "$PAYLOAD_DIR/$BIN_NAME"
 DAEMON_BIN="$PAYLOAD_DIR/$BIN_NAME"
+rm -rf "$download_dir"
+trap - EXIT HUP INT TERM
 
 {{/* # 现存机迁移：旧版把 daemon 装在 INSTALL_DIR（root-owned），且 supervisor ExecStart */}}
 {{/* # 直指它。新布局 ExecStart=launcher、daemon 在 PAYLOAD_DIR。旧 INSTALL_DIR/kite-daemon 留着无害（不再被 */}}

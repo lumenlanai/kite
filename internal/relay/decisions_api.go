@@ -65,6 +65,10 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 		return
 	}
 	id := c.Param("id")
+	if isFlowRunRef(id) {
+		c.JSON(http.StatusConflict, gin.H{"error": "decision_kind_mismatch"})
+		return
+	}
 	route := a.decisionHooks().DecisionRoute(id)
 	if strings.HasPrefix(id, machineQuotaPrefix) {
 		c.JSON(http.StatusConflict, gin.H{"error": "decision_kind_mismatch"})
@@ -208,6 +212,10 @@ func (a *App) postDecisionDismiss(c *gin.Context) {
 		return
 	}
 	id := c.Param("id")
+	if isFlowRunRef(id) {
+		c.JSON(http.StatusConflict, gin.H{"error": "decision_kind_mismatch"})
+		return
+	}
 	if strings.HasPrefix(id, machineQuotaPrefix) {
 		if a.requireOwnerWebDecision(c) {
 			a.dismissMachineQuotaCard(c, actor, id)

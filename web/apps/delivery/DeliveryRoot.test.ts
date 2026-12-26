@@ -78,12 +78,13 @@ const answers = (): Record<string, unknown> => ({
   github_list_releases: plugin([{ tag_name: 'v1.0.0', published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false }]),
 })
 let calls: string[] = []
+let ran = () => {}
 type Args = Record<string, any>
 const mounted = async (path: string, over: Record<string, unknown> = {}) => {
   const replies = { ...answers(), ...over }
   calls = []
   const app = {
-    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {},
+    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, back: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {}, onRuns: (on: () => void) => { ran = on; return () => {} },
     hostOpen: vi.fn(async () => ({ changed: false })), openLink: vi.fn(async () => {}),
     callTool: async (name: string, args: Args = {}) => {
       calls.push(name)
@@ -157,7 +158,7 @@ it('刷新：看不见时不取，回来立即补上；首页不取里层才用�
   await mounted('/kite')
   expect(at('home-title').text()).toBe('顺利')
   expect([...calls].sort()).toEqual([
-    'flicker_get_briefing', 'flicker_get_round', 'github_list_releases', 'github_list_tags', 'kite_get_app_data', 'kite_get_linked_work', 'robin_get_milestone', 'robin_list_milestones',
+    'flicker_get_briefing', 'flicker_get_round', 'github_list_releases', 'github_list_tags', 'kite_get_app_data', 'kite_get_linked_work', 'kite_list_flow_runs', 'robin_get_milestone', 'robin_list_milestones',
   ])
   hidden = true
   document.dispatchEvent(new Event('visibilitychange'))
@@ -220,7 +221,7 @@ it('只有发布过的才写「已发布」：比最新版旧的照事实写，�
 })
 
 // ── 会写的来源：真的记下写入，断言看最后留下什么 ──
-const refuse = (toolCode: string) => new KiteAppError('没有写入', 'mcp_tool_failed', -32000, { toolCode })
+const refuse = (toolCode: string, message?: string) => new KiteAppError('没有写入', 'mcp_tool_failed', -32000, { toolCode, ...(message ? { detail: { source: 'plugin', message } } : {}) })
 interface World {
   values: Record<string, any>; version: number; milestones: Args[]; items: Args[]
   round: Args; plan: 'waiting' | 'effective' | 'none'; page: string; released: string; roles: string[]
@@ -240,7 +241,7 @@ function sources(w: World): Record<string, unknown> {
   ] }
   const read = () => { if (w.down) throw refuse('upstream_error') }
   const written = (x: unknown) => { if (w.lose) { w.lose = false; w.down = true; throw refuse('mcp_upstream_timeout') } return plugin(x) }
-  const human = (list: Args[]) => { if (list.some((x) => /用户确认/.test(x.text))) throw refuse('criterion_needs_agent_closable') }
+  const human = (list: Args[], at: string) => { const x = list.find((y) => /用户确认/.test(y.text)); if (x) throw refuse('criterion_needs_agent_closable', `${at}[${x.code}].text 不得由人完成闭合`) }
   return {
     ...answers(),
     kite_get_app_data: ({ key }: Args) => own({ app: 'delivery', version: w.version, values: structuredClone(w.values), ...(key ? { links: { sessions: [{ id: 's_dev', roles: w.roles }] } } : {}) }),
@@ -257,13 +258,13 @@ function sources(w: World): Record<string, unknown> {
     robin_get_milestone: ({ milestoneId }: Args) => plugin(w.milestones.find((m) => m.id === milestoneId)),
     robin_list_plan_items: () => { read(); return plugin({ items: w.items }) },
     robin_draft_milestone: (x: Args) => {
-      human(x.closeCriteria)
+      human(x.closeCriteria, 'closeCriteria')
       if (w.milestones.some((m) => m.name.split(' ')[0] === x.name.split(' ')[0])) throw refuse('invalid_params')
       w.milestones.push({ ...x, id: `m${w.milestones.length + 1}`, status: 'planned' })
       return written({ milestone: w.milestones[w.milestones.length - 1] })
     },
     robin_draft_plan_item: (x: Args) => {
-      human(x.acceptance)
+      human(x.acceptance, 'acceptance')
       w.items.push({ ...x, id: `p${w.items.length + 1}`, status: 'todo' })
       return written({ item: w.items[w.items.length - 1] })
     },
@@ -319,6 +320,39 @@ it('主按钮：验收另开对话，确认和复核只去网页，提交不一�
   }
 })
 
+it('验收环境与发布：开着时记下地址，关闭后清掉，填过的地址不动；发布过的去「发布」', async () => {
+  const w = world({ round: { outstanding: 1, submitted: 1 } }), url = 'https://env.example.com', key = 'round:kite:v1.0.0'
+  const live = { runId: 'rn_1', versionLabel: '1.0.0-rc1', state: 'running', current: { kind: 'hold', address: url } }
+  let state = 'running', released = false
+  const over = { kite_list_flow_runs: ({ kind }: Args) => own({ runs: kind === 'release' ? (released ? [{}] : []) : state === 'running' ? [live] : [] }), kite_get_flow_run: () => { if (/_/.test(state)) throw refuse(state); return own({ run: { ...live, state } }) } }
+  await mounted('/kite', { ...sources(w), ...over })
+  expect(w.values).toEqual(world().values)
+  delete w.values.products[0].environmentUrl
+  page.unmount()
+  // 没有允许看运行：和从前一样，自己填或另开
+  const app = await mounted('/kite', { ...sources(w), kite_list_flow_runs: own({ runs: [] }) })
+  expect(buttons()).toEqual(expect.arrayContaining(['打开验收环境', '填写地址']))
+  await press('delivery-main')
+  expect(app.hostOpen.mock.calls).toEqual([['app.open', { app: 'release', path: '/kite', query: { start: 'environment', version: '1.0.0-rc1' } }]])
+  page.unmount()
+  await mounted('/kite', { ...sources(w), ...over })
+  expect(w.values[key]).toMatchObject({ environmentUrl: url, environmentRun: 'rn_1' })
+  expect(buttons()).not.toContain('打开验收环境')
+  const turn = async (to: string) => { state = to; ran(); await vi.advanceTimersByTimeAsync(5000); await settle(); return key in w.values }
+  // 连不上时先留着；关闭了，或明确没有这一次了，就清掉
+  expect([await turn('upstream_error'), await turn('finishing'), await turn('running'), await turn('flow_not_found')]).toEqual([true, false, true, false])
+  expect(buttons()).toContain('打开验收环境')
+  w.round = { state: 'concluded', verdict: { verdict: 'passed', redlineBreached: false } }
+  const went: unknown[] = []
+  for (released of [false, true]) {
+    page.unmount()
+    const one = await mounted('/kite', { ...sources(w), ...over })
+    await press('delivery-main')
+    went.push(one.hostOpen.mock.calls[0].slice(0, 1), (one.hostOpen.mock.calls as unknown as [string, Args][])[0][1].query)
+  }
+  expect(went).toEqual([['session.new'], undefined, ['app.open'], { start: 'release', version: '1.0.0' }])
+})
+
 it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进当前里程碑；重复点、没收到回应都只有一份', async () => {
   const w = world({ round: failing(false) }), original = structuredClone(w.milestones[0])
   await visit(w)
@@ -328,6 +362,12 @@ it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进�
   await press('delivery-main')
   expect(at('k-dialog').text()).toContain('v1.0.1')
   expect(page.findAll('textarea').map((x) => x.element.value)).toEqual(['能登录', '能退出'].map((x) => `已修复：${x}；补上能复现它的自动化测试并通过，合入发布线`))
+  // 几条一起写，对方说了是第二条：原话标在第二条上
+  const second = page.findAll('textarea')[1], fine = second.element.value
+  await second.setValue('用户确认已经修好')
+  await press('dialog-save')
+  expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['', '知更：不得由人完成闭合'])
+  await second.setValue(fine)
   w.lose = true
   await press('dialog-save', 2)
   expect(at('save-failed').text()).toBe('没有保存，请重试')
@@ -358,7 +398,7 @@ it('回流：没碰红线发布后建一条修复里程碑，碰了红线记进�
     await press('delivery-main')
     await page.findAll('textarea')[1].setValue('用户确认已经修好')
     await press('dialog-save', 2)
-    expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['知更没有收：不能写成由人来确认'])
+    expect(page.findAll('[data-testid="fix-error"]').map((e) => e.text())).toEqual(['知更：不得由人完成闭合'])
     expect(x.items.map((i) => i.title)).toEqual(['能登录'])
     // 改好再写，写进去了却没有回应；再点一次
     await page.find('textarea').setValue('退出后回到登录页，自动化测试通过')

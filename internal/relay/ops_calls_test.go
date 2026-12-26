@@ -738,6 +738,11 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		readsBefore := releaseReads.Load()
 		mcpCheck.Equal(t, map[string]bool{"opsfixture": false, "stalled": true}, listed())
 		mcpCheck.Equal(t, readsBefore, releaseReads.Load(), "a release already read was read again")
+		granted := web.Request(http.MethodPost, "/v1/plugins/"+appID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow", "ops_act": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
+		allowWrites := web.Request(http.MethodPatch, "/v1/ops/connections/"+installed.Plugin.ServiceID+"/policy", gin.H{"idempotencyKey": "app-c3-direct",
+			"policy": gin.H{"read": "direct", "write": "direct", "cost": "ask", "delete": "ask", "unrated": "ask"}})
+		mcpCheck.Equal(t, http.StatusOK, allowWrites.Code, allowWrites.Body.String())
 		call := func(key, name string, args map[string]any) wire.AppCallReply {
 			t.Helper()
 			raw, err := json.Marshal(args)
@@ -1135,33 +1140,15 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		defer func() { client.Transport = prior }()
 		var resourcesDenied atomic.Bool
 		var asked atomic.Int32
-		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-			raw, err := io.ReadAll(req.Body)
-			if err != nil {
-				return nil, err
-			}
-			var input struct {
-				Method string
-				Params struct{ Name string }
-			}
-			if err := json.Unmarshal(raw, &input); err != nil {
-				return nil, err
-			}
-			if input.Method != "tools/call" {
-				req.Body = io.NopCloser(bytes.NewReader(raw))
-				return prior.RoundTrip(req)
-			}
+		flowTestVendor(app, func(tool string, _ gin.H, _ []byte) any {
 			asked.Add(1)
-			data := `{"account":"Fixture"}`
-			if input.Params.Name == "list_resources" {
-				if resourcesDenied.Load() {
-					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
-				}
-				data = `{"status":"ok","rows":[{"id":"fixture","name":"Fixture"}]}`
+			if tool != "list_resources" {
+				return gin.H{"account": "Fixture"}
 			}
-			body := `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":` + data + `}}`
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
-				Header: http.Header{"Content-Type": {"application/json"}}}, nil
+			if resourcesDenied.Load() {
+				return flowTestReply{broken: "denied"}
+			}
+			return json.RawMessage(`{"status":"ok","rows":[{"id":"fixture","name":"Fixture"}]}`)
 		})
 		checkHealth := func(health, code string) wire.OpsConnection {
 			t.Helper()
@@ -1286,6 +1273,8 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		appID := builtin.Plugin.InstallID
 		awaitAddonActive(t, app, appID)
 		web := relaytestHTTP(router, "alice")
+		granted := web.Request(http.MethodPost, "/v1/plugins/"+appID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
 		call := func(key, name string) wire.AppCallReply {
 			t.Helper()
 			res := web.Request(http.MethodPost, "/v1/apps/"+appID+"/calls", wire.AppCallRequest{
@@ -1303,7 +1292,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		}
 		auditCount := func() int { return len(app.audit.Query(AuditQuery{Kind: "app.call_undeclared", Limit: 100})) }
 		beforeCalls, beforeAudit := countAppCalls(), auditCount()
-		undeclared := call("app:undeclared", "kite_get_ops_call")
+		undeclared := call("app:undeclared", "kite_set_ops_policy")
 		mcpCheck.Equal(t, "failed", undeclared.Status)
 		mcpCheck.Equal(t, wire.AppErrToolUndeclared, undeclared.Code)
 		mcpCheck.Equal(t, beforeCalls, countAppCalls())

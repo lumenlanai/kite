@@ -148,6 +148,7 @@ func (a *App) withdrawOpsDecisionTx(ctx context.Context, decisionID, callID, act
 	ctx = context.WithoutCancel(ctx)
 	if settled {
 		a.logOpsCallToAction(ctx, call)
+		a.warnFlowWake(ctx, call)
 	}
 	if len(changed) != 0 {
 		a.emitOpsSettlement(ctx, call.ID, changed...)
@@ -162,6 +163,21 @@ func withdrawOpsDecisionsInTx(ctx context.Context, tx *sql.Tx, serviceID, actor,
 	if err != nil {
 		return nil, err
 	}
+	return withdrawOpsCallsTx(ctx, tx, calls, actor, via)
+}
+
+// withdrawAppOpsCallsTx does the same for what one application is waiting on,
+// whichever service it asked.
+func withdrawAppOpsCallsTx(ctx context.Context, tx *sql.Tx, installID, member, actor, via string) ([]opsCall, error) {
+	calls, err := lockPendingAppOpsCallsTx(ctx, tx, installID, member)
+	if err != nil {
+		return nil, err
+	}
+	return withdrawOpsCallsTx(ctx, tx, calls, actor, via)
+}
+
+// withdrawOpsCallsTx rejects locked waiting calls and settles their cards.
+func withdrawOpsCallsTx(ctx context.Context, tx *sql.Tx, calls []opsCall, actor, via string) ([]opsCall, error) {
 	now := time.Now().UTC()
 	for i := range calls {
 		call := &calls[i]
@@ -183,6 +199,29 @@ func withdrawOpsDecisionsInTx(ctx context.Context, tx *sql.Tx, serviceID, actor,
 		}
 	}
 	return calls, nil
+}
+
+// postWithdrawnOpsCalls sends the receipts of withdrawn calls after commit.
+func (a *App) postWithdrawnOpsCalls(ctx context.Context, calls []opsCall) {
+	ctx = context.WithoutCancel(ctx)
+	for _, call := range calls {
+		a.logOpsCallToAction(ctx, call)
+		a.emitOpsSettlement(ctx, call.ID)
+		a.warnFlowWake(ctx, call)
+	}
+}
+
+// withdrawFlowCardsTx takes back the cards still asking about a run's call that
+// will not be sent.
+func withdrawFlowCardsTx(ctx context.Context, tx *sql.Tx, callID string, at time.Time) error {
+	ids, err := opsDecisionIDs(ctx, tx, callID)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	args := append([]any{decisionWithdrawn, decisionByHost, "web", at}, opsDecisionArgs(ids)...)
+	_, err = tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=NULL, resolved_by=?, resolved_via=?, resolved_at=?
+		WHERE status='pending' AND id IN (`+mcpSQLSlots(len(ids))+`)`, args...)
+	return err
 }
 
 // answerOpsDecisionCardsTx settles the pending cards of one call in the
@@ -214,4 +253,17 @@ func opsDecisionArgs(ids []string) []any {
 		out[i] = id
 	}
 	return out
+}
+
+// resolveFlowCardTx ends a run's card if it is still open.
+func resolveFlowCardTx(ctx context.Context, tx *sql.Tx, id, status, answer, by, via string, at time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=?, resolved_by=?, resolved_via=?, resolved_at=?
+		WHERE id=? AND status='pending'`, status, sql.NullString{String: answer, Valid: answer != ""}, by, via, at, id)
+	return err
+}
+
+// purgeFlowCardsTx drops the run cards of a user whose runs are being removed.
+func purgeFlowCardsTx(ctx context.Context, tx *sql.Tx, owner string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM agent_decisions WHERE owner=? AND id LIKE 'fr\_%'`, owner)
+	return err
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
@@ -10,6 +10,7 @@ import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { resetAgentDisplays } from '../../util/agentDisplay'
 import { storageSize } from '../../util/storageSize'
 import { OpsApiError, opsApi } from '../../api/ops'
+import { FlowApiError, flowsApi } from '../../api/flows'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { answerDecision, coreStorageCleanupApi, dismissDecision, retryDecision, DecisionApiError } from '../../api/decisions'
 import { useSessionStore } from '../../stores/session'
@@ -228,6 +229,77 @@ describe('运维调用卡', () => {
 
     locale.value = 'en'
     expect(mount(DecisionCard, { props: { decision: ops({}) } }).findAll('button').map((b) => b.text())).toEqual(['Decline', 'Approve and create'])
+  })
+})
+
+// 发布与验收环境的三种卡：各说清同意的是什么；答复只带这张卡自己的摘要；收下不等于继续了，按回来的运行说。
+describe('发布与验收环境的确认卡', () => {
+  const cny = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
+  const L = (zh: string) => ({ zh, en: zh })
+  const step = (more: object) => ({ stepId: 's', group: 'steps', kind: 'tool', serviceName: '示例云', separate: false, ...more })
+  const run = {
+    action: 'run', runId: 'rn_1', planDigest: 'own', product: { id: 'shop', name: 'Shop' }, kind: 'environment', versionLabel: '1.2.3',
+    cap: { total: cny(398), compute: cny(64), disk: cny(31), traffic: cny(236), maxMinutes: 180, trafficBasis: L('按 3 Mbps 跑满计') },
+    steps: [step({ label: L('开机'), risk: 'cost' }), step({ label: L('指向域名'), risk: 'write', target: 'a.example.com' }), step({ label: L('脚本'), kind: 'entry', risk: 'write' }), step({ group: 'always', label: L('删机器'), risk: 'delete', separate: true })],
+    deletes: { kinds: ['disk', 'server'], max: 2 }, machines: ['build-box'], releasedBefore: false,
+  }
+  const show = async (context: object) => {
+    const w = mount(DecisionCard, { props: { decision: card({ id: `fr_${Math.random()}`, kind: 'flow_run', question: '问句', options: ['confirm', 'reject'], context: JSON.stringify(context) }) } })
+    await vi.waitFor(() => w.get('.dc-question'))
+    return w
+  }
+  const rows = (w: VueWrapper) => Object.fromEntries(w.findAll('[data-row]').map((r) => [r.attributes('data-row'), r.findAll('dd > span').map((x) => x.text())]))
+  const labels = (w: VueWrapper) => w.findAll('.fd-btns button').map((b) => b.text())
+
+  it('三种卡各写清内容与按钮，再发一次多问一句，手机上没有能点的确认', async () => {
+    const env = await show(run)
+    expect(env.get('.fd-total').text()).toBe('¥3.98')
+    expect(rows(env)).toEqual({
+      spend: [], close: ['服务器最多开 3 小时'], create: ['开机'], delete: ['最多 2 个：磁盘、云服务器', '删机器（结束时）'], change: ['指向域名 · a.example.com'],
+      script: ['脚本', '在电脑 build-box 上运行，能做的事与你在那台电脑上的权限相同'], separate: ['删机器：到时由 示例云 的批准人确认'], diff: ['第一次使用这份步骤'],
+    })
+    expect(labels(env)).toEqual(['不打开', '打开'])
+    const again = await show({ ...run, kind: 'release', releasedBefore: true, changes: 0, cap: { ...run.cap, total: cny(0), maxMinutes: 0 }, steps: [], deletes: undefined, machines: [] })
+    expect([again.get('.dc-question').text(), rows(again), labels(again)]).toEqual(['Shop 1.2.3 已经发布过，确定再发一次吗？', { diff: ['与上次成功时相同'] }, ['不发布', '再发一次']])
+    expect(labels(await show({ ...run, action: 'confirm', stepId: 's' }))).toEqual(['停止', '继续'])
+    expect(labels(await show({ action: 'request_undo', runId: 'rn_1', planDigest: 'own' }))).toEqual(['不退回', '退回'])
+    vi.stubGlobal('innerWidth', 390)
+    window.dispatchEvent(new Event('resize'))
+    const phone = await show(run)
+    expect([labels(phone), phone.get('.fd-foot').text()]).toEqual([[], '请在网页上确认'])
+    vi.unstubAllGlobals()
+    window.dispatchEvent(new Event('resize'))
+  })
+
+  it('答复带这张卡的摘要；收下但仍停着、内容变了、已经结束，都不说成功', async () => {
+    const back = (more: object) => ({ runId: 'rn_1', app: 'release', product: run.product, state: 'running', plan: { planDigest: 'of-run' }, actions: [], ...more }) as never
+    const decide = vi.spyOn(flowsApi, 'decide')
+    vi.spyOn(flowsApi, 'run').mockResolvedValue(back({ state: 'stale' }))
+    vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)
+    const confirm = { ...run, action: 'confirm', stepId: 's' }
+    const answer = async (context: object, which: 'yes' | 'no') => {
+      for (const x of useToasts().items.value) dismissToast(x.id)
+      const w = await show(context)
+      await w.get(`[data-testid="flow-card-${which}"]`).trigger('click')
+      await vi.waitFor(() => expect(useToasts().items.value).toHaveLength(1))
+      return useToasts().items.value.map((x) => [x.kind, x.message, x.action?.label])[0]
+    }
+    decide.mockResolvedValueOnce(back({}))
+    expect(await answer(confirm, 'yes')).toEqual(['info', '已继续', undefined])
+    expect(decide.mock.calls).toEqual([['rn_1', 'own', true]])
+    decide.mockResolvedValueOnce(back({ state: 'paused', code: 'step_timed_out', actions: ['retry', 'stop'] }))
+    expect(await answer(confirm, 'yes')).toEqual(['error', '确认得太晚，这一次停下了', '去看看'])
+    decide.mockResolvedValueOnce(back({ state: 'paused', code: 'needs_person', current: { stepId: 's' }, actions: ['stop'] }))
+    expect(await answer(confirm, 'yes')).toEqual(['error', '没有生效，请再试一次', undefined])
+    decide.mockResolvedValueOnce(back({ state: 'rejected' }))
+    expect(await answer(run, 'no')).toEqual(['info', '这次不打开', undefined])
+    decide.mockRejectedValueOnce(new FlowApiError('flow_plan_stale', { changed: ['plugin'] }))
+    expect(await answer(run, 'yes')).toEqual(['error', '内容有变化，需要重新确认', '重新预览'])
+    vi.mocked(flowsApi.run).mockResolvedValueOnce(back({ state: 'stopped' }))
+    decide.mockRejectedValueOnce(new FlowApiError('flow_plan_stale'))
+    expect(await answer(confirm, 'yes')).toEqual(['error', '这一次已经停止', undefined])
+    decide.mockRejectedValueOnce(new FlowApiError('flow_run_ended', { state: 'undone' }))
+    expect(await answer(confirm, 'yes')).toEqual(['error', '这一次已经退回', undefined])
   })
 })
 

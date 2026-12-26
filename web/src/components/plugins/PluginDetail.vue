@@ -126,7 +126,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <PluginDependencyRows :items="p.dependencies" @go="(d, a) => emit('dep', d, a)" />
       </section>
       <section v-if="p.permissions.app?.length" data-testid="plugin-detail-sees">
-        <p class="pd-card-t">{{ t('apps.perm.see') }}<small>{{ t('apps.perm.instant') }}</small></p>
+        <p class="pd-card-t">{{ t('apps.perm.see') }}</p>
         <AppPermissionsLive :plugin="p" @changed="(x) => emit('changed', x)" />
       </section>
       <AppNavDialog v-if="adjustOpen" @close="adjustOpen = false" />

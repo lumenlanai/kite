@@ -107,7 +107,7 @@ func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bo
 	case "read":
 		return opsRun
 	case "write":
-		if via == "web" || via == "app" && !agent {
+		if via == "web" {
 			return opsRun
 		}
 		if via == "external" || via == "team_member" || !attended || mode == "ask" {
@@ -211,6 +211,10 @@ type opsStoredPreview struct {
 	QuoteRef     string              `json:"quoteRef,omitempty"`
 	VendorFields json.RawMessage     `json:"vendorFields,omitempty"`
 	PriorUnknown bool                `json:"priorUnknown,omitempty"`
+	// Set on flow calls only: the quoted worst case of a cost call, and the
+	// plugin (version:manifest digest) the preview was made with.
+	FlowWorst  int64  `json:"flowWorst,omitempty"`
+	FlowDigest string `json:"flowDigest,omitempty"`
 }
 
 func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason string, active *opsCredentialExecution) (opsStoredPreview, error) {
@@ -377,28 +381,9 @@ func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpServic
 		if call.Via == "web" && call.ApproverKind == "self" {
 			return nil
 		}
-		expires := time.UnixMilli(call.ExpiresAt).UTC()
-		for _, approver := range approvers {
-			body, err := json.Marshal(a.opsCallView(call, svc, approver))
-			if err != nil {
-				return err
-			}
-			question := preview.Summary.ZH
-			if preview.Summary.EN != "" && a.accountAgentLocale(approver) == agenttext.EN {
-				question = preview.Summary.EN
-			}
-			options := []string{"confirm", "reject"}
-			card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
-				Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
-				AskerCredential: call.AskerCredential, AskerName: call.AskerName,
-				Options: options, Context: string(body), Persistent: true, Status: decisionPending,
-				CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
-			if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
-				return err
-			}
-			cards = append(cards, card)
-		}
-		return nil
+		var err error
+		cards, err = a.insertOpsCardsTx(ctx, tx, call, svc, preview, approvers)
+		return err
 	})
 	if err != nil && (call.Tool == addonInstallOp || key != "") && mcpDuplicate(err) {
 		err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
@@ -419,6 +404,34 @@ func (a *App) commitOpenOpsCall(ctx context.Context, call opsCall, svc mcpServic
 		})
 	}
 	return call, cards, reused, err
+}
+
+// insertOpsCardsTx asks each approver about a call, in the transaction that set
+// it waiting.
+func (a *App) insertOpsCardsTx(ctx context.Context, tx *sql.Tx, call opsCall, svc mcpService, preview opsStoredPreview, approvers []string) ([]AgentDecision, error) {
+	var cards []AgentDecision
+	expires := time.UnixMilli(call.ExpiresAt).UTC()
+	for _, approver := range approvers {
+		body, err := json.Marshal(a.opsCallView(call, svc, approver))
+		if err != nil {
+			return nil, err
+		}
+		question := preview.Summary.ZH
+		if preview.Summary.EN != "" && a.accountAgentLocale(approver) == agenttext.EN {
+			question = preview.Summary.EN
+		}
+		options := []string{"confirm", "reject"}
+		card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
+			Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
+			AskerCredential: call.AskerCredential, AskerName: call.AskerName,
+			Options: options, Context: string(body), Persistent: true, Status: decisionPending,
+			CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
+		if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
+			return nil, err
+		}
+		cards = append(cards, card)
+	}
+	return cards, nil
 }
 
 func (a *App) claimRunningOpsCall(ctx context.Context, call opsCall) (opsCall, bool, error) {
@@ -764,13 +777,14 @@ func (a *App) runOpsTool(ctx context.Context, call opsCall, svc mcpService, tool
 	defer cancel()
 	credential, binding, err := a.credentialFor(ctx, svc, call.Member, 0)
 	if err != nil {
-		return nil, err
+		return nil, flowUnsent(call, err)
 	}
 	defer credential.Ops.Close()
 	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, args, en, credential, binding)
 	if err != nil {
 		var problem addonProblem
-		if errors.As(err, &problem) && (problem.Next != "" || problem.Relay) {
+		// A flow call keeps every answer: a failed one may still name what it made.
+		if call.Via == "flow" || errors.As(err, &problem) && (problem.Next != "" || problem.Relay) {
 			return result, err // the explanation belongs in the record of the call
 		}
 		return nil, err
@@ -783,6 +797,9 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 		var preview opsStoredPreview
 		_ = json.Unmarshal(call.Preview, &preview)
 		result, err := a.executeAddonTool(ctx, call, svc, tool, args, en, credential, binding, preview.addonFrozenPreview())
+		if call.Via == "flow" {
+			return result, err // the permission guide would replace what the plugin returned
+		}
 		return a.explainMissingPermission(ctx, svc, binding, en, result, err)
 	}
 	if call.Risk != "read" {
@@ -815,17 +832,26 @@ func (a *App) recordOpsOutcome(ctx context.Context, call *opsCall, result json.R
 	call.Result = result
 	override, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if call.AddonVersion != "" && len(call.ArgsCT) != 0 && (call.Status == "succeeded" || call.Status == "unknown") {
-		if service, err := a.mcp.store.getService(override, call.ServiceID); err == nil && service.AddonInstallID != "" {
-			install, definition, err := a.addonOpsDefinition(override, service, call.Tool)
-			call.retainArgs = err == nil && install.Version == call.AddonVersion && definition.Reconcilable
-		}
-	}
+	call.retainArgs = a.opsRetainsArgs(override, *call, call.Status)
 	if err := a.opsCalls().receipt(override, *call, from); err != nil {
 		return err
 	}
 	a.logOpsCallToAction(override, *call)
 	return nil
+}
+
+// opsRetainsArgs reports whether a call keeps its sealed arguments so that
+// reconciliation can read them.
+func (a *App) opsRetainsArgs(ctx context.Context, call opsCall, status string) bool {
+	if call.AddonVersion == "" || len(call.ArgsCT) == 0 || status != "succeeded" && status != "unknown" {
+		return false
+	}
+	service, err := a.mcp.store.getService(ctx, call.ServiceID)
+	if err != nil || service.AddonInstallID == "" {
+		return false
+	}
+	install, definition, err := a.addonOpsDefinition(ctx, service, call.Tool)
+	return err == nil && install.Version == call.AddonVersion && definition.Reconcilable
 }
 
 func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash string, reject bool) (opsCall, error) {
@@ -890,6 +916,9 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	}
 	if !slices.Contains(approvers, actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")
+	}
+	if call.Via == "flow" {
+		return a.answerFlowCall(ctx, call, actor, previewHash, reject)
 	}
 	if call.Tool == opsPolicyTool && !reject {
 		return a.applyPolicyCall(ctx, call, svc, actor, previewHash)
@@ -1044,7 +1073,7 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 		ServerQuote: approved.ServerQuote}
 	prepared, err := hooks.PrepareOpsInternal(ctx, call.ID, input)
 	if err != nil {
-		return nil, opsHookError(opsFailureCode(err))
+		return nil, flowUnsent(call, opsHookError(opsFailureCode(err)))
 	}
 	defer clear(prepared)
 	result, err := a.executeOpsWithCredential(ctx, call, svc, tool, prepared, false, credential, binding)
@@ -1228,13 +1257,20 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls WHERE
 		(status='awaiting_confirmation' AND expires_at_ms<=?) OR
 		(? AND status='awaiting_confirmation' AND expires_at_ms>? AND `+opsHasNoPendingCards+`) OR
-		(status IN ('confirmed','running') AND COALESCE(decided_at_ms,created_at_ms)<=?)
+		(via<>'flow' AND status IN ('confirmed','running') AND COALESCE(decided_at_ms,created_at_ms)<=?) OR
+		(via='flow' AND status='running' AND COALESCE(flow_sent_at_ms,created_at_ms)<=?)
 		ORDER BY created_at_ms,id LIMIT 100`,
-		opsSweeperExpiry(now, a.opsEnabled()), a.opsEnabled(), now.UnixMilli(), max(now.Add(-opsRunTTL).UnixMilli(), startup.UnixMilli()))
+		opsSweeperExpiry(now, a.opsEnabled()), a.opsEnabled(), now.UnixMilli(), max(now.Add(-opsRunTTL).UnixMilli(), startup.UnixMilli()),
+		now.Add(-opsRunTTL).UnixMilli())
 	calls, err := mcpRows(rows, err, scanOpsCall)
 	if err == nil {
 		for _, call := range calls {
 			previous := call.Status
+			// A confirmed flow call was never sent and stays for the executor.
+			if call.Via == "flow" && previous == "running" {
+				_ = a.settleFlowCall(ctx, call.ID, nil, addonProblem{Code: "ops_outcome_unknown"})
+				continue
+			}
 			if previous == "awaiting_confirmation" && call.ExpiresAt > now.UnixMilli() {
 				_, _, _ = a.withdrawOpsDecisionTx(ctx, "", call.ID, "", "", nil)
 				continue
@@ -1251,6 +1287,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 					}
 				}
 				a.emitOpsSettlement(ctx, call.ID) // 结果无法确认也是结局，一样告诉发起的对话
+				a.warnFlowWake(ctx, call)
 			}
 		}
 	}
@@ -1258,7 +1295,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 		a.reconcileOpsCalls(ctx, now)
 	}
 	_, _ = store.db.ExecContext(ctx, `UPDATE ops_calls SET args_ct=NULL
-		WHERE status IN ('unknown','succeeded') AND args_ct IS NOT NULL AND finished_at_ms<?`, now.Add(-opsReconcileWindow).UnixMilli())
+		WHERE status IN ('unknown','succeeded') AND args_ct IS NOT NULL AND finished_at_ms<? AND NOT `+flowCostRunOpenSQL, now.Add(-opsReconcileWindow).UnixMilli())
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
@@ -1312,9 +1349,13 @@ const opsReconcileWindow = time.Hour
 
 func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 	store := a.opsCalls()
+	// Calls inside the window go first, so that old ones that stay unknown cannot
+	// take every round.
+	since := now.Add(-opsReconcileWindow).UnixMilli()
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
-		WHERE finished_at_ms>=? AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL))
-		ORDER BY finished_at_ms,id LIMIT 50`, now.Add(-opsReconcileWindow).UnixMilli())
+		WHERE (finished_at_ms>=? OR status='unknown' AND `+flowCostRunOpenSQL+`)
+		AND (status='unknown' OR (status='succeeded' AND args_ct IS NOT NULL))
+		ORDER BY finished_at_ms<?,finished_at_ms,id LIMIT 50`, since, since)
 	unknown, err := mcpRows(rows, err, scanOpsCall)
 	if err != nil {
 		return

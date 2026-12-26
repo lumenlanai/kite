@@ -263,6 +263,10 @@ func (a *App) auditAppDataSet(member string, install addonInstall, key string, s
 // appFailureResult carries to an application what a code alone cannot say: the
 // version its settings write lost to, or the permission it lacks.
 func appFailureResult(err error) json.RawMessage {
+	if _, next, raw, refused := flowToolRefusal(err, false); refused {
+		out, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": next}}, "structuredContent": raw})
+		return out
+	}
 	var problem addonProblem
 	if !errors.As(err, &problem) || problem.CurrentVersion == nil && problem.Permission == "" {
 		return nil
@@ -276,5 +280,17 @@ func appFailureResult(err error) json.RawMessage {
 	}
 	raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": problem.Code}},
 		"structuredContent": detail})
+	return raw
+}
+
+// appPolicyOffResult names the service and the kind of step its settings turned
+// off, for the web page to offer changing them.
+func (a *App) appPolicyOffResult(denied *wire.MCPServicesDenied, target appToolTarget) json.RawMessage {
+	if denied.Code != wire.AppErrOpsNotAllowed {
+		return nil
+	}
+	raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": denied.Code}},
+		"structuredContent": gin.H{"code": denied.Code, "serviceId": target.service.ID,
+			"risk": opsRisk(a.opsCurrentToolRisk(target.service, target.tool))}})
 	return raw
 }

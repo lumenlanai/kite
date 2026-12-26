@@ -283,7 +283,7 @@ export const opsZh = {
   'ops.tier.askCost': '先报价再问我',
   'ops.tier.askDelete': '先列清单再问我',
   'ops.tier.off': '不允许',
-  'ops.tier.foot': '「直接执行」只在你看着的对话里生效；没人看着的对话、从外部接进来的智能体一律先问你。会花钱和会删除的操作最多只能设成先问你：先报价或列出会删掉什么，你同意才执行。选「不允许」，智能体就不能做这件事，你本人仍可在这里操作。',
+  'ops.tier.foot': '「直接执行」只在你看着的对话里生效；没人看着的对话、从外部接进来的智能体一律先问你。会花钱和会删除的操作最多只能设成先问你：先报价或列出会删掉什么，你同意才执行。选「不允许」，智能体和应用都不能做这件事。',
   'ops.quote.traffic': '流量 {price}/GB，按实际用量另计',
 }
 
@@ -567,6 +567,6 @@ export const opsEn: Record<keyof typeof opsZh, string> = {
   'ops.tier.askCost': 'Quote, then ask me',
   'ops.tier.askDelete': 'List, then ask me',
   'ops.tier.off': 'Don’t allow',
-  'ops.tier.foot': '“Run” applies only in conversations you’re watching; unattended conversations and outside agents always ask you first. Anything that costs money or deletes can at most ask you first: you see the price or what gets deleted, and it runs only after you approve. Choose “Don’t allow” and agents can’t do it, but you can still do it yourself here.',
+  'ops.tier.foot': '“Run” applies only in conversations you’re watching; unattended conversations and outside agents always ask you first. Anything that costs money or deletes can at most ask you first: you see the price or what gets deleted, and it runs only after you approve. Choose “Don’t allow” and neither agents nor apps can do it.',
   'ops.quote.traffic': 'Traffic {price}/GB, billed by actual use',
 }

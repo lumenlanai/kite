@@ -29,7 +29,9 @@ func TestPowerShellInstallReconcilesEnrollmentBeforeRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var rendered bytes.Buffer
-			if err := newTestApp().Containers().WriteInstallScript(&rendered, ext.InstallParams{
+			a := newTestApp()
+			seedInstallRelease(t, a, "", false, false, 1)
+			if err := a.Containers().WriteInstallScript(&rendered, ext.InstallParams{
 				RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", EnrollCode: tc.code,
 			}, true); err != nil {
 				t.Fatal(err)
@@ -117,5 +119,52 @@ $DaemonBin = {
 				t.Fatalf("upgrade must preserve the service: %q", steps)
 			}
 		})
+	}
+
+	// The launcher matches and the daemon does not: nothing is excluded, elevated or installed.
+	a := newTestApp()
+	seedInstallRelease(t, a, "published", false, false, 1)
+	var rendered bytes.Buffer
+	if err := a.Containers().WriteInstallScript(&rendered, ext.InstallParams{
+		RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example",
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	temp, script, runner := filepath.Join(dir, "tmp"), filepath.Join(dir, "install.ps1"), filepath.Join(dir, "run.ps1")
+	stubs := `
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)
+  [IO.File]::WriteAllText($OutFile, $(if ($Uri -like '*kite-launcher-*') { 'published' } else { 'swapped' })) }
+function Get-MpPreference { Set-Content -LiteralPath $env:KITE_TEST_ELEVATED -Value 'exclusion' }
+function Add-MpPreference { Set-Content -LiteralPath $env:KITE_TEST_ELEVATED -Value 'exclusion' }
+function Start-Process { Set-Content -LiteralPath $env:KITE_TEST_ELEVATED -Value 'elevation' }
+& ([scriptblock]::Create([IO.File]::ReadAllText($env:KITE_TEST_SCRIPT)))
+`
+	for path, data := range map[string]string{script: rendered.String(), runner: stubs} {
+		if err := os.WriteFile(path, []byte("\xef\xbb\xbf"+data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(temp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"TEMP": temp, "TMP": temp, "KITE_TEST_SCRIPT": script, "KITE_TEST_ELEVATED": filepath.Join(dir, "elevated"),
+		"KITE_INSTALL_DIR": filepath.Join(dir, "install"), "KITE_DAEMON_PAYLOAD_DIR": filepath.Join(dir, "payload"), "KITE_CONF_DIR": filepath.Join(dir, "conf"),
+	} {
+		t.Setenv(name, value)
+	}
+	output, err := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", runner).CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "与发布的不一致") {
+		t.Fatalf("installer must stop on a swapped daemon: %v\n%s", err, output)
+	}
+	for _, name := range []string{"elevated", "install", "payload", "conf"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("stopped installer touched %s: %v", name, err)
+		}
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+		t.Errorf("temporary files left: %v %v", left, err)
 	}
 }

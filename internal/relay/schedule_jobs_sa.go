@@ -211,6 +211,7 @@ func (a *App) buildSAJobs() []schedule.Job {
 		saWorked(func(ctx context.Context) { a.sweepConnections(ctx, mcpNow()) }))
 	connections.Spec.Timeout = renewSweepTime
 	jobs = append(jobs, connections)
+	jobs = append(jobs, saJobSpec(flowRunsJob, flowTick, maintenanceBudget, a.flowRunsReady, saWorked(a.tickFlows)))
 	jobs = append(jobs, a.saAnnouncementJobs()...)
 	jobs = append(jobs, a.saDelayedJobs()...)
 	return jobs

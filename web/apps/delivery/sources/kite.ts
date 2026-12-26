@@ -1,21 +1,22 @@
 // 云鸢：应用自己的设置、关联的对话与文件、请云鸢打开原处；另外三个来源也经这里调用。
 // 工具名、错误码和原始字段只在 sources/ 里出现。
-import type { KiteApp, ToolResult } from '../../../packages/kite-app-ui/src'
+import type { KiteApp, RefusalDetail, ToolResult } from '../../../packages/kite-app-ui/src'
 import type { AppConversation, AppData, AppFileLayer, LinkedSession, LinkedWork } from '../../../src/wire/apps'
 import type { Candidate } from '../facts'
 import type { LocalText } from '../../../src/wire/events'
-import { both, lt, type MessageKey } from '../i18n'
-import { size, stamp } from '../texts'
+import type { FlowRun, FlowRunPage } from '../../../src/wire/flows'
+import { both, lt, t, type MessageKey } from '../i18n'
+import { size, stamp, versionIn } from '../texts'
 import type { DeliveryFile, DeliveryOpen, DeliverySession, DeliveryTodo, OutputLine, WaitReason } from '../types'
 
 export type Caller = Pick<KiteApp, 'callTool'>
 /** 没读到的原因：没有允许、来源没装或没连、内容没有了、其他。 */
 export type Why = 'sessions' | 'files' | 'absent' | 'gone' | 'failed'
 export class Unread extends Error {
-  constructor(readonly why: Why) { super(why) }
+  constructor(readonly why: Why, readonly code = '') { super(why) }
 }
 
-type Failure = { code?: string; data?: { permission?: string; toolCode?: string } }
+type Failure = { code?: string; data?: { permission?: string; toolCode?: string; detail?: RefusalDetail } }
 const codeOf = (e: unknown) => (e as Failure).data?.toolCode ?? (e as Failure).code ?? ''
 function whyOf(e: unknown): Why {
   const { data } = e as Failure
@@ -28,7 +29,7 @@ function whyOf(e: unknown): Why {
 /** 调一个工具，取回结构化结果。结果前后可能夹着说明文字；内容太长被截断的一律算没读到，不拿半份内容用。 */
 export async function read<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T> {
   let result
-  try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e)) }
+  try { result = await app.callTool(name, args) } catch (e) { throw new Unread(whyOf(e), codeOf(e)) }
   if (result.isError) throw new Unread(whyOf({ code: (result.structuredContent as { code?: string } | undefined)?.code }))
   return contentOf<T>(result)
 }
@@ -48,16 +49,29 @@ const REFUSED: Record<string, MessageKey> = {
   criterion_needs_agent_closable: 'delivery.err.human', invalid_params: 'delivery.err.refused',
 }
 export class Unsaved extends Error {
-  constructor(readonly code: string) { super(code) }
-  get text(): MessageKey { return REFUSED[this.code] ?? 'delivery.err.save' }
+  constructor(readonly code: string, readonly detail?: RefusalDetail) { super(code) }
+  get text(): string { return this.say(this.detail?.message ?? '') }
+  /** 只说这一条的原因：位置已经标在那一条上，开头的位置就不再写 */
+  get own(): string { return this.say((this.detail?.message ?? '').replace(/^(?:(?:closeCriteria|acceptance)\[[^\]]*\](?:\.\w+)?|C\d+)\s*/, '')) }
+  /** 对方说出了是第几条要求，从 1 数起 */
+  get nth(): number | undefined {
+    const [, n] = `${this.detail?.field ?? ''} ${this.detail?.message ?? ''}`.match(/closeCriteria\[C(\d+)\]|^\s*C(\d+)\b/)?.filter(Boolean) ?? []
+    return n ? Number(n) : undefined
+  }
+  private say(message: string): string {
+    const { source } = this.detail ?? {}
+    // 云鸢自己的原因这里有对应的话，优先用
+    if (message && (source === 'plugin' || !REFUSED[this.code])) return t('delivery.err.said', { who: t(source === 'plugin' ? 'delivery.source.robin' : 'delivery.err.kite'), message })
+    return t(REFUSED[this.code] ?? 'delivery.err.save')
+  }
   /** 是这条内容不收，换个写法就可以；其余的再写别的也一样 */
   get content(): boolean { return this.code === 'criterion_needs_agent_closable' || this.code === 'invalid_params' }
 }
-export const unsaved = (e: unknown): MessageKey => (e instanceof Unsaved ? e.text : 'delivery.err.save')
+export const unsaved = (e: unknown): MessageKey => (e instanceof Unsaved && REFUSED[e.code]) || 'delivery.err.save'
 /** 写一次。需要用户在云鸢里点头的，等到有结果才返回。 */
 export async function write<T>(app: Caller, name: string, args: Record<string, unknown>): Promise<T | undefined> {
   let result: ToolResult
-  try { result = await app.callTool(name, args) } catch (e) { throw new Unsaved(codeOf(e)) }
+  try { result = await app.callTool(name, args) } catch (e) { throw new Unsaved(codeOf(e), (e as Failure).data?.detail) }
   if (result.isError) throw new Unsaved((result.structuredContent as { code?: string } | undefined)?.code ?? '')
   // 已经写进去了，回来的内容读不出也算成功
   try { return contentOf<T>(result) } catch { return undefined }
@@ -84,7 +98,7 @@ export interface ProductSetting {
   branchPattern?: string; candidatePattern?: string; releasePattern?: string; environmentUrl?: string
 }
 interface Stored { values: Record<string, unknown>; version: number }
-export interface Settings { /** 读到的原样，写的时候带着它的版本 */ stored: Stored; products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string }> }
+export interface Settings { /** 读到的原样，写的时候带着它的版本 */ stored: Stored; products: ProductSetting[]; /** 键是「产品:版本」 */ rounds: Record<string, Partial<Candidate> & { fixFirst?: string; /** 「发布」里开着的验收环境，和用户填的地址分开放 */ environmentUrl?: string; environmentRun?: string }> }
 export async function settings(app: Caller): Promise<Settings> {
   return settingsOf(await read<AppData>(app, 'kite_get_app_data', {}))
 }
@@ -92,8 +106,8 @@ export function settingsOf({ values, version }: Pick<AppData, 'values' | 'versio
   const rounds: Settings['rounds'] = {}
   for (const [key, value] of Object.entries(values ?? {})) {
     if (!key.startsWith('round:')) continue
-    const { candidate, commit, build, fixFirst } = value as Record<string, string>
-    rounds[key.slice(6)] = { name: candidate, commit, build, fixFirst }
+    const { candidate, commit, build, fixFirst, environmentUrl, environmentRun } = value as Record<string, string>
+    rounds[key.slice(6)] = { name: candidate, commit, build, fixFirst, environmentUrl, environmentRun }
   }
   return { stored: { values: values ?? {}, version }, products: (values?.products as ProductSetting[] | undefined) ?? [], rounds }
 }
@@ -152,6 +166,38 @@ export async function saveRound(app: Caller, from: Stored, id: string, fields: {
   const old = Object.entries(now.values).filter(([k]) => k.startsWith('round:') && k !== key).sort(([, a], [, b]) => ((b as Kept).at ?? '').localeCompare((a as Kept).at ?? '')).slice(ROUNDS - 1)
   await clear(app, now, old.map(([k]) => k))
 }
+
+// ── 「发布」里的运行 ──
+export interface Environment { /** 「产品:版本」 */ id: string; run: string; url: string }
+/** 正开着、已经有地址的验收环境。没有允许看运行时是空的。 */
+export async function environments(app: Caller, product: string): Promise<Environment[]> {
+  const { runs } = await read<FlowRunPage>(app, 'kite_list_flow_runs', { productId: product, kind: 'environment', active: true, limit: 50 })
+  return runs.flatMap((r) => {
+    const v = versionIn(r.versionLabel)
+    return v && isOn(r.state) && r.current?.kind === 'hold' && r.current.address ? [{ id: `${product}:${v}`, run: r.runId, url: r.current.address }] : []
+  })
+}
+/** 开始收尾就不能再用了 */
+const isOn = (state: string) => state === 'running' || state === 'paused'
+/** 明确回了没有这一次（收回了允许，或已经删掉）也算关闭；连不上之类的不算，下次再看 */
+export const closed = (app: Caller, runId: string) => read<{ run: FlowRun }>(app, 'kite_get_flow_run', { runId, limit: 1 }).then(({ run }) => !isOn(run.state), (e) => {
+  if (e instanceof Unread && e.code === 'flow_not_found') return true
+  throw e
+})
+/** 这个产品用「发布」发布过没有；没有允许看、读不到都当没有。 */
+export const releasedThere = (app: Caller, product: string) => read<FlowRunPage>(app, 'kite_list_flow_runs', { productId: product, kind: 'release', limit: 1 }).then((x) => x.runs.length > 0, () => false)
+/** 记下或清掉自动得到的地址；清的时候只清这一次运行写的，不碰用户填的。 */
+export function saveEnvironment(app: Caller, from: Stored, id: string, run: string, url?: string): Promise<Stored> {
+  return put(app, from, `round:${id}`, (x) => {
+    const was = (x ?? {}) as Record<string, unknown>
+    if (url) return { ...was, environmentUrl: url, environmentRun: run, at: new Date().toISOString() }
+    if (was.environmentRun !== run) return x ?? null
+    const { environmentUrl: _url, environmentRun: _run, at, ...rest } = was
+    return Object.values(rest).some(Boolean) ? { ...rest, at } : null
+  })
+}
+/** 请「发布」打开这个产品，填好版本，由用户在那里开始。 */
+export const goRelease = (app: Opener, product: string, start: 'release' | 'environment', version: string) => ask(app, 'app.open', { app: 'release', path: `/${encodeURIComponent(product)}`, query: { start, version: version.replace(/^v/i, '') } })
 const linksKey = (id: string) => `links:${id}`
 export interface Links { actions: string[]; /** 有对话既开发又验收 */ sameSession: boolean }
 export async function links(app: Caller, id: string): Promise<Links> {

@@ -2,6 +2,7 @@ import { decisionsHook } from '@lumenlanai/kite-web/hooks'
 import type { DecisionView } from '../wire/events'
 import { permissionAskOf } from './chatPermission'
 import { isAdminOpDecision } from './adminOpDecision'
+import { flowCardOf } from './flowCard'
 
 /**
  * 这张等你决定的卡该怎么画：ask = 普通提问（含老 relay 不带 kind 的）；criteria_change = 主持申请修改达成条件；
@@ -23,6 +24,7 @@ import { isAdminOpDecision } from './adminOpDecision'
  * secret_mode = 一个对话当前的权限模式不能接收存好的密钥（卡上列出可换的模式，换模式会停掉它正在做的这一步，只有本人能答）；
  * permission_switch = 智能体申请给一个对话换权限（卡上写明现在的档、要换成的档与后果，只有本人在网页上能答，答复带回卡上那份的编号）；
  * ops_call = 运维服务上的一件事（卡号 mx_）：等你（团队：管理员）确认会花钱 / 删除 / 没标级别的调用、请你去连接一家服务、或开机后没接入的服务器等你选释放或再等；
+ * flow_run = 一次发布或验收环境在等你：确认开始、继续到下一步、或退回（卡号 fr_，内容在 context 里，只有本人在网页上能答）；
  * bot_result = 自动化这次运行的结果（卡号 bk_，只读：摘要 + 「知道了」，答复没有任何副作用）；
  * custom_agent =智能体提议在某台电脑上添加或删除一个自定义智能体（卡上逐字列出名称与启动命令，只有本人在网页上能答）；
  * admin_op = 账号运营发来、要你本人确认的事（网页自己合成，卡上只去确认页，见 util/adminOpDecision.ts）；
@@ -48,6 +50,7 @@ export function decisionKindOf(d: Partial<DecisionView>): string {
   if (d.kind === 'ops_switch' && d.opsSwitch?.name === 'containerPlatform') return 'ops_switch'
   if (d.kind === 'custom_agent' && d.customAgent?.machineId) return 'custom_agent'
   if (d.kind === 'ops_call' && d.opsCall?.callId) return 'ops_call'
+  if (flowCardOf(d)) return 'flow_run'
   if (d.kind === 'bot_result') return 'bot_result'
   if (d.kind === 'dossier_expand' && d.dossierExpand?.actionId) return 'dossier_expand'
   if (d.kind === 'machine_quota' && d.machineQuota) return 'machine_quota'

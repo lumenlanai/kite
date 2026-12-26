@@ -96,6 +96,15 @@
       "closure": true
     },
     {
+      "why": "安装脚本在 macOS 上真的执行一遍",
+      "jobs": [
+        "macos"
+      ],
+      "paths": [
+        "^internal/relay/install"
+      ]
+    },
+    {
       "why": "Windows 构建与发布构建同一套参数",
       "jobs": [
         "windows-build"
@@ -181,12 +190,14 @@
       ]
     },
     {
-      "why": "智能体走查用例读「产品交付」的清单、Skill 与步骤表",
+      "why": "智能体走查用例读「产品交付」的清单、Skill 与步骤表；应用权限用例读「运维」的清单与 Skill",
       "jobs": [
         "go-tests"
       ],
       "paths": [
-        "^web/apps/delivery/"
+        "^web/apps/delivery/",
+        "^web/apps/ops/plugin/",
+        "^web/apps/release/plugin/"
       ]
     },
     {

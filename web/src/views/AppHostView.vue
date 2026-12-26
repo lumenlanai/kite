@@ -17,14 +17,17 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
 import AppNotReady from '../apps/AppNotReady.vue'
+import AppPermissionDialog from '../components/plugins/AppPermissionDialog.vue'
+import { neverAsked } from '../components/plugins/appPermissions'
 import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome } from '../apps/appBridge'
 import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
+import { appRuns, onFlowRun } from '../apps/flowRuns'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
 
-type Block = 'notReady' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited'
+type Block = 'notReady' | 'ask' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,6 +44,8 @@ const rest = computed(() => {
 const app = computed(() => apps.byName(name.value))
 const block = ref<Block | null>(null)
 const opened = ref(false)
+/** 第一次打开时问权限的弹框开着。 */
+const asking = ref(false)
 const src = ref('')
 const frameKey = ref(0)
 const frameEl = ref<HTMLIFrameElement | null>(null)
@@ -48,6 +53,7 @@ const stageEl = ref<HTMLElement | null>(null)
 const ready = ref(false)
 const openedVersion = ref('')
 let bridge: AppBridge | null = null
+const runs = appRuns()
 let retriedTicket = false
 let openSeq = 0
 
@@ -71,7 +77,7 @@ function here() {
 const hostOpen = useHostOpen({
   push: (to) => void router.push(to),
   here,
-  app: () => app.value && { installId: app.value.installId, title: app.value.title, builtin: app.value.source === 'builtin' },
+  app: () => app.value && { installId: app.value.installId, name: app.value.plugin.name, title: app.value.title, canOpen: app.value.plugin.app?.canOpen ?? [] },
 })
 
 function teardown() {
@@ -81,6 +87,7 @@ function teardown() {
   src.value = ''
   card.value = null
   stopCardPolls()
+  runs.clear()
 }
 
 async function open() {
@@ -94,6 +101,8 @@ async function open() {
   if (!a) { block.value = 'missing'; return }
   if (a.state === 'disabled' || a.state === 'revoked') { block.value = 'disabled'; return }
   if (a.plugin.appState === 'blocked') { block.value = 'notReady'; return }
+  // 权限一项都没选过：先由云鸢来问，选完才加载应用的内容
+  if (neverAsked(a.plugin)) { block.value = 'ask'; asking.value = true; return }
   const entry = a.plugin.app?.entry
   // 框架能打开的地址还没限制住，就不打开应用
   const limited = await limitFrames()
@@ -126,6 +135,8 @@ watch(() => block.value === 'notReady', (on) => {
   if (on) { look(); lookTimer = setInterval(look, 4000) }
 })
 watch(() => block.value === 'notReady' && app.value?.plugin.appState !== 'blocked', (ok) => { if (ok) reopen() })
+// 在弹框里选好了，或在别处（插件详情、「等你决定」）选过了：打开应用。
+watch(() => block.value === 'ask' && !!app.value && !neverAsked(app.value.plugin), (ok) => { if (ok) reopen() })
 onBeforeUnmount(() => clearInterval(lookTimer))
 
 // ── 通道 ──
@@ -154,12 +165,16 @@ const ERR_KEYS: Record<string, MessageKey> = {
 }
 const errorText = (code: string) => t(ERR_KEYS[code] ?? 'apps.err.generic')
 
-// 自带应用（运维）要在「终端」按钮上写会话数：宿主把每台服务器开着的终端数随上下文给它。
+// 能看运维服务的应用要在「终端」按钮上写会话数：宿主把每台服务器开着的终端数随上下文给它。
+const seesOps = () => app.value?.plugin.permissions.app?.some((p) => p.id === 'ops_view' && p.state === 'allowed') ?? false
 function terminalCounts() {
   const out: Record<string, number> = {}
   for (const tab of dock.openTabs) if (tab.target.kind !== 'device') out[tab.target.serverId] = (out[tab.target.serverId] ?? 0) + 1
   return out
 }
+
+// 运行有更新：服务端给出哪些应用看得到，这里只转给名单里的当前应用。
+onBeforeUnmount(onFlowRun((e) => { if (runs.take(e, app.value?.installId)) pushSoon() }))
 
 function context() {
   const query: Record<string, string> = {}
@@ -172,9 +187,17 @@ function context() {
     variables: hostStyleVariables(readDocumentThemeVar),
     route: { path: `/${rest.value}`, query },
     size: { width: f?.clientWidth ?? 0, height: f?.clientHeight ?? 0 },
-    ...(app.value?.source === 'builtin' ? { terminals: terminalCounts() } : {}),
+    ...(seesOps() ? { terminals: terminalCounts() } : {}),
+    ...runs.context(),
   }
 }
+
+// 应用在自己里面走了几步，记在那一条历史上：浏览器后退、前进、刷新之后仍然对得上。
+// 从别处进来、宿主自己换的地址都没有这个数，按没有上一处算，所以不会退出应用。
+const steps = () => Number(router.options.history.state.appSteps) || 0
+/** 正在退：退完之前再点一次不算，免得多退一步退出应用。 */
+let goingBack: (() => void) | undefined
+onBeforeUnmount(() => goingBack?.())
 
 function onStatus(status: BridgeStatus) {
   if (status === 'ready') { ready.value = true; return }
@@ -201,10 +224,17 @@ function attach(el: HTMLIFrameElement | null) {
     confirm,
     navigate: (path, query, replace) => {
       const to = { path: `/apps/${a.name}${path === '/' ? '' : path}`, query }
-      void (replace ? router.replace(to) : router.push(to))
+      void (replace ? router.replace({ ...to, state: { appSteps: steps() } }) : router.push({ ...to, state: { appSteps: steps() + 1 } }))
+    },
+    back: (path, query) => {
+      if (goingBack) return
+      if (!steps()) { void router.replace({ path: `/apps/${a.name}${path === '/' ? '' : path}`, query }); return }
+      goingBack = router.afterEach(() => { goingBack?.(); goingBack = undefined })
+      router.back()
     },
     hostOpen: (target, params) => hostOpen.open(target, params),
     openLink,
+    policyOff: hostOpen.policyOff,
     errorText,
     onStatus,
   })
@@ -313,6 +343,7 @@ const notice = computed(() => {
   const plugin = () => void router.push(pluginsLink({ plugin: id }, here()))
   switch (block.value) {
     case 'disabled': return { text: t('apps.state.disabled'), go: t('apps.state.disabled.go'), run: plugin }
+    case 'ask': return { text: t('apps.state.ask', { app: a?.title ?? '' }), go: t('apps.state.ask.go'), run: () => { asking.value = true } }
     case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(pluginsLink({}, here())) }
     case 'broken': return { text: t('apps.state.broken'), go: t('apps.state.broken.go'), run: plugin }
     case 'offline': return { text: t('apps.state.offline', { machine: machine.value }), go: t('apps.reopen'), run: reopen }
@@ -348,6 +379,7 @@ const notice = computed(() => {
         <AppConfirmLayer v-if="card && !card.answered" :key="card.decision.callId" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
       </div>
     </template>
+    <AppPermissionDialog v-if="block === 'ask' && asking && app" :install-id="app.installId" first @close="asking = false" />
     <AppHostDialogs :dialog="hostOpen.dialog.value" />
     <ConfirmDialog
       :open="!!link" :title="t('apps.link.title', { host: link?.host ?? '' })" :confirm-label="t('apps.link.go')"

@@ -377,7 +377,7 @@ func (a *App) packLocalCandidate(ctx context.Context, actor string, input addonI
 			Artifacts: []addon.Artifact{{Platform: "any", URL: "kite-local:" + input.MachineID, SHA256: packed.Sha256}}},
 		Origin: origin,
 	}
-	if err := a.validateAddonAppManifest(manifest, "third_party"); err != nil {
+	if err := a.validateAddonAppManifest(manifest); err != nil {
 		return addonCandidate{}, err
 	}
 	if manifest.App != nil {

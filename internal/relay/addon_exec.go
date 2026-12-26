@@ -476,21 +476,21 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	en bool, credential mcpCredential, binding mcpBinding, frozen json.RawMessage) (json.RawMessage, error) {
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
 	if err != nil {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		return nil, flowUnsent(call, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 	}
 	if call.AddonVersion != "" && install.Version != call.AddonVersion {
-		return nil, addonProblem{Code: "ops_preview_stale"}
+		return nil, flowUnsent(call, addonProblem{Code: "ops_preview_stale"})
 	}
 	if err := a.addonInvocationState(ctx, install); err != nil {
-		return nil, err
+		return nil, flowUnsent(call, err)
 	}
 	manifest, err := install.manifest()
 	if err != nil {
-		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		return nil, flowUnsent(call, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 	}
 	definition, err := addonToolDefinition(install, manifest, tool.Name)
 	if err != nil {
-		return nil, err
+		return nil, flowUnsent(call, err)
 	}
 	timeout := definition.TimeoutSec
 	if timeout == 0 {
@@ -568,7 +568,7 @@ func formatAddonResult(content json.RawMessage, displayName, risk string, en, cu
 		if code == "mcp_input_invalid" {
 			field = mcpTrimRunes(result.Detail.Field, 128)
 		}
-		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed}
+		return safe, addonProblem{Code: code, Field: field, Relay: relay, listed: listed, said: string(safe)}
 	}
 	return safe, nil
 }
@@ -709,13 +709,57 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	if err != nil || call.AddonVersion == "" || install.Version != call.AddonVersion {
 		return
 	}
+	reply, ok := a.askAddonReconcile(ctx, svc, install, call)
+	if !ok {
+		return
+	}
+	status := reply.Status
+	if call.Via == "flow" {
+		written := a.settleFlowReconcile(ctx, call.ID, status, reply.Result, reply.NotCreated)
+		if !written || call.Status != "succeeded" {
+			return // the arguments stay until an answer is written down
+		}
+	}
+	if status != "succeeded" && status != "failed" {
+		return
+	}
+	writeCtx := dbpolicy.WithCrossCut(ctx, "addon_exec.go", dbpolicy.CrossMerge)
+	if call.Status == "succeeded" {
+		// A run still has to look for a server its result did not name.
+		_, _ = a.opsCalls().db.ExecContext(writeCtx, `UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'
+			AND NOT (via='flow' AND risk='cost' AND flow_created IS NULL)`, call.ID)
+		return
+	}
+	call.Status, call.Code = status, ""
+	call.retainArgs = status == "succeeded"
+	call.Result = boundOpsResult(reply.Result, false, opsResultMaxBytes)
+	if status == "failed" {
+		call.Code = "ops_upstream_rejected"
+	}
+	call.FinishedAt = mcpNow()
+	if a.opsCalls().receipt(writeCtx, call, "unknown") == nil {
+		a.logOpsCallToAction(ctx, call)
+		a.emitOpsSettlement(ctx, call.ID)
+	}
+}
+
+type addonReconciled struct {
+	Status     string
+	Result     json.RawMessage
+	NotCreated bool
+}
+
+// askAddonReconcile asks a plugin what became of a call. It reports false when
+// no answer was had.
+func (a *App) askAddonReconcile(ctx context.Context, svc mcpService, install addonInstall, call opsCall) (addonReconciled, bool) {
+	var none addonReconciled
 	manifest, err := install.manifest()
 	if err != nil || !manifest.Tools[call.Tool].Reconcilable || manifest.ReconcileTool == "" {
-		return
+		return none, false
 	}
 	plain, ok, legacy := a.openMCP(call.ArgsCT, "ops-call-args|"+call.ID)
 	if !ok || legacy {
-		return
+		return none, false
 	}
 	arguments := json.RawMessage(plain)
 	defer clear(arguments)
@@ -725,37 +769,23 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	defer clear(frozen)
 	reconcile := map[string]any{"callId": call.ID, "tool": call.Tool, "status": call.Status, "arguments": arguments, "preview": frozen}
 	ctx = context.WithValue(ctx, addonReconcileKey{}, reconcile)
-	raw, err := a.executeOpsTool(ctx, call, svc, mcpCatalogTool{Name: manifest.ReconcileTool, Risk: "read"}, nil, false)
+	execute := a.executeOpsTool
+	if call.Via == "flow" {
+		execute = a.runOpsTool // what it created is read before anything is cut
+	}
+	raw, err := execute(ctx, call, svc, mcpCatalogTool{Name: manifest.ReconcileTool, Risk: "read"}, nil, false)
 	if err != nil {
-		return
+		return none, false
 	}
 	var response struct {
-		Structured struct {
-			Status string
-			Result json.RawMessage
-		} `json:"structuredContent"`
+		Structured addonReconciled `json:"structuredContent"`
 	}
 	if json.Unmarshal(raw, &response) != nil {
-		return
+		return none, false
 	}
-	status := response.Structured.Status
-	if status != "succeeded" && status != "failed" {
-		return
+	switch response.Structured.Status {
+	case "succeeded", "failed", "unknown":
+		return response.Structured, true
 	}
-	writeCtx := dbpolicy.WithCrossCut(ctx, "addon_exec.go", dbpolicy.CrossMerge)
-	if call.Status == "succeeded" {
-		_, _ = a.opsCalls().db.ExecContext(writeCtx, "UPDATE ops_calls SET args_ct=NULL WHERE id=? AND status='succeeded'", call.ID)
-		return
-	}
-	call.Status, call.Code = status, ""
-	call.retainArgs = status == "succeeded"
-	call.Result = boundOpsResult(response.Structured.Result, false, opsResultMaxBytes)
-	if status == "failed" {
-		call.Code = "ops_upstream_rejected"
-	}
-	call.FinishedAt = mcpNow()
-	if a.opsCalls().receipt(writeCtx, call, "unknown") == nil {
-		a.logOpsCallToAction(ctx, call)
-		a.emitOpsSettlement(ctx, call.ID)
-	}
+	return none, false
 }

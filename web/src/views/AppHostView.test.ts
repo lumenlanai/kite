@@ -5,8 +5,10 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
 import { limitFrames } from '../apps/frameLimit'
+import { announceFlowRun } from '../apps/flowRuns'
 import { appsApi } from '../api/apps'
 import { answerDecision } from '../api/decisions'
+import { FlowApiError, flowsApi } from '../api/flows'
 import { pluginsApi } from '../api/plugins'
 import { readDoc } from '../api/actionDossier'
 import { getTaskRecord } from '../api/tasks'
@@ -22,7 +24,7 @@ import { dismissToast, useToasts } from '../composables/useToast'
 // 之后一切消息只走宿主转移给它的那个端口。
 vi.mock('../api/apps', async (orig) => ({
   ...(await orig<typeof import('../api/apps')>()),
-  appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), putLinks: vi.fn() },
+  appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), getLinks: vi.fn(), putLinks: vi.fn() },
 }))
 // 框架能打开的地址由真浏览器拦，在 e2e/app-host-geometry.mjs 里验
 vi.mock('../apps/frameLimit', () => ({ limitFrames: vi.fn(async () => true) }))
@@ -38,6 +40,8 @@ const plugin = (over: Record<string, unknown> = {}) => ({
   installId: 'ad_ops', name: 'ops', kind: 'package', state: 'active', source: 'builtin', version: '1.0.0', displayName: { zh: '运维', en: 'Ops' },
   app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/ops' }, permissions: { tools: [], hosts: [], runOptions: [] }, ...over,
 }) as never
+/** 申请了两项运维权限、「查看」已允许的应用；act 是「操作」那一项的选择。 */
+const opsAllowed = (act: string) => ({ permissions: { tools: [], hosts: [], runOptions: [], app: [{ id: 'ops_view', state: 'allowed' }, { id: 'ops_act', state: act }] } })
 // 假的决定卡：点「同意」走真的 decisions.answer（先拿掉卡，请求失败再放回并弹它自己的浮层），请求用 mock。
 const DecisionCard = defineComponent({ props: { decision: { type: Object as PropType<{ id: string }>, required: true } }, setup: (p) => ({ approve: () => useDecisionsStore().answer(p.decision.id, '同意') }), template: '<button data-testid="dc-approve" @click="approve">同意</button>' })
 // 新建对话框与文件预览各有自己的用例，这里只看宿主把什么交给它们、它们交回什么之后宿主做什么。
@@ -99,7 +103,7 @@ beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined)
-  for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState, api.putLinks]) m.mockReset()
+  for (const m of [api.openView, api.call, api.getCall, api.getState, api.putState, api.getLinks, api.putLinks]) m.mockReset()
   answered.mockReset()
   answered.mockResolvedValue(null)
   api.getState.mockResolvedValue({ state: null, maxBytes: 65536 })
@@ -257,7 +261,7 @@ describe('应用宿主', () => {
     await expect(open()).rejects.toThrow()
     expect([api.openView.mock.calls.length, document.querySelector('iframe'), q('app-notice')?.getAttribute('data-block')]).toEqual([0, null, 'unlimited'])
     wrapper!.unmount()
-    const { frame, win, router } = await open()
+    const { frame, win, router } = await open(opsAllowed('allowed'))
     fromWindow({}, { id: 1, method: 'ui/initialize', params: {} }) // 不是本框架的窗口
     fromWindow(win, { id: 2, method: 'tools/call', params: { name: 'x' } }) // 不是握手
     expect(win.postMessage).not.toHaveBeenCalled()
@@ -273,10 +277,15 @@ describe('应用宿主', () => {
     expect(hello.hostContext.theme).toMatch(/^(light|dark)$/)
     expect(Object.keys(hello.hostContext.styles.variables)).toContain('--color-background-primary')
     expect(hello.hostCapabilities).toHaveProperty('viewState')
-    expect((hello.hostContext as Record<string, unknown>)['com.lumenlan.kite/terminals']).toEqual({}) // 自带应用拿得到每台服务器的终端会话数
+    expect((hello.hostContext as Record<string, unknown>)['com.lumenlan.kite/terminals']).toEqual({}) // 允许查看运维服务的应用拿得到每台服务器的终端会话数
     api.call.mockResolvedValue({ status: 'done', result: { n: 1 } })
     app.call(5)
     expect((await app.reply(5)).result).toEqual({ n: 1 })
+    // 没收的原因原样带给应用
+    const detail = { source: 'plugin' as const, message: '第二条不能这样写', field: 'items[1]' }
+    api.call.mockResolvedValue({ status: 'failed', code: 'invalid_params', detail })
+    app.call(7)
+    expect((await app.reply(7)).error).toMatchObject({ code: -32008, data: { toolCode: 'invalid_params', detail } })
     // kite/navigate：宿主用来开自己界面的参数（设置、等你决定、插件深链等）与不干净的路径一律拒绝（-32602），路由不动
     const nav = async (id: number, params: Record<string, unknown>) => { app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/navigate', params }); return (await app.reply(id)).error?.code }
     const refused: Record<string, unknown>[] = [
@@ -293,6 +302,24 @@ describe('应用宿主', () => {
     expect(router.currentRoute.value.fullPath).toBe('/apps/ops')
     expect(await nav(120, { path: '/nodes', query: { q: 'x' } })).toBeUndefined()
     expect(router.currentRoute.value.fullPath).toBe('/apps/ops/nodes?q=x')
+    // kite/back：有上一处就退回去，连点只退一步；没有上一处就换成给出的地址，不多出一条历史
+    const push = vi.spyOn(router, 'push')
+    const goBack = (id: number, path: string, query = {}) => app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/back', params: { fallback: { path, query } } })
+    const leave = vi.spyOn(router, 'back').mockImplementation(() => {}) // 浏览器后退要过一会儿才到
+    goBack(121, '/x')
+    goBack(122, '/x')
+    await app.reply(122)
+    expect(leave).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.fullPath).toBe('/apps/ops/nodes?q=x')
+    leave.mockRestore()
+    router.back()
+    await settle(() => router.currentRoute.value.fullPath === '/apps/ops')
+    goBack(123, '/x', { q: 'z' })
+    await settle(() => router.currentRoute.value.fullPath === '/apps/ops/x?q=z')
+    goBack(124, '/x', { settings: 'storage' })
+    expect((await app.reply(124)).error?.code).toBe(-32602)
+    expect(push).not.toHaveBeenCalled()
+    push.mockRestore()
     // 地址上有宿主保留参数时，下发给应用的路由里不带它们
     await router.push('/apps/ops/nodes?settings=plugins&plugin=p1&q=y')
     await settle(() => {
@@ -302,6 +329,11 @@ describe('应用宿主', () => {
     const pushed = app.inbox.filter((m) => m.method === 'ui/notifications/host-context-changed')
     const changed = pushed[pushed.length - 1]
     expect((changed.params!['com.lumenlan.kite/route'] as { query: unknown }).query).toEqual({ q: 'y' })
+    // 运行更新：只把服务端列了这个应用的那一次交给它
+    for (const id of ['ad_else', 'ad_ops']) announceFlowRun({ runId: id, rev: 2, state: 'paused', installs: [id] })
+    announceFlowRun({ runId: 'ad_ops', rev: 1, state: 'running', installs: ['ad_ops'] }) // 晚到的旧版本
+    await settle(() => { vi.advanceTimersByTime(60); return app.inbox.some((m) => m.params?.runs) })
+    expect(app.inbox.filter((m) => m.params?.runs).pop()!.params!.runs).toEqual([{ runId: 'ad_ops', rev: 2, state: 'paused' }])
     // 走端口的第二次 load：端口关了，再发的消息没有任何回应
     frame.dispatchEvent(new Event('load'))
     await flushPromises()
@@ -309,7 +341,7 @@ describe('应用宿主', () => {
     await new Promise<void>((r) => setImmediate(r))
     await new Promise<void>((r) => setImmediate(r))
     expect(app.inbox.some((m) => m.id === 6)).toBe(false)
-    expect(api.call).toHaveBeenCalledTimes(1)
+    expect(api.call).toHaveBeenCalledTimes(2)
   })
 
   it('要用到的插件没准备好：逐项写原因与下一步，好了自己打开；缺一项权限说清是哪一项，应用只能打开自己的权限', async () => {
@@ -339,22 +371,38 @@ describe('应用宿主', () => {
     expect(router.currentRoute.value.query).toEqual({ settings: 'plugins', plugin: 'ad_board', open: 'connect' })
 
     useAppsStore().setPlugins([plugin({ ...app, appState: 'limited' })])
+    // 权限一项都没选过：先问，选完保存才加载应用；先不选就留一句说明
+    await settle(() => q('app-permission-dialog'))
+    q('app-permission-later')!.click()
+    await settle(() => !q('app-permission-dialog'))
+    expect([q('app-notice')!.textContent, api.openView.mock.calls.length]).toEqual(['还没决定「运维」的权限去决定', 0])
+    q('app-notice-go')!.click()
+    await settle(() => q('app-permission-dialog'))
+    expect((q('app-permission-save') as HTMLButtonElement).disabled).toBe(true)
+    const save = vi.spyOn(pluginsApi, 'setPermissions').mockResolvedValue(plugin({ ...app, appState: 'limited', permissions: { ...sees, app: [{ ...sees.app[0], state: 'denied' }] } }))
+    vi.advanceTimersByTime(500)
+    await elapse()
+    document.querySelector<HTMLElement>('[data-v="deny"]')!.click()
+    await settle(() => !(q('app-permission-save') as HTMLButtonElement).disabled)
+    q('app-permission-save')!.click()
     await settle(() => document.querySelector('iframe'))
-    expect([q('app-not-ready'), api.openView.mock.calls.length]).toEqual([null, 1])
+    expect(save).toHaveBeenCalledExactlyOnceWith('ad_ops', { conversations: 'deny' })
+    expect([q('app-not-ready'), q('app-permission-dialog'), api.openView.mock.calls.length]).toEqual([null, null, 1])
     const win = { postMessage: vi.fn() }
     Object.defineProperty(document.querySelector('iframe')!, 'contentWindow', { value: win, configurable: true })
     const host = await handshake(win)
     api.call.mockResolvedValue({ status: 'failed', code: 'app_permission_required', result: { structuredContent: { permission: 'conversations' } } } as never)
     host.call(20)
-    expect((await host.reply(20)).error).toMatchObject({ code: -32004, message: '你还没有允许这个应用查看这项内容', data: { code: 'app_permission_required', permission: 'conversations' } })
+    expect((await host.reply(20)).error).toMatchObject({ code: -32004, message: '你还没有给这个应用这项权限', data: { code: 'app_permission_required', permission: 'conversations' } })
     const ask = (id: number, target: string) => host.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/host.open', params: { target, installId: 'ad_other', reason: '快点允许' } })
     ask(21, 'plugin')
     expect((await host.reply(21)).error?.data?.code).toBe('app_not_allowed')
     ask(22, 'app.permissions')
     await settle(() => q('app-permission-dialog'))
-    expect([q('app-permission-dialog')!.textContent!.includes('「运维」可以看到什么'), document.body.textContent!.includes('快点允许')]).toEqual([true, false])
+    expect([q('app-permission-dialog')!.textContent!.includes('「运维」的权限'), document.body.textContent!.includes('快点允许')]).toEqual([true, false])
     // 刚弹出来的 500 毫秒内点「允许」不算数。
-    const save = vi.spyOn(pluginsApi, 'setPermissions').mockResolvedValue(plugin({ ...app, permissions: { ...sees, app: [{ ...sees.app[0], state: 'allowed' }] } }))
+    save.mockClear()
+    save.mockResolvedValue(plugin({ ...app, permissions: { ...sees, app: [{ ...sees.app[0], state: 'allowed' }] } }))
     const allow = () => document.querySelector<HTMLElement>('[data-v="allow"]')!
     await elapse()
     allow().click()
@@ -391,12 +439,58 @@ describe('应用宿主', () => {
     const ask = (target: string, params = {}) => app.reply(send(target, params))
     const click = async (testid: string) => { await settle(() => q(testid)); await elapse(); q(testid)!.click() }
 
-    // 运维界面仍只许自带应用；不认识的目标、多余的参数、不是关联的键一律拒绝
-    for (const target of ['plugin', 'plugin.add', 'ops.connect', 'device', 'server.terminal', 'server.join', 'server.release'])
+    // 没申请运维权限的应用打不开运维界面；不认识的目标、多余的参数、不是关联的键一律拒绝
+    for (const target of ['plugin', 'plugin.add', 'ops.connect', 'ops.policy', 'device', 'server.terminal', 'server.join', 'server.release'])
       expect((await ask(target, { installId: 'x', machineId: 'x', serverId: 'x' })).error?.data?.code).toBe('app_not_allowed')
+    // 申请了的按用户的选择：只允许查看时能看不能改，自带与否不影响
+    useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('denied') })])
+    expect((await ask('device', { machineId: 'm' })).result).toEqual({ changed: false })
+    for (const target of ['ops.connect', 'ops.policy', 'server.join', 'server.release'])
+      expect((await ask(target)).error?.data?.code).toBe('app_permission_required')
+    const policy = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
+    const cloud = (cost: string) => plugin({ installId: 'ad_cloud', serviceId: 'svc_a', name: 'cloud', category: 'ops', editable: true, displayName: { zh: '阿里云', en: 'Aliyun' }, app: undefined, policy: { ...policy, cost }, permissions: { tools: [{ name: 'make', label: { zh: '开服务器', en: 'Create' }, risk: 'cost' }], hosts: [], runOptions: [] } })
+    useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('allowed') }), cloud('ask')])
+    expect((await ask('ops.policy')).error?.code).toBe(-32602)
+    // 改权限在云鸢自己的弹框里做，应用只知道有没有改
+    vi.spyOn(pluginsApi, 'get').mockRejectedValue(new Error('offline'))
+    const setPolicy = vi.spyOn(pluginsApi, 'setPolicy').mockResolvedValue(cloud('off'))
+    const change = send('ops.policy', { serviceId: 'svc_a' })
+    await settle(() => q('app-policy-dialog'))
+    vi.advanceTimersByTime(500)
+    await elapse()
+    q('ops-tier-cost')!.querySelector<HTMLElement>('[data-m="off"]')!.click()
+    await settle(() => !(q('app-policy-save') as HTMLButtonElement).disabled)
+    q('app-policy-save')!.click()
+    expect((await app.reply(change)).result).toEqual({ changed: true })
+    expect(setPolicy.mock.calls.map((c) => c[1])).toEqual([{ ...policy, cost: 'off' }])
+    // 关掉的事应用发起时：云鸢说清哪一项关了，点「改权限」打开同一个弹框；后台读取被拒不弹
+    const refusal = (risk: string) => ({ status: 'failed', code: 'ops_not_allowed', result: { structuredContent: { serviceId: 'svc_a', risk } } }) as never
+    for (const x of useToasts().items.value) dismissToast(x.id)
+    api.call.mockResolvedValueOnce(refusal('read')).mockResolvedValueOnce(refusal('cost'))
+    for (const n of [900, 901]) { app.call(n); expect((await app.reply(n)).error?.data?.code).toBe('ops_not_allowed') }
+    expect(useToasts().items.value.map((x) => [x.message, x.action?.label])).toEqual([['「阿里云」的「产生费用」权限已关闭', '改权限']])
+    useToasts().items.value[0].action!.run()
+    await click('app-policy-close')
+    await settle(() => !q('app-policy-dialog'))
+    useAppsStore().setPlugins([plugin(third('denied'))])
+    push.mockClear()
     const start = { prefill: '第一句话', key: 'links:plan-1', role: 'requirement', covers: ['R1'] }
     for (const [target, params] of [['settings', {}], ['session', { sessionId: 's_1', force: true }], ['session.new', { ...start, sessionId: 's_1' }], ['session.new', { ...start, key: 'plan-1' }]] as const)
       expect((await ask(target, params)).error?.code).toBe(-32602)
+
+    // 打开另一个应用：只限清单里列出的；装着就去那里，没装就去插件页，应用收到的一样
+    const { app: own } = plugin() as { app: object }
+    const list = [plugin({ ...third('denied'), app: { ...own, canOpen: ['board', 'notes'] } }), plugin({ installId: 'ad_board', name: 'board' }), plugin({ installId: 'ad_mail', name: 'mail' })]
+    useAppsStore().setPlugins(list)
+    expect((await ask('app.open', { app: 'mail' })).error?.data?.code).toBe('app_not_allowed')
+    for (const more of [{ path: 'x' }, { path: `/${'a'.repeat(512)}` }, { query: { a: 1 } }, { query: Object.fromEntries([...'abcdefghi'].map((k) => [k, ''])) }, { installId: 'ad_board' }])
+      expect((await ask('app.open', { app: 'board', ...more })).error?.code).toBe(-32602)
+    expect(push).not.toHaveBeenCalled()
+    expect((await ask('app.open', { app: 'board', path: '/a/b', query: { q: '1', settings: 'storage' } })).result).toEqual({ changed: false })
+    expect((await ask('app.open', { app: 'notes' })).result).toEqual({ changed: false })
+    expect(push.mock.calls.map((c) => c[0])).toEqual([{ path: '/apps/board/a/b', query: { q: '1' } }, { path: '/apps/ops', query: { settings: 'plugins', add: 'install', plugin: 'notes' } }])
+    push.mockClear()
+    useAppsStore().setPlugins([plugin(third('denied'))])
 
     // 打得开与打不开，应用收到的一样；打不开时用户看到一句提示
     vi.mocked(getTaskRecord).mockImplementation(async (task) => { if (task !== 't_1') throw new Error('not_found'); return {} as never })
@@ -412,6 +506,68 @@ describe('应用宿主', () => {
     }
     expect(push.mock.calls.map((c) => c[0])).toEqual([{ path: '/actions', query: { session: 's_1' } }, { path: '/actions', query: { task: 'task:t_1' } }])
     expect(dialogs.mock.calls).toEqual([['waiting', { decision: 'dq_1' }]])
+
+    // 自己名下的运行：打开此刻在等你的那张卡；不存在的、别的应用的一样打不开；参数只有运行编号
+    const run = (over = {}) => ({ runId: 'rn_1', app: 'ops', flowId: 'fl_1', kind: 'release', product: { id: 'p', name: 'Shop' }, versionLabel: '0.54.1', state: 'succeeded', actions: [], steps: [{ stepId: 'a', callId: 'call_1' }], plan: { cap: { total: { amountMinor: 0, currency: 'CNY' } }, asks: [{ stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, risk: 'write' }, { stepId: 'b', label: { zh: '查看', en: 'Look' }, risk: 'read' }, { stepId: 'c', label: { zh: '切回', en: 'Back' }, risk: 'write' }] }, ...over }) as never
+    vi.spyOn(flowsApi, 'run').mockImplementation(async (r) => { if (r === 'rn_x') throw new FlowApiError('flow_not_found'); return run(r === 'rn_other' ? { app: 'mail' } : {}) })
+    for (const target of ['flow.card', 'flow.grant', 'flow.settle']) {
+      for (const more of [{}, { runId: 'rn_1', callId: 'call_1' }, { runId: 'rn_1', maxRuns: 99 }]) expect((await ask(target, more)).error?.code).toBe(-32602)
+      for (const runId of ['rn_x', 'rn_other']) {
+        for (const x of useToasts().items.value) dismissToast(x.id)
+        expect((await ask(target, { runId })).result).toEqual({ changed: false })
+        await settle(() => useToasts().items.value.some((x) => x.message === '打不开这一项，它可能已经不在了'))
+      }
+    }
+    dialogs.mockClear()
+    const cards = useDecisionsStore().items
+    const flowCard = (cardId: string, action: string) => cards.push({ id: cardId, status: 'pending', kind: 'flow_run', context: JSON.stringify({ action, runId: 'rn_1', planDigest: 'd' }) } as never)
+    flowCard('fr_undo', 'request_undo')
+    cards.push({ id: 'mx_step', status: 'pending', opsCall: { callId: 'call_1' } } as never)
+    for (const next of ['mx_step', 'fr_go']) {
+      if (next === 'fr_go') flowCard('fr_go', 'confirm')
+      expect((await ask('flow.card', { runId: 'rn_1' })).result).toEqual({ changed: false })
+      await settle(() => dialogs.mock.lastCall?.[1]?.decision === next)
+    }
+
+    // 授权弹框：列出会自动做的事；填错标到那一项；关掉不建就是没有改动，建成了才算
+    Object.assign(flowsApi, { grants: async () => ({ grants: [] }), flow: async () => ({ current: { definition: { undo: [{ id: 'c' }], always: [] } } }) })
+    const grant = vi.spyOn(flowsApi, 'grant').mockRejectedValueOnce(new FlowApiError('flow_invalid', { problems: [{ stepId: '', field: 'versions', code: 'invalid' }] })).mockResolvedValue({ grantId: 'gr_1', versions: '0.54.*', maxRuns: 10, usedRuns: 0, cap: { amountMinor: 0, currency: 'CNY' }, expiresAt: '2030-01-01T00:00:00Z', state: 'active' } as never)
+    const openGrant = async () => { const n = send('flow.grant', { runId: 'rn_1' }); await settle(() => q('flow-grant-does')); vi.advanceTimersByTime(500); await flushPromises(); await elapse(); return n }
+    const first = await openGrant()
+    expect([...q('flow-grant-does')!.children].map((x) => x.textContent)).toEqual(['切换版本', '切回（只在退回时）'])
+    const versions = document.querySelector<HTMLInputElement>('[name="versions"]')!
+    versions.value = '0.5*'
+    versions.dispatchEvent(new Event('input'))
+    await click('flow-grant-allow')
+    await settle(() => document.querySelector('.fg-bad'))
+    expect(document.querySelector('[data-field="versions"] .fg-bad')!.textContent).toBe('填完整版本号，或在「.」「-」后面加 *，如 0.54.*')
+    await click('flow-grant-close')
+    expect((await app.reply(first)).result).toEqual({ changed: false })
+    const second = await openGrant()
+    await click('flow-grant-allow')
+    await settle(() => q('flow-grant-row'))
+    await click('flow-grant-close')
+    expect((await app.reply(second)).result).toEqual({ changed: true })
+    expect(grant.mock.calls.map((c) => [c[0].versions, c[0].maxRuns, c[0].days])).toEqual([['0.5*', 10, 30], ['0.54.*', 10, 30]])
+
+    // 停下后由本人处理：按钮只照服务端给的；有更新就换内容；被拒后换成最新状态再点才发，应用只知道有没有改动
+    const halted = (rev: number, actions: string[]) => run({ rev, state: 'paused', actions, current: { stepId: 'a', label: { zh: '切换版本', en: 'Switch' }, index: 1, total: 1, reason: { zh: '不确定这一步有没有生效', en: 'Unsure' } } })
+    let now = halted(3, ['retry', 'stop'])
+    vi.mocked(flowsApi.run).mockImplementation(async () => now)
+    const control = vi.spyOn(flowsApi, 'control').mockImplementationOnce(async () => { now = halted(5, ['applied', 'stop']); throw new FlowApiError('flow_rev_conflict') }).mockResolvedValue(run({ rev: 6, state: 'running' }))
+    const buttons = () => [...document.querySelectorAll('.fs-acts button')].map((x) => x.textContent).join()
+    const applied = async () => { await settle(() => { vi.advanceTimersByTime(100); return !(q('flow-settle-applied') as HTMLButtonElement).disabled }); await elapse(); q('flow-settle-applied')!.click() }
+    const settling = send('flow.settle', { runId: 'rn_1' })
+    await settle(() => buttons() === '重试,关闭')
+    now = halted(4, ['applied', 'not_applied', 'stop'])
+    announceFlowRun({ runId: 'rn_1', rev: 4, state: 'paused' })
+    await settle(() => buttons() === '已经生效,没有生效,关闭')
+    await applied()
+    await settle(() => buttons() === '已经生效,关闭')
+    expect(control).toHaveBeenCalledTimes(1)
+    await applied()
+    expect((await app.reply(settling)).result).toEqual({ changed: true })
+    expect(control.mock.calls).toEqual([['rn_1', 'applied', 4], ['rn_1', 'applied', 5]])
 
     // 新建对话：没允许查看对话就不写关联；允许了只写新建的这一个，写给宿主认定的应用
     send('session.new', start)
@@ -430,7 +586,7 @@ describe('应用宿主', () => {
 
     // 选择框：给一个多选一条、取消一个，只发这两处；没动过的不发
     api.putLinks.mockClear()
-    api.putLinks.mockResolvedValue({ sessions: [{ id: 's_1', covers: ['R1'] }, { id: 's_2' }, { id: 's_3', covers: ['R2'] }] })
+    api.getLinks.mockResolvedValue({ sessions: [{ id: 's_1', covers: ['R1'] }, { id: 's_2' }, { id: 's_3', covers: ['R2'] }] })
     send('link.pick', { installId: 'ad_other', key: 'links:plan-1', options: [{ code: 'R1', text: '导出' }, { code: 'R2', text: '筛选' }] })
     await click('app-link-covers-s_1')
     await settle(() => q('app-link-reqs'))
@@ -439,8 +595,8 @@ describe('应用宿主', () => {
     q('app-link-row-s_2')!.querySelector('input')!.click()
     await click('app-link-save')
     expect((await app.reply(id)).result).toEqual({ changed: true })
+    expect(api.getLinks.mock.calls).toEqual([['ad_ops', 'links:plan-1']])
     expect(api.putLinks.mock.calls).toEqual([
-      ['ad_ops', { key: 'links:plan-1', add: {}, remove: {} }],
       ['ad_ops', { key: 'links:plan-1', add: { sessions: [{ id: 's_1', covers: ['R2'] }], actions: [] }, remove: { sessions: [{ id: 's_2' }], actions: [] } }],
     ])
   })

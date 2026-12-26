@@ -91,6 +91,8 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   align-items: center;
   gap: 8px;
   pointer-events: none;
+  /* left: 50% 会把可用宽度减半，窄屏上文字会被按钮压住：宽度按内容算，只受下面的上限约束。 */
+  width: max-content;
   max-width: min(440px, calc(100vw - 32px));
 }
 /* 提示浮在顶栏上，点击穿过去落到下面的导航；只有提示自己的按钮接点击。 */

@@ -264,6 +264,8 @@ export type WireType =
   | 'action.attention'
   // 受控工作流行动刚落过库（relay → web，只推给 owner）：{runId, status, version}，面板据此回源。
   | 'workflow.updated'
+  // 发布或验收环境的一次运行有更新（relay → web，只推给 owner）：FlowRunEvent，内容一律重取。
+  | 'flow.run'
   // 接管其他机（relay → web）：agent 主动请求接入待审批（红点乐观 +1）/ 接入被收回·到期·断开（拆 PiP）。
   | 'attach.pending-new'
   | 'attach.closed'
@@ -4645,8 +4647,9 @@ export interface OpsConnection {
 
 /** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
 export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation' | 'app'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string; appName?: string }
-export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
-export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string }
+export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month'; id?: string; parentId?: string; auto?: boolean }
+export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string; maxPerHour?: Money; traffic?: OpsQuoteTraffic; vendorTime?: string }
+export interface OpsQuoteTraffic { unitPerGB: Money; bandwidthMbps: number }
 export interface OpsPreview {
   summary: LocalText
   lines: LocalText[]
@@ -4941,4 +4944,5 @@ export interface PlanDocView {
   markdown: string
 }
 export * from './apps'
+export * from './flows'
 export type { BackgroundTask, SessionWatchlist, WatchlistStep, WatchlistTimer, WatchlistWatch } from './events-watch' // 观察与定时器清单
