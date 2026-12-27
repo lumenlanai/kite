@@ -487,6 +487,9 @@ func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 		collectDaemonFrames(dc)
+		a.memberQueue.mu.Lock() // 上一次回忙的退避到点（主持这一轮还没结束，不会被提前清掉）。
+		delete(a.memberQueue.retry, "sLead")
+		a.memberQueue.mu.Unlock()
 		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sOther", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
 		dispatch(t, a)
 		got := hostNotices(t, dc)
