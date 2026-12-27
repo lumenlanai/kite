@@ -378,13 +378,13 @@ func TestAgentSecretDeliveryMatching(t *testing.T) {
 			}
 		})
 	}
-	// 当前 claude-code 行在 Linux 的出厂档可交付，未核对的计划档不可交付。
+	// 当前 claude-code 行在 Linux 的出厂档与全部放行档可交付，计划档与免询问档不可交付。
 	claude, ok := rowFor("claude-code")
 	if !ok {
 		t.Fatal("缺少 claude-code 行")
 	}
 	for _, tc := range []struct{ mode, wantReason string }{
-		{"auto", ""}, {"plan", "permission_mode"}, {"bypassPermissions", "permission_mode"}, {"", ""},
+		{"auto", ""}, {"plan", "permission_mode"}, {"dontAsk", "permission_mode"}, {"bypassPermissions", ""}, {"", ""},
 	} {
 		if got := claude.secretDeliveryVerdict("linux", tc.mode, ""); got != tc.wantReason {
 			t.Errorf("Linux %q 权限档的拒绝原因=%q，期望 %q", tc.mode, got, tc.wantReason)
@@ -503,7 +503,9 @@ func TestSessionStartedReportsSecretEligible(t *testing.T) {
 		wantReason          string
 	}{
 		{"s-unmarked", "", true, false, ""},
-		{"s-host", "bypassPermissions", true, false, "permission_mode"},
+		{"s-allow-all", "bypassPermissions", true, true, ""},
+		{"s-plan", "plan", true, false, "permission_mode"},
+		{"s-no-prompt", "dontAsk", true, false, "permission_mode"},
 		{"s-eligible", "auto", true, true, ""},
 		{"s-unsupported", "auto", false, false, "agent"},
 		{"s-plain", "", false, false, ""},
