@@ -1109,7 +1109,9 @@ export const useConvStore = defineStore('conv', () => {
     // 尾巴一帧有上限：续取的一份只描述上一份最后一条之后，没取完（more）时其后的条目留给下一份。
     const from = f?.seq ?? 0
     const last = incoming[incoming.length - 1]?.seq ?? from
-    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough ?? 0, from) || (!!snap.more && x.seq > last) || inTail.has(x.id))
+    // 首份尾页带着全部还开着的等待卡（装不下的排在 last 之后）：没带上的那张已经撤掉了，不因位置靠前而留下。
+    const gone = (x: ConvItem) => !from && x.kind === 'waiting' && x.state === 'open' && !inTail.has(x.id) && !(snap.more && x.seq > last)
+    const kept = e.items.filter((x) => !gone(x) && (x.seq <= Math.max(through, e.storedThrough ?? 0, from) || (!!snap.more && x.seq > last) || inTail.has(x.id)))
     let items = mergeItems(kept, incoming)
     if (snap.turn) items = mergeItems(items, [snap.turn])
     patch(key, {

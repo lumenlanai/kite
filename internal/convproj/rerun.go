@@ -2,8 +2,8 @@ package convproj
 
 import "github.com/lumenlanai/kite/wire"
 
-// LastFailedCommand 取刚结束的那一轮里最后一个动作：它是一条没成功的命令时返回编号与命令原文。
-// 有一轮正开着、最后一个动作不是命令、或命令成功了，都返回空。
+// LastFailedCommand 取刚结束的那一轮里最后一个动作：它是一条没有执行就失败的命令时返回编号与命令原文。
+// 有一轮正开着、最后一个动作不是命令、命令成功了或执行过（带退出码），都返回空。
 func (p *Projection) LastFailedCommand() (actionID, command string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -18,7 +18,7 @@ func (p *Projection) LastFailedCommand() (actionID, command string) {
 		if it.Kind != wire.ConvKindAction {
 			continue
 		}
-		if it.Turn != p.turnID || it.State != wire.ConvActionFailed || it.Tool != "Bash" || it.Summary == nil {
+		if it.Turn != p.turnID || it.State != wire.ConvActionFailed || it.Tool != "Bash" || it.Summary == nil || it.Result == nil || it.Result.ExitCode != nil {
 			return "", ""
 		}
 		return it.ID, it.Summary.Command

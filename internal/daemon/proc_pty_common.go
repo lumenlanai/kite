@@ -147,7 +147,7 @@ type ptySession struct {
 	convWaitGone          time.Time                             // 菜单从屏幕上消失的起点，等记录给结果的宽限从这里算
 	convWaitTimer         bool                                  // 宽限到点的重算已排（持 convMu）
 	permWait              *permissionWait                       // 授权钩子正接着的确认（持 convMu，conv_permission_wait.go）
-	runAnyway             *runAnywayCard                        // 「被拦下的命令还要运行吗」那张卡（持 convMu，claude_run_anyway.go）
+	runAnyway             runAnywayState                        // 「被拦下的命令还要运行吗」那张卡（持 convMu，claude_run_anyway.go）
 	permHeld              atomic.Bool                           // permWait 非空（屏幕菜单探测免锁读）
 	permDropMu            sync.Mutex                            // 叶子锁，只护 permDrop
 	permDrop              []string                              // 作答或收卡后才到、要整条丢弃的 blocked 事件号
