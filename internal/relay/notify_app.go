@@ -238,6 +238,8 @@ func (a *App) emitDecisionNotice(d AgentDecision) {
 	sess, ok := a.sessions.Get(d.SessionID)
 	if !ok {
 		sess = Session{MachineID: d.MachineID, Title: a.decisionAskerLabel(d)}
+	} else if a.attentionTargetOf(sess).describe() == "" {
+		sess.Title = a.decisionAskerLabel(d) // 对话没标题、电脑没名字：也不能让这张卡悄悄没人知道
 	}
 	a.emitAttention(attentionEmission{
 		accountID: d.Owner, session: sess, kind: AttentionApproval,
