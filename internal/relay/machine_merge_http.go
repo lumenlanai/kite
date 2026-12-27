@@ -12,7 +12,6 @@ import (
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/textx"
-	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 // getMachineMergePreview 是 GET /v1/machines/:from/merge-preview?into=。
