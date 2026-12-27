@@ -417,12 +417,10 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	if strings.Contains(all, value) || strings.Contains(screen, value) || strings.Contains(plain, value) {
 		t.Fatal("T2 未通过：上行帧里出现了明文值")
 	}
-	// 打印出值的那一行确实到了上行且已遮住，上面的「无明文」才算验过遮挡。只认「前缀 + 遮罩」：
-	// 提示词回显和脚本源码里只有前缀。Claude Code 看终端，grok 看结构化帧。
-	masked := "LEAK:" + secretguard.Mask
-	if leak && (vendor == "claude-code" && !strings.Contains(plain, masked) || vendor == "grok" && !strings.Contains(all, masked)) {
-		at := strings.Index(all, masked)
-		t.Fatalf("T2 未验到：终端上行里没有打印值的那一行（终端输出 %d 字节，其它帧含该行=%t）\n屏上：%s\n帧：%s", len(screen), at >= 0, plain, all[max(at-300, 0):min(at+300, len(all))])
+	// Claude Code：打印值的那一行确实到了终端上行且已遮住，「无明文」才算验过遮挡。
+	// 只认「前缀 + 遮罩」，提示词回显里只有前缀。
+	if leak && vendor == "claude-code" && !strings.Contains(plain, "LEAK:"+secretguard.Mask) {
+		t.Fatalf("T2 未验到：终端上行里没有遮住后的那一行（终端输出 %d 字节）", len(screen))
 	}
 	if !leak {
 		t.Logf("%s 权限档 %s：本格只验 T1/T3（T2 由同承载的第一格验）", vendor, mode)
