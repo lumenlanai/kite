@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -626,11 +627,95 @@ func TestHookHeldResendLeavesTheQueue(t *testing.T) {
 	}
 }
 
+type unclaimedRig struct {
+	sup           *ProcSupervisor
+	ps            *ptySession
+	be            *termReplayBackend
+	dispatch      func(wire.Type, any)
+	await         func(func(wire.Frame) bool)
+	noticeReceipt func(wire.MemberNotice, string)
+	echo          func(...string)
+}
+
 // 成员提醒没被当前轮取走：不进用户消息队列，云端重送（换没换编号都一样）只写一次，之后的用户消息照常送进终端。
 func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 	idle, err := os.ReadFile("testdata/claude_delivery/2.1.332/slash-cost/00-startup.raw")
 	if err != nil {
 		t.Fatal(err)
+	}
+	const sid, notice, message = "s-unclaimed-notice", "member update body", "user message body"
+	setup := func(t *testing.T) unclaimedRig {
+		t.Helper()
+		sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+		sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+		be := &termReplayBackend{}
+		ps := newPTYSession(sup, sid, ttySpecFor("claude-code"), "", be, 100, 30)
+		be.ps = ps
+		t.Cleanup(func() { closeFixtureEmulator(ps) })
+		ps.configureConv("claude-code", "2.1.352")
+		ps.hookInterject = true
+		ps.memberWorking.Store(true)
+		be.feed(idle)
+		sup.sessions[sid] = ps
+		sup.sessMeta[sid] = sessionMeta{agent: "claude-code", vendor: "claude-code", completionToken: "fixture-hook"}
+		link := &RelayLink{sup: sup, ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 64)}
+		sup.emit = func(f wire.Frame) { link.send <- linkItem{Frame: f} }
+		sup.interjectFallback = func(cmd wire.TermDeliver) { link.termDeliveries.fallbackInterjection(link, cmd) }
+		dispatch := func(kind wire.Type, payload any) {
+			t.Helper()
+			frame, err := wire.NewFrame(kind, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link.dispatch(frame)
+		}
+		await := func(accept func(wire.Frame) bool) {
+			t.Helper()
+			timeout := time.After(5 * time.Second)
+			for {
+				select {
+				case f := <-link.send:
+					if accept(f.Frame) {
+						return
+					}
+				case <-timeout:
+					t.Fatal("expected receipt did not arrive")
+				}
+			}
+		}
+		noticeReceipt := func(cmd wire.MemberNotice, status string) {
+			t.Helper()
+			dispatch(wire.TypeMemberNotice, cmd)
+			await(func(f wire.Frame) bool {
+				var r wire.MemberNoticeReceipt
+				if f.Type != wire.TypeMemberNoticeReceipt || f.Decode(&r) != nil {
+					return false
+				}
+				if r.NoticeID != cmd.NoticeID || r.Status != status {
+					t.Fatalf("notice receipt = %+v, want %s %s", r, cmd.NoticeID, status)
+				}
+				return true
+			})
+		}
+		// echo 画出空输入框，之后贴进来的 texts 会回显、回车后清空。
+		echo := func(texts ...string) {
+			paint := func(text string) {
+				line := strings.Repeat("─", 90)
+				be.feed([]byte("\x1b[?2004h\x1b[2J\x1b[H\r\n" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
+			}
+			paint("")
+			be.mu.Lock()
+			defer be.mu.Unlock()
+			be.afterWrite = func(data []byte) {
+				text := strings.TrimSuffix(strings.TrimPrefix(string(data), bracketedPasteStart), bracketedPasteEnd)
+				if text == "\r" {
+					paint("")
+				} else if slices.Contains(texts, text) {
+					paint(text)
+				}
+			}
+		}
+		return unclaimedRig{sup: sup, ps: ps, be: be, dispatch: dispatch, await: await, noticeReceipt: noticeReceipt, echo: echo}
 	}
 	for name, tc := range map[string]struct{ resendID, resendText string }{
 		"new batch ID":         {"notice:host:1:2", "member update body"},
@@ -638,58 +723,8 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 		"same ID, new wording": {"notice:host:1", "member update body, 1 of 2 done"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			const sid, notice, message = "s-unclaimed-notice", "member update body", "user message body"
-			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
-			sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
-			be := &termReplayBackend{}
-			ps := newPTYSession(sup, sid, ttySpecFor("claude-code"), "", be, 100, 30)
-			be.ps = ps
-			t.Cleanup(func() { closeFixtureEmulator(ps) })
-			ps.configureConv("claude-code", "2.1.352")
-			ps.hookInterject = true
-			ps.memberWorking.Store(true)
-			be.feed(idle)
-			sup.sessions[sid] = ps
-			sup.sessMeta[sid] = sessionMeta{agent: "claude-code", vendor: "claude-code", completionToken: "fixture-hook"}
-			link := &RelayLink{sup: sup, ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 64)}
-			sup.emit = func(f wire.Frame) { link.send <- linkItem{Frame: f} }
-			sup.interjectFallback = func(cmd wire.TermDeliver) { link.termDeliveries.fallbackInterjection(link, cmd) }
-			dispatch := func(kind wire.Type, payload any) {
-				t.Helper()
-				frame, err := wire.NewFrame(kind, payload)
-				if err != nil {
-					t.Fatal(err)
-				}
-				link.dispatch(frame)
-			}
-			await := func(accept func(wire.Frame) bool) {
-				t.Helper()
-				timeout := time.After(5 * time.Second)
-				for {
-					select {
-					case f := <-link.send:
-						if accept(f.Frame) {
-							return
-						}
-					case <-timeout:
-						t.Fatal("expected receipt did not arrive")
-					}
-				}
-			}
-			noticeReceipt := func(cmd wire.MemberNotice, status string) {
-				t.Helper()
-				dispatch(wire.TypeMemberNotice, cmd)
-				await(func(f wire.Frame) bool {
-					var r wire.MemberNoticeReceipt
-					if f.Type != wire.TypeMemberNoticeReceipt || f.Decode(&r) != nil {
-						return false
-					}
-					if r.NoticeID != cmd.NoticeID || r.Status != status {
-						t.Fatalf("notice receipt = %+v, want %s %s", r, cmd.NoticeID, status)
-					}
-					return true
-				})
-			}
+			r := setup(t)
+			sup, ps, be, dispatch, await, noticeReceipt := r.sup, r.ps, r.be, r.dispatch, r.await, r.noticeReceipt
 			noticeReceipt(wire.MemberNotice{SessionID: sid, NoticeID: "notice:host:1", Text: notice, Generation: "g1", Join: true, NativeQueue: true}, "busy")
 			sup.settlePendingInterjects(ps, false, "")
 			ps.memberWorking.Store(false)
@@ -700,21 +735,7 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 				return true
 			})
 
-			paint := func(text string) {
-				line := strings.Repeat("─", 90)
-				be.feed([]byte("\x1b[?2004h\x1b[2J\x1b[H\r\n" + line + "\r\n❯ " + text + "\r\n" + line + "\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"))
-			}
-			paint("")
-			be.mu.Lock()
-			be.afterWrite = func(data []byte) {
-				switch text := strings.TrimSuffix(strings.TrimPrefix(string(data), bracketedPasteStart), bracketedPasteEnd); text {
-				case "\r":
-					paint("")
-				case tc.resendText, message:
-					paint(text)
-				}
-			}
-			be.mu.Unlock()
+			r.echo(tc.resendText, message)
 			resend := wire.MemberNotice{SessionID: sid, NoticeID: tc.resendID, Text: tc.resendText, Generation: "g2"}
 			noticeReceipt(resend, "injected")
 			noticeReceipt(resend, "injected")
@@ -739,4 +760,55 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 			}
 		})
 	}
+
+	// 换批次时，上一批还在等钩子、或账本被旧提醒占满：每条事件只交一次，用户消息照常写进去。
+	t.Run("older batch still waiting", func(t *testing.T) {
+		r := setup(t)
+		const second = "second member stopped"
+		r.noticeReceipt(wire.MemberNotice{SessionID: sid, NoticeID: "notice:host:1", Text: notice, Generation: "g1", Join: true, NativeQueue: true}, "busy")
+		r.noticeReceipt(wire.MemberNotice{SessionID: sid, NoticeID: "notice:host:1:2", Text: notice + "\n" + second, Generation: "g1", Join: true, NativeQueue: true}, "busy")
+		var seen string
+		r.sup.claimInterjects(sid, "fixture-hook", func(body string) bool { seen = body; return true })
+		if strings.Count(seen, notice) != 1 || strings.Count(seen, second) != 1 {
+			t.Fatalf("hook got %q, want each event once", seen)
+		}
+	})
+	t.Run("full ledger", func(t *testing.T) {
+		r := setup(t)
+		now := time.Now()
+		// 账本里还有 499 条：498 条已送达的历史，和一条往输入框里写过字的提醒。
+		ledger := deliveryLedger{SessionID: sid, Entries: []deliveryEntry{{ID: "notice:host:touched", Source: memberNoticeSource, Stage: "waiting", EchoForm: "older update", AcceptedAt: now}}}
+		for i := range deliveryLedgerMaxEntries - 2 {
+			ledger.Entries = append(ledger.Entries, deliveryEntry{ID: fmt.Sprintf("old-%d", i), Stage: "entered", Outcome: wire.DeliverDelivered, AcceptedAt: now, TerminalAt: now})
+		}
+		if err := saveDeliveryLedger(r.sup.deliveryDir(sid), ledger); err != nil {
+			t.Fatal(err)
+		}
+		r.noticeReceipt(wire.MemberNotice{SessionID: sid, NoticeID: "notice:host:1", Text: notice, Generation: "g1", Join: true, NativeQueue: true}, "busy")
+		r.sup.settlePendingInterjects(r.ps, false, "")
+		r.ps.memberWorking.Store(false)
+		r.echo(message)
+		user := wire.TermDeliver{SessionID: sid, DeliveryID: "user-message", Text: message, Source: "web"}
+		for _, step := range []struct{ generation, want string }{{"", wire.DeliverReady}, {"g2", wire.DeliverWritten}} {
+			user.Generation = step.generation
+			r.dispatch(wire.TypeTermDeliver, user)
+			r.await(func(f wire.Frame) bool {
+				var got wire.TermDelivered
+				if f.Type != wire.TypeTermDelivered || f.Decode(&got) != nil || got.DeliveryID != user.DeliveryID {
+					return false
+				}
+				if got.Outcome != step.want {
+					t.Fatalf("user message = %s/%s, want %s", got.Outcome, got.Reason, step.want)
+				}
+				return true
+			})
+		}
+		after, err := loadDeliveryLedger(r.sup.deliveryDir(sid))
+		if _, e := after.entry("notice:host:touched"); err != nil || e == nil {
+			t.Fatalf("a notice with written text was dropped: %v", err)
+		}
+		if _, e := after.entry("notice:host:1"); e != nil {
+			t.Fatalf("an unwritten notice still holds a ledger slot: %+v", e)
+		}
+	})
 }

@@ -87,7 +87,11 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 			_, state := ps.convProj.CurrentTurn()
 			working = working || state == wire.ConvTurnRunning
 		}
-		hookJoin = working && !p.deliveryBlocked(ps) && !strings.ContainsAny(cmd.DeliveryID, "[]\r\n") && interjectInboxFits(ps.interjectInbox, cmd)
+		inbox := ps.interjectInbox
+		if isMemberNotice(cmd) { // 还在等钩子的旧提醒即将被这一批换掉，不占它的预算。
+			inbox = slices.DeleteFunc(slices.Clone(inbox), func(in wire.TermDeliver) bool { return isMemberNotice(in) })
+		}
+		hookJoin = working && !p.deliveryBlocked(ps) && !strings.ContainsAny(cmd.DeliveryID, "[]\r\n") && interjectInboxFits(inbox, cmd)
 	}
 	// 这一家没有登记「命令写进输入框」的方式（Codex 的送达走协议、不往输入框写字）：不支持就如实失败，不当普通消息发。
 	if cmd.Kind == wire.DeliverKindShell && (cs != nil || ps.tty.shellInput == shellInputNone) {
@@ -118,6 +122,9 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		if save() != nil {
 			return fail("ledger_unavailable")
 		}
+	}
+	if p.dropUntouchedNotices(ps, cmd, &ledger, save) != nil {
+		return fail("ledger_unavailable")
 	}
 	hash := deliveryHashOf(cmd)
 	for _, t := range ledger.Tombstones {

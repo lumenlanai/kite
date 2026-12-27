@@ -477,6 +477,29 @@ func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
 			t.Fatalf("resend = %+v, want the same words as %q", got, first.Text)
 		}
 	})
+	t.Run("already taken before the batch changes", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		// 第二位成员也停下等人：批次换了编号，主持还在同一轮。
+		a.sessions.NoteDispatch("sOther", sessionDispatch{BySession: "sLead", Goal: "K 实现", TaskID: action, TaskRole: taskRoleMember, TaskLane: "K"})
+		seedTUISession(t, a, "m1", "sOther", "claude-code")
+		if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: action, Owner: "userA", LaneKey: "K", Title: "K 实现", Status: laneStatusRunning, SessionID: "sOther", UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		collectDaemonFrames(dc)
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sOther", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID != first.NoticeID || got[0].Generation != "" || got[0].Join {
+			t.Fatalf("got %+v, want the earlier batch confirmed first", got)
+		}
+		answer(a, first, "", "injected")
+		dispatch(t, a)
+		got = hostNotices(t, dc)
+		if len(got) != 1 || !got[0].Join || got[0].NoticeID == first.NoticeID || len(got[0].Entries) != 1 || got[0].Entries[0].ID == first.Entries[0].ID {
+			t.Fatalf("got %+v, want only the new event", got)
+		}
+	})
 	// lost 让上一次发送过了回执时限（30 秒）。
 	lost := func(a *App) {
 		a.memberQueue.mu.Lock()

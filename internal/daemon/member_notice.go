@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -58,6 +59,42 @@ func noticeUntouched(ps *ptySession, e *deliveryEntry) bool {
 	return strings.HasPrefix(e.ID, memberNoticeIDPrefix) && (e.Source == "" || e.Source == memberNoticeSource) &&
 		(e.Stage == "waiting" || e.Stage == interjectPendingStage) && e.Residue == "" && e.EchoForm == "" &&
 		!ps.startupPaste.has(e.ID) && !ps.startupStopped[e.ID]
+}
+
+// dropUntouchedNotices 删掉一个字都没写过的旧提醒：收到换了批次的提醒（带轮次、还没有结果），或账本满了。
+// 还没落定的事件由云端重送。账本存成功了才清内存里的记录。调用方持 ps.deliveryMu。
+func (p *ProcSupervisor) dropUntouchedNotices(ps *ptySession, cmd wire.TermDeliver, ledger *deliveryLedger, save func() error) error {
+	superseding := isMemberNotice(cmd) && cmd.Generation != "" && ledger.tombstone(cmd.DeliveryID) == nil
+	if _, e := ledger.entry(cmd.DeliveryID); e != nil && e.Stage != "waiting" && e.Stage != interjectPendingStage {
+		superseding = false
+	}
+	if !superseding && len(ledger.Entries) < deliveryLedgerMaxEntries {
+		return nil
+	}
+	var dropped []string
+	var kept []deliveryEntry
+	for _, e := range ledger.Entries {
+		if e.ID != cmd.DeliveryID && noticeUntouched(ps, &e) {
+			dropped = append(dropped, e.ID)
+		} else {
+			kept = append(kept, e)
+		}
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+	before := ledger.Entries
+	ledger.Entries = kept
+	if err := save(); err != nil {
+		ledger.Entries = before
+		return err
+	}
+	ps.interjectInbox = slices.DeleteFunc(ps.interjectInbox, func(in wire.TermDeliver) bool { return slices.Contains(dropped, in.DeliveryID) })
+	for _, id := range dropped {
+		ps.pairForget(id)
+		delete(ps.eraseRetries, id)
+	}
+	return nil
 }
 
 // rewordNotice 是 ACP 队列版：成员提醒换了正文照常受理，还没写出的换成新正文。调用方持 c.mu。
