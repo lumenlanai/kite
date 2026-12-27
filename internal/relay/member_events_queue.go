@@ -957,6 +957,11 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			entries = append(entries, wire.MemberNoticeEntry{ID: recipient + ":" + strconv.FormatUint(row.Event.Cursor, 10), Text: memberNoticeText(loc, []memberNoticeRow{row}, names).Body})
 		}
 		notice, entries := a.actionDigestNotice(ctx, owner, recipient, memberNoticeText(loc, group, names), entries)
+		a.memberQueue.mu.Lock()
+		if issued := a.memberQueue.issued[recipient]; issued != nil && issued.id == id {
+			notice, entries = issued.notice, issued.entries // 同一个编号重送，正文不变。
+		}
+		a.memberQueue.mu.Unlock()
 		next := &issuedNotice{id: id, rows: group, notice: notice, entries: entries}
 		joinable := canJoin && (!actionHost || interject) && target.Phase == wire.PhaseTurnRunning && target.PhaseGeneration != ""
 		if asked, err := a.confirmIssuedNotice(ctx, target, next, joinable); err != nil {

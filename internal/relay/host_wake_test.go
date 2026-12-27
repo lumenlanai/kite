@@ -411,10 +411,12 @@ func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var action string
 	// joined 让一条提醒并进主持正在做的这一轮。
 	joined := func(t *testing.T) (*App, *wsConn, wire.MemberNotice, string) {
 		t.Helper()
-		a, dc, _, hostTurn := hostWakeFixture(t, true)
+		a, dc, id, hostTurn := hostWakeFixture(t, true)
+		action = id
 		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
 		dispatch(t, a)
 		got := hostNotices(t, dc)
@@ -456,6 +458,24 @@ func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
 		asked(t, a, dc, first)
 		answer(a, first, "", "injected")
 		done(t, a, dc)
+	})
+	t.Run("same words after the goal changes", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		head, err := a.loadCodenameTask(ctx, "userA", action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.updateActionDossier(ctx, "userA", userActor, action, head.DossierRev, []dossierOp{{Op: dossierOpSetGoal, Text: "# 目标\n先把第二件事做完"}}); err != nil {
+			t.Fatal(err)
+		}
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		answer(a, first, "", "busy")
+		dispatch(t, a)
+		if got := hostNotices(t, dc); len(got) != 1 || got[0].NoticeID != first.NoticeID || got[0].Text != first.Text {
+			t.Fatalf("resend = %+v, want the same words as %q", got, first.Text)
+		}
 	})
 	// lost 让上一次发送过了回执时限（30 秒）。
 	lost := func(a *App) {

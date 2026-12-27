@@ -204,7 +204,7 @@ func saveDurableJSON(dir, name string, v any) error {
 // newDeliveryEntry starts a PTY write transaction. Deadline enforcement happens
 // before writing; the transport retains its existing input-lock protocol.
 func newDeliveryEntry(cmd wire.TermDeliver, hash string, receivedAt time.Time) deliveryEntry {
-	e := deliveryEntry{ID: cmd.DeliveryID, Generation: cmd.Generation, Hash: hash, Text: cmd.Text, Stage: "writing", AcceptedAt: receivedAt}
+	e := deliveryEntry{ID: cmd.DeliveryID, Generation: cmd.Generation, Hash: hash, Text: cmd.Text, Stage: "writing", AcceptedAt: receivedAt, Source: cmd.Source}
 	if deadline, has, _ := wire.DeadlineFrom(receivedAt, cmd.DeadlineInMs); has {
 		e.Deadline = deadline
 	}
@@ -535,14 +535,14 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 		_ = c.save()
 	}
 	if t := c.led.tombstone(cmd.DeliveryID); t != nil {
-		if t.Hash != hash && !(t.Hash == "" && t.Outcome == wire.DeliverFailed) {
+		if t.Hash != hash && !(t.Hash == "" && t.Outcome == wire.DeliverFailed) && !isMemberNotice(cmd) {
 			return fail(wire.DeliverReasonInvalid)
 		}
 		res.Outcome, res.Reason, res.Generation = t.Outcome, t.Reason, t.Generation
 		return c.reply(res)
 	}
 	if _, e := c.led.entry(cmd.DeliveryID); e != nil {
-		if e.Hash != hash && !(e.Stage == "canceled" && e.Hash == "") {
+		if e.Hash != hash && !(e.Stage == "canceled" && e.Hash == "") && !c.rewordNotice(cmd, hash) {
 			return fail(wire.DeliverReasonInvalid)
 		}
 		if it := c.find(cmd.DeliveryID); it != nil {
@@ -553,7 +553,7 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 		return c.reply(e.report(c.id))
 	}
 	if it := c.find(cmd.DeliveryID); it != nil {
-		if it.hash != hash {
+		if it.hash != hash && !c.rewordNotice(cmd, hash) {
 			return fail(wire.DeliverReasonInvalid)
 		}
 		c.merge(it, cmd, now)

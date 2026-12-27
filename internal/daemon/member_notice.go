@@ -45,6 +45,36 @@ func stripMemberPlaceholder(vendor string, raw []byte) []byte {
 // memberNoticeSource 是成员动静摘要的送达来源；对话页靠它认出「云鸢提醒」（convSenderOf）。
 const memberNoticeSource = "member_notice"
 
+// memberNoticeIDPrefix 是云端给成员提醒批次编号的开头。
+const memberNoticeIDPrefix = "notice:"
+
+// isMemberNotice：云端下发的成员提醒。编号只认批次，同编号换正文不算冲突。
+func isMemberNotice(cmd wire.TermDeliver) bool {
+	return cmd.Source == memberNoticeSource && strings.HasPrefix(cmd.DeliveryID, memberNoticeIDPrefix)
+}
+
+// noticeUntouched：这条提醒一个字都没往终端写过。调用方持 ps.deliveryMu。旧账本不记 Source。
+func noticeUntouched(ps *ptySession, e *deliveryEntry) bool {
+	return strings.HasPrefix(e.ID, memberNoticeIDPrefix) && (e.Source == "" || e.Source == memberNoticeSource) &&
+		(e.Stage == "waiting" || e.Stage == interjectPendingStage) && e.Residue == "" && e.EchoForm == "" &&
+		!ps.startupPaste.has(e.ID) && !ps.startupStopped[e.ID]
+}
+
+// rewordNotice 是 ACP 队列版：成员提醒换了正文照常受理，还没写出的换成新正文。调用方持 c.mu。
+func (c *deliveryCore) rewordNotice(cmd wire.TermDeliver, hash string) bool {
+	if !isMemberNotice(cmd) {
+		return false
+	}
+	if it := c.find(cmd.DeliveryID); it != nil && it.stage == deliveryStageAccepted {
+		it.cmd.Text, it.hash = cmd.Text, hash
+		if _, e := c.led.entry(it.id); e != nil {
+			e.Hash = hash
+			_ = c.save()
+		}
+	}
+	return true
+}
+
 // resumeTextSource 是行动续接说明的送达来源（relay 续接 / 换主持时按它送入）；对话页靠它认出「行动续接」。
 const resumeTextSource = "resume"
 

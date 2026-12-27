@@ -632,7 +632,11 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, resendID := range map[string]string{"new batch ID": "notice:host:1:2", "same ID": "notice:host:1"} {
+	for name, tc := range map[string]struct{ resendID, resendText string }{
+		"new batch ID":         {"notice:host:1:2", "member update body"},
+		"same ID":              {"notice:host:1", "member update body"},
+		"same ID, new wording": {"notice:host:1", "member update body, 1 of 2 done"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			const sid, notice, message = "s-unclaimed-notice", "member update body", "user message body"
 			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
@@ -706,12 +710,12 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 				switch text := strings.TrimSuffix(strings.TrimPrefix(string(data), bracketedPasteStart), bracketedPasteEnd); text {
 				case "\r":
 					paint("")
-				case notice, message:
+				case tc.resendText, message:
 					paint(text)
 				}
 			}
 			be.mu.Unlock()
-			resend := wire.MemberNotice{SessionID: sid, NoticeID: resendID, Text: notice, Generation: "g2"}
+			resend := wire.MemberNotice{SessionID: sid, NoticeID: tc.resendID, Text: tc.resendText, Generation: "g2"}
 			noticeReceipt(resend, "injected")
 			noticeReceipt(resend, "injected")
 
@@ -728,7 +732,7 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 			user.Generation = "g3"
 			dispatch(wire.TypeTermDeliver, user)
 			receipt(wire.DeliverWritten)
-			for _, body := range []string{notice, message} {
+			for _, body := range []string{tc.resendText, message} {
 				if n := len(writesOf(&be.promptWriteRecorder, bracketedPasteStart+body+bracketedPasteEnd)); n != 1 {
 					t.Fatalf("%q written %d times, want once", body, n)
 				}

@@ -122,7 +122,7 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 	hash := deliveryHashOf(cmd)
 	for _, t := range ledger.Tombstones {
 		if t.ID == cmd.DeliveryID {
-			if t.Hash != hash && !(t.Hash == "" && t.Outcome == wire.DeliverFailed) {
+			if t.Hash != hash && !(t.Hash == "" && t.Outcome == wire.DeliverFailed) && !isMemberNotice(cmd) {
 				return fail("delivery_conflict")
 			}
 			res.Outcome, res.Generation = t.Outcome, t.Generation
@@ -134,6 +134,17 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		if e.ID == cmd.DeliveryID {
 			at = i
 			break
+		}
+	}
+	if at >= 0 && ledger.Entries[at].Hash != hash && isMemberNotice(cmd) {
+		// 同编号换了正文：没写过就换成新的；写动过的沿用旧的，否则认不出已经贴进去的字；其余按原结果回。
+		switch e := &ledger.Entries[at]; {
+		case e.Stage == "waiting" && noticeUntouched(ps, e):
+			e.Hash, e.Text = hash, cmd.Text
+		case e.Stage == "waiting" && e.Text != "":
+			cmd.Text, hash = e.Text, e.Hash
+		default:
+			hash = e.Hash
 		}
 	}
 	if at >= 0 && ledger.Entries[at].Hash != hash && !(ledger.Entries[at].Stage == "canceled" && ledger.Entries[at].Hash == "") {
