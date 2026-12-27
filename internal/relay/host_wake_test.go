@@ -457,4 +457,64 @@ func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
 		answer(a, first, "", "injected")
 		done(t, a, dc)
 	})
+	// lost 让上一次发送过了回执时限（30 秒）。
+	lost := func(a *App) {
+		a.memberQueue.mu.Lock()
+		defer a.memberQueue.mu.Unlock()
+		for id, at := range a.memberQueue.legacySent {
+			a.memberQueue.legacySent[id] = at.Add(-31 * time.Second)
+		}
+	}
+	t.Run("receipt lost", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		lost(a)
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		answer(a, first, hostTurn, "busy") // 更早那次发送的回执晚到：不算确认结果
+		dispatch(t, a)
+		if got := hostNotices(t, dc); len(got) != 0 {
+			t.Fatalf("a late receipt answered the confirmation: %+v", got)
+		}
+		answer(a, first, "", "busy")
+		for range 3 {
+			dispatch(t, a)
+		}
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].Join || got[0].Generation == "" || got[0].Generation == hostTurn {
+			t.Fatalf("idle host got %+v, want the notice resent once in a new turn", got)
+		}
+		answer(a, got[0], got[0].Generation, "injected")
+		host, _ := a.sessions.Get("sLead")
+		if rows, err := a.pendingMemberNotices(ctx); err != nil || len(rows) != 0 || host.PhaseGeneration != got[0].Generation {
+			t.Fatalf("resent notice did not settle: rows=%+v host=%s err=%v", rows, host.PhaseGeneration, err)
+		}
+	})
+	for _, mode := range []string{"joined turn", "new turn"} {
+		t.Run("never answered/"+mode, func(t *testing.T) {
+			var a *App
+			var dc *wsConn
+			sent := 0
+			if mode == "joined turn" {
+				a, dc, _, _ = joined(t)
+				sent = 1
+			} else {
+				var hostTurn string
+				a, dc, _, hostTurn = hostWakeFixture(t, true)
+				endTurn(t, a, "sLead", hostTurn)
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+			}
+			for range memberNoticeMaxTries + 5 {
+				dispatch(t, a)
+				sent += len(hostNotices(t, dc))
+				lost(a)
+			}
+			rows, err := a.pendingMemberNotices(ctx)
+			if err != nil || sent != memberNoticeMaxTries || len(rows) != 0 {
+				t.Fatalf("sent %d times, want %d; open rows=%+v err=%v", sent, memberNoticeMaxTries, rows, err)
+			}
+			if state, _ := a.memberQueue.stateOf("sMember"); state.Status != "gave_up" {
+				t.Fatalf("member reminder state = %+v, want gave_up", state)
+			}
+		})
+	}
 }

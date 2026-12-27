@@ -869,17 +869,6 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			a.hnTraceGroup(group, "skip_backoff")
 			continue
 		}
-		if retry.tries >= memberNoticeMaxTries {
-			for _, row := range group {
-				if err := a.markMemberNotice(ctx, row, "gave_up"); err != nil {
-					return err
-				}
-			}
-			q.mu.Lock()
-			delete(q.retry, recipient)
-			q.mu.Unlock()
-			continue
-		}
 		if !a.hub.DaemonSupportsMemberEvents(target.MachineID) || !a.hub.DaemonSupportsTermDeliver(target.MachineID) {
 			for _, row := range group {
 				if err := a.markMemberNotice(ctx, row, "outdated"); err != nil {
@@ -891,42 +880,57 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		q.mu.Lock()
 		awaitingReceipt := false
 		for pendingID, pendingRows := range q.pending {
-			if len(pendingRows) > 0 && pendingRows[0].Recipient == recipient {
-				if sent := q.legacySent[pendingID]; !sent.IsZero() && time.Since(sent) < 30*time.Second {
-					awaitingReceipt = true
-					break
-				}
-				if pending := q.boundaries[pendingID]; pending.Generation != "" && pending.Generation == target.PhaseGeneration && target.Phase == wire.PhaseTurnRunning {
-					if isACPSession(target) {
-						awaitingReceipt = true
-						break
-					}
-					// Retry the same batch after a missing receipt, even if a member
-					// produced a newer event while its reminder was in flight.
-					id, group = pendingID, pendingRows
-					break
-				}
-				valid := len(pendingRows) == len(group)
-				for i := range pendingRows {
-					if i >= len(group) || pendingRows[i].Event.Cursor != group[i].Event.Cursor {
-						valid = false
-						break
-					}
-				}
-				if valid {
-					id = pendingID
-					break
-				}
-				// Receipt loss is not proof that input was rejected. Keep the issued
-				// generation valid for a late real completion; never synthesize cancellation.
-				delete(q.pending, pendingID)
-				delete(q.boundaries, pendingID)
+			if len(pendingRows) == 0 || pendingRows[0].Recipient != recipient {
+				continue
+			}
+			sent := q.legacySent[pendingID]
+			if !sent.IsZero() && time.Since(sent) < 30*time.Second {
+				awaitingReceipt = true
+				break
+			}
+			turn := q.boundaries[pendingID].Generation
+			sameTurn := turn != "" && turn == target.PhaseGeneration && target.Phase == wire.PhaseTurnRunning
+			if sameTurn && isACPSession(target) {
+				awaitingReceipt = true
+				break
+			}
+			if !sent.IsZero() {
+				// 30 秒没有回执：这次发送只在这里计一次。
+				r := q.retry[recipient]
+				r.tries++
+				q.retry[recipient] = r
 				delete(q.legacySent, pendingID)
 			}
+			if sameTurn {
+				// Retry the same batch after a missing receipt, even if a member
+				// produced a newer event while its reminder was in flight.
+				id, group = pendingID, pendingRows
+				break
+			}
+			// Receipt loss is not proof that input was rejected. Keep the issued
+			// generation valid for a late real completion; never synthesize cancellation.
+			delete(q.pending, pendingID)
+			delete(q.boundaries, pendingID)
+		}
+		gaveUp := !awaitingReceipt && q.retry[recipient].tries >= memberNoticeMaxTries
+		if gaveUp {
+			// 不替收件对话结束那一轮：没有证据说明它是空的。
+			delete(q.retry, recipient)
+			delete(q.issued, recipient)
+			delete(q.pending, id)
+			delete(q.boundaries, id)
+			q.noteSettledLocked(id, "failed")
 		}
 		boundary, exists := q.boundaries[id]
 		q.mu.Unlock()
-		if awaitingReceipt {
+		if gaveUp {
+			for _, row := range group {
+				if err := a.markMemberNotice(ctx, row, "gave_up"); err != nil {
+					return err
+				}
+			}
+		}
+		if awaitingReceipt || gaveUp {
 			continue
 		}
 		// 主持正在一轮里：要紧的（交审、停下等人、异常结束、CI 失败）用「立即发送」并进这一轮；
@@ -979,9 +983,6 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			}
 			join, joinGeneration = true, cur.PhaseGeneration
 			return true
-		}
-		if exists && boundary.Generation == "" && !joinCurrent() {
-			continue // 上次是并入的，这一轮已经结束：等下一遍按新一轮重发
 		}
 		if !exists {
 			var started bool
