@@ -332,6 +332,12 @@ func TestMetadataRecordsAreNotReportedAsUnknown(t *testing.T) {
 		},
 	} {
 		_, rec := replay(t, vendor, []byte(strings.Join(lines, "\n")+"\n"), whole)
+		// 旧归档补算的覆盖核对同一口径：元数据不算丢消息，认不出的那一条才算。
+		if vendor == "claude-code" {
+			if f, err := LegacySourceFacts([]byte(strings.Join(lines, "\n"))); err != nil || f.Other != 1 {
+				t.Errorf("legacy facts = %+v %v, want exactly one unknown record", f, err)
+			}
+		}
 		want := map[string]string{"claude-code": "future-record", "codex": "event_msg:future_event"}[vendor]
 		if len(rec.shapes) != 1 || rec.shapes[0].RecordType != want || rec.shapes[0].Fatal {
 			t.Errorf("%s shapes = %+v, want only %s", vendor, rec.shapes, want)
