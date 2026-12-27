@@ -37,11 +37,9 @@ func (a *App) publishAgentKeyDecision(owner, id string) {
 		return
 	}
 	view := agentKeyDecisionView(op)
-	f, err := wire.NewFrame(wire.TypeDecisionUpdated, view)
-	if err != nil {
+	if !a.broadcastAgentKeyDecision(ctx, owner, view) {
 		return
 	}
-	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool { return c.decisionKinds && (c.userWeb || c.decisionApp) && c.actor == owner })
 	if op.Card.Status == "pending" && op.Caller != "" {
 		card := AgentDecision{ID: id, Owner: owner, Status: decisionPending, CreatedAt: op.Card.CreatedAt}
 		if sid, ok := strings.CutPrefix(op.Caller, "session:"); ok {
@@ -75,6 +73,23 @@ func (a *App) publishAgentKeyDecision(owner, id string) {
 			a.emitLoopEvent(owner, sessiontools.EventAgentKeyDecision, sess, id, credential, map[string]any{"decisionId": id, "status": op.Card.Status}, "agent-key-decision:"+agentKeyHash([]string{id, op.Card.Status, caller}))
 		}
 	}
+}
+
+// broadcastAgentKeyDecision 网页本人收完整卡；手机应用那份与列表接口一样只带约定字段。
+func (a *App) broadcastAgentKeyDecision(ctx context.Context, owner string, view decisionView) bool {
+	full, err := wire.NewFrame(wire.TypeDecisionUpdated, view)
+	if err != nil {
+		return false
+	}
+	a.hub.BroadcastFilteredConn(full, func(c *wsConn) bool { return c.decisionKinds && c.userWeb && c.actor == owner })
+	for _, card := range a.webHandoffViews(ctx, owner, []decisionView{view}) {
+		slim, err := wire.NewFrame(wire.TypeDecisionUpdated, card)
+		if err != nil {
+			return false
+		}
+		a.hub.BroadcastFilteredConn(slim, func(c *wsConn) bool { return c.decisionKinds && !c.userWeb && c.decisionApp && c.actor == owner })
+	}
+	return true
 }
 func (a *App) getAgentKeyDecisionHTTP(c *gin.Context, owner, id string) {
 	if !a.isUserWebSession(c) {
