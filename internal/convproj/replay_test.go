@@ -311,3 +311,30 @@ func TestCodexUserShellCommandIsOneItem(t *testing.T) {
 		}
 	}
 }
+
+// 只记元数据的记录不进对话、也不上报；真认不出的照报。字段结构取自本机真实记录，取值虚构。
+func TestMetadataRecordsAreNotReportedAsUnknown(t *testing.T) {
+	for vendor, lines := range map[string][]string{
+		"claude-code": {
+			`{"type":"data-flow-records","v":1,"sessionId":"s","records":[{"response_id":"r","listed":["t"]}]}`,
+			`{"type":"api-request-route","provider":"p","credential":"c","sessionId":"s"}`,
+			`{"type":"session-owner","accountUuid":"a","organizationUuid":"o","sessionId":"s"}`,
+			`{"type":"call-started","sessionId":"s","timestamp":"2026-01-01T00:00:00Z","toolUseId":"toolu_x","name":"Bash","input":{"command":"ls"},"promptUuid":"p","lastRowUuid":"l"}`,
+			`{"type":"pr-link","sessionId":"s","prNumber":1,"prUrl":"https://example.com/1","prRepository":"o/r","timestamp":"2026-01-01T00:00:00Z"}`,
+			`{"type":"tools-used","tools":["Bash"],"sessionId":"s"}`,
+			`{"type":"derived-from","v":1,"sessionId":"s","sessions":[{"type":"local","id":"x","via":"fork"}]}`,
+			`{"type":"file-history-delta","messageId":"m","snapshotMessageId":"n","trackingPath":"a.txt","backup":{"backupFileName":null,"version":1,"backupTime":"2026-01-01T00:00:00Z","realParentDir":"/w"},"timestamp":"2026-01-01T00:00:00Z"}`,
+			`{"type":"future-record"}`,
+		},
+		"codex": {
+			`{"timestamp":"2026-01-01T00:00:00Z","ordinal":1,"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"r","token_usage":{"total_tokens":1}}}`,
+			`{"timestamp":"2026-01-01T00:00:00Z","ordinal":2,"type":"event_msg","payload":{"type":"future_event"}}`,
+		},
+	} {
+		_, rec := replay(t, vendor, []byte(strings.Join(lines, "\n")+"\n"), whole)
+		want := map[string]string{"claude-code": "future-record", "codex": "event_msg:future_event"}[vendor]
+		if len(rec.shapes) != 1 || rec.shapes[0].RecordType != want || rec.shapes[0].Fatal {
+			t.Errorf("%s shapes = %+v, want only %s", vendor, rec.shapes, want)
+		}
+	}
+}
