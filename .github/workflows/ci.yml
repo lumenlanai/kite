@@ -384,7 +384,7 @@ jobs:
     #   1: admin-decision 207 + install-steps 40 + agent-caps 29 + timezone-next-run + app-host 150（另需构建服务端）
     #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22 + ui18 36
     #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + decision-card 35 + file-preview 45
-    #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24 + history-record 143
+    #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24 + history-record 143 + phone-links
     # 新增几何门时按它的实测耗时放进最轻的一片。
     strategy:
       fail-fast: false
@@ -397,7 +397,7 @@ jobs:
           - shard: 3
             gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry decision-card-geometry file-preview-geometry
           - shard: 4
-            gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry history-record-geometry
+            gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry history-record-geometry phone-links-geometry
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

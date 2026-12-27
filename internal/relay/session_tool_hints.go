@@ -123,6 +123,9 @@ func mcpErrorText(err error) string {
 	if errors.As(err, &conflict) {
 		return conflict.Error() + "：预览之后条件、治理范围或复盘变过。重新调用 kite_end_action 预览，按新的结果再确认。"
 	}
+	if err.Error() == "withdraw_unconfirmed" {
+		return err.Error() + "：" + agenttext.T(agenttext.ZH, "runtime.session_tool.withdraw_unconfirmed", nil)
+	}
 	return err.Error()
 }
 

@@ -4,6 +4,8 @@
 // 三组数据都来自云鸢：等你看的申请、仍有效的调试页、已经结束的请求。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useViewport } from '../composables/useViewport'
+import { handsOffToApp } from '../util/mobileHandoff'
 import { useFitViewportHeight } from '../composables/useFitViewportHeight'
 import { useNarrowDetail } from '../composables/useNarrowDetail'
 import {
@@ -47,6 +49,9 @@ const stopActions = decisions.$onAction(({ name, after, args }) => {
 })
 const shellEl = ref<HTMLElement | null>(null)
 useFitViewportHeight(shellEl)
+// 手机上单独打开这一页时上下排：选中的页面在前，列表在后。
+const { narrow } = useViewport()
+const phone = computed(() => narrow.value && handsOffToApp())
 const tunnels = ref<DebugTunnel[]>([])
 const ended = ref<EndedDebugAsk[]>([])
 const enabled = ref(true)
@@ -139,6 +144,7 @@ const { detail, showDetail, backToList } = useNarrowDetail(shellEl, !!wantAsk)
 function pick(key: string) {
   selKey.value = key
   showDetail()
+  if (phone.value) window.scrollTo({ top: 0 })
 }
 watch(items, (list) => {
   if (wantAsk && selKey.value === `ask:${wantAsk}` && !list.some((i) => i.key === selKey.value) && list.some((i) => i.key === `ended:${wantAsk}`)) selKey.value = `ended:${wantAsk}`
@@ -239,7 +245,7 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
 </script>
 
 <template>
-  <div ref="shellEl" class="wb-shell wb-drill" :class="{ 'in-detail': detail || !items.length }" data-testid="debug-hub">
+  <div ref="shellEl" class="wb-shell" :class="phone ? 'wb-phone' : ['wb-drill', { 'in-detail': detail || !items.length }]" data-testid="debug-hub">
     <aside class="wb-list">
       <div v-rail class="wb-list-scroll">
         <div class="wb-rail-head"><b>{{ t('topbar.tab.debug') }}</b><span>{{ t('dbg.rail.sub') }}</span></div>

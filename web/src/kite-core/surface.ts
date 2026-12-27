@@ -11,9 +11,10 @@ export const SURFACE = {
   dsrCopy: 'dsr.copy',
   // 全站弹层：创作台与控制台共用的那一组里，版本自己的弹框（App.vue）。
   rootDialogs: 'app.rootDialogs',
-  // 控制台外壳（layouts/ConsoleShell.vue）里的几个固定位置：顶栏下的提示带、引导之后、操作密码框之后。
+  // 控制台外壳（layouts/ConsoleShell.vue）里的固定位置：顶栏下的提示带、引导之后。
   shellBanner: 'shell.banner',
   shellAfterOnboarding: 'shell.afterOnboarding',
+  // 操作密码框之后（App.vue）：除登录门页外各外壳都有，手机上也有。
   shellAfterOpPassword: 'shell.afterOpPassword',
   // 应用根上的深链等待提示，仅供原生应用嵌入时使用。
   appNotice: 'app.notice',

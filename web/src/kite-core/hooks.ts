@@ -214,10 +214,23 @@ export interface DialogLink {
   matchesNotice(type: string, category?: string): boolean
 }
 
+/**
+ * 带着明确目的的地址：name 是路由名，query 里每个参数都要出现且非空，值是要求的开头（空串 = 不限）。
+ * 例：{ name: 'orders', query: { pay: 'od_' } } 保留 /orders?pay=od_1，不保留 /orders。
+ * 参数处理后可以抹掉，同一路径上仍算这次访问；参数由页面自己处理。
+ */
+export interface MobileLink {
+  name: string
+  query: Readonly<Record<string, string>>
+}
+
 /** 版本自己的外壳：创作台（按需加载）、窄屏的手机应用下载页。没有手机应用页时窄屏照样是控制台。 */
 export interface ShellsHook {
   dialogLinks?: readonly DialogLink[]
+  /** 窄屏始终由云鸢渲染的页面（路由名）。 */
   mobileRoutes?: readonly string[]
+  /** 窄屏只在带着这些查询参数打开时才由云鸢渲染的页面。 */
+  mobileLinks?: readonly MobileLink[]
   creator?: AsyncComponentLoader
   zhaoye?: Component
 }

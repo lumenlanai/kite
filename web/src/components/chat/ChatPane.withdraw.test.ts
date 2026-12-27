@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import { convKey, useConvStore } from '../../stores/conv'
-import { WithdrawTooLateError } from '../../api/convApi'
+import { QueueWithdrawRefusedError, WithdrawTooLateError } from '../../api/convApi'
 import type { SessionDelivery } from '../../api/session'
 import type { Session } from '../../wire/view'
 import { useAttachments } from '../../composables/useAttachments'
@@ -194,6 +194,12 @@ describe('撤回「正在送达」的消息', () => {
     await mountPane()
     await sendWithImage()
     const sentId = (postStaged.mock.calls[0]![1] as { id: string }).id
+    // 撤回结果没确认：浮层说一句，气泡与撤回按钮原样。
+    cancelMessage.mockRejectedValueOnce(new QueueWithdrawRefusedError('withdraw_unconfirmed'))
+    await withdrawBtn().trigger('click')
+    await flushPromises()
+    expect(useToasts().items.value.at(-1)?.message).toBe('撤回结果还没确认。')
+    expect(withdrawBtn().exists()).toBe(true)
     cancelMessage.mockRejectedValue(new WithdrawTooLateError())
     await withdrawBtn().trigger('click')
     await flushPromises()

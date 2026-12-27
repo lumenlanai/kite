@@ -147,14 +147,10 @@ func (s *ptySession) pairExpect(cmd wire.TermDeliver, spec attachmentSpec, paste
 	if s.pairer == nil {
 		return
 	}
-	sender := convSenderOf(cmd.Source)
-	if cmd.Initial && isKiteInitialClass(s.initialClass) {
-		sender = wire.ConvSender{Kind: wire.ConvSenderSystem, Class: s.initialClass}
-	}
 	s.pairer.Expect(pairExpectation{
 		ID: cmd.DeliveryID, Text: cmd.Text, Images: pasted,
 		Attachments: convAttachmentsOf(cmd.Attachments, spec, asFile),
-		Sender:      sender,
+		Sender:      deliverySenderOf(cmd, s.initialClass),
 	})
 }
 
@@ -204,6 +200,15 @@ func convSenderOf(source string) wire.ConvSender {
 		return wire.ConvSender{Kind: wire.ConvSenderSystem, Class: wire.ConvClassResume}
 	}
 	return wire.ConvSender{Kind: wire.ConvSenderSession}
+}
+
+// deliverySenderOf：一条送达在对话里记谁发的。首条是云鸢送入的开场（交接 / 派活 / 续接）时按它的类别认，
+// 其余按送达来源。终端类对话与 ACP 对话共用这一处。
+func deliverySenderOf(cmd wire.TermDeliver, initialClass string) wire.ConvSender {
+	if cmd.Initial && isKiteInitialClass(initialClass) {
+		return wire.ConvSender{Kind: wire.ConvSenderSystem, Class: initialClass}
+	}
+	return convSenderOf(cmd.Source)
 }
 
 // pairNote 由原生记录读取器调用：非阻塞，通道满了就丢最旧之外的（queued 之后一定还有 paired）。

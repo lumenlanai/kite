@@ -13,6 +13,7 @@ vi.mock('../../api/ops', async (original) => {
   return { ...real, opsApi: { ...real.opsApi, confirm: vi.fn(), reject: vi.fn() } }
 })
 import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
+import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import OpsCallCard from './OpsCallCard.vue'
@@ -35,6 +36,16 @@ describe('运维确认卡的自动来源', () => {
     expect(w.find('[data-testid="ops-call-automation-note"]').exists()).toBe(true)
     await w.find('[data-testid="ops-call-open-run"]').trigger('click')
     expect(push).toHaveBeenCalledExactlyOnceWith({ path: '/automations', query: { automation: 'bot_b', run: 'r9' } })
+    // 手机上控制台交给手机应用，自动化页打不开：不给这个去处。
+    const wide = window.innerWidth
+    installPluginHooks([{ id: 'phone-app', shells: { zhaoye: { render: () => null } } }])
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(w.find('[data-testid="ops-call-open-run"]').exists()).toBe(false)
+    Object.defineProperty(window, 'innerWidth', { value: wide, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    installPluginHooks([])
   })
 
   it('自动已删除：来源行写「已删除的自动」，没有「看这次运行」，卡照常能处理', () => {

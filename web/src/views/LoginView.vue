@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { authIssuer } from '@lumenlanai/kite-web/auth'
@@ -11,6 +11,7 @@ import BrandMark from '../components/BrandMark.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 
 // 登录门：未登录入口。不连 WS、不入守卫。点[以账号服务登录]走 PKCE 跳 account 统一登录页。
+// 已登录的人打开这里：直接去 redirect（没有就去首页），不再去账号中心。
 // 模式（按序判定）：reason=unreachable 暂时连不上账号中心（立即重试 + 自动重试）；disconnected 本人在账号中心
 // 断开了云鸢；idle 空闲登出；此浏览器登录过且没主动退出（且 10 分钟内没自动回去过）→ 自动回去；
 // 自动回去过仍落到这里 → 提示后给按钮；其余（新访客、主动退出后）只有按钮。
@@ -47,7 +48,8 @@ function resumeMode(): 'auto' | 'failed' | 'none' {
   const at = Number(readMark(() => sessionStorage.getItem(AUTO_RESUME_KEY)) ?? 0)
   return at > 0 && Date.now() - at < AUTO_RESUME_WINDOW_MS ? 'failed' : 'auto'
 }
-const initialMode = resumeMode()
+const signedIn = computed(() => auth.isAuthed)
+const initialMode = signedIn.value ? 'none' : resumeMode()
 const busy = ref(initialMode === 'auto')
 const resuming = ref(initialMode === 'auto') // 自动回去中：按钮显示「正在回到云鸢…」
 const autoFailed = ref(initialMode === 'failed')
@@ -90,8 +92,20 @@ function stampAutoResume() {
 
 function redirectOf(): string | undefined {
   const r = route.query.redirect
-  return typeof r === 'string' && r.startsWith('/') && !r.startsWith('//') ? r : undefined
+  if (typeof r !== 'string' || !r.startsWith('/') || r.startsWith('//')) return undefined
+  try {
+    // 浏览器把反斜杠当斜杠、忽略制表与换行：按它的解析结果核对一遍仍是本站。
+    if (new URL(r, location.origin).origin !== location.origin) return undefined
+  } catch {
+    return undefined
+  }
+  const name = router.resolve(r).name
+  return name === 'login' || name === 'callback' ? undefined : r
 }
+
+watch(signedIn, (yes) => {
+  if (yes) void router.replace(redirectOf() ?? '/')
+}, { immediate: true })
 
 async function login(auto = false) {
   if (busy.value && !auto) return
@@ -154,6 +168,7 @@ function onButton() {
 }
 
 onMounted(() => {
+  if (signedIn.value) return
   if (initialMode === 'auto') void login(true)
   else scheduleRetry()
 })
@@ -161,7 +176,7 @@ onUnmounted(() => clearTimeout(retryTimer))
 </script>
 
 <template>
-  <div class="login">
+  <div v-if="!signedIn" class="login">
     <div class="login__card">
       <div class="login__brand"><BrandMark :size="36" />{{ t('brand.name') }}<span v-if="locale === 'zh'" class="en">KITE</span></div>
       <p class="login__tag">{{ t('login.tag') }}</p>

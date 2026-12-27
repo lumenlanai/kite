@@ -3,7 +3,7 @@
 // ② 同一场景里所有卡片大小一致（卡片放在与「等你决定」弹框同尺寸的框里）；
 // ③ 答复前后卡片外框不变：点同意 / 不同意 / 不需要了 / 重试，卡在原位翻成结局，点「知道了」才收起，期间位置与大小前后不变；
 // ④ 点开依据、补充说明前后卡片外框不变（展开的内容在卡内滚动）。
-// ⑤ 发布与验收环境的卡和授权弹框：提示出现前、中、后每一行、每个按钮的位置与大小不变；390 宽时卡上没有能点的确认；桌面与 390 宽，点开明细或改动前后每一行、按钮都完整可见。
+// ⑤ 发布与验收环境的卡和授权弹框：提示出现前、中、后每一行、每个按钮的位置与大小不变；390 与 360 宽时两个按钮都完整可见、高度不小于 44、不与到期时间重叠；桌面与 390 宽，点开明细或改动前后每一行、按钮都完整可见。
 // 中 / 英 × 浅 / 深。在 dev 服务器上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、CHROME_BIN、GATE_OUT。
 // 有断言失败时退出码为 1；测量结果写进 GATE_OUT/assertions.json，截图同目录。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -226,13 +226,18 @@ try {
         check(before === await parts(), `${tag} flow/${name}: 提示出现后有内容挪了位置`)
         await page.screenshot({ path: path.join(out, `${tag}-flow-${name}.png`) })
       }
-      await page.setViewportSize({ width: 390, height: 844 })
-      for (const name of ['environment', 'confirm', 'undo', 'grant', 'grant-list']) {
+      for (const width of [390, 360]) for (const name of ['environment', 'many', 'release', 'confirm', 'undo', 'grant', 'grant-list']) {
+        await page.setViewportSize({ width, height: 844 })
         await page.goto(sceneUrl('flow', lang.name, theme, { case: name }))
-        await page.locator(name.startsWith('grant') ? '[data-testid="flow-grant-dialog"] li' : '[data-testid="flow-card-web"]').first().waitFor({ timeout: 30000 })
-        const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.dc, .fd-body, .apd-box')].some((e) => e.scrollWidth > e.clientWidth + 1))
-        check(!wide && await page.locator('[data-testid="flow-card-yes"]').count() === 0, `${tag} flow/${name} 390: 横向溢出，或还能点确认`)
-        await page.screenshot({ path: path.join(out, `${tag}-flow-${name}-390.png`) })
+        await page.locator(name.startsWith('grant') ? '[data-testid="flow-grant-dialog"] li' : '.fd-foot').first().waitFor({ timeout: 30000 })
+        const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.dc, .fd-body, .fd-foot, .fd-foot *, .apd-box')].some((e) => e.scrollWidth > e.clientWidth + 1))
+        const usable = await page.evaluate(() => {
+          document.querySelector('.fd-body')?.scrollTo(0, 9999)
+          const [card, due] = ['.dc', '.fd-faint'].map((s) => document.querySelector(s)?.getBoundingClientRect())
+          return [...document.querySelectorAll('.fd-btns button')].map((e) => e.getBoundingClientRect()).filter((b) => b.height >= 44 && b.left >= Math.max(0, card.left) && b.right <= Math.min(innerWidth, card.right) && b.top >= 0 && b.bottom <= Math.min(innerHeight, card.bottom) && due?.height > 0 && (due.bottom <= b.top || due.right <= b.left)).length
+        })
+        check(!wide && usable === (name.startsWith('grant') ? 0 : 2), `${tag} flow/${name} ${width}: 横向溢出，或两个按钮没有都完整可点（${usable}）`)
+        await page.screenshot({ path: path.join(out, `${tag}-flow-${name}-${width}.png`) })
       }
       const cut = () => page.evaluate(() => [...document.querySelectorAll('.fd-rows > div, .fd-text, .fd-foot, .fd-foot *')].filter((e) => { const b = e.getBoundingClientRect(); const box = (e.closest('.fd-body') ?? e.closest('.dc')).getBoundingClientRect(); return !b.height || b.top < box.top - 1 || b.bottom > box.bottom + 1 }).map((e) => e.dataset.row || e.className).join())
       for (const width of [1500, 390]) for (const [name, more] of [['environment', 'spend'], ['release', 'diff'], ['confirm'], ['undo']]) {

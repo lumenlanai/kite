@@ -12,6 +12,8 @@ import { locale, t, type TParams } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
+import { useViewport } from '../../composables/useViewport'
+import { handsOffToApp, isMobileKeptRoute } from '../../util/mobileHandoff'
 import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
 import { lt, opsMoney, opsNeedsYouReason, vaultParams } from '../../util/opsFormat'
 import { ecoProductUrl } from '../../api/config'
@@ -40,6 +42,9 @@ const isTeam = computed(() => c.value.who.kind === 'member')
 const isAutomation = computed(() => c.value.who.kind === 'automation')
 // 自动化已被删除：服务端不再带那次运行的编号，来源行只写「已删除的自动化」、没有「看这次运行」，卡照常由你处理。
 const deleted = computed(() => isAutomation.value && !c.value.who.runId)
+// 手机上打不开自动化页时不给这个去处。
+const { narrow } = useViewport()
+const runOpens = computed(() => !narrow.value || !handsOffToApp() || isMobileKeptRoute('automations'))
 const ab = (key: string, p?: TParams) => t(key as MessageKey, p)
 const preview = computed(() => c.value.preview)
 const asker = computed(() => {
@@ -232,7 +237,7 @@ function released() {
       </template>
     </div>
     <div class="oc-foot">
-      <button v-if="isAutomation && !deleted && c.who.runId" type="button" class="oc-link" data-testid="ops-call-open-run" @click="openRun">{{ ab('automations.decide.open') }}</button>
+      <button v-if="isAutomation && !deleted && c.who.runId && runOpens" type="button" class="oc-link" data-testid="ops-call-open-run" @click="openRun">{{ ab('automations.decide.open') }}</button>
       <span class="oc-faint" data-testid="ops-call-foot">{{ settled ? t('decision.ops.settledBy', { name: c.settledBy ?? '' }) : waitingText || foot }}</span>
       <div v-if="!settled" class="oc-btns">
         <template v-if="variant === 'connect'">

@@ -24,6 +24,7 @@ import { decisionsHook, opsDeskHook } from '@lumenlanai/kite-web/hooks'
 import DecisionCard from './DecisionCard.vue'
 import WaitingSessionCard from './WaitingSessionCard.vue'
 import ViewAskCard from './ViewAskCard.vue'
+import { consoleOpensHere } from '../../util/mobileHandoff'
 import { useOpenSession } from '../../composables/useOpenSession'
 import { sessionTreeLabel } from '../../util/format'
 import { t } from '../../i18n'
@@ -316,6 +317,7 @@ async function focusTarget() {
   }
   if (session && agentWork.groupOf(session)) {
     handled = target
+    if (!consoleOpensHere()) return // 手机上没有会话页可去：留在牌堆
     openSession(session)
     close()
   }

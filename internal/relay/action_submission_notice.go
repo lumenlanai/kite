@@ -19,7 +19,7 @@ func (a *App) notifyCredentialSubmission(t AgentTask, row ActionWorkRecord, sub 
 		return err
 	}
 	detail := map[string]any{"submissionId": row.ID, "submissionVersion": row.Version, "laneKey": sub.LaneKey, "kind": sub.Kind, "taskId": t.ID, "submittedBy": sub.SubmittedBy, "sourceKind": "credential", "summary": "会话「" + current.Codename + "」的「" + sub.LaneKey + "」交来了成果，等待评审。", "v": sessiontools.EventVersion}
-	if host, live := a.sessions.Get(current.MainSessionID); live && sessionHosts(host) && current.codenameState() != actionStateUnhosted {
+	if host, live := a.sessions.Get(current.MainSessionID); live && a.mainHosted(current) && current.codenameState() != actionStateUnhosted {
 		detail["machineId"] = host.MachineID
 		detail["sourceEventId"] = "submission:" + t.ID + ":" + row.ID + ":" + host.ID
 		class, severity := sessiontools.ClassifyEvent(sessiontools.EventSubmissionRequested, detail)

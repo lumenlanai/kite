@@ -1288,7 +1288,7 @@ func (s *acpSession) saveStateLocked() {
 	if s.ledgerDir == "" || s.upgradeStopped || s.recordReleased {
 		return
 	}
-	doc := dshStateDoc{SessionID: s.id, Identity: s.identity, RunID: s.runID, NativeID: s.agentID, ResumeMethod: s.resumeMethod, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
+	doc := dshStateDoc{SessionID: s.id, Identity: s.identity, RunID: s.runID, NativeID: s.agentID, ResumeMethod: s.resumeMethod, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace, InitialPromptClass: s.initialClass}
 	doc.SelectedModel = s.selectedModel
 	doc.SelectedEffort = s.selectedEffort
 	doc.IgnoredUpdates = s.ignored
