@@ -97,47 +97,60 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 		id = permissionAskPrefix + hex.EncodeToString(sum[:16])
 	}
 
-	unlock := a.permissionAskGate(s.ID)
+	d, created, err := a.createPermissionAsk(ctx, owner, s.ID, id, reason, when, caller, p)
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		a.emitDecisionNotice(d)
+		a.broadcastFleet()
+	}
+	return permissionAskReceipt(d), nil
+}
+
+// createPermissionAsk 是建申请卡要拿锁的那一段；通知与广播由调用方在锁外做。
+func (a *App) createPermissionAsk(ctx context.Context, owner, sid, id, reason, when string, caller agentCredential, p sessionToolArgs) (AgentDecision, bool, error) {
+	unlock := a.permissionAskGate(sid)
 	defer unlock()
 	// 锁内重读对话：之后才结束的，撤卡会排在建卡后面。
-	s, ok := a.sessions.Get(s.ID)
+	s, ok := a.sessions.Get(sid)
 	if !ok {
-		return nil, beforeToolEffect(errors.New("not_found"))
+		return AgentDecision{}, false, beforeToolEffect(errors.New("not_found"))
 	}
 	if existing, found, err := a.decisions.GetDecision(ctx, owner, id); err != nil {
-		return nil, errors.New("request_unavailable")
+		return AgentDecision{}, false, errors.New("request_unavailable")
 	} else if found {
 		if ask, ok := permissionAskFrom(existing); !ok || ask.Mode != p.Mode {
-			return nil, a.permissionAskRejection(ctx, owner, "idempotency_conflict")
+			return AgentDecision{}, false, a.permissionAskRejection(ctx, owner, "idempotency_conflict")
 		}
-		return permissionAskReceipt(existing), nil
+		return existing, false, nil
 	}
 	// 建出来得有人能答：与答卡同一口径。
 	if may, err := a.mayOwnPermissionSwitch(owner, s); err != nil {
-		return nil, errors.New("request_unavailable")
+		return AgentDecision{}, false, errors.New("request_unavailable")
 	} else if !may {
-		return nil, a.permissionAskRejection(ctx, owner, "not_owner")
+		return AgentDecision{}, false, a.permissionAskRejection(ctx, owner, "not_owner")
 	}
 	// 与网页提请同一套校验。
 	if err := a.checkPermissionTarget(s, p.Mode, when); err != nil {
-		return nil, a.permissionAskRejection(ctx, owner, err.Error())
+		return AgentDecision{}, false, a.permissionAskRejection(ctx, owner, err.Error())
 	}
 	pending, err := a.pendingPermissionAsks(ctx, owner, s.ID)
 	if err != nil {
-		return nil, errors.New("request_unavailable")
+		return AgentDecision{}, false, errors.New("request_unavailable")
 	}
 	for _, d := range pending {
 		if ask, ok := permissionAskFrom(d); ok && ask.Mode == p.Mode {
-			return permissionAskReceipt(d), nil
+			return d, false, nil
 		}
 	}
 	ask, err := a.permissionAskNow(ctx, s, p.Mode, when, reason)
 	if err != nil {
-		return nil, errors.New("request_unavailable")
+		return AgentDecision{}, false, errors.New("request_unavailable")
 	}
 	encoded, err := json.Marshal(ask)
 	if err != nil {
-		return nil, errors.New("request_unavailable")
+		return AgentDecision{}, false, errors.New("request_unavailable")
 	}
 	review := wire.ReviewRequest{
 		ReqID: id, MachineID: s.MachineID, SessionID: s.ID, Persistent: true, Context: string(encoded),
@@ -152,13 +165,9 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 	}
 	d, created, err := a.recordReviewDecision(ctx, owner, review, asker, name)
 	if err != nil {
-		return nil, errors.New("request_unavailable")
+		return AgentDecision{}, false, errors.New("request_unavailable")
 	}
-	if created {
-		a.emitDecisionNotice(d)
-	}
-	a.broadcastFleet()
-	return permissionAskReceipt(d), nil
+	return d, created, nil
 }
 
 // permissionAskRejection 是给智能体看的拒绝：码后面跟一句下一步。

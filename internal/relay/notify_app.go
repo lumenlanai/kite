@@ -236,8 +236,13 @@ func (a *App) emitDecisionNotice(d AgentDecision) {
 		return
 	}
 	sess, ok := a.sessions.Get(d.SessionID)
-	if !ok {
-		sess = Session{MachineID: d.MachineID, Title: a.decisionAskerLabel(d)}
+	if !ok || sess.Owner() != d.Owner {
+		// 没有对话，或是别人的对话（团队审批卡发给审批人）：不带那个对话的编号、电脑和标题。
+		other := ok && sess.Owner() != ""
+		sess = Session{Title: a.decisionAskerLabel(d)}
+		if !other {
+			sess.MachineID = d.MachineID
+		}
 	} else if a.attentionTargetOf(sess).describe() == "" {
 		sess.Title = a.decisionAskerLabel(d) // 对话没标题、电脑没名字：也不能让这张卡悄悄没人知道
 	}
@@ -250,15 +255,16 @@ func (a *App) emitDecisionNotice(d AgentDecision) {
 // decisionAskerLabel 给没有对话可指的卡找一个说得清来源的名字：发起方、自动化或服务，都没有就叫「智能体」。
 func (a *App) decisionAskerLabel(d AgentDecision) string {
 	v := a.decisionViewOf(d)
-	if v.Asker.Name != "" {
-		return v.Asker.Name
-	}
 	if v.OpsCall != nil {
-		// 团队成员这一类的 Name 是账号号，不能给人看。
+		// 团队成员这一类的 Name 是账号号，不能给人看：只说是哪项服务。
 		if who := v.OpsCall.Who; who.Name != "" && who.Kind != "member" {
 			return who.Name
 		}
-		return v.OpsCall.ServiceName
+		if v.OpsCall.ServiceName != "" {
+			return v.OpsCall.ServiceName
+		}
+	} else if v.Asker.Name != "" {
+		return v.Asker.Name
 	}
 	// 没起名字的智能体也要通知到：卡本身点得开，不能因为缺名字就不提醒。
 	return attentionAgentLabel(a.agentCredentialName(d.Owner, d.AskerCredential))

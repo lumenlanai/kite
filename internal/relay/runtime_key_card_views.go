@@ -49,7 +49,7 @@ func (a *App) publishAgentKeyDecision(owner, id string) {
 		} else {
 			card.AskerCredential = op.Caller
 		}
-		a.emitDecisionNotice(card)
+		go a.emitDecisionNotice(card) // 送达回执那条路的外层还拿着对话的送达锁，不能等通知写库
 	}
 	if op.Card.Status != "pending" {
 		callers := map[string]bool{op.Caller: true}

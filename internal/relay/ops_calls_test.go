@@ -193,6 +193,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	t.Cleanup(teamServer.Close)
 	org := mcpTestService(t, router, "admin", MCPServiceInput{Scope: "org", Name: "opsteam", DisplayName: "Team records", Endpoint: teamServer.URL, Auth: MCPAuthInput{Kind: "none"}})
 	policy.scopes["user-alice"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{org.ID}, Grants: map[string][]string{org.ID: {"report.write"}}}
+	_, err = app.sessions.SetTitle("s-mcp-fixture", "成员的私人对话")
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, app.registry.SetDisplayName("m-mcp-fixture", "成员的电脑"))
 	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opsteam__report_write", Arguments: json.RawMessage(`{"ref":"team"}`)})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
 	var team struct {
@@ -211,6 +214,27 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.Len(t, cards, 2)
 	for owner, id := range cards {
 		mcpCheck.Equal(t, 1, decisionNotices(t, app, owner, id))
+		// 审批人收到的提醒和卡片都不带成员那个对话的内容。
+		rows, err := app.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), owner, "review.request", time.Time{}, 1000)
+		mcpCheck.NoError(t, err)
+		pushes.mu.Lock()
+		sent := slices.DeleteFunc(slices.Clone(pushes.events), func(e ext.PushEvent) bool { return e.UserID != owner })
+		pushes.mu.Unlock()
+		mcpCheck.Len(t, sent, 1)
+		mcpCheck.Equal(t, id, sent[0].Target.DecisionID)
+		for _, notice := range []any{rows, sent} {
+			raw, err := json.Marshal(notice)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Contains(t, string(raw), "Team records")
+			for _, private := range []string{"s-mcp-fixture", "m-mcp-fixture", "成员的私人对话", "成员的电脑"} {
+				mcpCheck.NotContains(t, string(raw), private)
+			}
+		}
+		card, found, err := app.decisions.GetDecision(t.Context(), owner, id)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found)
+		view := app.decisionViewOf(card)
+		mcpCheck.Equal(t, "", view.SessionTitle+view.Goal+view.Asker.Name)
 	}
 	mcpCheck.Equal(t, "ops_not_approver", mcpFailureCode(func() error {
 		_, err := app.answerOpsCall(t.Context(), team.Structured.CallID, "user-alice", team.Structured.Preview.PreviewHash, false)
