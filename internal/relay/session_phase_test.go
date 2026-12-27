@@ -382,39 +382,57 @@ func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 
 func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []string{"delivery-first", "turn-first", "ready", "quota-delivery-first"} {
-		t.Run(tc, func(t *testing.T) {
+	quiet := memberNoticeDebounce
+	t.Cleanup(func() { memberNoticeDebounce = quiet })
+	memberNoticeDebounce = 0
+	for _, row := range []struct{ vendor, tc string }{
+		{"deepseek-harness", "delivery-first"}, {"deepseek-harness", "turn-first"},
+		{"antigravity", "delivery-first"}, {"antigravity", "turn-first"},
+		{"deepseek-harness", "ready"}, {"deepseek-harness", "quota-delivery-first"},
+	} {
+		tc := row.tc
+		t.Run(row.vendor+"/"+tc, func(t *testing.T) {
 			// 余额不足：电脑端先到的送达回执是笼统原因，带码的 turn.done 随后到，不能被它顶掉。
 			reason, code, quota := wire.DeliverReasonKeyMissing, wire.DeliverReasonKeyMissing, tc == "quota-delivery-first"
 			if quota {
 				reason, code = wire.DeliverReasonAgentError, wire.DSRErrorAgentQuotaExhausted
+			} else if row.vendor == "antigravity" {
+				reason, code = wire.DeliverReasonAgentError, wire.DSRErrorAgentError
 			}
-			a := newTestApp()
-			peer := seedOwnedMachine(a, "alice", "M1", "")
-			web := fakeWebConn("alice", false)
+			// 成员挂在行动主持名下：报错停下时主持要收到提醒。
+			a, peer, _, _ := hostWakeFixture(t, true)
+			web := fakeWebConn("userA", false)
 			a.hub.addWeb(web)
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
-				SessionID: phaseTestSID, MachineID: "M1", Agent: "deepseek", Vendor: "deepseek-harness",
-				Transport: wire.SessionTransportACP, StartedBy: "alice",
+				SessionID: "sMember", MachineID: "m1", Agent: row.vendor, Vendor: row.vendor,
+				Transport: wire.SessionTransportACP, StartedBy: "userA",
 			})
+			send := func(id string) (sessionDelivery, []wire.TermDeliver) {
+				d, err := a.queueSessionDelivery(ctx, "userA", "sMember", id, "插一句", "web", nil, deliveryOpts{WhenBusy: "queue"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				termDelivers(peer)
+				a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+				return d, termDelivers(peer)
+			}
 			if tc != "ready" {
-				d, sent := sendAndReady(t, a, peer, phaseTestSID, "first", "queue")
+				d, sent := send("first")
 				if len(sent) != 1 || sent[0].Generation == "" {
 					t.Fatal("first delivery did not start a turn")
 				}
 				gen := sent[0].Generation
-				s, _ := a.sessions.Get(phaseTestSID)
 				notify := func(outcome, reason string) {
-					a.noteSessionDelivered("M1", wire.TermDelivered{
-						SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason, TurnDoneFollows: quota,
+					a.noteSessionDelivered("m1", wire.TermDelivered{
+						SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason, TurnDoneFollows: quota,
 					})
 				}
 				notify(wire.DeliverWritten, "")
 				done := func() {
 					f := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{
-						SessionID: phaseTestSID, Generation: gen, Code: code,
+						SessionID: "sMember", Generation: gen, Code: code,
 					})
-					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "M1", SessionID: phaseTestSID, DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
+					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "m1", SessionID: "sMember", DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -425,9 +443,9 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				if tc == "delivery-first" || quota {
 					done()
 				}
-				s, _ = a.sessions.Get(phaseTestSID)
+				s, _ := a.sessions.Get("sMember")
 				if s.Phase != wire.PhaseTurnFailed || s.Code != code {
-					t.Fatalf("failure phase = %s/%s", s.Phase, s.Code)
+					t.Errorf("failure phase = %s/%s", s.Phase, s.Code)
 				}
 				published := false
 				for _, f := range collectDaemonFrames(web) {
@@ -437,20 +455,41 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 					}
 				}
 				if !published {
-					t.Fatal("failure phase was not published")
+					t.Error("failure phase was not published")
+				}
+				events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var kinds []string
+				for _, ev := range events {
+					if ev.SessionID == "sMember" {
+						kinds = append(kinds, ev.Kind)
+					}
+				}
+				if !slices.Equal(kinds, []string{sessiontools.EventSessionStatus}) {
+					t.Fatalf("member events = %v, want exactly one session.status", kinds)
+				}
+				for range 2 {
+					if err := a.dispatchMemberNotices(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := hostNotices(t, peer); len(got) != 1 || !strings.Contains(got[0].Text, "报错中断了") {
+					t.Fatalf("host notices = %+v, want one error notice", got)
 				}
 			}
-			next, sent := sendAndReady(t, a, peer, phaseTestSID, "next", "queue")
+			next, sent := send("next")
 			if len(sent) != 1 || sent[0].Generation == "" {
 				t.Fatal("queued delivery did not start the next turn")
 			}
 			// rc5：重发撞上 daemon 正在写这一条，回的是带同一代际的等待；代际不能丢，随后的送达结果照常配上。
 			reply := func(outcome, reason string) {
-				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(next), Generation: sent[0].Generation, Outcome: outcome, Reason: reason})
+				a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(next), Generation: sent[0].Generation, Outcome: outcome, Reason: reason})
 			}
 			reply(wire.DeliverWaiting, wire.WaitTurn)
 			reply(wire.DeliverDelivered, "")
-			if row, err := a.deliveries.lookup(ctx, "alice", phaseTestSID, next.DeliveryID); err != nil || row.State != "done" || row.Outcome != wire.DeliverDelivered {
+			if row, err := a.deliveries.lookup(ctx, "userA", "sMember", next.DeliveryID); err != nil || row.State != "done" || row.Outcome != wire.DeliverDelivered {
 				t.Fatalf("delivered reply was not paired after a waiting replay: %+v err=%v", row, err)
 			}
 		})
