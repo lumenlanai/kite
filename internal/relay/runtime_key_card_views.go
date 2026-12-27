@@ -42,6 +42,15 @@ func (a *App) publishAgentKeyDecision(owner, id string) {
 		return
 	}
 	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool { return c.decisionKinds && (c.userWeb || c.decisionApp) && c.actor == owner })
+	if op.Card.Status == "pending" && op.Caller != "" {
+		card := AgentDecision{ID: id, Owner: owner, Status: decisionPending, CreatedAt: op.Card.CreatedAt}
+		if sid, ok := strings.CutPrefix(op.Caller, "session:"); ok {
+			card.SessionID = sid
+		} else {
+			card.AskerCredential = op.Caller
+		}
+		a.emitDecisionNotice(card)
+	}
 	if op.Card.Status != "pending" {
 		callers := map[string]bool{op.Caller: true}
 		for _, invocation := range o.Operations {

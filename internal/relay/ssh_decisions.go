@@ -36,6 +36,7 @@ func (a *App) requestSSHHostKeyDecision(ctx context.Context, caller agentCredent
 	if err != nil {
 		return nil, err
 	}
+	a.emitDecisionNotice(d)
 	return map[string]any{"decisionId": d.ID}, nil
 }
 
@@ -141,6 +142,7 @@ func (a *App) approveSSHCommand(ctx context.Context, caller agentCredential, s s
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
+	a.emitDecisionNotice(d)
 	return map[string]any{"error": "approval_required", "decisionId": d.ID}, nil
 }
 

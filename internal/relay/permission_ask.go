@@ -150,9 +150,12 @@ func (a *App) requestPermissionAsk(ctx context.Context, owner string, s Session,
 	if callerSessionOf(caller) == s.ID {
 		asker, name = "", attentionSessionLabel(a.withDisplayTitle(s))
 	}
-	d, _, err := a.recordReviewDecision(ctx, owner, review, asker, name)
+	d, created, err := a.recordReviewDecision(ctx, owner, review, asker, name)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
+	}
+	if created {
+		a.emitDecisionNotice(d)
 	}
 	a.broadcastFleet()
 	return permissionAskReceipt(d), nil

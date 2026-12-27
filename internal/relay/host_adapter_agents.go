@@ -115,6 +115,10 @@ func (h hostAgents) FinishDecision(ctx context.Context, owner, id, status, answe
 
 func (h hostAgents) RecordReviewDecision(ctx context.Context, owner string, request wire.ReviewRequest, askerCredential, askerName string) (ext.AgentDecision, bool, error) {
 	row, created, err := h.a.recordReviewDecision(ctx, owner, request, askerCredential, askerName)
+	// 有智能体在等、又有选项要选的才通知；只用来记结果的卡和用户自己操作留下的提醒卡不打扰。
+	if err == nil && created && len(request.Options) > 0 && (request.SessionID != "" || askerCredential != "") {
+		h.a.emitDecisionNotice(row)
+	}
 	return ext.AgentDecision(row), created, err
 }
 
