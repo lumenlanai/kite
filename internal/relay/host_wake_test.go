@@ -401,3 +401,60 @@ func TestMemberTurnEndReportsErrorOnce(t *testing.T) {
 		})
 	}
 }
+
+// 发过的提醒要再送时，先问电脑端写过没有：写过就不另开一轮。
+func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
+	ctx := context.Background()
+	dispatch := func(t *testing.T, a *App) {
+		t.Helper()
+		if err := a.dispatchMemberNotices(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// joined 让一条提醒并进主持正在做的这一轮。
+	joined := func(t *testing.T) (*App, *wsConn, wire.MemberNotice, string) {
+		t.Helper()
+		a, dc, _, hostTurn := hostWakeFixture(t, true)
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || !got[0].Join {
+			t.Fatalf("notice did not join the host turn: %+v", got)
+		}
+		return a, dc, got[0], hostTurn
+	}
+	// asked 断言主持空闲后只发出一帧不带轮次的确认。
+	asked := func(t *testing.T, a *App, dc *wsConn, first wire.MemberNotice) {
+		t.Helper()
+		for range 3 {
+			dispatch(t, a)
+		}
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID != first.NoticeID || got[0].Generation != "" || got[0].Join {
+			t.Fatalf("idle host got %+v, want one confirmation of %s", got, first.NoticeID)
+		}
+	}
+	answer := func(a *App, n wire.MemberNotice, generation, status string) {
+		a.noteMemberNoticeReceipt("m1", wire.MemberNoticeReceipt{SessionID: "sLead", NoticeID: n.NoticeID, Generation: generation, Status: status})
+	}
+	// done 断言提醒已落定：不再有帧、主持没有在跑空轮、没有还开着的行。
+	done := func(t *testing.T, a *App, dc *wsConn) {
+		t.Helper()
+		for range 3 {
+			dispatch(t, a)
+		}
+		host, _ := a.sessions.Get("sLead")
+		rows, err := a.pendingMemberNotices(ctx)
+		if got := hostNotices(t, dc); err != nil || len(got) != 0 || host.Phase == wire.PhaseTurnRunning || len(rows) != 0 {
+			t.Fatalf("after delivery: frames=%+v host=%s open rows=%+v err=%v", got, host.Phase, rows, err)
+		}
+	}
+	t.Run("already taken", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		answer(a, first, "", "injected")
+		done(t, a, dc)
+	})
+}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"go.uber.org/zap"
 
@@ -68,10 +67,12 @@ type memberNoticeQueue struct {
 	busySince map[string]time.Time
 	// traced：每条提醒最近一次记过的日志原因码，用来避免每秒重复刷同一行（HN）。
 	traced map[string]string
+	// issued：按收件对话记最近发出、还没落定的那批（member_notice_issued.go）。
+	issued map[string]*issuedNotice
 }
 
 func newMemberNoticeQueue() *memberNoticeQueue {
-	return &memberNoticeQueue{rows: map[string]memberNoticeRow{}, heads: map[string]uint64{}, collect: map[string]bool{}, replay: true, last: map[string]time.Time{}, pending: map[string][]memberNoticeRow{}, boundaries: map[string]turnStartBoundary{}, states: map[string]memberNoticeState{}, retry: map[string]memberNoticeRetry{}, legacySent: map[string]time.Time{}}
+	return &memberNoticeQueue{rows: map[string]memberNoticeRow{}, heads: map[string]uint64{}, collect: map[string]bool{}, replay: true, last: map[string]time.Time{}, pending: map[string][]memberNoticeRow{}, boundaries: map[string]turnStartBoundary{}, states: map[string]memberNoticeState{}, retry: map[string]memberNoticeRetry{}, legacySent: map[string]time.Time{}, issued: map[string]*issuedNotice{}}
 }
 
 // coordinatorSessionOf resolves ownership by stable lane key on every use.
@@ -952,6 +953,14 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			entries = append(entries, wire.MemberNoticeEntry{ID: recipient + ":" + strconv.FormatUint(row.Event.Cursor, 10), Text: memberNoticeText(loc, []memberNoticeRow{row}, names).Body})
 		}
 		notice, entries := a.actionDigestNotice(ctx, owner, recipient, memberNoticeText(loc, group, names), entries)
+		next := &issuedNotice{id: id, rows: group, notice: notice, entries: entries}
+		joinable := canJoin && (!actionHost || interject) && target.Phase == wire.PhaseTurnRunning && target.PhaseGeneration != ""
+		if asked, err := a.confirmIssuedNotice(ctx, target, next, joinable); err != nil {
+			a.log.Warn("relay: 成员提醒的编号查不到，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
+			continue
+		} else if asked {
+			continue
+		}
 		// 先落库再发（NT I2）：编号记不下来，这一轮就不发；提醒仍在队列里，等下一轮重来。
 		// 放在登记在途批次和起新一轮之前，失败时没有任何要回滚的状态。
 		if err := a.noticeRefs.put(ctx, noticeRefRecord{Owner: owner, SessionID: recipient, NoticeID: id, Source: noticeSourceMember, Summary: noticeSummaryOf(notice.Body), Refs: notice.Refs}); err != nil {
@@ -992,6 +1001,11 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 				continue
 			}
 		}
+		next.generation, next.join = boundary.Generation, join
+		if join {
+			next.generation = joinGeneration
+		}
+		generation := next.generation
 		q.mu.Lock()
 		delete(q.registered, id)
 		q.pending[id] = group
@@ -1000,25 +1014,9 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			q.legacySent = map[string]time.Time{}
 		}
 		q.legacySent[id] = time.Now()
+		q.issued[recipient] = next
 		q.mu.Unlock()
-		generation := boundary.Generation
-		if join {
-			generation = joinGeneration
-		}
-		var frame wire.Frame
-		if isACPSession(target) {
-			// Match daemon's member.notice sanitization on the direct term.deliver path.
-			clean := strings.Map(func(r rune) rune {
-				if unicode.IsControl(r) && r != '\n' && r != '\t' {
-					return ' '
-				}
-				return r
-			}, strings.ReplaceAll(notice.Body, "\r\n", "\n"))
-			frame, err = wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: recipient, DeliveryID: id, Text: clean, Source: noticeSourceMember, Generation: generation})
-		} else {
-			frame, err = wire.NewFrame(wire.TypeMemberNotice, wire.MemberNotice{SessionID: recipient, NoticeID: id, Text: notice.Body, Entries: entries, Generation: generation,
-				Join: join, NativeQueue: join && a.hub.DaemonSupportsTermDeliverNativeQueue(target.MachineID)})
-		}
+		frame, err := a.memberNoticeFrame(target, next, generation, join)
 		if err == nil && a.hub.SendToDaemon(target.MachineID, frame) {
 			a.hnTraceGroup(group, "sent")
 		} else {
@@ -1029,7 +1027,8 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 }
 func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeReceipt) {
 	var seen []memberNoticeRow
-	defer func() { a.recordNoticeReceived(ev.SessionID, ev.Generation, seen) }() // 在 routeMu 放开之后落库
+	turn := ev.Generation
+	defer func() { a.recordNoticeReceived(ev.SessionID, turn, seen) }() // 在 routeMu 放开之后落库
 	a.memberQueue.routeMu.Lock()
 	defer a.memberQueue.routeMu.Unlock()
 	target, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeMemberNoticeReceipt)
@@ -1038,7 +1037,7 @@ func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeRece
 	}
 	switch ev.Status {
 	case "injected", "busy", "draft", "unknown_screen", "ended", "failed", "unconfirmed":
-		seen = a.settleMemberNoticeReceipt(target, ev.NoticeID, ev.Generation, ev.Status)
+		seen, turn = a.settleMemberNoticeReceipt(target, ev.NoticeID, ev.Generation, ev.Status)
 	default:
 		return
 	}
@@ -1060,25 +1059,57 @@ func (a *App) noteACPMemberNoticeReceipt(target Session, ev wire.TermDelivered) 
 		return
 	}
 	var seen []memberNoticeRow
-	defer func() { a.recordNoticeReceived(target.ID, ev.Generation, seen) }()
+	turn := ev.Generation
+	defer func() { a.recordNoticeReceived(target.ID, turn, seen) }()
 	a.memberQueue.routeMu.Lock()
 	defer a.memberQueue.routeMu.Unlock()
-	seen = a.settleMemberNoticeReceipt(target, ev.DeliveryID, ev.Generation, status)
+	// 确认帧带着已过的截止时间：电脑端回超时（或没送出）就是没写过。
+	if status == "failed" && (ev.Reason == "timeout" || ev.Reason == wire.DeliverReasonNotSent || ev.Reason == wire.DSRErrorDaemonUpgrading) &&
+		a.memberQueue.confirmingNotice(target.ID, ev.DeliveryID) {
+		status = "busy"
+	}
+	seen, turn = a.settleMemberNoticeReceipt(target, ev.DeliveryID, ev.Generation, status)
 }
 
-// settleMemberNoticeReceipt runs with routeMu held. 返回已送到的行，由调用方放开锁后记录。
-func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, receiptStatus string) []memberNoticeRow {
+// settleMemberNoticeReceipt runs with routeMu held. 返回已送到的行和它们落在哪一轮，由调用方放开锁后记录。
+func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, receiptStatus string) ([]memberNoticeRow, string) {
 	q := a.memberQueue
 	q.mu.Lock()
 	rows := q.pending[noticeID]
 	boundary := q.boundaries[noticeID]
 	if len(rows) == 0 || rows[0].Recipient != target.ID || boundary.Generation != "" && generation != boundary.Generation {
 		q.mu.Unlock()
-		return nil
+		return nil, generation
+	}
+	issued := q.issued[target.ID]
+	if issued != nil && issued.id != noticeID {
+		issued = nil
+	}
+	unwritten := receiptStatus == "busy" || receiptStatus == "draft" || receiptStatus == "unknown_screen"
+	confirming := issued != nil && issued.confirming
+	if confirming && unwritten && generation != "" {
+		q.mu.Unlock() // 更早那次发送的回执晚到了，不是这次确认的答复。
+		return nil, generation
 	}
 	delete(q.pending, noticeID)
 	delete(q.boundaries, noticeID)
 	delete(q.legacySent, noticeID)
+	switch {
+	case issued == nil:
+	case unwritten:
+		// 并进去之后回忙：钩子随后可能取走，下次开轮前还得再问。
+		issued.unwritten, issued.confirming = confirming || !issued.join || receiptStatus != "busy", false
+	default:
+		delete(q.issued, target.ID)
+	}
+	if confirming {
+		generation = issued.generation
+		if receiptStatus == "busy" { // 只是「可以写」，不算一次没送进去。
+			q.mu.Unlock()
+			a.kickSA("member.notices")
+			return nil, generation
+		}
+	}
 	q.noteSettledLocked(noticeID, receiptStatus)
 	if receiptStatus == "injected" {
 		q.last[target.ID] = time.Now()
@@ -1117,9 +1148,9 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 	if receiptStatus == "injected" {
 		a.advanceNoticeCursorFor(target, rows)
 		a.markUpdateRepliesDelivered(rows)
-		return rows
+		return rows, generation
 	}
-	return nil
+	return nil, generation
 }
 func (a *App) runMemberNotices(ctx context.Context) {
 	a.startSAJobs(ctx, "member.notices")
