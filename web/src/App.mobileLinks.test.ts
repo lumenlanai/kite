@@ -84,7 +84,7 @@ it.each([
   { address: '/waiting?decision=d2', original: '/?dialog=waiting&dialogFocus=decision:d2', shows: `${top} [data-decision-id="d2"]` },
   { address: '/waiting?view=vw_1', original: '/?dialog=waiting&dialogFocus=view:vw_1', shows: `${top} .vc` },
   { address: '/waiting?session=s_9', original: '/?dialog=waiting&dialogFocus=session:s_9', shows: `${top} [data-decision-id="d1"]` },
-  { address: '/?dialog=waiting&dialogFocus=decision:fr_1', shows: `${top} [data-decision-id="fr_1"] [data-testid="flow-card-web"]` },
+  { address: '/?dialog=waiting&dialogFocus=decision:fr_1', shows: `${top} [data-decision-id="fr_1"] [data-testid="flow-card-yes"]` },
   { address: '/keys?request=sr_abcdefgh', shows: '[data-testid="keys-page"]' },
   { address: '/debug', shows: '[data-testid="debug-hub"]' },
   { address: '/ops?connect=cloudflare&card=mx_1', original: '/apps/ops?connect=cloudflare&card=mx_1', shows: '[data-testid="ops-add-dialog"]' },

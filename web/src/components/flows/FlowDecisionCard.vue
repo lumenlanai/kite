@@ -5,11 +5,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { FlowApiError, flowErrorText, flowsApi } from '../../api/flows'
 import { toast, toastError } from '../../composables/useToast'
-import { useViewport } from '../../composables/useViewport'
 import { locale, t, type MessageKey } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { flowCardOf } from '../../util/flowCard'
+import { consoleOpensHere } from '../../util/mobileHandoff'
 import { lt, opsList, opsMoney } from '../../util/opsFormat'
 import type { DecisionView } from '../../wire/events'
 import type { FlowCardStep, FlowDiff, FlowRun, FlowRunCard } from '../../wire/flows'
@@ -20,7 +20,6 @@ const props = defineProps<{ decision: DecisionView }>()
 const decisions = useDecisionsStore()
 const routeDialogs = useRouteDialogsStore()
 const router = useRouter()
-const { narrow } = useViewport()
 const card = computed(() => flowCardOf(props.decision)!)
 const start = computed(() => (card.value.action === 'run' ? card.value : null))
 /** 按钮与结果的叫法：开始按用途分，其余按卡分。 */
@@ -93,8 +92,9 @@ onMounted(() => {
 onBeforeUnmount(() => watching?.disconnect())
 
 const busy = ref(false)
+/** go 是去控制台页面的入口：这块屏幕打不开控制台页面时不给。 */
 function settle(msg: string, bad = false, go?: { label: string; run: () => void }) {
-  if (bad) toast(msg, 8000, 'error', go)
+  if (bad) toast(msg, 8000, 'error', consoleOpensHere() ? go : undefined)
   else toast(msg)
   decisions.forget(props.decision.id)
 }
@@ -181,14 +181,11 @@ async function answer(yes: boolean) {
       <p v-else class="fd-text">{{ t(card.action === 'confirm' ? 'flow.card.stops' : 'flow.card.undo') }}</p>
     </div>
     <div class="fd-foot">
-      <span v-if="narrow" class="fd-web" data-testid="flow-card-web">{{ t('flow.card.web') }}</span>
-      <template v-else>
-        <span class="fd-faint">{{ expired ? t('flow.card.expired') : decision.expiresAt ? t('adminOpCard.due', { time: botAt(decision.expiresAt, locale) }) : '' }}</span>
-        <div class="fd-btns">
-          <button type="button" class="dc-opt" :disabled="busy || expired" data-testid="flow-card-no" @click="answer(false)">{{ t(`flow.card.no.${act}`) }}</button>
-          <button type="button" class="dc-opt dc-yes" :disabled="busy || expired" data-testid="flow-card-yes" @click="answer(true)">{{ t(again ? 'flow.card.yes.again' : `flow.card.yes.${act}`) }}</button>
-        </div>
-      </template>
+      <span class="fd-faint">{{ expired ? t('flow.card.expired') : decision.expiresAt ? t('adminOpCard.due', { time: botAt(decision.expiresAt, locale) }) : '' }}</span>
+      <div class="fd-btns">
+        <button type="button" class="dc-opt" :disabled="busy || expired" data-testid="flow-card-no" @click="answer(false)">{{ t(`flow.card.no.${act}`) }}</button>
+        <button type="button" class="dc-opt dc-yes" :disabled="busy || expired" data-testid="flow-card-yes" @click="answer(true)">{{ t(again ? 'flow.card.yes.again' : `flow.card.yes.${act}`) }}</button>
+      </div>
     </div>
     <AnchoredPopover v-if="start" :open="shown === 'spend'" :anchor="spendBtn" :width="280" :label="t('flow.card.spend.show')" testid="flow-card-more" @close="shown = ''">
       <ul class="fd-more">
@@ -230,7 +227,6 @@ async function answer(yes: boolean) {
 .fd-link:hover { text-decoration: underline; }
 .fd-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; }
 .fd-faint { min-width: 0; color: var(--ink-faint); font-size: 12px; }
-.fd-web { color: var(--ink-2); font-size: 13px; }
 .fd-btns { display: flex; flex: none; gap: 8px; margin-left: auto; }
 .dc-opt { padding: 7px 14px; border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; background: var(--azure-wash); color: var(--azure-strong); font: inherit; font-size: 12.5px; line-height: 1.4; white-space: nowrap; cursor: pointer; }
 .dc-opt:disabled { opacity: .5; cursor: not-allowed; }
@@ -242,6 +238,10 @@ async function answer(yes: boolean) {
   .fd-rows > div { grid-template-columns: 78px minmax(0, 1fr); gap: 8px; }
   .fd-rows dt { font-size: 11.5px; }
   .fd-total { font-size: 17px; }
-  .fd-foot { min-height: 24px; }
+  /* 到期时间与按钮一行放不下时，到期时间自己占一行 */
+  .fd-foot { flex-wrap: wrap; gap: 4px 10px; min-height: 44px; }
+  .fd-faint:empty { display: none; }
+  .fd-btns { flex: 0 1 auto; max-width: 100%; }
+  .dc-opt { min-width: 44px; min-height: 44px; white-space: normal; }
 }
 </style>

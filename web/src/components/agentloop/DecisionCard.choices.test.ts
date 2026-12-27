@@ -251,7 +251,7 @@ describe('发布与验收环境的确认卡', () => {
   const rows = (w: VueWrapper) => Object.fromEntries(w.findAll('[data-row]').map((r) => [r.attributes('data-row'), r.findAll('dd > span').map((x) => x.text())]))
   const labels = (w: VueWrapper) => w.findAll('.fd-btns button').map((b) => b.text())
 
-  it('三种卡各写清内容与按钮，再发一次多问一句，手机上没有能点的确认', async () => {
+  it('三种卡各写清内容与按钮，再发一次多问一句', async () => {
     const env = await show(run)
     expect(env.get('.fd-total').text()).toBe('¥3.98')
     expect(rows(env)).toEqual({
@@ -263,15 +263,9 @@ describe('发布与验收环境的确认卡', () => {
     expect([again.get('.dc-question').text(), rows(again), labels(again)]).toEqual(['Shop 1.2.3 已经发布过，确定再发一次吗？', { diff: ['与上次成功时相同'] }, ['不发布', '再发一次']])
     expect(labels(await show({ ...run, action: 'confirm', stepId: 's' }))).toEqual(['停止', '继续'])
     expect(labels(await show({ action: 'request_undo', runId: 'rn_1', planDigest: 'own' }))).toEqual(['不退回', '退回'])
-    vi.stubGlobal('innerWidth', 390)
-    window.dispatchEvent(new Event('resize'))
-    const phone = await show(run)
-    expect([labels(phone), phone.get('.fd-foot').text()]).toEqual([[], '请在网页上确认'])
-    vi.unstubAllGlobals()
-    window.dispatchEvent(new Event('resize'))
   })
 
-  it('答复带这张卡的摘要；收下但仍停着、内容变了、已经结束，都不说成功', async () => {
+  it('答复带这张卡的摘要；收下但仍停着、内容变了、已经结束，都不说成功；手机上照样能答，打不开控制台时不给去处', async () => {
     const back = (more: object) => ({ runId: 'rn_1', app: 'release', product: run.product, state: 'running', plan: { planDigest: 'of-run' }, actions: [], ...more }) as never
     const decide = vi.spyOn(flowsApi, 'decide')
     vi.spyOn(flowsApi, 'run').mockResolvedValue(back({ state: 'stale' }))
@@ -300,6 +294,14 @@ describe('发布与验收环境的确认卡', () => {
     expect(await answer(confirm, 'yes')).toEqual(['error', '这一次已经停止', undefined])
     decide.mockRejectedValueOnce(new FlowApiError('flow_run_ended', { state: 'undone' }))
     expect(await answer(confirm, 'yes')).toEqual(['error', '这一次已经退回', undefined])
+    vi.stubGlobal('innerWidth', 390)
+    window.dispatchEvent(new Event('resize'))
+    installPluginHooks([{ id: 'phone-app', shells: { zhaoye: { render: () => null } } }])
+    decide.mockClear().mockResolvedValueOnce(back({ state: 'paused', code: 'step_timed_out', actions: ['retry', 'stop'] }))
+    expect(await answer(run, 'yes')).toEqual(['error', '确认得太晚，这一次停下了', undefined])
+    expect(decide.mock.calls).toEqual([['rn_1', 'own', true]])
+    vi.unstubAllGlobals()
+    window.dispatchEvent(new Event('resize'))
   })
 })
 
