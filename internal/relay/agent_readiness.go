@@ -94,17 +94,33 @@ func (a *App) readinessModelCatalog(ctx context.Context, machine string, install
 
 func modelCatalogFromReadiness(result wire.AgentReadiness) modelCatalog {
 	catalog := modelCatalog{readState: modelsReadFailed, reason: wire.DSRErrorCatalogUnavailable, models: []string{}}
-	for _, item := range result.Items {
-		if item.ID != wire.ReadinessCatalogItem {
-			continue
+	var runtimeCode string
+	var catalogItem *wire.ReadinessItem
+	for i := range result.Items {
+		item := &result.Items[i]
+		switch item.ID {
+		case wire.ReadinessRuntime:
+			if item.State == wire.ReadinessFailed {
+				runtimeCode = item.Code
+			}
+		case wire.ReadinessCatalogItem:
+			catalogItem = item
 		}
-		if item.Code != "" {
-			catalog.reason = item.Code
+	}
+	if catalogItem != nil {
+		if catalogItem.Code != "" {
+			catalog.reason = catalogItem.Code
 		}
-		if item.State == wire.ReadinessOK && result.Catalog != nil {
+		if catalogItem.State == wire.ReadinessOK && result.Catalog != nil {
 			catalog.readState, catalog.reason = modelsReadOK, ""
 		}
-		break
+	}
+	// The daemon stops at a failed runtime check and leaves the catalog item
+	// as catalog_unavailable. Keep the runtime cause visible to settings views
+	// that explain why models could not be listed.
+	if catalog.readState == modelsReadFailed && (catalog.reason == "" || catalog.reason == wire.DSRErrorCatalogUnavailable) &&
+		(runtimeCode == wire.DSRErrorRuntimeUnsupported || runtimeCode == wire.DSRErrorRuntimeInstalling) {
+		catalog.reason = runtimeCode
 	}
 	if result.Catalog == nil {
 		return catalog

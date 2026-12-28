@@ -98,4 +98,63 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 		Catalog: &wire.ReadinessCatalog{Models: []wire.ReadinessModel{{ID: dshModel, Label: "Readiness label"}}},
 	}))
 	mcpCheck.Contains(t, request("GET", "/v1/model-options").Body.String(), "\"deepseek-flash\":\"Readiness label\"")
+	for _, runtimeCode := range []string{wire.DSRErrorRuntimeUnsupported, wire.DSRErrorRuntimeInstalling} {
+		mcpCheck.NoError(t, app.agentReadiness.store.Put(t.Context(), wire.AgentReadiness{
+			Version: 1, CheckID: "rd_catalog_" + runtimeCode, MachineID: dshMachine, Agent: "deepseek",
+			CheckedAt: time.Now().UnixMilli(), ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+			Items: []wire.ReadinessItem{
+				{ID: wire.ReadinessRuntime, State: wire.ReadinessFailed, Code: runtimeCode},
+				{ID: wire.ReadinessCatalogItem, State: wire.ReadinessFailed, Code: wire.DSRErrorCatalogUnavailable},
+			},
+		}))
+		var options struct {
+			ModelOptions []struct {
+				MachineID string   `json:"machineId"`
+				Agent     string   `json:"agent"`
+				ReadState string   `json:"readState"`
+				Reason    string   `json:"reason"`
+				Models    []string `json:"models"`
+			} `json:"modelOptions"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(request("GET", "/v1/model-options").Body.Bytes(), &options))
+		rowFound := false
+		for _, row := range options.ModelOptions {
+			if row.MachineID != dshMachine || row.Agent != "deepseek" {
+				continue
+			}
+			rowFound = true
+			mcpCheck.Equal(t, "failed", row.ReadState)
+			mcpCheck.Equal(t, runtimeCode, row.Reason)
+			mcpCheck.Equal(t, 0, len(row.Models))
+		}
+		mcpCheck.True(t, rowFound)
+		var fleet struct {
+			Machines []struct {
+				ID              string `json:"id"`
+				SupportedAgents []struct {
+					Name             string   `json:"name"`
+					ModelsReadState  string   `json:"modelsReadState"`
+					ModelsReadReason string   `json:"modelsReadReason"`
+					Models           []string `json:"models"`
+				} `json:"supportedAgents"`
+			} `json:"machines"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(request("GET", "/v1/fleet").Body.Bytes(), &fleet))
+		viewFound := false
+		for _, machine := range fleet.Machines {
+			if machine.ID != dshMachine {
+				continue
+			}
+			for _, agent := range machine.SupportedAgents {
+				if agent.Name != "deepseek" {
+					continue
+				}
+				viewFound = true
+				mcpCheck.Equal(t, "failed", agent.ModelsReadState)
+				mcpCheck.Equal(t, runtimeCode, agent.ModelsReadReason)
+				mcpCheck.Equal(t, 0, len(agent.Models))
+			}
+		}
+		mcpCheck.True(t, viewFound)
+	}
 }

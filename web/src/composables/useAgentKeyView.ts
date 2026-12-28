@@ -10,6 +10,7 @@ interface KeyRow {
   keySupport?: KeySupport
   models?: string[]
   modelsReadState?: 'ok' | 'reading' | 'failed' | 'never'
+  modelsReadReason?: string
 }
 
 export function useAgentKeyView(row: () => KeyRow | undefined | null, machineId: () => string) {
