@@ -114,7 +114,7 @@ type PluginDependency struct {
 	Name       LocalText `json:"name"`
 	MinVersion string    `json:"minVersion"`
 	Optional   bool      `json:"optional"`
-	// not_in_catalog|missing|untrusted|preparing|outdated|disabled|machine_offline|not_connected|tools_missing|ready
+	// not_in_catalog|missing|untrusted|preparing|outdated|failed|disabled|machine_offline|not_connected|tools_missing|ready
 	State        string      `json:"state"`
 	InstallID    string      `json:"installId,omitempty"`
 	Version      string      `json:"version,omitempty"`

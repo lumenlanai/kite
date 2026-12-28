@@ -33,7 +33,6 @@ const resultKey = (s: string): MessageKey => {
   return 'ops.result.failed'
 }
 const actorName = (a: OpsCallView) => (a.who.kind === 'me' ? t('ops.who.me') : a.who.kind === 'app' ? a.who.appName || a.who.name : a.who.name)
-const whereText = (a: OpsCallView) => a.who.actionName || (a.who.kind === 'me' ? t('ops.where.web') : '—')
 const riskTone = (r: OpsCallView['risk']): 'warn' | 'bad' | 'info' | 'neutral' => (r === 'cost' ? 'warn' : r === 'delete' ? 'bad' : r === 'write' ? 'info' : 'neutral')
 const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.resStatus !== 'ok' && ops.resStatus !== 'empty')
 </script>
@@ -78,8 +77,8 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
     <KTable v-else :columns="activityColumns" :rows="ops.calls" row-key="callId" :has-more="ops.hasMore" :loading="ops.loadingMore" @more="ops.more()">
       <template #cell-time="{ row }"><span class="k-dim k-nowrap">{{ opsTime(row.createdAt) }}</span></template>
       <template #cell-who="{ row }">{{ actorName(row) }}</template>
-      <template #cell-where="{ row }"><span class="k-dim">{{ whereText(row) }}</span></template>
-      <template #cell-what="{ row }">{{ row.toolLabel }}</template>
+      <template #cell-where="{ row }"><span class="k-dim">{{ ops.callWhere(row) }}</span></template>
+      <template #cell-what="{ row }">{{ ops.callWhat(row) }}</template>
       <template #cell-level="{ row }"><KTag small :tone="riskTone(row.risk)">{{ t(RISK_KEY[row.risk as OpsCallView['risk']]) }}</KTag></template>
       <template #cell-result="{ row }"><span :class="{ 'k-dim': row.status === 'succeeded' }">{{ t(resultKey(row.status)) }}</span></template>
       <template #empty><div data-testid="ops-act-empty">{{ t('ops.act.empty') }}</div></template>

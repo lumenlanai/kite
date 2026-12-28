@@ -210,12 +210,58 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(!KEY_LEAK.test(txt) && (lang === 'zh' ? /[一-鿿]/.test(txt) : !/[一-鿿]/.test(txt)), `${tag} 应用里漏文案键或混语言：${txt.slice(0, 120)}`)
     await page.screenshot({ path: path.join(out, `ops-${size}-${theme}-${lang}.png`) })
     if (size === 'narrow') {
+      // 窄屏：标题不竖排，左栏收成横条，主区里的卡片、标签与表格都不被底边截断。
+      const layout = await F.locator('body').evaluate(() => {
+        const box = (e) => { const b = e.getBoundingClientRect(); return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), r: +b.right.toFixed(1), b: +b.bottom.toFixed(1), h: +b.height.toFixed(1), w: +b.width.toFixed(1) } }
+        const title = document.querySelector('[data-testid="k-main-title"]')
+        const range = document.createRange()
+        range.selectNodeContents(title)
+        const head = box(document.querySelector('[data-testid="k-main"] .k-main-head'))
+        const whiteSpace = getComputedStyle(title).whiteSpace
+        const actions = [...document.querySelectorAll('[data-testid="k-main"] .k-main-actions button, [data-testid="k-main"] .k-main-actions .k-tag')].map(box)
+        return {
+          title: box(title), titleLines: range.getClientRects().length,
+          rail: box(document.querySelector('[data-testid="k-rail"]')),
+          main: box(document.querySelector('[data-testid="k-main"]')),
+          head, actions, whiteSpace,
+          top: box(document.querySelector('.ops-top')), tabs: box(document.querySelector('[data-testid="k-tabs"]')),
+          table: box(document.querySelector('[data-testid="k-table"]')),
+        }
+      })
+      check(layout.title.h <= 30 && layout.title.w >= 18 && layout.titleLines === 1 && layout.whiteSpace === 'nowrap', `${tag} 窄屏标题被挤成竖排或可换行：${JSON.stringify([layout.title, layout.whiteSpace])}`)
+      check(layout.rail.h <= 80, `${tag} 窄屏服务条占了太多高度：${layout.rail.h}`)
+      check(layout.actions.length >= 1 && layout.actions.every((a) => a.l >= layout.head.l - 1 && a.r <= layout.head.r + 1 && a.t >= layout.head.t - 1 && a.b <= layout.head.b + 1), `${tag} 窄屏标题栏按钮被裁切：${JSON.stringify([layout.head, layout.actions])}`)
+      check(layout.top.b <= layout.main.b + 1 && layout.tabs.b <= layout.main.b + 1 && layout.table.b <= layout.main.b + 1 && layout.table.h >= 80, `${tag} 窄屏主区内容被截断：${JSON.stringify(layout)}`)
       // 顶栏放不下时应用收进「更多」：打开菜单留一张图
       await page.locator(T('nav-more')).click()
       await page.locator('[role="menu"]').first().waitFor({ timeout: 5000 })
       await page.screenshot({ path: path.join(out, `more-${size}-${theme}-${lang}.png`) })
       await page.keyboard.press('Escape')
     }
+
+    // 拒绝「操作运维服务」后点「添加服务」：说清缺哪项权限并给直达「改权限」的入口；提示是浮层，390 宽也完整可见、不挤动布局。
+    await store(page, 'apps', (s) => { s.byInstall('ad_ops').plugin.permissions.app = [{ id: 'ops_view', state: 'allowed' }, { id: 'ops_act', state: 'denied' }] })
+    const beforeMissing = async () => ({ page: await rects(F, T('ops-page')), main: await rects(F, T('k-main')), host: await rects(page, T('app-frame')) })
+    const before = await beforeMissing()
+    await F.locator(T('ops-add')).click()
+    const missing = F.locator(T('k-toast')).last()
+    await missing.waitFor({ timeout: 5000 })
+    const missingText = (await missing.innerText()).replace(/\s+/g, ' ')
+    check(missingText.includes(lang === 'zh' ? '缺少「操作运维服务」权限' : 'Missing the “Make changes in connected services” permission'), `${tag} 缺权限提示没写清缺哪项权限：${missingText}`)
+    const actionLabel = (await F.locator(T('k-toast-act')).last().innerText()).trim()
+    check(actionLabel === (lang === 'zh' ? '改权限' : 'Change permission'), `${tag} 缺权限提示没有直达「改权限」的入口：${actionLabel}`)
+    const tip = await missing.evaluate((e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } })
+    const [[, , fw, fh]] = await rects(page, T('app-frame'))
+    check(tip.l >= -1 && tip.r <= fw + 1 && tip.t >= -1 && tip.b <= fh + 1, `${tag} 缺权限提示超出应用可见区域：${JSON.stringify([tip, [fw, fh]])}`)
+    await page.waitForTimeout(200)
+    check(same(before, await beforeMissing()), `${tag} 缺权限提示出现后应用主体或宿主布局被挤动`)
+    await page.screenshot({ path: path.join(out, `ops-missing-permission-${size}-${theme}-${lang}.png`) })
+    await F.locator(T('k-toast-act')).last().click()
+    await page.locator(T('app-permission-dialog')).waitFor({ timeout: 5000 })
+    await page.waitForTimeout(250)
+    await page.locator(T('app-permission-close')).click()
+    await page.locator(T('app-permission-dialog')).waitFor({ state: 'detached', timeout: 5000 })
+    await store(page, 'apps', (s) => { s.byInstall('ad_ops').plugin.permissions.app = [{ id: 'ops_view', state: 'allowed' }, { id: 'ops_act', state: 'allowed' }] })
 
     // 顶部的提示浮在导航上：被它盖住的地方点下去仍是导航；鼠标停在上面照样到时间消失；前后顶栏与应用区不动
     const bars = async () => [await rects(page, '.topbar'), await rects(page, T('app-frame'))]

@@ -204,6 +204,7 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "resume_after_drain_not_run", "resume_after_drain_updated", "roster_write_retry"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
+	t.Run("forced upgrade abandonment", testForcedUpgradeAbandonment)
 	t.Run("partial_list_write", func(t *testing.T) {
 		const machine, to = "m1", "v9.9.9"
 		a := newTestApp()
@@ -799,7 +800,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 				frames.wait(t, isForce, 5*time.Second) // D-UPD 2.2: the first known heartbeat sends Force
 			} else {
-				_, frames = dialShutdownDaemon(t, a, machine, from, nil)
+				_, frames = dialShutdownDaemonHello(t, a, machine, from, nil, wire.Hello{UpgradeInProgress: true})
 				waitFor(t, func() bool { m, _ := a.registry.Get(machine); return m.UpgradeBlockersKnown }, "second replacement heartbeat was not applied")
 			}
 			noFurtherForce(frames) // exactly one Force on the first reconnect, none on the second
@@ -942,15 +943,20 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 }
 func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []string, caps ...string) (*websocket.Conn, *daemonFrameLog) {
 	t.Helper()
+	return dialShutdownDaemonHello(t, a, machine, version, failed, wire.Hello{}, caps...)
+}
+
+func dialShutdownDaemonHello(t *testing.T, a *App, machine, version string, failed []string, overrides wire.Hello, caps ...string) (*websocket.Conn, *daemonFrameLog) {
+	t.Helper()
 	prev, _ := a.hub.DaemonConn(machine)
 	conn := openDaemonWS(t, a, machine)
-	hello, _ := wire.NewFrame(wire.TypeHello, wire.Hello{
-		MachineID: machine, Hostname: "test", Version: version, FailedVersions: failed,
-		Caps:               append([]string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2}, caps...),
-		HasRunningSessions: true, ResumableSessions: []string{"sLead", "sSolo", "sWait", "sMember"},
-	})
+	payload := overrides
+	payload.MachineID, payload.Hostname, payload.Version, payload.FailedVersions = machine, "test", version, failed
+	payload.Caps = append([]string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2}, caps...)
+	payload.HasRunningSessions, payload.ResumableSessions = true, []string{"sLead", "sSolo", "sWait", "sMember"}
+	hello, _ := wire.NewFrame(wire.TypeHello, payload)
 	writeDaemonFrame(t, conn, hello)
-	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true, UpgradeInProgress: payload.UpgradeInProgress}))
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		// The previous connection may report the same version: return only once this one is current and its heartbeat applied.
 		current, ok := a.hub.DaemonConn(machine)

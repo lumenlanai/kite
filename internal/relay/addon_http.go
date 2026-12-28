@@ -4,7 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
@@ -501,6 +506,105 @@ func (a *App) httpAddonIcon(c *gin.Context) {
 	c.Data(http.StatusOK, icon.Type, icon.Body)
 }
 
+// storeLocalAddonArtifact keeps a verified package under the relay's addon
+// directory so a later machine reconnection or restart can reuse it without
+// reading the plugin directory or downloading it again.
+func (a *App) storeLocalAddonArtifact(digest string, data []byte) {
+	if a.cfg.addonDir == "" || !addonDigest(digest) || !addonMatchesDigest(data, digest) {
+		return
+	}
+	dir := filepath.Join(a.cfg.addonDir, "cache")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".package-*.tmp")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(name)
+		return
+	}
+	if err := os.Rename(name, filepath.Join(dir, strings.ToLower(digest)+".zip")); err != nil {
+		_ = os.Remove(name)
+	}
+}
+
+// readCachedAddonArtifact returns a package downloaded and verified earlier.
+// Only readAddonArtifact, reached after the revocation check, reads this cache;
+// the offline preload fallback reads admin-placed files outside cache/ only.
+func (a *App) readCachedAddonArtifact(digest string) ([]byte, bool) {
+	if a.cfg.addonDir == "" || !addonDigest(digest) {
+		return nil, false
+	}
+	handle, err := os.Open(filepath.Join(a.cfg.addonDir, "cache", strings.ToLower(digest)+".zip"))
+	if err != nil {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(handle, addonArchiveLimit+1))
+	_ = handle.Close()
+	if err != nil || len(data) > addonArchiveLimit || !addonMatchesDigest(data, digest) {
+		return nil, false
+	}
+	return data, true
+}
+
+func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([]byte, error) {
+	if !addonDigest(artifact.SHA256) {
+		return nil, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	if data, found := a.readLocalAddonArtifact(artifact.SHA256); found {
+		return data, nil
+	}
+	if data, found := a.readCachedAddonArtifact(artifact.SHA256); found {
+		return data, nil
+	}
+	origin, err := url.Parse(artifact.URL)
+	if err != nil || !officialAddonOrigin(origin) {
+		return nil, addonProblem{Code: "plugin_signature_invalid"}
+	}
+	client := *a.addonDownload()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !officialAddonOrigin(req.URL) || len(via) >= 10 {
+			return addonsig.ErrInvalid
+		}
+		return nil
+	}
+	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit, "user")
+	if err != nil {
+		return nil, errMCPUpstreamDenied
+	}
+	if !addonMatchesDigest(data, artifact.SHA256) {
+		return nil, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	a.storeLocalAddonArtifact(artifact.SHA256, data)
+	return data, nil
+}
+
+// readLocalAddonArtifact looks up an administrator-placed package by digest in
+// KITE_ADDON_DIR and its preload folder; it never reads the automatic cache/.
+func (a *App) readLocalAddonArtifact(digest string) ([]byte, bool) {
+	if a.cfg.addonDir == "" || !addonDigest(digest) {
+		return nil, false
+	}
+	file := strings.ToLower(digest) + ".zip"
+	for _, name := range []string{file, filepath.Join("preload", file)} {
+		handle, err := os.Open(filepath.Join(a.cfg.addonDir, name))
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(handle, addonArchiveLimit+1))
+		_ = handle.Close()
+		if err == nil && len(data) <= addonArchiveLimit && addonMatchesDigest(data, digest) {
+			return data, true
+		}
+	}
+	return nil, false
+}
+
 func (a *App) httpAddonPackage(c *gin.Context) {
 	machine, err := a.authn.Verify(bearerToken(c.Request))
 	if err != nil || machine.MachineID == "" {
@@ -543,12 +647,21 @@ func (a *App) httpAddonPackage(c *gin.Context) {
 		}
 	}
 	if artifact.SHA256 == "" {
-		if index == nil {
+		installed, release, found, err := a.addons.installedArtifact(c.Request.Context(), digest)
+		if err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		if found {
+			artifact, owner = installed, release
+		} else if index == nil {
 			if body, found := a.readLocalAddonArtifact(digest); found {
 				c.Data(http.StatusOK, "application/zip", body)
 				return
 			}
 		}
+	}
+	if artifact.SHA256 == "" {
 		c.Status(http.StatusNotFound)
 		return
 	}

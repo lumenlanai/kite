@@ -102,7 +102,7 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
           <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" @changed="onUpdateChanged" />
           <template v-else-if="sel">
             <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" :plugins="list ?? []" @act="act" />
-            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" :key-name="keys[sel.installId]?.name" :key-busy="opening === sel.installId" @act="act" @policy="setPolicy" @peek-key="key.peek" @dep="onDep" @changed="replace" />
+            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" :installed="list ?? []" :key-name="keys[sel.installId]?.name" :key-busy="opening === sel.installId" @act="act" @policy="setPolicy" @peek-key="key.peek" @dep="onDep" @changed="replace" />
           </template>
         </div>
       </div>

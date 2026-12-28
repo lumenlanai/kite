@@ -954,3 +954,56 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   await vi.waitFor(() => expect(saved()).toEqual({ ...tiers, write: 'off', cost: 'off', delete: 'off' }))
   await vi.waitFor(() => expect([chosen(), toasts()]).toEqual([['direct', 'off', 'off', 'off', 'ask'], ['「没标级别」没改成，稍后再试']]))
 })
+
+it('安装失败的插件在目录列表、详情和依赖里都写安装失败，不写成已下载或已停用（中英双语）', async () => {
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  const { useSettingsUiStore } = await import('../../stores/settingsUi')
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/apps/ops', '/trust'].map((path) => ({ path, component: { template: '<div />' } })) })
+  await router.push('/')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  store = store.map((x) => (x.installId === 'ad_a' ? { ...x, state: 'failed', retryable: true } : x))
+  store.push(base({
+    installId: 'ad_app', name: 'app', displayName: lt('产品交付', 'Product Delivery'), category: 'product', source: 'builtin',
+    dependencies: [{ plugin: 'alpha', name: lt('甲云', 'Cloud A'), minVersion: '1.0.0', optional: false, state: 'disabled', installId: 'ad_a', version: '1.0.0', purpose: lt('用到它', 'Uses it') }],
+  }))
+  w = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await wait(50)
+  await vi.waitFor(() => expect($(tid('plugins-ready'))).not.toBeNull())
+
+  // 「全部」里已下载但安装失败：写安装失败，不写已下载；「已下载」列表的说明行也明确写安装失败；点进去仍是这一项的详情。
+  await clickTab(1)
+  expect($(tid('plugins-row-ad_a'))!.textContent).toContain('安装失败')
+  expect($(tid('plugins-row-ad_a'))!.textContent).not.toContain('已下载')
+  await clickTab(0)
+  const alpha = $(tid('plugins-find-alpha'))!
+  expect(alpha.querySelector('.pvo-mark')!.textContent).toContain('安装失败')
+  expect(alpha.textContent).not.toContain('已下载')
+  await click(tid('plugins-find-alpha'))
+  expect($(tid('plugin-state'))!.textContent).toBe('安装失败')
+  expect($(tid('plugin-note'))!.textContent).toContain('上次没装上，可以重试或移除。')
+  await click(tid('plugins-crumb-root'))
+
+  // 应用的依赖列表：服务端按「先停用」给的 disabled 遇到 failed 改说安装失败，并带到这一项的详情处理。
+  await router.push('/?settings=plugins&plugin=ad_app')
+  await wait(10)
+  const dep = () => $(tid('plugin-dep-alpha'))!
+  expect(dep().textContent).toContain('安装失败')
+  expect(dep().textContent).not.toContain('已停用')
+  expect($(tid('plugin-dep-go-alpha'))!.textContent).toBe('去处理')
+  await click(tid('plugin-dep-go-alpha'))
+  await wait(10)
+  expect($(tid('plugin-detail'))).not.toBeNull()
+  expect($(tid('plugin-state'))!.textContent).toBe('安装失败')
+
+  // 英文也一致，且不混中文。
+  await router.push('/?settings=plugins&plugin=ad_app')
+  await wait(10)
+  locale.value = 'en'
+  await wait(10)
+  expect(dep().textContent).toContain('Install failed')
+  expect(dep().textContent).not.toContain('Turned off')
+  expect(dep().textContent).not.toMatch(/[一-鿿]/)
+  expect($(tid('plugin-dep-go-alpha'))!.textContent).toBe('Review')
+})

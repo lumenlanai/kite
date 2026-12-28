@@ -84,7 +84,8 @@ const isUrl = computed(() => looksLikeInstallUrl(query.value))
 const c = props.catalog
 const cats: AddCategory[] = ['all', ...CATALOG_CATEGORIES]
 const shown = computed<CatalogCategory[]>(() => (category.value === 'all' ? CATALOG_CATEGORIES : [category.value]))
-function openListing(x: PluginListing) { const id = c.installedId(x); if (id) emit('pick', id); else emit('install', x) }
+const failedOf = (x: PluginListing) => c.installedOf(x)?.state === 'failed'
+function openListing(x: PluginListing) { const p = c.installedOf(x); if (p) emit('pick', p.installId); else emit('install', x) }
 
 // ── 一个滚动体：记住离开时的位置；搜索结果滚到底取下一页 ──
 const scrollEl = ref<HTMLElement | null>(null)
@@ -166,10 +167,13 @@ function toFind() {
             <p v-else-if="!c.results.items.length" class="pvo-none">{{ pt('plugins.find.noMatch') }}</p>
             <template v-else>
               <div class="pvo-grid" role="list">
-                <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x) }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x), failed: failedOf(x) }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                   <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                   <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
-                  <span v-if="c.installedId(x)" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                  <template v-if="c.installedId(x)">
+                    <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
+                    <span v-else class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                  </template>
                   <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>
                 </div>
                 <span v-if="c.results.loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
@@ -189,10 +193,13 @@ function toFind() {
               <p v-else-if="!c.sections[k].items.length" class="pvo-none">{{ pt('plugins.find.catEmpty') }}</p>
               <template v-else>
                 <div class="pvo-grid" role="list">
-                  <div v-for="x in c.sections[k].items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x) }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                  <div v-for="x in c.sections[k].items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x), failed: failedOf(x) }" :data-testid="`plugins-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                     <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                     <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
-                    <span v-if="c.installedId(x)" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                    <template v-if="c.installedId(x)">
+                      <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
+                      <span v-else class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                    </template>
                     <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>
                   </div>
                   <span v-if="c.sections[k].loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
@@ -289,6 +296,7 @@ function toFind() {
 .pvo-app { margin-left: 6px; padding: 0 6px; border: 1px solid var(--azure-soft); border-radius: 5px; color: var(--azure-ink); font-size: 11px; font-style: normal; font-weight: 500; vertical-align: 1px; }
 .pvo-mark { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .pvo-mark .wb-ico { width: 12px; height: 12px; }
+.pvo-mark[data-tone='bad'] { border-color: color-mix(in srgb, var(--vermilion) 40%, transparent); color: var(--verm-ink); }
 .pvo-url { font-family: var(--mono, ui-monospace, monospace); }
 .pvo-note { margin: 6px 12px 0; color: var(--ink-faint); font-size: 12px; line-height: 1.6; line-break: strict; text-wrap: pretty; }
 .pvo-more { display: block; margin: 6px 0 0 12px; padding: 4px 8px; border: 0; border-radius: 7px; background: none; color: var(--azure-ink); font: inherit; font-size: 12.5px; cursor: pointer; }

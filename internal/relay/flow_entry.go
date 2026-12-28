@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,7 +20,9 @@ import (
 
 const (
 	flowJobEvery  = 30 * time.Second
+	flowJobRetry  = time.Second // first wait after a busy or not-started refusal
 	flowLogOutput = "output"
+	flowLogExit   = "exit" // text is the script's nonzero exit code
 )
 
 var errFlowStepMoved = errors.New("flow step is no longer waiting to be sent")
@@ -29,6 +32,7 @@ type flowEntryMark struct {
 	Dispatched bool `json:"dispatched,omitempty"` // the computer may have the job
 	Missing    bool `json:"missing,omitempty"`    // it says it has no such job
 	Retryable  bool `json:"retryable,omitempty"`  // the script reported being rate limited
+	BusyRetry  int  `json:"busyRetry,omitempty"`  // consecutive busy or not-started refusals
 }
 
 func flowMark(row flowRunStep) (mark flowEntryMark) {
@@ -114,6 +118,7 @@ func (a *App) driveEntry(ctx context.Context, run flowRun, frozen flowFrozen, st
 		return wake(row.NextCheckAt), nil
 	}
 	code := wire.FlowReasonStepFailed
+	busyRetry := flowMark(row).BusyRetry
 	if job, err := flowJobFor(run, frozen, steps, step, row); err == nil {
 		if code, err = a.dispatchFlowJob(ctx, job); err != nil {
 			return wake(now + flowTick.Milliseconds()), err
@@ -132,7 +137,9 @@ func (a *App) driveEntry(ctx context.Context, run flowRun, frozen flowFrozen, st
 			t.pause(code)
 			return nil
 		}
-		row.NextCheckAt = t.now + flowJobEvery.Milliseconds()
+		if flowMark(*row).BusyRetry == busyRetry {
+			row.NextCheckAt = t.now + flowJobEvery.Milliseconds()
+		}
 		return nil
 	})
 }
@@ -208,6 +215,30 @@ func (j flowRunJobs) FlowJobMissing(ctx context.Context, job flowJobStep) error 
 	})
 }
 
+// RetryFlowJob makes a refused attempt due again soon. The wait doubles up to
+// the ordinary check interval so a computer that stays busy is not hammered.
+func (j flowRunJobs) RetryFlowJob(ctx context.Context, job flowJobStep) (delay time.Duration, err error) {
+	err = j.whileOpen(ctx, job, func(t *flowTx, _ wire.FlowStep, row *flowRunStep) error {
+		mark := flowMark(*row)
+		mark.Dispatched = false
+		mark.BusyRetry++
+		delay = flowJobRetryDelay(mark.BusyRetry)
+		row.Output = mark.encode()
+		row.NextCheckAt = t.now + delay.Milliseconds()
+		t.lookAtOnce()
+		return nil
+	})
+	return delay, err
+}
+
+func flowJobRetryDelay(attempt int) time.Duration {
+	delay := flowJobRetry
+	for i := 1; i < attempt && delay < flowJobEvery; i++ {
+		delay *= 2
+	}
+	return min(delay, flowJobEvery)
+}
+
 // flowOutputEnd keeps the end of a script's output, where it says what happened.
 func flowOutputEnd(text string) string {
 	if len(text) > flowLogLineBytes {
@@ -224,6 +255,9 @@ func (j flowRunJobs) SettleFlowJob(ctx context.Context, job flowJobStep, result 
 		t.lookAtOnce()
 		if result.Tail != "" {
 			t.events = append(t.events, wire.FlowEvent{StepID: row.StepID, Level: flowLogOutput, Text: flowOutputEnd(result.Tail)})
+		}
+		if result.ExitCode != nil && *result.ExitCode != 0 {
+			t.events = append(t.events, wire.FlowEvent{StepID: row.StepID, Level: flowLogExit, Text: strconv.Itoa(*result.ExitCode)})
 		}
 		row.Output = nil
 		switch {

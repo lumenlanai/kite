@@ -465,6 +465,18 @@ func testAppDependencies(t *testing.T) {
 	mcpCheck.Equal(t, "lorry:disabled kettle:ready", dependencyStateList(blocked.Dependencies))
 	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, path, gin.H{"state": "active"}).Code)
 	mcpCheck.Equal(t, "ready", view(id).AppState)
+	// A failed dependency is reported as failed, not as switched off.
+	failedLorry, err := app.addons.getInstall(t.Context(), lorry.ID)
+	mcpCheck.NoError(t, err)
+	previous := failedLorry.UpdatedAtMS
+	failedLorry.State, failedLorry.Code = "failed", mcpNullableString("host_storage_failed")
+	mcpCheck.NoError(t, app.addons.updateInstall(t.Context(), failedLorry, previous, nil))
+	mcpCheck.Equal(t, "blocked", view(id).AppState)
+	mcpCheck.Equal(t, "lorry:failed kettle:ready", dependencyStateList(view(id).Dependencies))
+	restored := failedLorry
+	restored.State, restored.Code = "active", sql.NullString{}
+	mcpCheck.NoError(t, app.addons.updateInstall(t.Context(), restored, previous+1, nil))
+	mcpCheck.Equal(t, "ready", view(id).AppState)
 
 	// An agent is shown the apps on the card, and a card that no longer lists
 	// them all is refused.
@@ -591,7 +603,7 @@ func testPreparingDependency(t *testing.T, app *App, web relaytest.Client, view 
 	mcpCheck.Equal(t, "winch:preparing", dependencyStateList(view(waiting.Plugin.InstallID).Dependencies))
 	close(held)
 	awaitAddonState(t, app, started.Plugin.InstallID, "failed")
-	mcpCheck.Equal(t, "winch:disabled", dependencyStateList(view(waiting.Plugin.InstallID).Dependencies))
+	mcpCheck.Equal(t, "winch:failed", dependencyStateList(view(waiting.Plugin.InstallID).Dependencies))
 	down.Store(false)
 	_, retried := installLoopApp(t, web, "loopretry", "winch-retry", "", "")
 	mcpCheck.Equal(t, "installed winch:done loopretry:done", stepStatuses(retried))

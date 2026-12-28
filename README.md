@@ -74,7 +74,7 @@ Kite 把行动和会话的读写能力做成了 MCP 工具（见 `mcptools/`）�
 
 自己搭一套需要提前准备好一个带 HTTPS 证书的域名和 nginx，配好站点后启动 `kite-relay`，再在你自己的每台电脑上安装并接入 `kite-daemon`。还需要一个 MySQL 数据库（版本见 `deployments/mysql-version`，当前为 `8.0.13`），relay 首次启动时自动建表。不配数据库时 relay 只能用来开发调试：接不了电脑，重启后数据全部丢失。
 
-第一次启动 relay 之前，**必须**生成并配置两把加密密钥 `KITE_RELAY_ENCRYPTION_KEY` 和 `KITE_RELAY_SECRET_HMAC_KEY`（各是 32 字节随机数的 base64，用 `openssl rand -base64 32` 分别生成两个不同的值）。两把都配上，网页里填的密钥才会加密保存；缺任何一把都会明文存进数据库。请把这两个值另外妥善备份：**丢了或改了，已经保存的密钥就再也读不出来**，只能让使用者重新填写。具体步骤见 [deployments/agent-setup.md](deployments/agent-setup.md) 第 3.3 节。
+第一次启动 relay 之前，**必须**生成并配置两把加密密钥 `KITE_RELAY_ENCRYPTION_KEY` 和 `KITE_RELAY_SECRET_HMAC_KEY`（各是 32 字节随机数的 base64，用 `openssl rand -base64 32` 分别生成两个不同的值）。两把都配上，网页里填的密钥才会加密保存；缺任何一把都会明文存进数据库。请把这两个值另外妥善备份：**丢了或改了，已经保存的密钥就再也读不出来**，只能让使用者重新填写。新装的自托管站点还应设置 `KITE_RELAY_OP_PASSWORD_REQUIRED=true`，让高危操作要求操作密码；此前部署的站点保持原设置即可。具体步骤见 [deployments/agent-setup.md](deployments/agent-setup.md) 第 3.3 节。
 
 插件页列出的插件来自插件目录：在 relay 上设 `KITE_ADDON_INDEX_URL`，默认地址就是 [`internal/relay/.env.example`](internal/relay/.env.example) 里那一行。relay 启动时、之后每 6 小时以及检查更新时经 HTTPS 读取目录与签名，安装或更新插件时下载目录里指向的插件包，不发送账号或对话内容。可改成别的目录；留空即关闭。此前部署的站点升级后要自己加上这一项并重启 relay。
 
