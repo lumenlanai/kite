@@ -276,6 +276,7 @@ func (a *App) hnRecipientEnded(sessionID string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.busySince, sessionID)
+	delete(q.issued, sessionID)
 	if r, ok := q.retry[sessionID]; ok {
 		r.next = time.Time{}
 		q.retry[sessionID] = r

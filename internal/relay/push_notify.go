@@ -10,6 +10,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/wire"
 )
 
 const pushDispatchContractVersion = ext.PushDispatchContractVersion
@@ -39,6 +40,7 @@ type pushAttentionInput struct {
 	dedupeKey       string
 	actionProjectID string
 	target          attentionTarget
+	decisionID      string
 }
 
 func (a *App) pushAttentionTo(in pushAttentionInput) {
@@ -59,8 +61,13 @@ func (a *App) pushAttentionTo(in pushAttentionInput) {
 	if in.actionProjectID != "" {
 		deeplink, threadID = kiteActionDeeplink(in.actionProjectID), "action:"+in.actionProjectID
 	}
+	var target wire.NotificationTarget
+	if in.decisionID != "" {
+		card := notify.Target{Kind: "decision", DecisionID: in.decisionID, SessionID: in.sessionID}
+		deeplink, target = card.AppRoute(), wire.NotificationTarget(card)
+	}
 	a.pushNotifier.Dispatch(pushEvent{
-		UserID: in.owner, Product: "kite", NotifType: notifType,
+		UserID: in.owner, Product: "kite", NotifType: notifType, Target: target,
 		Title: title, Body: body,
 		Deeplink: deeplink, DedupeKey: in.dedupeKey,
 		ThreadID: threadID, BadgeDelta: 1, TS: time.Now().Unix(),

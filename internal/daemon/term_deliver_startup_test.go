@@ -379,6 +379,21 @@ func TestClaudeMessageSentWhileStarting(t *testing.T) {
 			t.Fatalf("下一条应干净发出：输入框 = %q，发出 = %q", box, sent)
 		}
 	})
+	// 启动期已经贴过的提醒，同编号换了正文重送：仍按贴过的那份发出，只发一遍。
+	run("贴过的提醒换了正文", true, func(t *testing.T, r *slowInputRig) {
+		notice := func(text, generation string) {
+			r.dispatch(wire.TypeMemberNotice, wire.MemberNotice{SessionID: slowInputSID, NoticeID: "notice:host:1", Text: text, Generation: generation})
+		}
+		notice(body, "g1")
+		r.pass(3 * time.Second)
+		r.be.read(true, false)
+		r.pass(time.Second)
+		notice(body+"（已更新）", "g2")
+		r.pass(12 * time.Second)
+		if box, sent := r.be.screen(); box != "" || !slices.Equal(sent, []string{body}) {
+			t.Fatalf("输入框 = %q，发出 = %q，应只发出 %q", box, sent, body)
+		}
+	})
 	// 不是刚启动的，照旧报没送成。
 	run("起来很久了", false, func(t *testing.T, r *slowInputRig) {
 		r.pass(31 * time.Second)
