@@ -255,7 +255,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	modelOption, effortOption := meta.model, meta.effort
 	var team daemonext.DSHSelection
 	var teamModel string
-	launchProvider, launchModel, hasLaunch := dshModelPair(meta.launchModel)
+	_, _, hasLaunch := dshModelPair(meta.launchModel)
 	if managed != nil && p.cfg.ContainerChannel == "team" {
 		gateway := p.runtimeKeys.gateway.Load()
 		if gateway == nil {
@@ -283,20 +283,12 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		cleanupPatch = selection.cleanup
 		cmd.Args = append(cmd.Args, selection.model...)
 	} else if managed != nil {
-		if !resume && modelOption != "" {
-			launchProvider, launchModel, hasLaunch = "deepseek-official", modelOption, true
-			if _, id, ok := dshModelPair(modelOption); ok {
-				launchModel = id
-			}
+		var cleanup func()
+		hasLaunch, cleanup, err = dshManagedACPPatch(startCtx, cmd, meta.vendor, spec.ExtraArgs, &managed.launch, keyResult.Identity.Source == "key", resume, modelOption, &meta.launchModel)
+		if err != nil {
+			return err
 		}
-		if patch := dshACPPatch(startCtx, cmd, meta.vendor, spec.ExtraArgs, &managed.launch, keyResult.Identity.Source == "key", hasLaunch, launchProvider, launchModel); len(patch) > 0 {
-			var args []string
-			args, cleanupPatch, err = stageDSHPatch("", patch)
-			if err != nil {
-				return err
-			}
-			cmd.Args = append(cmd.Args, args...)
-		}
+		cleanupPatch = cleanup
 	}
 	if err := startCtx.Err(); err != nil {
 		return err
@@ -473,7 +465,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}
 	if managed != nil {
-		if resume && hasLaunch {
+		if resume && (hasLaunch || p.cfg.ContainerChannel != "team" && s.dshModelIsLegacy()) {
 			s.mu.Lock()
 			current := s.modelRawLocked()
 			s.mu.Unlock()

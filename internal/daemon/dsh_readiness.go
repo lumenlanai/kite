@@ -52,8 +52,12 @@ func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managed
 	}
 	defer os.RemoveAll(cwd)
 	args := []string{"--profile", "acp"}
+	patch := dshACPDefaultPatch(key.Env, cwd)
 	if key.Identity.Source == "key" {
-		patchArgs, cleanupPatch, err := stageDSHPatch("", dshSavedKeyPatch(headlessSelectionSource{ctx: parent, dir: cwd, env: key.Env, profile: "acp", savedKey: true, launch: &launch, dumpTimeout: 5 * time.Second}))
+		patch = append(patch, dshSavedKeyPatch(headlessSelectionSource{ctx: parent, dir: cwd, env: key.Env, profile: "acp", savedKey: true, launch: &launch, dumpTimeout: 5 * time.Second})...)
+	}
+	if len(patch) > 0 {
+		patchArgs, cleanupPatch, err := stageDSHPatch("", patch)
 		if err != nil {
 			return nil, err
 		}
