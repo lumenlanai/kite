@@ -103,8 +103,9 @@ func (l *RelayLink) probeReadinessCatalog(parent context.Context, launch managed
 }
 
 func checkReadinessNode(ctx context.Context, launch managedLaunch, nodeVersion string) error {
-	if launch.Source == dshSourceLocked || launch.Source == dshSourceRetained {
-		// 保留的旧包按它自己记录的 NodeVersion 核对，仍须通过真实可执行文件自检。
+	if launch.Source == dshSourceRetained {
+		// 保留的旧包按它自己记录的 NodeVersion 核对，仍须通过真实可执行文件自检；
+		// 锁定版本继续核对编译期 m.lock.Node.Version。
 		nodeVersion = launch.NodeVersion
 	}
 	if launch.RuntimeVersion == "" || nodeVersion == "" {
@@ -141,12 +142,6 @@ func checkReadinessLaunch(ctx context.Context, m *dshManager, launch *managedLau
 		return nil
 	}
 	return checkReadinessRuntime(ctx, *launch, m.lock.Node.Version)
-}
-
-func sameReadinessLaunch(a, b managedLaunch) bool {
-	return a.Source == b.Source && a.Exe == b.Exe && a.PairID == b.PairID &&
-		a.NodeDir == b.NodeDir && a.DSHDir == b.DSHDir &&
-		a.RuntimeVersion == b.RuntimeVersion && a.NodeVersion == b.NodeVersion
 }
 
 // checkReadinessOverride checks the executable named by KITE_DSH_BIN itself.
@@ -241,28 +236,16 @@ func (l *RelayLink) handleReadinessCheck(req wire.AgentReadinessCheck) {
 	}()
 	m := dshManaged()
 	if !req.KeyBalanceOnly {
-		item, launch, ready := dshRuntimeReadiness(ctx, m)
+		item, launch, lock, ready := dshRuntimeReadinessLocked(ctx, m)
 		result.Items[0] = item
+		if lock != nil {
+			defer func() { _ = lock.Close() }()
+		}
 		if !ready || l.runtimeKeys == nil {
 			return
 		}
-		// Hold the shared lock during key probes and use only the checked pair.
-		// An upgrade-on-use started by the first probe can switch the pair in
-		// between: validate the newly resolved pair before probing with it.
-		_, current, lock := dshReadinessLaunch(ctx, m)
-		if lock == nil {
-			return
-		}
-		defer func() { _ = lock.Close() }()
-		if !sameReadinessLaunch(current, launch) {
-			if err := checkReadinessLaunch(ctx, m, &current); err != nil {
-				result.Items[0] = wire.ReadinessItem{ID: wire.ReadinessRuntime, State: wire.ReadinessFailed, Code: wire.DSRErrorRuntimeUnsupported}
-				return
-			}
-			result.Items[0].State, result.Items[0].Code = wire.ReadinessOK, ""
-			result.Items[0].Detail = &wire.ReadinessDetail{Version: current.RuntimeVersion}
-		}
-		l.probeReadinessKeys(ctx, req, current, &result)
+		// Keep the same shared lock held from runtime self-check through key probes.
+		l.probeReadinessKeys(ctx, req, launch, &result)
 		return
 	}
 	_, launch, lock := dshReadinessLaunch(ctx, m)
@@ -283,19 +266,29 @@ func (l *RelayLink) handleReadinessCheck(req wire.AgentReadinessCheck) {
 	}
 }
 
-func dshRuntimeReadiness(ctx context.Context, m *dshManager) (wire.ReadinessItem, managedLaunch, bool) {
+// dshRuntimeReadinessLocked resolves and self-checks the runtime while holding
+// rt/.lock. It returns the held lock whenever dshReadinessLaunch acquired one;
+// callers must close it.
+func dshRuntimeReadinessLocked(ctx context.Context, m *dshManager) (wire.ReadinessItem, managedLaunch, *runtimeLock, bool) {
 	item, launch, lock := dshReadinessLaunch(ctx, m)
 	if lock == nil {
-		return item, managedLaunch{}, false
+		return item, managedLaunch{}, nil, false
 	}
-	defer func() { _ = lock.Close() }()
 	if err := checkReadinessLaunch(ctx, m, &launch); err != nil {
 		item.Code = wire.DSRErrorRuntimeUnsupported
-		return item, managedLaunch{}, false
+		return item, managedLaunch{}, lock, false
 	}
 	item.State, item.Code = wire.ReadinessOK, ""
 	item.Detail = &wire.ReadinessDetail{Version: launch.RuntimeVersion}
-	return item, launch, true
+	return item, launch, lock, true
+}
+
+func dshRuntimeReadiness(ctx context.Context, m *dshManager) (wire.ReadinessItem, managedLaunch, bool) {
+	item, launch, lock, ready := dshRuntimeReadinessLocked(ctx, m)
+	if lock != nil {
+		defer func() { _ = lock.Close() }()
+	}
+	return item, launch, ready
 }
 
 func dshReadinessLaunch(ctx context.Context, m *dshManager) (wire.ReadinessItem, managedLaunch, *runtimeLock) {
@@ -310,6 +303,8 @@ func dshReadinessLaunch(ctx context.Context, m *dshManager) (wire.ReadinessItem,
 	lock, err := lockRuntimeFile(ctx, filepath.Join(filepath.Dir(m.root), "rt", ".lock"), false, false)
 	if err != nil || lock == nil {
 		if state, _ := m.State(); state == wire.AgentInstalling {
+			item.Code = wire.DSRErrorRuntimeInstalling
+		} else if m.runtime != nil && m.runtime.info().State == wire.AgentInstallStateUpdating {
 			item.Code = wire.DSRErrorRuntimeInstalling
 		} else {
 			item.State, item.Code = wire.ReadinessUnknown, wire.DSRErrorCheckUnavailable

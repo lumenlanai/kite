@@ -192,22 +192,55 @@ func TestDSHRuntimeReadinessRejectsBelowMinOrIncompleteRetainedPair(t *testing.T
 			t.Cleanup(func() { dshManagerMu.Lock(); dshManagerInst = previous; dshManagerMu.Unlock() })
 			// Keep resolveManagedLaunch from starting a background repair during
 			// the assertion; this test only checks that selection rejects it.
+			ctx := t.Context()
 			r.manager.mu.Lock()
 			r.repairPending = true
+			r.upgradeOnUse = true
+			r.lifetime = ctx
 			r.manager.mu.Unlock()
 
-			item, _, ready := dshRuntimeReadiness(t.Context(), r.manager)
+			item, _, ready := dshRuntimeReadiness(ctx, r.manager)
 			if ready || item.State != wire.ReadinessFailed || item.Code != wire.DSRErrorRuntimeMissing {
 				t.Fatalf("invalid retained pair was accepted: ready=%v state=%s code=%s old=%+v", ready, item.State, item.Code, old)
 			}
 			r.manager.mu.Lock()
 			pending := r.upgradeOnUse
 			r.manager.mu.Unlock()
-			if pending {
-				t.Fatal("rejected retained pair should not schedule an on-use upgrade")
+			if !pending {
+				t.Fatal("rejected retained pair should not trigger the on-use upgrade")
 			}
 		})
 	}
+	t.Run("locked pair checks compile-time node version", func(t *testing.T) {
+		r, _ := runtimeFixtureWithNode(t, []byte(readinessNodeFixture))
+		locked := runtimeInstall(t, r)
+		exe := runtimeNodeExe(locked.NodeDir, r.manager.goos)
+		script, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script = bytes.ReplaceAll(script, []byte(locked.NodeVersion), []byte("24.10.0"))
+		if err := os.WriteFile(exe, script, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(exe, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		locked.NodeVersion = "24.10.0"
+		if err := r.writePair(locked); err != nil {
+			t.Fatal(err)
+		}
+		dshManagerMu.Lock()
+		previous := dshManagerInst
+		dshManagerInst = r.manager
+		dshManagerMu.Unlock()
+		t.Cleanup(func() { dshManagerMu.Lock(); dshManagerInst = previous; dshManagerMu.Unlock() })
+
+		item, launch, ready := dshRuntimeReadiness(t.Context(), r.manager)
+		if ready || item.State != wire.ReadinessFailed || item.Code != wire.DSRErrorRuntimeUnsupported {
+			t.Fatalf("locked pair trusted tampered NodeVersion: ready=%v state=%s code=%s launch=%+v", ready, item.State, item.Code, launch)
+		}
+	})
 }
 
 func TestDSHRuntimeCurrentPairOnlyRepairsLocally(t *testing.T) {
