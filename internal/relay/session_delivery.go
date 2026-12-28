@@ -746,7 +746,7 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 		return
 	}
 	// 已经提交的送达（state=done）还会收到异步结果：配对成功 → 已送达，超时 → 没确认，迟到的配对再补回已送达。
-	dshFailure := dshACPSession(s) && res.Outcome == wire.DeliverFailed &&
+	acpFailure := isACPSession(s) && res.Outcome == wire.DeliverFailed &&
 		(res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError)
 	if res.Outcome != wire.DeliverDelivered && res.Outcome != wire.DeliverNotConfirmed && res.Outcome != wire.DeliverFailed && res.Outcome != wire.DeliverWritten {
 		return
@@ -774,7 +774,7 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 		if d.Reason == "withdraw_requested" && res.Outcome == wire.DeliverFailed && (res.Reason == "canceled" || res.Reason == "cancelled") {
 			res.Reason = "withdrawn"
 		}
-		if dshFailure {
+		if acpFailure {
 			if d.Generation == "" || res.Generation != d.Generation || (d.Outcome != wire.DeliverWritten && d.Outcome != wire.DeliverNotConfirmed) {
 				return
 			}
@@ -820,7 +820,7 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 		if res.Outcome == wire.DeliverNotConfirmed && res.Erased && d.Generation != "" {
 			a.cancelDeliveryTurn(d, machineID, turnInputUnconfirmedCode, "送达尚未确认，请先核对原屏与送达记录")
 		}
-		if dshFailure {
+		if acpFailure {
 			if !res.TurnDoneFollows && a.sessions.HasUnconsumedTurnGeneration(s.ID, d.Generation) {
 				a.cancelDeliveryTurn(d, s.MachineID, res.Reason, "")
 			}
@@ -943,9 +943,10 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		a.applyModelContinueResult(ctx, s, d, res)
 		return false
 	}
-	if dshACPSession(s) && res.Outcome == wire.DeliverFailed &&
+	if res.Outcome == wire.DeliverFailed &&
 		(res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) &&
-		(d.Generation == "" || res.Generation != d.Generation) {
+		(dshACPSession(s) && (d.Generation == "" || res.Generation != d.Generation) ||
+			isACPSession(s) && d.Generation != "" && res.Generation != "" && res.Generation != d.Generation) {
 		return false
 	}
 	// Older daemons may report an absent process as ended in the interval
@@ -1180,7 +1181,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		if res.Outcome == wire.DeliverFailed || res.Erased {
 			code = turnInputNotDeliveredCode
 		}
-		if dshACPSession(s) && (res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) {
+		if isACPSession(s) && (res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) {
 			code, message = res.Reason, ""
 		}
 		a.cancelDeliveryTurn(d, machineID, code, message)

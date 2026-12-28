@@ -321,8 +321,7 @@ func (a *App) openOpsCallKey(ctx context.Context, call opsCall, svc mcpService, 
 	ids := make([]string, 0, len(cards))
 	for _, card := range cards {
 		ids = append(ids, card.ID)
-		a.broadcastDecision(card.Owner, card)
-		a.emitDecisionEvent(card.Owner, card, "created")
+		a.announceDecision(card)
 	}
 	return call, ids, nil
 }
@@ -1113,19 +1112,15 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...s
 		if len(changed) != 0 && !slices.Contains(changed, d.ID) {
 			return
 		}
-		event := "answered"
+		if d.pending() {
+			return // 调用还没有结局时什么都不送
+		}
 		switch d.Status {
-		case decisionWithdrawn:
-			event = "withdrawn"
-			a.broadcastDecision(owner, d)
-		case decisionExpired:
-			event = "expired"
+		case decisionWithdrawn, decisionExpired:
 			a.broadcastDecision(owner, d)
 		}
-		a.emitDecisionEvent(owner, d, event)
-		if d.Status != decisionPending {
-			a.deliverDecisionToAsker(d) // 调用还没有结局时什么都不送
-		}
+		a.emitDecisionEvent(owner, d, decisionEventKind(d.Status))
+		a.deliverDecisionToAsker(d)
 	})
 }
 

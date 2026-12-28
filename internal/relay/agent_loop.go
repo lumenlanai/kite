@@ -157,6 +157,19 @@ type decisionViewPage = ext.DecisionViewPage
 // decisionView 是网页与 MCP 共用的待决项形状（网页契约）。
 type decisionView = ext.DecisionView
 
+// decisionSession 取卡上那个对话，只在卡主自己看得到它时才给。团队审批卡的卡主是审批人、对话是成员的：
+// 对话的标题、目的和所在电脑都不能跟着卡到审批人那里。
+func (a *App) decisionSession(owner, sessionID string) (Session, bool) {
+	if sessionID == "" {
+		return Session{}, false
+	}
+	s, ok := a.sessions.Get(sessionID)
+	if !ok || s.Owner() != owner && !a.sessionVisibleToActor(owner, s) {
+		return Session{}, false
+	}
+	return s, true
+}
+
 func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	sessionID := d.SessionID
 	if _, bot := opsBotRunID(sessionID); bot {
@@ -234,7 +247,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	} else {
 		v.Asker = decisionAsker{Kind: "session", Name: d.AskerName}
 	}
-	if s, ok := a.sessions.Get(sessionID); ok && sessionID != "" {
+	if s, ok := a.decisionSession(d.Owner, sessionID); ok {
 		s = a.withDisplayTitle(s)
 		v.SessionTitle = strings.TrimSpace(s.Title)
 		v.Goal = s.Goal
@@ -693,11 +706,11 @@ func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string, outc
 		a.emitLoopEvent(owner, kind, nil, d.ID, d.AskerCredential, detail, key)
 		return
 	}
-	if s, ok := a.sessions.Get(d.SessionID); ok && d.SessionID != "" {
+	if s, ok := a.decisionSession(owner, d.SessionID); ok {
 		sess = &s
 	}
 	if sess == nil && d.SessionID != "" {
-		// 发问会话已不在内存里（极少见）：仍按会话号记，派发者未知。
+		// 发问会话已不在内存里，或收事件的人看不到它：只按会话号记，不带标题、目的与派发者。
 		sess = &Session{ID: d.SessionID}
 	}
 	a.emitLoopEvent(owner, kind, sess, d.ID, d.AskerCredential, detail, key)

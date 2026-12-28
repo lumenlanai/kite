@@ -126,12 +126,12 @@ export function lineKeyShown(v: KeyView): boolean {
 }
 
 // ── 可选模型：单独一行，缓存键是 keyVersion，不参与密钥行 ──
-export type ModelsView = { state: 'loading' } | { state: 'ok'; count: number } | { state: 'failed' }
+export type ModelsView = { state: 'loading' } | { state: 'ok'; count: number } | { state: 'failed'; reason?: string }
 
-export function modelsOf(row: { models?: string[]; modelsReadState?: 'ok' | 'reading' | 'failed' | 'never' } | null | undefined): ModelsView {
+export function modelsOf(row: { models?: string[]; modelsReadState?: 'ok' | 'reading' | 'failed' | 'never'; modelsReadReason?: string } | null | undefined): ModelsView {
   const n = row?.models?.length ?? 0
   if (n > 0) return { state: 'ok', count: n }
-  if (row?.modelsReadState === 'failed') return { state: 'failed' }
+  if (row?.modelsReadState === 'failed') return { state: 'failed', reason: row.modelsReadReason }
   return { state: 'loading' }
 }
 

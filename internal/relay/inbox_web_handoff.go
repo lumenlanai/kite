@@ -62,7 +62,7 @@ func (a *App) webHandoffViews(ctx context.Context, owner string, views []decisio
 		case decisionKindFlowRun:
 			card.Question = agenttext.T(locale, "decision.handoff.flow_run", nil)
 		}
-		if s, ok := a.sessions.Get(v.SessionID); ok {
+		if s, ok := a.decisionSession(owner, v.SessionID); ok {
 			card.SessionTitle = strings.TrimSpace(s.Title)
 		}
 		if v.Asker.Kind != "" {

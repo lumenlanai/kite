@@ -1,0 +1,14 @@
+  Did not run 1 call
+  ⎿  $ echo kite-probe-1 >> ran.txt; echo done
+  ⎿  Blocked by auto mode · /permissions to review
+     │ Auto mode: [No rule named] No rule or reason came with this block. The user may be able to clear the block by asking for the action in a message that names
+     │ the action and what it acts on
+
+● 命令被自动模式拦截了，没有执行。
+
+✻ Crunched for 9s · done 7:17 PM
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

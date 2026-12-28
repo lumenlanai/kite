@@ -163,9 +163,10 @@ func (a *App) noteAgentInstallReport(machineID string, reported []AgentInfo) {
 
 // installReportAnswers 报告这次上报是否接住了刚下发的安装请求（空窗由此结束）。
 //
-// 新 daemon 有 InstallState：只有「正在装 / 修 / 升级」或安装事实真的变了（状态、原因、退避时间）才算接住。
-// 升级、改用云鸢维护的版本、失败重试这几种请求下发之前，这一家本来就 Installed=true 或已有状态，
-// 中间夹着的一次无关重探不能把空窗提前结束——否则读模型会回到旧状态、第二个请求再下发一帧。
+// 新 daemon 有 InstallState：只有「正在装 / 修 / 升级」或安装事实真的变了（状态、原因、退避时间、
+// 待下载计划）才算接住。升级、改用云鸢维护的版本、失败重试这几种请求下发之前，这一家本来就
+// Installed=true 或已有状态，中间夹着的一次无关重探不能把空窗提前结束——否则读模型会回到旧状态、
+// 第二个请求再下发一帧。计划归零也说明补丁已装成（可能没来得及先报 updating）。
 // 旧 daemon 没有 InstallState，沿用原判断（有安装进度或已装好）。
 func installReportAnswers(before, now AgentInfo) bool {
 	if now.InstallState == "" {
@@ -175,7 +176,9 @@ func installReportAnswers(before, now AgentInfo) bool {
 	case wire.AgentInstallStatePreparing, wire.AgentInstallStateRepairing, wire.AgentInstallStateUpdating:
 		return true
 	}
-	return now.InstallState != before.InstallState || now.InstallReason != before.InstallReason || now.InstallRetryAt != before.InstallRetryAt
+	samePlan := before.InstallPlan == nil && now.InstallPlan == nil ||
+		before.InstallPlan != nil && now.InstallPlan != nil && *before.InstallPlan == *now.InstallPlan
+	return now.InstallState != before.InstallState || now.InstallReason != before.InstallReason || now.InstallRetryAt != before.InstallRetryAt || !samePlan
 }
 
 // readModelsAfterInstall 在云鸢自管的智能体由「未装 / 安装中」变为「已装」时，替这台机器读一次可选模型。
@@ -323,6 +326,9 @@ func agentInstallSatisfied(vendor string, facts AgentInfo, target string) bool {
 		return false
 	}
 	lock, _ := agents.Lookup(vendor)
+	if installPatchPending(lock, facts) {
+		return false
+	}
 	if behind, known := agentVersionBehind(lock, facts.Version, target); known {
 		return !behind
 	}

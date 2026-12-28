@@ -123,10 +123,12 @@ func newDSHRuntime(m *dshManager) *dshRuntime {
 	}
 	r.check = r.selfCheck
 	r.snapshot.State = wire.AgentInstallStateAbsent
-	r.snapshot.Plan = r.plan("", "")
 	if pair, _, ok, _ := r.selected(false); ok && pair.PairID != "" {
 		r.snapshot.State = wire.AgentInstallStateReady
+		r.snapshot.Plan = r.planForPair(pair, true)
 		r.snapshot.Download = runtimeLastDownload(m.root, m.lock.Version)
+	} else {
+		r.snapshot.Plan = r.plan("", "")
 	}
 	return r
 }
@@ -156,6 +158,11 @@ func (r *dshRuntime) update(state, reason, platform string, need int64) {
 			r.retryTimer.Stop()
 			r.retryTimer = nil
 		}
+	}
+	if state == wire.AgentInstallStateReady {
+		// 已是锁定配对：待下载量归零。relay 用 DownloadBytes 区分同版本旧 revision 的待下补丁，
+		// 装成后不清零会让状态与和解一直停在 update_available。
+		r.snapshot.Plan = &wire.AgentInstallPlan{}
 	}
 	r.manager.state, _ = wire.LegacyAgentInstallFields(state, reason)
 	r.manager.reason = reason

@@ -306,6 +306,33 @@ func TestACPJoinRunningTurn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("confirmation keeps queued notice", func(t *testing.T) {
+		r := newSendNowRig(t, "antigravity", "1.5.27", dshHooks{})
+		a := r.open()
+		const nid = "notice:host:1"
+		reminder := wire.TermDeliver{SessionID: r.s.id, DeliveryID: nid, Text: "请处理消息 " + nid, Generation: "G1", Source: memberNoticeSource, QueuePolicy: "wait"}
+		r.dispatch(wire.TypeTermDeliver, reminder)
+		r.receipt(nid, "waiting/waiting_turn")
+		zero := int64(0)
+		confirm := wire.TermDeliver{SessionID: r.s.id, DeliveryID: nid, Text: reminder.Text, Generation: "", Source: memberNoticeSource, DeadlineInMs: &zero}
+		r.dispatch(wire.TypeTermDeliver, confirm)
+		eventually(t, "confirmation did not kill queued reminder", func() bool {
+			for _, row := range r.receipts(nid) {
+				if row.Outcome == wire.DeliverFailed && row.Reason == wire.DeliverReasonTimeout {
+					return false
+				}
+			}
+			r.s.mu.Lock()
+			queued := len(r.s.fifo) == 1 && !r.s.fifo[0].hasDeadline
+			r.s.mu.Unlock()
+			return queued
+		})
+		r.finish(a, "end_turn")
+		r.receipt("A", "delivered")
+		b := r.prompt(nid)
+		r.finish(b, "end_turn")
+		r.receipt(nid, "delivered")
+	})
 }
 
 func TestACPJoinGate(t *testing.T) {

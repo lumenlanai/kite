@@ -33,6 +33,7 @@ var legacyMetadataTypes = map[string]bool{
 	"file-history-delta": true, "pr-link": true, "system": true, "cost-state": true,
 	"queue-operation": true, "session-owner": true, "api-request-shape": true,
 	"api-request-blob": true, "api-request": true, "tools-used": true,
+	"data-flow-records": true, "api-request-route": true, "call-started": true, "derived-from": true,
 	"frame-link": true, "agent-name": true, "artifact-comment-monitor": true, "artifact-autoreact-ledger": true,
 }
 

@@ -23,6 +23,7 @@ const (
 // Source is locked | retained | staging | override. N3 wires L1–L7 to this API.
 type managedLaunch struct {
 	RuntimeVersion string
+	NodeVersion    string
 
 	Exe     string
 	Prefix  []string
@@ -66,7 +67,7 @@ func resolveManagedLaunch(vendor string) (managedLaunch, error) {
 			}
 			return managedLaunch{}, errRuntimeUnavailable
 		}
-		launch := managedLaunch{Exe: runtimeNodeExe(record.NodeDir, m.goos), Prefix: []string{runtimeDSHEntry(record.DSHDir)}, RuntimeVersion: record.DSHVersion, PairID: record.PairID, NodeDir: record.NodeDir, DSHDir: record.DSHDir, Source: source}
+		launch := managedLaunch{Exe: runtimeNodeExe(record.NodeDir, m.goos), Prefix: []string{runtimeDSHEntry(record.DSHDir)}, RuntimeVersion: record.DSHVersion, NodeVersion: record.NodeVersion, PairID: record.PairID, NodeDir: record.NodeDir, DSHDir: record.DSHDir, Source: source}
 		if launch.validate() != nil {
 			return managedLaunch{}, errRuntimeUnavailable
 		}
@@ -80,7 +81,7 @@ func resolveManagedLaunch(vendor string) (managedLaunch, error) {
 	if err != nil || !ok {
 		return managedLaunch{}, errRuntimeUnavailable
 	}
-	l := managedLaunch{Exe: runtimeNodeExe(record.NodeDir, m.goos), Prefix: []string{runtimeDSHEntry(record.DSHDir)}, RuntimeVersion: record.DSHVersion, PairID: record.PairID, NodeDir: record.NodeDir, DSHDir: record.DSHDir, Source: source}
+	l := managedLaunch{Exe: runtimeNodeExe(record.NodeDir, m.goos), Prefix: []string{runtimeDSHEntry(record.DSHDir)}, RuntimeVersion: record.DSHVersion, NodeVersion: record.NodeVersion, PairID: record.PairID, NodeDir: record.NodeDir, DSHDir: record.DSHDir, Source: source}
 	if l.validate() != nil {
 		return managedLaunch{}, errRuntimeUnavailable
 	}

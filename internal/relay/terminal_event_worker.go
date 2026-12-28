@@ -1007,11 +1007,16 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	if !alreadyPersisted && event.Generation != "" {
 		// Check history even when an issued boundary is still cached as unconsumed:
 		// the previous worker may have crashed between history append and commit.
-		_, found, findErr := a.sessions.TurnDoneByGeneration(event.SessionID, event.Generation)
+		settled, found, findErr := a.sessions.TurnDoneByGeneration(event.SessionID, event.Generation)
 		if findErr != nil {
 			return findErr
 		}
 		if found {
+			// 失败回执先到时，这一轮的结束是云端补写的，没记成员事件；真正的报错或正常结束到了在这里补记。
+			if settledByDeliveryFailure(settled) &&
+				!noAgent && event.Code != wire.DSRErrorCancelled && event.Code != turnInputNotDeliveredCode {
+				return a.storeLoopTurnDone(ctx, sess, event.Generation, event)
+			}
 			a.noteDuplicateTurnDone(inbox, event)
 			return nil
 		}
@@ -1040,6 +1045,7 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	// 历史已落才消费 generation；重试若同 delivery 已落，false 只表示内存态已消费，不是错误。
 	_ = a.markTurnGenerationConsumed(event.SessionID, event.Generation)
 	a.resolveUnconfirmedOnIdle(inbox.MachineID, event.SessionID)
+	a.hnHostTurnEnded(event.SessionID)
 
 	frame := applied
 	frame.Seq = seq
@@ -1063,6 +1069,20 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	// Agent event persistence is part of applying the reliable fact; a DB error
 	// must leave the inbox retryable. The delivery ID also deduplicates old daemons.
 	return a.storeLoopTurnDone(ctx, sess, source, event)
+}
+
+// settledByDeliveryFailure：这条结束记录是云端按送达失败补写的（不经可靠收件，没有投递编号）。
+// 云端补写带 MachineID；legacy streamToWeb 写入的历史没有，不能当成云端补写。
+func settledByDeliveryFailure(stored StoredEvent) bool {
+	var done wire.TurnDone
+	if stored.DeliveryID != "" || stored.Frame.MachineID == "" || stored.Frame.Decode(&done) != nil {
+		return false
+	}
+	switch done.Code {
+	case wire.DeliverReasonAgentError, wire.DeliverReasonKeyMissing, turnInputNotDeliveredCode, turnInputUnconfirmedCode:
+		return true
+	}
+	return false
 }
 
 // notifyReliableTurnDone tells the session owner that a reliable turn.done arrived: the

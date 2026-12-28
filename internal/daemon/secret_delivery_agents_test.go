@@ -489,13 +489,13 @@ func TestAgentSecretDeliveryMatching(t *testing.T) {
 			}
 		})
 	}
-	// 当前 claude-code 行在 Linux 的出厂档可交付，未核对的计划档不可交付。
+	// 当前 claude-code 行在 Linux 的出厂档与全部放行档可交付，计划档与免询问档不可交付。
 	claude, ok := rowFor("claude-code")
 	if !ok {
 		t.Fatal("缺少 claude-code 行")
 	}
 	for _, tc := range []struct{ mode, wantReason string }{
-		{"auto", ""}, {"plan", "permission_mode"}, {"bypassPermissions", "permission_mode"}, {"", ""},
+		{"auto", ""}, {"plan", "permission_mode"}, {"dontAsk", "permission_mode"}, {"bypassPermissions", ""}, {"", ""},
 	} {
 		if got := claude.secretDeliveryVerdict("linux", tc.mode, ""); got != tc.wantReason {
 			t.Errorf("Linux %q 权限档的拒绝原因=%q，期望 %q", tc.mode, got, tc.wantReason)
@@ -511,6 +511,41 @@ func TestAgentSecretDeliveryMatching(t *testing.T) {
 		if got := codex.secretDeliveryVerdict(tc.osName, tc.mode, ""); got != tc.wantReason {
 			t.Errorf("%s/%s 的拒绝原因=%q，期望 %q", tc.osName, tc.mode, got, tc.wantReason)
 		}
+	}
+	// 真机门的审批帧判定：Claude Code 的权限等待是 vendor-hook 的 session.blocked；解除等待与
+	// turn.done 不清零，提问类工具不算审批，ACP 的 permission.request 仍照旧计入。
+	frame := func(kind wire.Type, payload any) wire.Frame {
+		t.Helper()
+		f, err := wire.NewFrame(kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	approvals := 0
+	for _, f := range []wire.Frame{
+		frame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-gate", Blocked: true, Tool: "Bash", Source: "vendor-hook"}),
+		frame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-gate", Blocked: false, Source: "turn-ended"}),
+		frame(wire.TypeTurnDone, wire.TurnDone{SessionID: "s-gate"}),
+	} {
+		if label, ok := secretGateApprovalLabel(f); ok {
+			approvals++
+			if label != "Bash" {
+				t.Fatalf("审批帧标签 = %q，期望 Bash", label)
+			}
+		}
+	}
+	if approvals != 1 {
+		t.Fatalf("Bash 等待后解除与结束仍应计 1 次审批，得到 %d", approvals)
+	}
+	for _, tool := range []string{"AskUserQuestion", "request_user_input"} {
+		f := frame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-gate", Blocked: true, Tool: tool, Source: "vendor-hook"})
+		if label, ok := secretGateApprovalLabel(f); ok {
+			t.Fatalf("提问工具 %s 被误计为审批：%q", tool, label)
+		}
+	}
+	if label, ok := secretGateApprovalLabel(frame(wire.TypePermissionReq, wire.PermissionRequest{ReqID: "req-1", SessionID: "s-gate", Action: "execute", Command: "echo"})); !ok || label != "execute" {
+		t.Fatalf("ACP 权限请求未计入审批：label=%q ok=%t", label, ok)
 	}
 }
 
@@ -614,7 +649,9 @@ func TestSessionStartedReportsSecretEligible(t *testing.T) {
 		wantReason          string
 	}{
 		{"s-unmarked", "", true, false, ""},
-		{"s-host", "bypassPermissions", true, false, "permission_mode"},
+		{"s-allow-all", "bypassPermissions", true, true, ""},
+		{"s-plan", "plan", true, false, "permission_mode"},
+		{"s-no-prompt", "dontAsk", true, false, "permission_mode"},
 		{"s-eligible", "auto", true, true, ""},
 		{"s-unsupported", "auto", false, false, "agent"},
 		{"s-plain", "", false, false, ""},

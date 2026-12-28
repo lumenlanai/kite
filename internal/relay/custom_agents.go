@@ -299,9 +299,12 @@ func (a *App) proposeCustomAgentChange(ctx context.Context, caller agentCredenti
 		Context: string(encoded), Persistent: true,
 		Options: relayChoiceLabels(decisionKindCustomAgent),
 	}
-	decision, _, err := a.recordReviewDecision(ctx, caller.Owner, review, caller.ID, caller.Name)
+	decision, created, err := a.recordReviewDecision(ctx, caller.Owner, review, caller.ID, caller.Name)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
+	}
+	if created {
+		a.emitDecisionNotice(decision)
 	}
 	return a.customAgentDecisionResult(ctx, decision, change)
 }

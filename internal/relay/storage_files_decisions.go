@@ -97,7 +97,9 @@ func (a *App) broadcastStorageDecision(t storageCleanup) {
 	} else if v.Status == decisionAnswered {
 		kind = sessiontools.EventDecisionAnswered
 	}
-	a.emitDecisionEvent(t.Owner, storageDecisionRecord(t), kind)
+	record := storageDecisionRecord(t)
+	a.emitDecisionEvent(t.Owner, record, kind)
+	a.emitDecisionNotice(record)
 	f, err := wire.NewFrame(wire.TypeDecisionUpdated, v)
 	if err != nil {
 		return

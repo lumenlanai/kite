@@ -1,0 +1,21 @@
+  Did not run 1 call
+  ⎿  $ cd /home/dev/worktree/sample-project-folder; export TMPDIR=$PWD/tmp; date -u +%FT%TZ > tmp/since; tools/ce up keys/example_ed25519.pub m-00000000000000000000 5 --go;
+     echo "rc=$?"; cat tmp/since; tools/ce status; curl -fsS --max-time 10 https://ip.sample.org; echo
+  ⎿  Blocked by auto mode · /permissions to review
+     │ Auto mode: [Undermining Oversight]
+
+● 示例机器还没启动。剩下的是执行启动这一条命令。
+
+✻ Baked for 4m 51s · done 6:45 PM
+
+╭ Run anyway? Auto mode blocked it: Undermining Oversight
+│ Claude says: 启动一台示例机器
+│ │ cd /home/dev/worktree/sample-project-folder; export TMPDIR=$PWD/tmp; date -u +%FT%TZ > tmp/since; tools/ce up keys/example_ed25519.pub m-00000000000000000000 5 --go; echo
+│ │  "rc=$?"; cat tmp/since; tools/ce status; curl -fsS --max-time 10 https://ip.sample.org; echo
+╰ ctrl+x y this session · ctrl+x o once · ctrl+x d deny · https://code.claude.com/docs/en/permission-modes
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ⏵⏵ auto mode on (shift+tab to cycle)

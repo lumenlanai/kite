@@ -76,7 +76,8 @@
         "acceptEdits",
         "manual",
         "default",
-        "attended"
+        "attended",
+        "bypassPermissions"
       ],
       "resumeKeepsContext": false,
       "opaqueBackground": false,

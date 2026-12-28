@@ -441,39 +441,108 @@ func TestSessionShellsShownWithoutChangingPhase(t *testing.T) {
 
 func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []string{"delivery-first", "turn-first", "ready", "quota-delivery-first"} {
-		t.Run(tc, func(t *testing.T) {
+	quiet := memberNoticeDebounce
+	t.Cleanup(func() { memberNoticeDebounce = quiet })
+	memberNoticeDebounce = 0
+	memberTurn := func(t *testing.T, vendor string) (*App, *wsConn, string, sessionDelivery, string) {
+		t.Helper()
+		a, peer, _, hostTurn := hostWakeFixture(t, true)
+		mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+			SessionID: "sMember", MachineID: "m1", Agent: vendor, Vendor: vendor,
+			Transport: wire.SessionTransportACP, StartedBy: "userA",
+		})
+		d, err := a.queueSessionDelivery(ctx, "userA", "sMember", "first", "插一句", "web", nil, deliveryOpts{WhenBusy: "queue"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		termDelivers(peer)
+		a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+		sent := termDelivers(peer)
+		if len(sent) != 1 || sent[0].Generation == "" {
+			t.Fatal("first delivery did not start a turn")
+		}
+		return a, peer, hostTurn, d, sent[0].Generation
+	}
+	unconfirmedTurn := func(t *testing.T, a *App, d sessionDelivery, gen string) {
+		t.Helper()
+		a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: wire.DeliverWritten})
+		a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: wire.DeliverNotConfirmed, Reason: wire.DeliverReasonUncertain})
+		origNow := a.deliveries.now
+		base := a.deliveries.timeNow()
+		a.deliveries.now = func() time.Time { return base.Add(2 * sessionDeliveryReplayWindow) }
+		a.expireUnconfirmedTurns(ctx)
+		a.deliveries.now = origNow
+		stored, found, err := a.sessions.TurnDoneByGeneration("sMember", gen)
+		if err != nil || !found {
+			t.Fatalf("unconfirmed turn was not settled: found=%v err=%v", found, err)
+		}
+		var done wire.TurnDone
+		if stored.Frame.Decode(&done) != nil || done.Code != turnInputUnconfirmedCode {
+			t.Fatalf("unconfirmed record = %+v, want %q", done, turnInputUnconfirmedCode)
+		}
+	}
+	memberKinds := func(t *testing.T, a *App) []string {
+		t.Helper()
+		events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kinds []string
+		for _, ev := range events {
+			if ev.SessionID == "sMember" {
+				kinds = append(kinds, ev.Kind)
+			}
+		}
+		return kinds
+	}
+	for _, row := range []struct{ vendor, tc string }{
+		{"deepseek-harness", "delivery-first"}, {"deepseek-harness", "turn-first"},
+		{"antigravity", "delivery-first"}, {"antigravity", "turn-first"},
+		{"deepseek-harness", "ready"}, {"deepseek-harness", "quota-delivery-first"},
+	} {
+		tc := row.tc
+		t.Run(row.vendor+"/"+tc, func(t *testing.T) {
 			// 余额不足：电脑端先到的送达回执是笼统原因，带码的 turn.done 随后到，不能被它顶掉。
 			reason, code, quota := wire.DeliverReasonKeyMissing, wire.DeliverReasonKeyMissing, tc == "quota-delivery-first"
 			if quota {
 				reason, code = wire.DeliverReasonAgentError, wire.DSRErrorAgentQuotaExhausted
+			} else if row.vendor == "antigravity" {
+				reason, code = wire.DeliverReasonAgentError, wire.DSRErrorAgentError
 			}
-			a := newTestApp()
-			peer := seedOwnedMachine(a, "alice", "M1", "")
-			web := fakeWebConn("alice", false)
+			// 成员挂在行动主持名下：报错停下时主持要收到提醒。
+			a, peer, _, _ := hostWakeFixture(t, true)
+			web := fakeWebConn("userA", false)
 			a.hub.addWeb(web)
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
-				SessionID: phaseTestSID, MachineID: "M1", Agent: "deepseek", Vendor: "deepseek-harness",
-				Transport: wire.SessionTransportACP, StartedBy: "alice",
+				SessionID: "sMember", MachineID: "m1", Agent: row.vendor, Vendor: row.vendor,
+				Transport: wire.SessionTransportACP, StartedBy: "userA",
 			})
+			send := func(id string) (sessionDelivery, []wire.TermDeliver) {
+				d, err := a.queueSessionDelivery(ctx, "userA", "sMember", id, "插一句", "web", nil, deliveryOpts{WhenBusy: "queue"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				termDelivers(peer)
+				a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+				return d, termDelivers(peer)
+			}
 			if tc != "ready" {
-				d, sent := sendAndReady(t, a, peer, phaseTestSID, "first", "queue")
+				d, sent := send("first")
 				if len(sent) != 1 || sent[0].Generation == "" {
 					t.Fatal("first delivery did not start a turn")
 				}
 				gen := sent[0].Generation
-				s, _ := a.sessions.Get(phaseTestSID)
 				notify := func(outcome, reason string) {
-					a.noteSessionDelivered("M1", wire.TermDelivered{
-						SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason, TurnDoneFollows: quota,
+					a.noteSessionDelivered("m1", wire.TermDelivered{
+						SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: outcome, Reason: reason, TurnDoneFollows: quota,
 					})
 				}
 				notify(wire.DeliverWritten, "")
 				done := func() {
 					f := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{
-						SessionID: phaseTestSID, Generation: gen, Code: code,
+						SessionID: "sMember", Generation: gen, Code: code,
 					})
-					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "M1", SessionID: phaseTestSID, DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
+					if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "m1", SessionID: "sMember", DeliveryID: "done-" + tc, Type: f.Type, Frame: f}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -484,9 +553,9 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 				if tc == "delivery-first" || quota {
 					done()
 				}
-				s, _ = a.sessions.Get(phaseTestSID)
+				s, _ := a.sessions.Get("sMember")
 				if s.Phase != wire.PhaseTurnFailed || s.Code != code {
-					t.Fatalf("failure phase = %s/%s", s.Phase, s.Code)
+					t.Errorf("failure phase = %s/%s", s.Phase, s.Code)
 				}
 				published := false
 				for _, f := range collectDaemonFrames(web) {
@@ -496,24 +565,150 @@ func TestDSHKeyMissingTurnFailsEitherOrder(t *testing.T) {
 					}
 				}
 				if !published {
-					t.Fatal("failure phase was not published")
+					t.Error("failure phase was not published")
+				}
+				events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var kinds []string
+				for _, ev := range events {
+					if ev.SessionID == "sMember" {
+						kinds = append(kinds, ev.Kind)
+					}
+				}
+				if !slices.Equal(kinds, []string{sessiontools.EventSessionStatus}) {
+					t.Fatalf("member events = %v, want exactly one session.status", kinds)
+				}
+				for range 2 {
+					if err := a.dispatchMemberNotices(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := hostNotices(t, peer); len(got) != 1 || !strings.Contains(got[0].Text, "报错中断了") {
+					t.Fatalf("host notices = %+v, want one error notice", got)
 				}
 			}
-			next, sent := sendAndReady(t, a, peer, phaseTestSID, "next", "queue")
+			next, sent := send("next")
 			if len(sent) != 1 || sent[0].Generation == "" {
 				t.Fatal("queued delivery did not start the next turn")
 			}
 			// rc5：重发撞上 daemon 正在写这一条，回的是带同一代际的等待；代际不能丢，随后的送达结果照常配上。
 			reply := func(outcome, reason string) {
-				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: phaseTestSID, DeliveryID: daemonDeliveryID(next), Generation: sent[0].Generation, Outcome: outcome, Reason: reason})
+				a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: "sMember", DeliveryID: daemonDeliveryID(next), Generation: sent[0].Generation, Outcome: outcome, Reason: reason})
 			}
 			reply(wire.DeliverWaiting, wire.WaitTurn)
 			reply(wire.DeliverDelivered, "")
-			if row, err := a.deliveries.lookup(ctx, "alice", phaseTestSID, next.DeliveryID); err != nil || row.State != "done" || row.Outcome != wire.DeliverDelivered {
+			if row, err := a.deliveries.lookup(ctx, "userA", "sMember", next.DeliveryID); err != nil || row.State != "done" || row.Outcome != wire.DeliverDelivered {
 				t.Fatalf("delivered reply was not paired after a waiting replay: %+v err=%v", row, err)
 			}
 		})
 	}
+	t.Run("unconfirmed-then-error", func(t *testing.T) {
+		a, peer, _, d, gen := memberTurn(t, "deepseek-harness")
+		unconfirmedTurn(t, a, d, gen)
+		done := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sMember", Generation: gen, Code: wire.DSRErrorAgentError, Message: "upstream refused"})
+		for range 2 {
+			if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "m1", SessionID: "sMember", DeliveryID: "done-unconfirmed-error", Type: done.Type, Frame: done, ReceivedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if kinds := memberKinds(t, a); !slices.Equal(kinds, []string{sessiontools.EventSessionStatus}) {
+			t.Fatalf("member events = %v, want exactly one session.status", kinds)
+		}
+		for range 2 {
+			if err := a.dispatchMemberNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := hostNotices(t, peer); len(got) != 1 || !strings.Contains(got[0].Text, "报错中断了") {
+			t.Fatalf("host notices = %+v, want one error notice", got)
+		}
+	})
+	t.Run("unconfirmed-then-completed", func(t *testing.T) {
+		a, peer, hostTurn, d, gen := memberTurn(t, "deepseek-harness")
+		unconfirmedTurn(t, a, d, gen)
+		done := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sMember", Generation: gen, Code: "completed", Message: "做完了"})
+		for range 2 {
+			if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "m1", SessionID: "sMember", DeliveryID: "done-unconfirmed-completed", Type: done.Type, Frame: done, ReceivedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if kinds := memberKinds(t, a); !slices.Equal(kinds, []string{sessiontools.EventSessionIdle}) {
+			t.Fatalf("member events = %v, want exactly one session.idle", kinds)
+		}
+		endTurn(t, a, "sLead", hostTurn)
+		for range 2 {
+			if err := a.dispatchMemberNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := hostNotices(t, peer); len(got) != 1 || !strings.Contains(got[0].Text, "这一轮做完了") {
+			t.Fatalf("host notices = %+v, want one completion notice", got)
+		}
+	})
+	t.Run("legacy-stream-replay-ignored", func(t *testing.T) {
+		a, peer, id, _ := hostWakeFixture(t, true)
+		if err := a.memberPrefs.set(ctx, "userA", memberEventPrefs{TaskID: id, Events: []string{sessiontools.EventSessionStatus}, Version: 2}); err != nil {
+			t.Fatal(err)
+		}
+		first, ok := a.prepareTurnStarted("sMember")
+		if !ok {
+			t.Fatal("cannot open the first member turn")
+		}
+		second, reason, ok := a.prepareUserTurnStartedReason("sMember")
+		if !ok || second.Generation == "" || second.Generation == first.Generation {
+			t.Fatalf("cannot supersede the member turn: reason=%s ok=%v", reason, ok)
+		}
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sMember", Generation: first.Generation, Code: wire.DSRErrorAgentError}))
+		stored, found, err := a.sessions.TurnDoneByGeneration("sMember", first.Generation)
+		if err != nil || !found || stored.DeliveryID != "" || stored.Frame.MachineID != "" {
+			t.Fatalf("legacy record setup: found=%v delivery=%q machine=%q err=%v", found, stored.DeliveryID, stored.Frame.MachineID, err)
+		}
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sMember", Generation: second.Generation, Code: "completed"}))
+		if s, _ := a.sessions.Get("sMember"); s.Phase != wire.PhaseReady {
+			t.Fatalf("member phase after second turn = %q, want ready", s.Phase)
+		}
+		replay := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sMember", Generation: first.Generation, Code: wire.DSRErrorAgentError})
+		if err := a.applyReliableTurnDone(ctx, TerminalInboxEvent{MachineID: "m1", SessionID: "sMember", DeliveryID: "legacy-replay", Type: replay.Type, Frame: replay, ReceivedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if kinds := memberKinds(t, a); !slices.Equal(kinds, []string{sessiontools.EventSessionIdle}) {
+			t.Fatalf("member events = %v, want only the second turn's session.idle", kinds)
+		}
+		for range 2 {
+			if err := a.dispatchMemberNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := hostNotices(t, peer); len(got) != 0 {
+			t.Fatalf("legacy replay produced late notices: %+v", got)
+		}
+	})
+	t.Run("non-dsh-acp-mismatched-receipt", func(t *testing.T) {
+		a, _, _, d, gen := memberTurn(t, "antigravity")
+		a.noteSessionDelivered("m1", wire.TermDelivered{
+			SessionID: "sMember", DeliveryID: daemonDeliveryID(d), Generation: "stale-generation",
+			Outcome: wire.DeliverFailed, Reason: wire.DeliverReasonAgentError,
+		})
+		if s, _ := a.sessions.Get("sMember"); s.Phase != wire.PhaseTurnRunning || s.PhaseGeneration != gen {
+			t.Fatalf("mismatched failure receipt changed the current turn: %+v", s)
+		}
+		if _, found, err := a.sessions.TurnDoneByGeneration("sMember", gen); err != nil || found {
+			t.Fatalf("mismatched failure receipt ended the turn: found=%v err=%v", found, err)
+		}
+		if row, err := a.deliveries.lookup(ctx, "userA", "sMember", d.DeliveryID); err != nil || row.State == "failed" || row.Outcome == wire.DeliverFailed {
+			t.Fatalf("mismatched failure receipt marked delivery failed: %+v err=%v", row, err)
+		}
+		// 不带轮次的合法失败回执不能一起忽略：仍要结案，免得送达一直挂着。
+		a.noteSessionDelivered("m1", wire.TermDelivered{
+			SessionID: "sMember", DeliveryID: daemonDeliveryID(d),
+			Outcome: wire.DeliverFailed, Reason: wire.DeliverReasonAgentError,
+		})
+		if s, _ := a.sessions.Get("sMember"); s.Phase != wire.PhaseTurnFailed || s.Code != wire.DeliverReasonAgentError {
+			t.Fatalf("empty-generation failure receipt was ignored: phase=%s code=%s", s.Phase, s.Code)
+		}
+	})
 }
 
 // 阶段时刻 PhaseAt：Phase / PhaseWaiting / BackgroundShells 任一变化就严格增大（同一毫秒内连变也分得出先后），

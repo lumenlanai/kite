@@ -99,6 +99,19 @@ describe('Codex 工具授权卡', () => {
     }
   })
 
+  it('被拦下的命令：题面说清被拦了、只运行一次，命令原文照放，不露终端英文原句', async () => {
+    for (const [lang, asked, yes] of [['zh', '这条命令被拦下了，要运行一次吗？', 'Yes（同意）'], ['en', 'This command was blocked. Run it once?', 'Yes']] as const) {
+      locale.value = lang
+      const w = mountCard(entry({ prompt: 'Run anyway?', detail: 'echo one; echo two', menuId: 'conv:hook:rerun:0', waitQueued: true, options: [{ index: 0, label: 'Yes' }] }))
+      expect(w.text()).toContain(asked)
+      expect(w.text()).not.toContain('Run anyway')
+      expect(w.get('[data-testid="chat-waiting-command"]').text()).toBe('echo one; echo two')
+      expect(w.findAll('.dc-opt').map((b) => b.text())).toEqual([yes])
+      await w.get('.dc-opt').trigger('click')
+      expect(w.emitted('pick')).toEqual([[0]])
+    }
+  })
+
   // C3：录制经 daemon 的生产转换产出的卡面，全部选项在中文界面有释义。
   it('命令、文件、网站授权和取消均补中文；英文保留原文，选择编号不变', async () => {
     const exact: Record<string, string> = {
