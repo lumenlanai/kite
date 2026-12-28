@@ -207,7 +207,34 @@ func askPermission(t *testing.T, a *App, owner, sid, mode, when string) string {
 	if err != nil || !ok || receipt["state"] != "pending" {
 		t.Fatalf("ask %s %s = %+v %v", sid, mode, out, err)
 	}
-	return receipt["decisionId"].(string)
+	id := receipt["decisionId"].(string)
+	if n := decisionNotices(t, a, owner, id); n != 1 {
+		t.Fatalf("card %s sent %d notices", id, n)
+	}
+	return id
+}
+
+// 版本插件发的卡：有智能体在等、有选项要选的才提醒；记结果的卡和用户自己留下的提醒卡不打扰。
+func TestPluginCardNotifiesOnlyWhenAgentWaits(t *testing.T) {
+	a, _, _ := newPermissionRequestFixture(t)
+	for _, row := range []struct {
+		id, sid string
+		options []string
+		want    int
+	}{
+		{"xx_waiting", permTestSID, []string{"approve", "reject"}, 1},
+		{"xx_result", permTestSID, nil, 0},
+		{"xx_own", "", []string{"open", "discard"}, 0},
+	} {
+		if _, _, err := (hostAgents{a}).RecordReviewDecision(t.Context(), permTestOwner, wire.ReviewRequest{
+			ReqID: row.id, SessionID: row.sid, Question: "要继续吗？", Options: row.options, Persistent: true,
+		}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if n := decisionNotices(t, a, permTestOwner, row.id); n != row.want {
+			t.Fatalf("%s sent %d notices, want %d", row.id, n, row.want)
+		}
+	}
 }
 
 // permissionCard 按网页读法取卡上那份内容。
