@@ -30,6 +30,9 @@ const KEY_OF: Record<string, ChatMessageKey> = {
   input_draft: 'waitFailInputDraft',
 }
 
+/** 被拦下的命令在问「还要运行吗」的那张卡：题面是终端里的英文原句，界面用自己的话写。 */
+export const asksBlockedRun = (w: { waitKind?: string; prompt?: string }): boolean => w.waitKind === 'approval' && w.prompt === 'Run anyway?'
+
 export function menuAnswerFailureMessage(reason?: string): string {
   const words = chatMessages[locale.value] as Record<string, string>
   return interpolate(words[KEY_OF[reason ?? ''] ?? 'waitFailGeneric'] ?? '', { mode: uiModeMessages[locale.value].geekName })

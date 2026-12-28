@@ -8,6 +8,7 @@ import DecisionCard, { type LocalDecisionHooks } from '../agentloop/DecisionCard
 import { interpolate, locale } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { glossOption } from '../../util/optionGloss'
+import { asksBlockedRun } from '../../util/menuAnswerFailure'
 import { parseToolField, toolFieldOptionKey } from '../../util/toolField'
 import type { DecisionView } from '../../wire/events'
 import ChatModeText from './ChatModeText.vue'
@@ -45,6 +46,7 @@ const TOOL_ASK = {
 } as const
 const question = computed(() => {
   if (field.value) return words.value.toolFieldDownload
+  if (asksBlockedRun(props.entry)) return words.value.waitRunBlocked
   if (unanswerable.value) return toolName.value ? interpolate(words.value.waitConfirmTool, { tool: toolName.value }) : words.value.waitConfirm
   const asked = TOOL_ASK[(props.entry.tool ?? '') as keyof typeof TOOL_ASK]
   if (asked) return words.value[asked]

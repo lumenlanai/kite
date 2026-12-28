@@ -306,6 +306,24 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(sent9()).toHaveLength(5)
     a.conv.onSnapshot(full({ sessionId: 's9', requestId: sent9()[4]!.requestId, epoch: 'e1', tail: true, through: 3, lastSeq: 5, items: [item(5)] }))
     expect(a.conv.entries['s9']!.items.map((x) => x.id)).toContain('i5')
+    // 开着的确认卡撤掉时那一帧丢了：补来的首份尾页里没有它就收掉，哪怕电脑确认的位置已经越过它。
+    // 尾页没取完时，排在最后一条之后的先留着。
+    const cards9 = () => a.conv.entries['s9']!.items.filter((x) => x.kind === 'waiting').map((x) => x.id)
+    const missed9 = async (rev: number, seq: number) => {
+      const wait: ConvItem = { id: `w${seq}`, seq, kind: 'waiting', state: 'open' }
+      a.conv.onEvent({ sessionId: 's9', epoch: 'e1', rev, op: 'upsert', item: wait })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(cards9()).toContain(wait.id)
+      a.conv.onEvent({ sessionId: 's9', epoch: 'e1', rev: rev + 2, op: 'upsert', item: item(5) })
+      await vi.advanceTimersByTimeAsync(1200)
+      const asked = sent9().filter((r) => r.window?.tail).at(-1)!
+      expect(asked.window).toEqual({ tail: true })
+      return asked.requestId
+    }
+    a.conv.onSnapshot(full({ sessionId: 's9', requestId: await missed9(1, 6), epoch: 'e1', tail: true, through: 6, rev: 3, lastSeq: 6 }))
+    expect(cards9()).toEqual([])
+    a.conv.onSnapshot(full({ sessionId: 's9', requestId: await missed9(4, 8), epoch: 'e1', tail: true, more: true, through: 6, rev: 6, lastSeq: 9, items: [item(7)] }))
+    expect(cards9()).toEqual(['w8'])
     // 电脑主动推来的整窗（不带请求号、不是尾巴、新纪元、只含续读后的几条）。
     const sent7 = () => a.requests.filter((r) => r.sessionId === 's7')
     const busy7 = () => a.conv.onSnapshotDenied({ sessionId: 's7', requestId: sent7().at(-1)!.requestId, reason: 'snapshot_busy' })

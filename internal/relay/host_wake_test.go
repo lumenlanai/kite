@@ -88,6 +88,18 @@ func TestActionHostUrgentNoticeJoinsRunningTurn(t *testing.T) {
 			if host, _ := a.sessions.Get("sLead"); host.Phase != wire.PhaseTurnRunning || host.PhaseGeneration != hostTurn {
 				t.Fatalf("an interjection must not open another turn: %+v", host)
 			}
+			// 电脑端回「忙」后这一轮经可靠通道结束：不等退避，下一遍就送到。
+			a.noteMemberNoticeReceipt("m1", wire.MemberNoticeReceipt{SessionID: "sLead", NoticeID: got[0].NoticeID, Generation: hostTurn, Status: "busy"})
+			done := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: "sLead", Generation: hostTurn, Code: "completed"})
+			if err := a.applyReliableTurnDone(context.Background(), TerminalInboxEvent{MachineID: "m1", DeliveryID: "host-end", SessionID: "sLead", Type: wire.TypeTurnDone, Frame: done, ReceivedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.dispatchMemberNotices(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if again := hostNotices(t, dc); len(again) != 1 || again[0].Generation == hostTurn {
+				t.Fatalf("notice after the busy host turn ended = %+v, want one new turn at once", again)
+			}
 		})
 	}
 }

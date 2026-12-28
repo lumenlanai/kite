@@ -577,13 +577,14 @@ var agentRows = map[string]agentRow{
 			{arg: "--model", takesValue: true, unapplied: "model", refused: []*regexp.Regexp{unknownClaudeFlag}},
 			{arg: "--json-schema", takesValue: true, unapplied: "schema", refused: []*regexp.Regexp{unknownClaudeFlag}},
 		},
-		// 密钥交付只认「智能体 × 系统 × 权限档 × 版本」的真机核对记录（G1）。Claude Code 的
-		// 进程树核对已有仓内真机用例：钩子子进程连回桥、过会话根的后代核对。这里只迁成记录，
-		// 不扩大既有生产口径——现网已开放的交互档位保持开放，plan / dontAsk / bypassPermissions
-		// 不在本次核对范围，暂不写记录（没有记录即不开放）。
+		// 密钥交付只认「智能体 × 系统 × 权限档 × 版本」的真机核对记录（G1）。全部放行档只在
+		// Linux 上核过（Claude Code 2.1.358）；plan / dontAsk，以及 macOS 的全部放行档没有记录，
+		// 即不开放。
 		secretDelivery: []secretCheckRecord{
 			{os: "linux", permissionModes: []string{"default", "attended", "manual", "auto", "acceptEdits"},
 				evidence: "TestRealCLIThreeImmediateMessagesDuringClaudeTurn", level: verifyReal},
+			{os: "linux", permissionModes: []string{"bypassPermissions"},
+				evidence: "TestRealCLISecretDeliveryAgents/claude-code", level: verifyReal},
 			{os: "darwin", permissionModes: []string{"default", "attended", "manual", "auto", "acceptEdits"},
 				evidence: "TestRealCLIThreeImmediateMessagesDuringClaudeTurn", level: verifyReal},
 		},

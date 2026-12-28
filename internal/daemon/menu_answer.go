@@ -73,6 +73,9 @@ func (s *ptySession) AnswerMenu(menuID string, a menuAnswer) error {
 		return menuErr(wire.MenuReasonBusy, "上一次作答还没走完")
 	}
 	defer s.menuAnswerMu.Unlock()
+	if strings.HasPrefix(menuID, runAnywayMenuPrefix) {
+		return s.answerRunAnyway(menuID, a)
+	}
 	// 授权钩子接着一次确认时只认它那张卡；没有接着时，它用过的编号一律作废。
 	s.convMu.Lock()
 	held := s.permWait != nil
