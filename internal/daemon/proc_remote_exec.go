@@ -566,24 +566,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	}
 
 	keyPlan := runtimePlan(req.KeySource, req.KeyVersion)
-	acquireKey := func() (runtimeKeyResult, bool) {
-		key := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, keyPlan)
-		if key.Code == "" && key.Identity.Source == "key" && time.Until(startDeadline(childCtx)) < 10*time.Second {
-			key.Code, key.Reason = wire.RemoteAgentErrorDSHKeyUnavailable, "insufficient_runtime"
-		}
-		if key.Code == "" && childCtx.Err() != nil {
-			key.Code, key.Reason = wire.RemoteAgentErrorTimeout, "preparation deadline exceeded"
-		}
-		if key.Code != "" {
-			if key.Release != nil {
-				key.Release()
-			}
-			resp.Status, resp.ErrorCode, resp.Error = wire.RemoteStatusError, key.Code, key.Reason
-			return runtimeKeyResult{}, false
-		}
-		return key, true
-	}
-	keyResult, ok := acquireKey()
+	keyResult, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
 	if !ok {
 		return resp
 	}
@@ -896,7 +879,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		}
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
-		attemptKey, ok := acquireKey()
+		attemptKey, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
 		if !ok {
 			return resp
 		}
@@ -913,7 +896,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		features.waitStart(childCtx) == nil {
 		l.log.Info("OpenCode 的服务被并发启动挤掉，prompt 尚未被消费，原样重起一次",
 			zap.String("req", req.ReqID), zap.Int("exit", r.exitCode))
-		attemptKey, ok := acquireKey()
+		attemptKey, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
 		if !ok {
 			return resp
 		}
@@ -933,7 +916,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		l.log.Warn("结构化输出长时间没有任何进展，收掉后原样重跑一次",
 			zap.String("req", req.ReqID), zap.String("vendor", vendor),
 			zap.Duration("window", stallWindow))
-		attemptKey, ok := acquireKey()
+		attemptKey, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
 		if !ok {
 			return resp
 		}
@@ -1066,6 +1049,25 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	l.log.Info("跨机 remote_agent 完成", zap.String("origin", req.OriginMachineID),
 		zap.String("reqId", req.ReqID), zap.String("vendor", vendor), zap.Int("exit", r.exitCode))
 	return resp
+}
+
+// acquireRemoteAgentKey 取这一次尝试的运行密钥，沿用首启的错误码与剩余时间检查。
+func (l *RelayLink) acquireRemoteAgentKey(ctx context.Context, vendor string, processEnv []string, plan runtimeKeyPlan, resp *wire.RemoteAgentResponse) (runtimeKeyResult, bool) {
+	key := l.runtimeKeys.EnvFor(ctx, vendor, processEnv, headlessRun, plan)
+	if key.Code == "" && key.Identity.Source == "key" && time.Until(startDeadline(ctx)) < 10*time.Second {
+		key.Code, key.Reason = wire.RemoteAgentErrorDSHKeyUnavailable, "insufficient_runtime"
+	}
+	if key.Code == "" && ctx.Err() != nil {
+		key.Code, key.Reason = wire.RemoteAgentErrorTimeout, "preparation deadline exceeded"
+	}
+	if key.Code != "" {
+		if key.Release != nil {
+			key.Release()
+		}
+		resp.Status, resp.ErrorCode, resp.Error = wire.RemoteStatusError, key.Code, key.Reason
+		return runtimeKeyResult{}, false
+	}
+	return key, true
 }
 
 func withoutDeerlightTaskEnv(values []string) []string {
