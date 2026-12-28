@@ -233,7 +233,7 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 					reason = wire.DeliverReasonNotSent
 				}
 				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{SessionID: host, DeliveryID: notice.NoticeID, Outcome: wire.DeliverFailed, Reason: reason, Generation: notice.Generation}))
-				if rows, err := a.pendingMemberNotices(ctx); err != nil || len(rows) != 0 {
+				if rows, err := a.pendingMemberNotices(ctx); err != nil || len(rows) != 1 || rows[0].Status != "failed" {
 					t.Fatalf("non-empty generation failed receipt did not settle: rows=%+v err=%v", rows, err)
 				}
 				state("failed")

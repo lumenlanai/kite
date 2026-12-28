@@ -581,8 +581,8 @@ func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
 		dc := seedOwnedMachine(a, "userA", "m1", "")
 		dc.memberEventsCap, dc.termDeliverJoinCap = true, false
 		seedTUISession(t, a, "m1", "sLead", "claude-code")
-		seedTUISession(t, a, "m1", "sMember", "claude-code")
 		a.sessions.NoteDispatch("sMember", sessionDispatch{BySession: "sLead"})
+		seedTUISession(t, a, "m1", "sMember", "claude-code")
 		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
 		dispatch(t, a)
 		first := hostNotices(t, dc)
