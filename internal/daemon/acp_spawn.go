@@ -520,7 +520,8 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			s.mu.Lock()
 			current := s.modelNativeLocked()
 			s.mu.Unlock()
-			if modelOption == current {
+			provider, model, paired := dshModelPair(current)
+			if modelOption == current || paired && provider == "deepseek-official" && modelOption == model {
 				modelOption = ""
 			}
 			err = s.configureContext(configCtx, modelOption, effortOption)

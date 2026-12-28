@@ -1115,7 +1115,10 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...s
 		if d.pending() {
 			return // 调用还没有结局时什么都不送
 		}
-		a.broadcastDecision(owner, d)
+		switch d.Status {
+		case decisionWithdrawn, decisionExpired:
+			a.broadcastDecision(owner, d)
+		}
 		a.emitDecisionEvent(owner, d, decisionEventKind(d.Status))
 		a.deliverDecisionToAsker(d)
 	})
