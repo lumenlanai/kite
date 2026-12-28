@@ -32,8 +32,9 @@ const memberNoticeMaxTries = 60
 var memberNoticeDebounce = 3 * time.Second
 
 type memberNoticeRetry struct {
-	tries int // 真正送不进去的次数（计入放弃）
-	waits int // 派发者忙 / 有草稿而等的次数（只影响退避，不计入放弃）
+	batch string // 这批重试属于哪个在途批次编号
+	tries int    // 真正送不进去的次数（计入放弃）
+	waits int    // 派发者忙 / 有草稿而等的次数（只影响退避，不计入放弃）
 	next  time.Time
 }
 
@@ -905,6 +906,8 @@ func (a *App) dispatchMemberNoticeGroup(ctx context.Context, recipient string, g
 	}
 	q.mu.Lock()
 	awaitingReceipt := false
+	gaveUpID := ""
+	var gaveUpRows []memberNoticeRow
 	for pendingID, pendingRows := range q.pending {
 		if len(pendingRows) == 0 || pendingRows[0].Recipient != recipient {
 			continue
@@ -920,12 +923,24 @@ func (a *App) dispatchMemberNoticeGroup(ctx context.Context, recipient string, g
 			awaitingReceipt = true
 			break
 		}
+		r := q.retry[recipient]
+		if r.batch != "" && r.batch != pendingID {
+			delete(q.retry, recipient)
+			r = memberNoticeRetry{}
+		}
 		if !sent.IsZero() {
-			// 30 秒没有回执：这次发送只在这里计一次。
-			r := q.retry[recipient]
+			// 30 秒没有回执：这次发送只在这里计一次，按实际在途批次记。
+			r.batch = pendingID
 			r.tries++
 			q.retry[recipient] = r
 			delete(q.legacySent, pendingID)
+		} else if r.batch == "" && r.tries > 0 {
+			r.batch = pendingID
+			q.retry[recipient] = r
+		}
+		if r.batch == pendingID && r.tries >= memberNoticeMaxTries {
+			gaveUpID, gaveUpRows = pendingID, pendingRows
+			break
 		}
 		if sameTurn {
 			// Retry the same batch after a missing receipt, even if a member
@@ -938,25 +953,35 @@ func (a *App) dispatchMemberNoticeGroup(ctx context.Context, recipient string, g
 		delete(q.pending, pendingID)
 		delete(q.boundaries, pendingID)
 	}
-	gaveUp := !awaitingReceipt && q.retry[recipient].tries >= memberNoticeMaxTries
-	if gaveUp {
-		// 不替收件对话结束那一轮：没有证据说明它是空的。
+	if gaveUpID == "" && !awaitingReceipt {
+		if r := q.retry[recipient]; r.tries >= memberNoticeMaxTries && (r.batch == "" || r.batch == id) {
+			gaveUpID, gaveUpRows = id, group
+		}
+	}
+	if gaveUpID != "" {
+		// 在途批次到顶：只收口这一批，不替收件对话结束那一轮。
 		delete(q.retry, recipient)
-		delete(q.issued, recipient)
-		delete(q.pending, id)
-		delete(q.boundaries, id)
-		q.noteSettledLocked(id, "failed")
+		if issued := q.issued[recipient]; issued != nil && issued.id == gaveUpID {
+			delete(q.issued, recipient)
+		}
+		delete(q.pending, gaveUpID)
+		delete(q.boundaries, gaveUpID)
+		delete(q.legacySent, gaveUpID)
+		q.noteSettledLocked(gaveUpID, "failed")
 	}
 	boundary, exists := q.boundaries[id]
 	q.mu.Unlock()
-	if gaveUp {
-		for _, row := range group {
+	if gaveUpID != "" {
+		for _, row := range gaveUpRows {
 			if err := a.markMemberNotice(ctx, row, "gave_up"); err != nil {
 				return err
 			}
 		}
+		if gaveUpID == id {
+			return nil
+		}
 	}
-	if awaitingReceipt || gaveUp {
+	if awaitingReceipt {
 		return nil
 	}
 	return a.sendMemberNoticeBatch(ctx, target, owner, recipient, group, id, actionHost, boundary, exists)
@@ -970,13 +995,18 @@ func (a *App) sendMemberNoticeBatch(ctx context.Context, target Session, owner, 
 		interject = interject || memberNoticeInterjects(row.Event)
 	}
 	canJoin := !isACPSession(target) && a.hub.DaemonSupportsTermDeliverJoin(target.MachineID)
-	if actionHost && !exists && target.Phase == wire.PhaseTurnRunning && !(interject && canJoin) {
+	joinable := canJoin && (!actionHost || interject) && target.Phase == wire.PhaseTurnRunning && target.PhaseGeneration != ""
+	idle := turnStartBlockedReason(target, false) == turnStartOK
+	hostBusy := actionHost && !exists && target.Phase == wire.PhaseTurnRunning && !(interject && canJoin)
+	if hostBusy || !exists && !idle && !joinable {
 		a.memberQueue.hnMarkHostBusy(recipient)
 		a.hnTraceGroup(group, "skip_turn_not_started")
-		for _, row := range group {
-			if row.Status == "pending" {
-				if err := a.markMemberNotice(ctx, row, "busy"); err != nil {
-					return err
+		if actionHost && target.Phase == wire.PhaseTurnRunning {
+			for _, row := range group {
+				if row.Status == "pending" {
+					if err := a.markMemberNotice(ctx, row, "busy"); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -995,8 +1025,7 @@ func (a *App) sendMemberNoticeBatch(ctx context.Context, target Session, owner, 
 	}
 	a.memberQueue.mu.Unlock()
 	next := &issuedNotice{id: id, rows: group, notice: notice, entries: entries}
-	joinable := canJoin && (!actionHost || interject) && target.Phase == wire.PhaseTurnRunning && target.PhaseGeneration != ""
-	if asked, err := a.confirmIssuedNotice(ctx, target, next, joinable); err != nil {
+	if asked, err := a.confirmIssuedNotice(ctx, target, next, joinable, idle); err != nil {
 		a.log.Warn("relay: 成员提醒的编号查不到，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
 		return nil
 	} else if asked {
@@ -1023,19 +1052,23 @@ func (a *App) sendMemberNoticeBatch(ctx context.Context, target Session, owner, 
 	}
 	if !exists {
 		var started bool
-		boundary, started = a.prepareTurnStarted(recipient)
+		if idle {
+			boundary, started = a.prepareTurnStarted(recipient)
+		}
 		if !started && joinCurrent() {
 			boundary, started = turnStartBoundary{}, true
 		}
 		if !started {
-			q := a.memberQueue
-			q.mu.Lock()
-			if q.registered == nil {
-				q.registered = map[string]struct{}{}
+			if idle {
+				q := a.memberQueue
+				q.mu.Lock()
+				if q.registered == nil {
+					q.registered = map[string]struct{}{}
+				}
+				q.registered[id] = struct{}{}
+				q.mu.Unlock()
+				q.hnMarkHostBusy(recipient) // 开不了新一轮＝它这一轮还没结束：提醒攒着，不按普通过期丢
 			}
-			q.registered[id] = struct{}{}
-			q.mu.Unlock()
-			q.hnMarkHostBusy(recipient) // 开不了新一轮＝它这一轮还没结束：提醒攒着，不按普通过期丢
 			a.hnTraceGroup(group, "skip_turn_not_started")
 			return nil
 		}
@@ -1048,6 +1081,12 @@ func (a *App) sendMemberNoticeBatch(ctx context.Context, target Session, owner, 
 	q := a.memberQueue
 	q.mu.Lock()
 	delete(q.registered, id)
+	if r, ok := q.retry[recipient]; ok {
+		old := q.issued[recipient]
+		if r.batch != "" && r.batch != id || old != nil && old.id != id {
+			delete(q.retry, recipient)
+		}
+	}
 	q.pending[id] = group
 	q.boundaries[id] = boundary
 	if q.legacySent == nil {
@@ -1103,10 +1142,14 @@ func (a *App) noteACPMemberNoticeReceipt(target Session, ev wire.TermDelivered) 
 	defer func() { a.recordNoticeReceived(target.ID, turn, seen) }()
 	a.memberQueue.routeMu.Lock()
 	defer a.memberQueue.routeMu.Unlock()
-	// 确认帧带着已过的截止时间：电脑端回超时（或没送出）就是没写过。
-	if status == "failed" && (ev.Reason == "timeout" || ev.Reason == wire.DeliverReasonNotSent || ev.Reason == wire.DSRErrorDaemonUpgrading) &&
-		a.memberQueue.confirmingNotice(target.ID, ev.DeliveryID) {
-		status = "busy"
+	// 确认帧查过账本未命中会走到 0-deadline 超时，只此刻算没写过；空轮次的未送出/升级中只说明没确认，保持确认态。
+	if status == "failed" && ev.Generation == "" && a.memberQueue.confirmingNotice(target.ID, ev.DeliveryID) {
+		switch ev.Reason {
+		case "timeout":
+			status = "busy"
+		case wire.DeliverReasonNotSent, wire.DSRErrorDaemonUpgrading:
+			return
+		}
 	}
 	seen, turn = a.settleMemberNoticeReceipt(target, ev.DeliveryID, ev.Generation, status)
 }
@@ -1143,7 +1186,9 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 		delete(q.issued, target.ID)
 	}
 	if confirming {
-		generation = issued.generation
+		if issued.generation != "" {
+			generation = issued.generation
+		}
 		if receiptStatus == "busy" { // 只是「可以写」，不算一次没送进去。
 			q.mu.Unlock()
 			a.kickSA("member.notices")
@@ -1154,7 +1199,7 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 	if receiptStatus == "injected" {
 		q.last[target.ID] = time.Now()
 	}
-	q.noteAttemptLocked(target.ID, receiptStatus)
+	q.noteAttemptLocked(target.ID, noticeID, receiptStatus)
 	q.mu.Unlock()
 	if receiptStatus != "injected" && boundary.Generation != "" {
 		unlock := a.lockSessionLifecycle(target.ID)
@@ -1197,7 +1242,7 @@ func (a *App) runMemberNotices(ctx context.Context) {
 }
 
 // noteAttemptLocked 记一次投递尝试的结果：送进去了就清零；派发者忙 / 有草稿 / 认不出屏幕就退避。
-func (q *memberNoticeQueue) noteAttemptLocked(recipient, status string) {
+func (q *memberNoticeQueue) noteAttemptLocked(recipient, noticeID, status string) {
 	if q.retry == nil {
 		q.retry = map[string]memberNoticeRetry{}
 	}
@@ -1205,6 +1250,10 @@ func (q *memberNoticeQueue) noteAttemptLocked(recipient, status string) {
 	switch status {
 	case "busy", "draft", "unknown_screen", "outdated":
 		r := q.retry[recipient]
+		if r.batch != "" && r.batch != noticeID {
+			r = memberNoticeRetry{}
+		}
+		r.batch = noticeID
 		if hnCountsTowardGiveUp(status) {
 			r.tries++
 		} else {

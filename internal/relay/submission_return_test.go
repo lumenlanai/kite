@@ -20,7 +20,7 @@ import (
 )
 
 func TestActionMemberNoticeDelivery(t *testing.T) {
-	for _, name := range []string{"idle", "busy", "replacement", "acp/idle", "acp/busy", "acp/replacement", "acp/failed", "acp/unconfirmed", "acp/restart"} {
+	for _, name := range []string{"idle", "busy", "replacement", "acp/idle", "acp/busy", "acp/replacement", "acp/failed", "acp/unconfirmed", "acp/restart", "acp/failed-gen-timeout", "acp/failed-gen-not-sent", "acp/confirm-transient", "acp/confirm-timeout-empty"} {
 		t.Run(name, func(t *testing.T) {
 			scenario, acp := strings.CutPrefix(name, "acp/")
 			a := newTestApp()
@@ -102,6 +102,24 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				t.Helper()
 				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: session, Generation: generation, Code: "completed", Message: "工作已完成"}))
 			}
+			ageNotices := func() {
+				a.memberQueue.mu.Lock()
+				for id, at := range a.memberQueue.legacySent {
+					a.memberQueue.legacySent[id] = at.Add(-31 * time.Second)
+				}
+				a.memberQueue.mu.Unlock()
+			}
+			confirmNotice := func(t *testing.T, wantID string) {
+				t.Helper()
+				ageNotices()
+				if !step() {
+					t.Fatal("notice queue not runnable for confirmation")
+				}
+				got := notices()
+				if len(got) != 1 || got[0].NoticeID != wantID || got[0].Generation != "" || got[0].Join {
+					t.Fatalf("confirmation = %+v, want one empty-generation frame for %s", got, wantID)
+				}
+			}
 			step() // startup replay must have no work to deliver
 			if step() {
 				t.Fatal("empty notice job must become idle")
@@ -114,7 +132,7 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 			}
 			var submissionID string
 			switch scenario {
-			case "idle", "replacement", "failed", "unconfirmed", "restart":
+			case "idle", "replacement", "failed", "unconfirmed", "restart", "failed-gen-timeout", "failed-gen-not-sent", "confirm-transient", "confirm-timeout-empty":
 				memberTurn := startTurn("sMember")
 				raw, err := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "交付报告", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/100"}}}, "idempotencyKey": "submit-member-work"})
 				if err != nil {
@@ -175,7 +193,8 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				t.Fatalf("expected exactly one new host turn for %s, got %+v", host, got)
 			}
 			notice := got[0]
-			if scenario == "restart" {
+			switch scenario {
+			case "restart":
 				finishTurn(host, notice.Generation)
 				q := newMemberNoticeQueue()
 				q.rows = a.memberQueue.rows
@@ -195,6 +214,65 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 					t.Fatalf("old generation delivered receipt did not settle the notice: rows=%+v err=%v", rows, err)
 				}
 				state("delivered")
+				events, err := a.agentEvents.ListSessionEvents(ctx, AgentEventQuery{Owner: "userA", SessionIDs: []string{host}, Kinds: []string{eventNoticeReceived}, Newest: true, Limit: 10})
+				found := false
+				for _, ev := range events {
+					if eventDetail(ev)["generation"] == notice.Generation {
+						found = true
+					}
+				}
+				if err != nil || !found {
+					t.Fatalf("notice received event lost generation %s: %+v err=%v", notice.Generation, events, err)
+				}
+				return
+			case "failed-gen-timeout", "failed-gen-not-sent":
+				finishTurn(host, notice.Generation)
+				confirmNotice(t, notice.NoticeID)
+				reason := wire.DeliverReasonTimeout
+				if scenario == "failed-gen-not-sent" {
+					reason = wire.DeliverReasonNotSent
+				}
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{SessionID: host, DeliveryID: notice.NoticeID, Outcome: wire.DeliverFailed, Reason: reason, Generation: notice.Generation}))
+				if rows, err := a.pendingMemberNotices(ctx); err != nil || len(rows) != 0 {
+					t.Fatalf("non-empty generation failed receipt did not settle: rows=%+v err=%v", rows, err)
+				}
+				state("failed")
+				return
+			case "confirm-transient":
+				finishTurn(host, notice.Generation)
+				confirmNotice(t, notice.NoticeID)
+				for _, reason := range []string{wire.DeliverReasonNotSent, wire.DSRErrorDaemonUpgrading} {
+					a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{SessionID: host, DeliveryID: notice.NoticeID, Outcome: wire.DeliverFailed, Reason: reason, Generation: ""}))
+					if hostSession, _ := a.sessions.Get(host); hostSession.Phase == wire.PhaseTurnRunning {
+						t.Fatalf("transient confirmation failure %s opened a turn: %+v", reason, hostSession)
+					}
+				}
+				ageNotices()
+				if !step() {
+					t.Fatal("notice queue not runnable after transient failure")
+				}
+				retry := notices()
+				if len(retry) != 1 || retry[0].NoticeID != notice.NoticeID || retry[0].Generation != "" || retry[0].Join {
+					t.Fatalf("after transient failure got %+v, want another confirmation of %s", retry, notice.NoticeID)
+				}
+				if hostSession, _ := a.sessions.Get(host); hostSession.Phase == wire.PhaseTurnRunning {
+					t.Fatalf("transient confirmation opened a turn: %+v", hostSession)
+				}
+				return
+			case "confirm-timeout-empty":
+				finishTurn(host, notice.Generation)
+				confirmNotice(t, notice.NoticeID)
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{SessionID: host, DeliveryID: notice.NoticeID, Outcome: wire.DeliverFailed, Reason: wire.DeliverReasonTimeout, Generation: ""}))
+				if !step() {
+					t.Fatal("notice queue not runnable after timeout confirmation")
+				}
+				resent := notices()
+				if len(resent) != 1 || resent[0].NoticeID != notice.NoticeID || resent[0].Generation == "" || resent[0].Generation == notice.Generation {
+					t.Fatalf("timeout confirmation got %+v, want one resend in a new turn", resent)
+				}
+				if hostSession, _ := a.sessions.Get(host); hostSession.Phase != wire.PhaseTurnRunning || hostSession.PhaseGeneration != resent[0].Generation {
+					t.Fatalf("resent notice did not start a turn: %+v", hostSession)
+				}
 				return
 			}
 			step()

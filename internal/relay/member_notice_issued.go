@@ -42,14 +42,13 @@ func (a *App) memberNoticeFrame(target Session, n *issuedNotice, generation stri
 }
 
 // confirmIssuedNotice：发过、不知道写没写的那批，开新一轮或换批次之前先问电脑端。回 true 表示这一遍到此为止。
-// next 是这一遍本来要发的批次，joinable 表示它此刻能并入收件对话的当前轮。调用方持 routeMu。
-func (a *App) confirmIssuedNotice(ctx context.Context, target Session, next *issuedNotice, joinable bool) (bool, error) {
+// next 是这一遍本来要发的批次，joinable 表示它此刻能并入收件对话的当前轮，idle 按同一份收件人快照算。调用方持 routeMu。
+func (a *App) confirmIssuedNotice(ctx context.Context, target Session, next *issuedNotice, joinable, idle bool) (bool, error) {
 	q := a.memberQueue
 	q.mu.Lock()
 	issued := q.issued[target.ID]
 	_, unsent := q.registered[next.id]
 	q.mu.Unlock()
-	idle := turnStartBlockedReason(target, false) == turnStartOK
 	if issued == nil {
 		if !idle || unsent {
 			return false, nil
