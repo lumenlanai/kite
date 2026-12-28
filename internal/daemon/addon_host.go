@@ -54,8 +54,11 @@ type daemonAddonPreparation struct {
 }
 
 type daemonAddonPackage struct {
-	root  string
-	specs map[string]addonhost.Spec
+	root           string
+	specs          map[string]addonhost.Spec
+	tools          map[string]json.RawMessage
+	name           string
+	manifestSHA256 string
 }
 
 type daemonAddonHost struct {
@@ -405,6 +408,20 @@ func (h *daemonAddonHost) inventory() wire.AddonInventory {
 func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHost, prep wire.AddonPrepare) (map[string]json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
+	h.mu.Lock()
+	existing, ok := h.packages[key]
+	h.mu.Unlock()
+	manifestSHA256 := strings.ToLower(prep.ManifestSHA256)
+	if ok && len(existing.tools) > 0 && existing.root != "" && existing.name == prep.Name && existing.manifestSHA256 == manifestSHA256 {
+		if info, err := os.Stat(existing.root); err == nil && info.IsDir() {
+			tools := make(map[string]json.RawMessage, len(existing.tools))
+			for name, raw := range existing.tools {
+				tools[name] = append(json.RawMessage(nil), raw...)
+			}
+			return tools, nil
+		}
+	}
 	archive, err := l.fetchAddonPackage(ctx, prep)
 	if err != nil {
 		return nil, &addonhost.CallError{Code: "package_missing"}
@@ -427,7 +444,6 @@ func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHo
 	if err != nil {
 		return nil, &addonhost.CallError{Code: "plugin_package_mismatch"}
 	}
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version, PackageSHA256: strings.ToLower(prep.Artifact.SHA256)}
 	tools := make(map[string]json.RawMessage, len(specs))
 	for server, spec := range specs {
 		serverKey := key
@@ -446,7 +462,7 @@ func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHo
 		return nil, err
 	}
 	old := h.packages[key]
-	h.packages[key] = daemonAddonPackage{root: root, specs: specs}
+	h.packages[key] = daemonAddonPackage{root: root, specs: specs, tools: tools, name: prep.Name, manifestSHA256: manifestSHA256}
 	h.mu.Unlock()
 	if old.root != "" {
 		_ = os.RemoveAll(old.root)

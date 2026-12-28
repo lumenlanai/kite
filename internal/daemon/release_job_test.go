@@ -97,38 +97,15 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 		{name: "environment_wins", wantSwitch: true, registry: 0o600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			checkout, err := filepath.EvalSymlinks(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			origin, work := filepath.Join(checkout, "origin.git"), filepath.Join(checkout, "work")
-			git := func(dir string, args ...string) string {
-				t.Helper()
-				out, err := syncGit(t.Context(), dir, true, args...)
-				if err != nil {
-					t.Fatalf("git %v: %v (%s)", args, err, out)
-				}
-				return out
-			}
-			git(checkout, "init", "--bare", "--initial-branch=main", origin)
-			git(checkout, "init", "--initial-branch=main", work)
-			git(work, "config", "user.name", "Release Test")
-			git(work, "config", "user.email", "release-test@example.invalid")
-			git(work, "config", "commit.gpgsign", "false")
-			entry := filepath.Join(work, "release.sh")
+			const oldBody = "#!/bin/sh\n# 旧提交\nexit 0\n"
+			const rcBody = "#!/bin/sh\n# 候选提交\nexit 0\n"
+			checkout, work, entry, oldHead, git := releaseJobTestRepo(t, oldBody)
 			writeEntry := func(body string) {
 				t.Helper()
 				if err := os.WriteFile(entry, []byte(body), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
-			const oldBody = "#!/bin/sh\n# 旧提交\nexit 0\n"
-			const rcBody = "#!/bin/sh\n# 候选提交\nexit 0\n"
-			writeEntry(oldBody)
-			git(work, "add", "release.sh")
-			git(work, "commit", "-m", "old entry")
-			oldHead := git(work, "rev-parse", "HEAD")
 			writeEntry(rcBody)
 			git(work, "commit", "-am", "RC entry")
 			rcHead := git(work, "rev-parse", "HEAD")
@@ -138,7 +115,6 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 				tagHead = oldHead
 			}
 			git(work, "tag", rc, tagHead)
-			git(work, "remote", "add", "origin", origin)
 			git(work, "push", "origin", "main", "refs/tags/"+rc)
 			git(work, "checkout", "--detach", oldHead)
 			if tc.name == "dirty_checkout" {
@@ -206,5 +182,78 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 				t.Fatalf("HEAD = %s, want %s", head, wantHead)
 			}
 		})
+	}
+	t.Run("finished_entry_released_before_poll", testReleaseJobReleasesFinishedEntryBeforePoll)
+}
+
+func releaseJobTestRepo(t *testing.T, body string) (checkout, work, entry, head string, git func(string, ...string) string) {
+	t.Helper()
+	root := t.TempDir()
+	checkout, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, work := filepath.Join(checkout, "origin.git"), filepath.Join(checkout, "work")
+	git = func(dir string, args ...string) string {
+		t.Helper()
+		out, err := syncGit(t.Context(), dir, true, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+		return out
+	}
+	git(checkout, "init", "--bare", "--initial-branch=main", origin)
+	git(checkout, "init", "--initial-branch=main", work)
+	git(work, "config", "user.name", "Release Test")
+	git(work, "config", "user.email", "release-test@example.invalid")
+	git(work, "config", "commit.gpgsign", "false")
+	entry = filepath.Join(work, "release.sh")
+	if err := os.WriteFile(entry, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(work, "add", "release.sh")
+	git(work, "commit", "-m", "entry")
+	git(work, "remote", "add", "origin", origin)
+	return checkout, work, entry, git(work, "rev-parse", "HEAD"), git
+}
+
+// A finished probe is released to the next start at once, even before the job
+// watcher has ticked; a job that is still running still blocks the tree.
+func testReleaseJobReleasesFinishedEntryBeforePoll(t *testing.T) {
+	const body = "#!/bin/sh\nexit 0\n"
+	checkout, work, entry, head, _ := releaseJobTestRepo(t, body)
+	launcher := &recordingReleaseJobLauncher{}
+	manager := newReleaseJobManager(filepath.Join(checkout, "jobs"), map[string]string{"kite": entry}, work, nil, launcher, nil)
+	t.Cleanup(manager.Close)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	base := wire.JobStart{Entry: "kite", SourceCommit: head, ScriptSHA256: digest, Version: "v1.0.0"}
+	probe, first, second := base, base, base
+	probe.JobID, probe.Mode = "flow_probe_one", wire.JobModeProbe
+	first.JobID, first.Mode = "flow_first", wire.JobModeDeploy
+	second.JobID, second.Mode = "flow_second", wire.JobModeDeploy
+	if st := manager.Start(probe); st.State != wire.JobStateRunning || len(launcher.calls) != 1 {
+		t.Fatalf("probe start = %+v, launches = %d", st, len(launcher.calls))
+	}
+	manager.mu.Lock()
+	tree := manager.running[probe.JobID]
+	manager.mu.Unlock()
+	if manager.acquireTree(probe.JobID, tree) {
+		t.Fatal("an occupied job id must not be acquired again")
+	}
+	if st := manager.Start(first); st.RejectCode != wire.JobRejectBusy {
+		t.Fatalf("running probe should block the entry: %+v", st)
+	}
+	// The script has ended and left its exit code, but the watcher has not ticked yet.
+	if err := os.WriteFile(filepath.Join(manager.root, probe.JobID, releaseJobExitFile), []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := manager.Start(first); st.State != wire.JobStateRunning || len(launcher.calls) != 2 {
+		t.Fatalf("formal start after finished probe = %+v, launches = %d", st, len(launcher.calls))
+	}
+	if got := manager.Running(); !slices.Equal(got, []string{first.JobID}) {
+		t.Fatalf("running after probe release = %v", got)
+	}
+	if st := manager.Start(second); st.RejectCode != wire.JobRejectBusy {
+		t.Fatalf("running formal job should still block the entry: %+v", st)
 	}
 }

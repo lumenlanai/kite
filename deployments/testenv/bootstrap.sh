@@ -119,7 +119,7 @@ agent_home=$(getent passwd kite-agent | cut -d: -f6)
 install -d -m 0755 "$config" "$data" "$data/public" /etc/nginx/kite-testenv /etc/nginx/certs
 install -d -m 0700 "$data"/{state,private,backup,staging} "$config/mysql"
 install -d -m 0750 "$data/mysql"
-install -d -m 0700 -o kite-relay -g kite-relay /var/lib/kite-relay /var/lib/kite-relay/keys
+install -d -m 0700 -o kite-relay -g kite-relay /var/lib/kite-relay /var/lib/kite-relay/keys /var/lib/kite-relay/addons
 if [[ ! -e "$data/private/relay.log" ]]; then
     install -m 0600 -o kite-relay -g kite-relay /dev/null "$data/private/relay.log"
 fi
@@ -151,13 +151,15 @@ mv -T "$config/mysql/client.cnf.new" "$config/mysql/client.cnf"
 mysql_uid=999
 chown "$mysql_uid:$mysql_uid" "$config/mysql" "$config/mysql/root-password" "$config/mysql/relay-password"
 
-cat > "$config/relay.env.new" <<ENV
+if [[ ! -e "$config/relay.env" ]]; then
+    cat > "$config/relay.env.new" <<ENV
 KITE_RELAY_EDITION=solo
 KITE_RELAY_ADDR=127.0.0.1:8789
 KITE_RELAY_WEB_ORIGINS=https://$domain
 KITE_RELAY_WEB_APP_BASE_URL=https://$domain
 KITE_RELAY_INSTALL_BASE_URL=https://$domain
 KITE_RELAY_TRUSTED_PROXIES=127.0.0.1
+KITE_RELAY_OP_PASSWORD_REQUIRED=true
 KITE_RELAY_SOLO_SIGNING_KEY_FILE=/var/lib/kite-relay/solo-signing-key.pem
 KITE_RELAY_ENCRYPTION_KEY_FILE=/var/lib/kite-relay/keys/encryption
 KITE_RELAY_SECRET_HMAC_KEY_FILE=/var/lib/kite-relay/keys/secret-hmac
@@ -166,9 +168,11 @@ KITE_RELAY_DB_DSN=kite@tcp(127.0.0.1:3306)/kite?charset=utf8mb4&parseTime=true&l
 KITE_RELAY_DAEMON_RELEASE_BASE=https://github.com/lumenlanai/kite/releases
 KITE_RELAY_DAEMON_AUTOUPDATE=1
 KITE_ADDON_INDEX_URL=https://plugins.lumenlan.com/v1/index.json
+KITE_ADDON_DIR=/var/lib/kite-relay/addons
 GIN_MODE=release
 ENV
-mv -T "$config/relay.env.new" "$config/relay.env"
+    mv -T "$config/relay.env.new" "$config/relay.env"
+fi
 printf '%s\n' "$domain" > "$config/domain"
 [[ -z "$candidate" ]] || printf '%s\n' "$candidate" > "$config/candidate"
 

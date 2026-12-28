@@ -190,7 +190,9 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 			out.State = "outdated"
 		}
 		unconfirmed = unconfirmed || !known
-	case failed || install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
+	case failed:
+		out.State = "failed"
+	case install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
 		out.State = "disabled"
 	case install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String):
 		out.State = "machine_offline"
@@ -499,7 +501,7 @@ func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPS
 				}
 				affected = mergeAffected(affected, lost)
 			}
-		case "disabled":
+		case "disabled", "failed":
 			add(dep, "enable")
 		case "not_connected":
 			add(dep, "connect")
@@ -642,7 +644,7 @@ func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonIns
 	case "outdated":
 		status = "done"
 		_, err = a.upgradeAddon(ctx, who.member, at.install.ID, "", "", false)
-	case "disabled":
+	case "disabled", "failed":
 		status = "done"
 		_, err = a.setAddonState(ctx, who.member, at.install.ID, "active", nil)
 	case "not_in_catalog", "untrusted":
