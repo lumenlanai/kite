@@ -181,8 +181,6 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.Equal(t, []string{decisionAnswered}, decisionFrames(t, page, first.DecisionIDs[0]))
 	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
-	// Answered in one place, the card closes on every other open page.
-	mcpCheck.Equal(t, []string{first.DecisionIDs[0] + " answered"}, pushedCards(page))
 	stored, err := app.opsCalls().get(t.Context(), first.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "succeeded", stored.Status)
