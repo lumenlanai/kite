@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -412,4 +413,310 @@ func TestMemberTurnEndReportsErrorOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 发过的提醒要再送时，先问电脑端写过没有：写过就不另开一轮。
+func TestIssuedNoticeIsConfirmedBeforeAnotherTurn(t *testing.T) {
+	ctx := context.Background()
+	dispatch := func(t *testing.T, a *App) {
+		t.Helper()
+		if err := a.dispatchMemberNotices(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var action string
+	// joined 让一条提醒并进主持正在做的这一轮。
+	joined := func(t *testing.T) (*App, *wsConn, wire.MemberNotice, string) {
+		t.Helper()
+		a, dc, id, hostTurn := hostWakeFixture(t, true)
+		action = id
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || !got[0].Join {
+			t.Fatalf("notice did not join the host turn: %+v", got)
+		}
+		return a, dc, got[0], hostTurn
+	}
+	// asked 断言主持空闲后只发出一帧不带轮次的确认。
+	asked := func(t *testing.T, a *App, dc *wsConn, first wire.MemberNotice) {
+		t.Helper()
+		for range 3 {
+			dispatch(t, a)
+		}
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID != first.NoticeID || got[0].Generation != "" || got[0].Join {
+			t.Fatalf("idle host got %+v, want one confirmation of %s", got, first.NoticeID)
+		}
+	}
+	answer := func(a *App, n wire.MemberNotice, generation, status string) {
+		a.noteMemberNoticeReceipt("m1", wire.MemberNoticeReceipt{SessionID: "sLead", NoticeID: n.NoticeID, Generation: generation, Status: status})
+	}
+	// done 断言提醒已落定：不再有帧、主持没有在跑空轮、没有还开着的行。
+	done := func(t *testing.T, a *App, dc *wsConn) {
+		t.Helper()
+		for range 3 {
+			dispatch(t, a)
+		}
+		host, _ := a.sessions.Get("sLead")
+		rows, err := a.pendingMemberNotices(ctx)
+		if got := hostNotices(t, dc); err != nil || len(got) != 0 || host.Phase == wire.PhaseTurnRunning || len(rows) != 0 {
+			t.Fatalf("after delivery: frames=%+v host=%s open rows=%+v err=%v", got, host.Phase, rows, err)
+		}
+	}
+	t.Run("already taken", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		answer(a, first, "", "injected")
+		done(t, a, dc)
+	})
+	t.Run("same words after the goal changes", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		head, err := a.loadCodenameTask(ctx, "userA", action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.updateActionDossier(ctx, "userA", userActor, action, head.DossierRev, []dossierOp{{Op: dossierOpSetGoal, Text: "# 目标\n先把第二件事做完"}}); err != nil {
+			t.Fatal(err)
+		}
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		answer(a, first, "", "busy")
+		dispatch(t, a)
+		if got := hostNotices(t, dc); len(got) != 1 || got[0].NoticeID != first.NoticeID || got[0].Text != first.Text {
+			t.Fatalf("resend = %+v, want the same words as %q", got, first.Text)
+		}
+	})
+	t.Run("already taken before the batch changes", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		// 第二位成员也停下等人：批次换了编号，主持还在同一轮。
+		a.sessions.NoteDispatch("sOther", sessionDispatch{BySession: "sLead", Goal: "K 实现", TaskID: action, TaskRole: taskRoleMember, TaskLane: "K"})
+		seedTUISession(t, a, "m1", "sOther", "claude-code")
+		if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: action, Owner: "userA", LaneKey: "K", Title: "K 实现", Status: laneStatusRunning, SessionID: "sOther", UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		collectDaemonFrames(dc)
+		a.memberQueue.mu.Lock() // 上一次回忙的退避到点（主持这一轮还没结束，不会被提前清掉）。
+		delete(a.memberQueue.retry, "sLead")
+		a.memberQueue.mu.Unlock()
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sOther", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID != first.NoticeID || got[0].Generation != "" || got[0].Join {
+			t.Fatalf("got %+v, want the earlier batch confirmed first", got)
+		}
+		answer(a, first, "", "injected")
+		dispatch(t, a)
+		got = hostNotices(t, dc)
+		if len(got) != 1 || !got[0].Join || got[0].NoticeID == first.NoticeID || len(got[0].Entries) != 1 || got[0].Entries[0].ID == first.Entries[0].ID {
+			t.Fatalf("got %+v, want only the new event", got)
+		}
+	})
+	// lost 让上一次发送过了回执时限（30 秒）。
+	lost := func(a *App) {
+		a.memberQueue.mu.Lock()
+		defer a.memberQueue.mu.Unlock()
+		for id, at := range a.memberQueue.legacySent {
+			a.memberQueue.legacySent[id] = at.Add(-31 * time.Second)
+		}
+	}
+	t.Run("receipt lost", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		lost(a)
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		answer(a, first, hostTurn, "busy") // 更早那次发送的回执晚到：不算确认结果
+		dispatch(t, a)
+		if got := hostNotices(t, dc); len(got) != 0 {
+			t.Fatalf("a late receipt answered the confirmation: %+v", got)
+		}
+		answer(a, first, "", "busy")
+		for range 3 {
+			dispatch(t, a)
+		}
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].Join || got[0].Generation == "" || got[0].Generation == hostTurn {
+			t.Fatalf("idle host got %+v, want the notice resent once in a new turn", got)
+		}
+		answer(a, got[0], got[0].Generation, "injected")
+		host, _ := a.sessions.Get("sLead")
+		if rows, err := a.pendingMemberNotices(ctx); err != nil || len(rows) != 0 || host.PhaseGeneration != got[0].Generation {
+			t.Fatalf("resent notice did not settle: rows=%+v host=%s err=%v", rows, host.PhaseGeneration, err)
+		}
+	})
+	for _, mode := range []string{"joined turn", "new turn"} {
+		t.Run("never answered/"+mode, func(t *testing.T) {
+			var a *App
+			var dc *wsConn
+			sent := 0
+			if mode == "joined turn" {
+				a, dc, _, _ = joined(t)
+				sent = 1
+			} else {
+				var hostTurn string
+				a, dc, _, hostTurn = hostWakeFixture(t, true)
+				endTurn(t, a, "sLead", hostTurn)
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+			}
+			for range memberNoticeMaxTries + 5 {
+				dispatch(t, a)
+				sent += len(hostNotices(t, dc))
+				lost(a)
+			}
+			rows, err := a.pendingMemberNotices(ctx)
+			if err != nil || sent != memberNoticeMaxTries || len(rows) != 0 {
+				t.Fatalf("sent %d times, want %d; open rows=%+v err=%v", sent, memberNoticeMaxTries, rows, err)
+			}
+			if state, _ := a.memberQueue.stateOf("sMember"); state.Status != "gave_up" {
+				t.Fatalf("member reminder state = %+v, want gave_up", state)
+			}
+		})
+	}
+	t.Run("busy restart stays unregistered until idle confirmation", func(t *testing.T) {
+		a := newTestApp()
+		dc := seedOwnedMachine(a, "userA", "m1", "")
+		dc.memberEventsCap, dc.termDeliverJoinCap = true, false
+		seedTUISession(t, a, "m1", "sLead", "claude-code")
+		a.sessions.NoteDispatch("sMember", sessionDispatch{BySession: "sLead"})
+		seedTUISession(t, a, "m1", "sMember", "claude-code")
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		dispatch(t, a)
+		first := hostNotices(t, dc)
+		if len(first) != 1 || first[0].Generation == "" || first[0].Join {
+			t.Fatalf("initial notice = %+v", first)
+		}
+		q := newMemberNoticeQueue()
+		q.rows = a.memberQueue.rows
+		a.memberQueue, a.declared = q, &declaredStatuses{}
+		dispatch(t, a)
+		a.memberQueue.mu.Lock()
+		_, registered := a.memberQueue.registered[first[0].NoticeID]
+		a.memberQueue.mu.Unlock()
+		if registered {
+			t.Fatalf("busy restart polluted registered with %s", first[0].NoticeID)
+		}
+		if got := hostNotices(t, dc); len(got) != 0 {
+			t.Fatalf("busy restart sent a frame: %+v", got)
+		}
+		endTurn(t, a, "sLead", first[0].Generation)
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID != first[0].NoticeID || got[0].Generation != "" || got[0].Join {
+			t.Fatalf("idle restart got %+v, want one confirmation of %s", got, first[0].NoticeID)
+		}
+		if host, _ := a.sessions.Get("sLead"); host.Phase == wire.PhaseTurnRunning {
+			t.Fatalf("idle restart opened a turn: %+v", host)
+		}
+	})
+	t.Run("turn ended before join waits for confirmation", func(t *testing.T) {
+		a, dc, _, hostTurn := hostWakeFixture(t, true)
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		if err := a.collectMemberNotices(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := a.pendingMemberNotices(ctx)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("pending rows = %+v err=%v", rows, err)
+		}
+		target, _ := a.sessions.Get("sLead")
+		id := noticeBatchPrefix + "sLead:" + strconv.FormatUint(rows[0].Event.Cursor, 10)
+		endTurn(t, a, "sLead", hostTurn)
+		if err := a.sendMemberNoticeBatch(ctx, target, "userA", "sLead", rows, id, true, turnStartBoundary{}, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := hostNotices(t, dc); len(got) != 0 {
+			t.Fatalf("stale snapshot sent a frame: %+v", got)
+		}
+		if host, _ := a.sessions.Get("sLead"); host.Phase == wire.PhaseTurnRunning {
+			t.Fatalf("stale snapshot opened a turn: %+v", host)
+		}
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID != id || got[0].Generation != "" || got[0].Join {
+			t.Fatalf("idle rescan got %+v, want one confirmation of %s", got, id)
+		}
+		if host, _ := a.sessions.Get("sLead"); host.Phase == wire.PhaseTurnRunning {
+			t.Fatalf("idle rescan opened a turn: %+v", host)
+		}
+	})
+	t.Run("confirmation gives up its own batch", func(t *testing.T) {
+		a, dc, first, hostTurn := joined(t)
+		answer(a, first, hostTurn, "busy")
+		endTurn(t, a, "sLead", hostTurn)
+		asked(t, a, dc, first)
+		a.sessions.NoteDispatch("sOther", sessionDispatch{BySession: "sLead", Goal: "K 实现", TaskID: action, TaskRole: taskRoleMember, TaskLane: "K"})
+		seedTUISession(t, a, "m1", "sOther", "claude-code")
+		if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: action, Owner: "userA", LaneKey: "K", Title: "K 实现", Status: laneStatusRunning, SessionID: "sOther", UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		a.memberQueue.mu.Lock()
+		delete(a.memberQueue.retry, "sLead")
+		a.memberQueue.mu.Unlock()
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sOther", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		dispatch(t, a)
+		if got := hostNotices(t, dc); len(got) != 0 {
+			t.Fatalf("confirmation in flight sent %+v", got)
+		}
+		var sentB []wire.MemberNotice
+		for i := 0; i < memberNoticeMaxTries+5; i++ {
+			lost(a)
+			dispatch(t, a)
+			for _, n := range hostNotices(t, dc) {
+				if n.NoticeID != first.NoticeID {
+					sentB = append(sentB, n)
+				}
+			}
+			if len(sentB) > 0 {
+				break
+			}
+		}
+		if len(sentB) != 1 || sentB[0].Generation == "" {
+			t.Fatalf("new batch after old gave up = %+v, want its own send", sentB)
+		}
+		rows, err := a.pendingMemberNotices(ctx)
+		if err != nil || len(rows) != 1 || rows[0].Member != "sOther" {
+			t.Fatalf("after old batch gave up, open rows=%+v err=%v, want only new batch", rows, err)
+		}
+		if state, _ := a.memberQueue.stateOf("sMember"); state.Status != "gave_up" {
+			t.Fatalf("old batch state = %+v, want gave_up", state)
+		}
+		if state, _ := a.memberQueue.stateOf("sOther"); state.Status == "gave_up" {
+			t.Fatalf("new batch inherited gave_up: %+v", state)
+		}
+	})
+	t.Run("expired batch does not poison the next batch", func(t *testing.T) {
+		a, dc, first, _ := joined(t)
+		a.sessions.NoteDispatch("sOther", sessionDispatch{BySession: "sLead", Goal: "K 实现", TaskID: action, TaskRole: taskRoleMember, TaskLane: "K"})
+		seedTUISession(t, a, "m1", "sOther", "claude-code")
+		if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: action, Owner: "userA", LaneKey: "K", Title: "K 实现", Status: laneStatusRunning, SessionID: "sOther", UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		a.memberQueue.mu.Lock()
+		for key, row := range a.memberQueue.rows {
+			if row.Member == "sMember" {
+				row.Status = "expired"
+				a.memberQueue.rows[key] = row
+			}
+		}
+		a.memberQueue.retry["sLead"] = memberNoticeRetry{tries: memberNoticeMaxTries - 1}
+		a.memberQueue.mu.Unlock()
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sOther", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+		lost(a)
+		dispatch(t, a)
+		got := hostNotices(t, dc)
+		if len(got) != 1 || got[0].NoticeID == first.NoticeID {
+			t.Fatalf("new batch after expired old = %+v, want its own send", got)
+		}
+		rows, err := a.pendingMemberNotices(ctx)
+		if err != nil || len(rows) != 1 || rows[0].Member != "sOther" {
+			t.Fatalf("open rows after expired batch=%+v err=%v", rows, err)
+		}
+		if state, _ := a.memberQueue.stateOf("sOther"); state.Status == "gave_up" {
+			t.Fatalf("new batch inherited gave_up: %+v", state)
+		}
+	})
 }
