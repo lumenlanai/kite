@@ -26,6 +26,9 @@ const mark = computed(() => {
   if (x.state === 'installing' && pluginStatus(x).cls === 'warn') return { text: pt('plugins.state.needsYou'), check: false, tone: 'warn' }
   if (x.state === 'installing') return { text: pt('plugins.state.installing'), check: false, tone: 'az' }
   if (x.state === 'disabled') return { text: pt('plugins.state.disabled'), check: false, tone: 'off' }
+  if (x.state === 'failed') return { text: pt('plugins.state.failed'), check: false, tone: 'bad' }
+  if (x.state === 'broken') return { text: pt('plugins.state.broken'), check: false, tone: 'bad' }
+  if (x.state === 'revoked') return { text: pt('plugins.state.revoked'), check: false, tone: 'bad' }
   if (x.kind !== 'package') return { text: pt('plugins.mark.own'), check: false, tone: '' }
   return { text: pt('plugins.mark.installed'), check: true, tone: '' }
 })
@@ -76,6 +79,7 @@ const moreItems = computed(() => pluginMenu(p.value, (a) => { moreOpen.value = f
 .pdh-mark[data-tone='az'] { border-color: var(--azure-soft); color: var(--azure-ink); }
 .pdh-mark[data-tone='warn'] { border-color: var(--gold-line); color: var(--gold-ink); }
 .pdh-mark[data-tone='off'] { color: var(--ink-faint); }
+.pdh-mark[data-tone='bad'] { border-color: color-mix(in srgb, var(--vermilion) 40%, transparent); color: var(--verm-ink); }
 .pdh-kebab { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--ink-2); cursor: pointer; }
 .pdh-kebab:hover, .pdh-kebab[aria-expanded='true'] { background: var(--paper-3); color: var(--ink); }
 .pdh-desc { margin: 10px 0 0; color: var(--ink-2); font-size: 13.5px; line-height: 1.65; line-break: strict; text-wrap: pretty; }

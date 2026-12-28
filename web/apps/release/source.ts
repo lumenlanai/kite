@@ -11,7 +11,7 @@ function brief(r: FlowRun): RunBrief {
   const at = r.current
   const bad = r.steps.find((s) => s.state === 'failed' || s.state === 'unknown') ?? r.steps.find((s) => s.state !== 'done') ?? r.steps[r.steps.length - 1]
   const row = at && r.steps.find((s) => s.stepId === at.stepId)
-  const step: FlowStepView | undefined = at ? { attempt: 0, ...row, stepId: at.stepId, label: at.label, kind: at.kind, state: at.state, code: at.code, reason: at.reason, next: at.next } : bad
+  const step: FlowStepView | undefined = at ? { attempt: 0, ...row, stepId: at.stepId, label: at.label, kind: at.kind, state: at.state, code: at.code, reason: at.reason, next: at.next, ...(at.exitCode !== undefined ? { exitCode: at.exitCode } : {}) } : bad
   return { ...r, code: r.code ?? at?.code, step, stepAt: at?.index ?? 0, stepCount: at?.total ?? r.steps.length, releaseAt: r.releaseAt ?? at?.releaseAt, address: r.address ?? at?.address }
 }
 /** 一次提交一个键：没收到回应再点一次，仍是同一次。 */

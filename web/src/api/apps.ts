@@ -5,7 +5,7 @@ import { config } from './config'
 import type { AppCallReply, AppCallRequest, AppLinks, AppLinksChange, AppStateView, AppViewTicket } from '../wire/apps'
 
 export class AppApiError extends Error {
-  constructor(public code: string, public status = 0) {
+  constructor(public code: string, public status = 0, public data?: Record<string, unknown>) {
     super(code)
     this.name = 'AppApiError'
   }

@@ -2,7 +2,7 @@
 // 要打开宿主界面的动作一律 hostOpen；行上的动作发资源自带的 actionCalls，确认卡由宿主画，这里只等结果。
 import { computed, inject, reactive, ref, watch, type InjectionKey } from 'vue'
 import { KiteAppError, toast, type HostTarget, type KiteApp, type ToolResult } from '../../packages/kite-app-ui/src'
-import { HEALTH_KEY, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
+import { HEALTH_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
 import { locale, setLocale, t, type MessageKey } from './i18n'
 import type { OpsCallView, OpsCallsPage, OpsConnection, OpsKindCount, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
 import type { OpsCatalogEntry, OpsOverview } from '../../src/wire/apps'
@@ -52,9 +52,26 @@ export function failure(result: ToolResult): KiteAppError {
   return new KiteAppError(text ?? 'tool failed', code, -32008, data)
 }
 
-const codeOf = (error: unknown) => (error instanceof KiteAppError ? error.code : '')
-/** 用户没有允许这个应用这样做。 */
-const unpermitted = (error: unknown) => codeOf(error) === 'app_permission_required'
+const codeOf = (error: unknown) => (error instanceof KiteAppError ? ((error.data as { toolCode?: string } | undefined)?.toolCode ?? error.code) : '')
+/** 用户没有允许这个应用这样做（或这个应用的清单还没声明它要用到这项权限）。 */
+const unpermitted = (error: unknown) => {
+  const code = codeOf(error)
+  return code === 'app_permission_required' || code === 'app_not_allowed'
+}
+type OpsPermission = 'ops_view' | 'ops_act'
+const TARGET_PERMISSION: Record<string, OpsPermission> = {
+  'ops.connect': 'ops_act', 'ops.policy': 'ops_act', 'server.join': 'ops_act', 'server.release': 'ops_act',
+  plugin: 'ops_view', 'plugin.add': 'ops_view', device: 'ops_view', 'server.terminal': 'ops_view',
+}
+const CORE_TOOL_LABELS: Record<string, MessageKey> = {
+  'kite.set_policy': 'ops.act.policy', 'kite.install_plugin': 'ops.act.installPlugin', 'kite.upgrade_plugin': 'ops.act.upgradePlugin',
+  'kite.set_plugin_state': 'ops.act.setPluginState', 'kite.uninstall_plugin': 'ops.act.uninstallPlugin',
+  'kite.disconnect_plugin': 'ops.act.disconnectPlugin', 'kite.default_plugin': 'ops.act.defaultPlugin',
+}
+function missingPermission(error: unknown, fallback: OpsPermission): OpsPermission {
+  const permission = error instanceof KiteAppError ? (error.data as { permission?: unknown } | undefined)?.permission : undefined
+  return permission === 'ops_act' || permission === 'ops_view' ? permission : fallback
+}
 
 /** 发给宿主的参数必须是纯数据：界面状态是响应式代理，直接 postMessage 会克隆失败。 */
 export const plain = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T))
@@ -100,6 +117,35 @@ export function useOps(app: KiteApp) {
   }
   async function loadPlugins() {
     try { plugins.value = (await call<{ plugins?: PluginView[] }>('kite_list_plugins')).plugins ?? [] } catch { plugins.value = [] }
+  }
+  // 操作记录里的动作与位置：优先用插件目录 / 已装插件自带的中英名，认不出才退回后端标签或通用说法；不显示内部工具名与编号。
+  const rawId = /^(?:mcp_|ad_|svc_|prj[-_]|run[-_]|tk_|[0-9a-f]{8}-[0-9a-f]{4}-)/i
+  const safeName = (value: string | undefined, a: OpsCallView) => {
+    const text = (value ?? '').trim()
+    return text && text !== a.serviceId && text !== a.catalogId && !rawId.test(text) ? text : ''
+  }
+  function callWhat(a: OpsCallView): string {
+    const core = CORE_TOOL_LABELS[a.tool]
+    if (core) return t(core)
+    const plugin = plugins.value.find((p) => p.serviceId === a.serviceId)
+    const entry = entries.value.find((e) => e.id === (a.catalogId || plugin?.name))
+    const fromEntry = entry?.tools?.find((x) => x.name === a.tool)
+    if (fromEntry?.label && (fromEntry.label.zh || fromEntry.label.en)) return lt(fromEntry.label)
+    const fromPlugin = plugin?.permissions?.tools?.find((x) => x.name === a.tool || (!!plugin.toolPrefix && x.name === `${plugin.toolPrefix}_${a.tool}`))
+    if (fromPlugin?.label && (fromPlugin.label.zh || fromPlugin.label.en)) return lt(fromPlugin.label)
+    const backend = (a.toolLabel ?? '').trim()
+    if (backend && backend !== '运维操作' && backend !== 'Ops action') return backend
+    return t('ops.act.generic')
+  }
+  function callWhere(a: OpsCallView): string {
+    const plugin = plugins.value.find((p) => p.serviceId === a.serviceId)
+    const entry = entries.value.find((e) => e.id === (a.catalogId || plugin?.name))
+    const service = safeName(lt(plugin?.displayName) || lt(entry?.name) || a.serviceName, a)
+    const action = (a.who.actionName ?? '').trim()
+    if (action && service) return `${action} · ${service}`
+    if (action) return action
+    if (service) return service
+    return a.who.kind === 'me' ? t('ops.where.web') : t('ops.where.unknown')
   }
 
   // ── 下半：资源 / 操作记录 ──
@@ -244,12 +290,17 @@ export function useOps(app: KiteApp) {
   }
 
   // ── 宿主界面 ──
+  function showMissingPermission(permission: OpsPermission) {
+    toast(t(permission === 'ops_act' ? 'ops.err.missingOpsAct' : 'ops.err.missingOpsView'), {
+      tone: 'bad', duration: 8000, action: { label: t('ops.err.changePermission'), run: () => void allow() },
+    })
+  }
   async function hostOpen(target: HostTarget, params?: Record<string, unknown>): Promise<boolean> {
     try {
       return (await app.hostOpen(target, params ? clean(params) : undefined)).changed
     } catch (e) {
       if (target === 'app.permissions') toast(errorText(e), { tone: 'bad' })
-      else await refused(e)
+      else await refused(e, undefined, false, TARGET_PERMISSION[target] ?? 'ops_view')
       return false
     }
   }
@@ -259,9 +310,9 @@ export function useOps(app: KiteApp) {
     void loadPlugins()
     await load(false, undefined, undefined, () => void take())
   }
-  /** 没做成：应用还没被允许的带去允许，其余说原因。acted：被这家的权限挡住时，云鸢已经提示并给了「改权限」，不再说一遍。 */
-  async function refused(e: unknown, service?: string, acted = false) {
-    if (unpermitted(e)) await allow()
+  /** 没做成：应用还没被允许时说清缺哪项权限并给直达「改权限」的入口，其余说原因。acted：被这家的权限挡住时，云鸢已经提示并给了「改权限」，不再说一遍。 */
+  async function refused(e: unknown, service?: string, acted = false, fallback: OpsPermission = 'ops_view') {
+    if (unpermitted(e)) showMissingPermission(missingPermission(e, fallback))
     else if (!acted || codeOf(e) !== 'ops_not_allowed') toast(errorText(e, service), { tone: 'bad' })
   }
   /** 添加服务 / 连接 / 换凭据：宿主弹框走完后有改动就重读。 */
@@ -284,7 +335,7 @@ export function useOps(app: KiteApp) {
       conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? { ...x, ...view, healthCode: view.healthCode, expiresAt: view.expiresAt, egress: view.egress } : x))
       if (!quiet) toast(view.health === 'ok' ? t('ops.test.ok', { name: c.name }) : t('ops.test.still', { name: c.name }))
     } catch (e) {
-      if (!quiet) await refused(e, c.name)
+      if (!quiet) await refused(e, c.name, false, 'ops_act')
     }
   }
   async function retryResources(c: OpsConnection) {
@@ -355,7 +406,7 @@ export function useOps(app: KiteApp) {
       await load(true, undefined, cur.value?.serviceId)
       if (showResources.value) await refreshTable()
     } catch (e) {
-      await refused(e, cur.value?.name, true)
+      await refused(e, cur.value?.name, true, 'ops_act')
     } finally {
       busy.value = ''
     }
@@ -483,7 +534,7 @@ export function useOps(app: KiteApp) {
     conns, phase, busy, shown, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
     curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
-    healthLine, accountLine,
+    healthLine, accountLine, callWhat, callWhere,
     start, load, choose, pickTab, pickKind, refreshTable, more, allow, refused, connect, settings, policy, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release,
     terminalCount, terminalLabel, tip,
   })

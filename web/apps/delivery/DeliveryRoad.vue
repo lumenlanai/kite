@@ -27,7 +27,8 @@ const index = (a: number) => (up.value ? props.stops.length - 0.5 - (a - pad.val
 const across = (u: number) => { const k = u - props.stops.length; return up.value ? 52 + 16 * Math.sin(k * 1.1) : size.value.h * 0.46 + Math.min(74, size.value.h * 0.14) * Math.sin(k * 0.82) }
 const spot = (u: number) => (up.value ? { left: `${across(u)}px`, top: `${along(u)}px` } : { left: `${along(u)}px`, top: `${across(u)}px` })
 
-const now = computed(() => { const i = props.stops.findIndex((s) => s.now); return i >= 0 ? i : props.stops.map((s) => s.state).lastIndexOf('released') })
+const lineNow = (s: Stop) => s.now || s.fixes.some((f) => f.now)
+const now = computed(() => { const i = props.stops.findIndex(lineNow); return i >= 0 ? i : props.stops.map((s) => s.state).lastIndexOf('released') })
 const shown = computed(() => {
   const a = index(top.value), b = index(top.value + long.value), lo = Math.floor(Math.min(a, b)) - 1, hi = Math.ceil(Math.max(a, b)) + 1
   return props.stops.map((s, i) => ({ s, i })).filter(({ s, i }) => (i >= lo && i <= hi) || s.id === props.main)
@@ -201,7 +202,7 @@ watch(() => props.one, redraw)
         <div v-for="y in years.filter(near)" :key="`${y.key}@${y.from}`" class="ro-year" :data-key="y.key" :style="reach(y.from, y.to)" aria-hidden="true"><b>{{ y.key === 'next' ? t('delivery.journey.next') : y.key }}</b></div>
         <div v-for="m in posts.filter(near)" :key="`${m.key}@${m.from}`" class="ro-month" :style="{ ...reach(m.from, m.from), ...(up ? {} : { height: `${size.h - across(m.from - 0.5) - 14}px` }) }" aria-hidden="true"><span>{{ when(`${m.key}-01`, 'month') }}</span></div>
         <canvas ref="paper" aria-hidden="true"></canvas>
-        <div v-for="{ s, i } in shown" :id="`stop-${s.id}`" :key="s.id" class="ro-stop" role="option" data-stop :data-id="s.id" :data-state="s.state" :class="{ 'is-on': s.id === main, 'is-now': s.now }" :style="{ ...spot(i), '--late': `${first ? late(i) : 0}ms` }" :aria-selected="s.id === main" :aria-setsize="stops.length" :aria-posinset="i + 1" :aria-label="spoken(s)" data-testid="journey-main" @click="emit('pick', s.id)">
+        <div v-for="{ s, i } in shown" :id="`stop-${s.id}`" :key="s.id" class="ro-stop" role="option" data-stop :data-id="s.id" :data-state="s.state" :class="{ 'is-on': s.id === main, 'is-now': lineNow(s) }" :style="{ ...spot(i), '--late': `${first ? late(i) : 0}ms` }" :aria-selected="s.id === main" :aria-setsize="stops.length" :aria-posinset="i + 1" :aria-label="spoken(s)" data-testid="journey-main" @click="emit('pick', s.id)">
           <DeliveryMark :stop="s" />
           <span class="ro-say"><b>{{ s.version }}</b><small>{{ s.short }}</small><time v-if="s.date">{{ when(s.date, 'day') }}</time></span>
         </div>

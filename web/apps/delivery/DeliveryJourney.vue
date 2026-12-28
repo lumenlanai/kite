@@ -14,7 +14,7 @@ const emit = defineEmits<{ back: []; pick: [id: string]; open: [version: string]
 const dropped = ref(false)
 const some = computed(() => props.product.journey.items.some((m) => m.status === 'abandoned'))
 const stops = computed(() => stopsOf(props.product, dropped.value || props.product.journey.items.some((m) => m.status === 'abandoned' && m.id === props.id)))
-const on = computed(() => find(stops.value, props.id) ?? find(stops.value, stops.value.find((s) => s.now)?.id ?? stops.value[stops.value.length - 1]?.id))
+const on = computed(() => find(stops.value, props.id) ?? find(stops.value) ?? find(stops.value, stops.value[stops.value.length - 1]?.id))
 const line = computed(() => {
   const j = props.product.journey, n = stops.value.filter((s) => s.state === 'released').length, one = stops.value[0]
   if (j.loading || j.failed || !n) return ''

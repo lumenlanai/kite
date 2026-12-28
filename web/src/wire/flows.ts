@@ -138,6 +138,8 @@ export interface FlowRunCurrent {
   needsUser: boolean
   releaseAt?: string
   address?: string
+  /** Set when the backend reports the failing step’s exit code. */
+  exitCode?: number
 }
 export interface FlowRun extends FlowRunSummary {
   plan?: FlowPlan
@@ -167,8 +169,10 @@ export interface FlowStepView {
   finishedAt?: string
   callId?: string
   tail?: string
+  /** Set when the backend reports the exit code of this step. */
+  exitCode?: number
 }
-export interface FlowEvent { seq: number; at: string; stepId: string; level: string; text: string }
+export interface FlowEvent { seq: number; at: string; stepId: string; level: string; text: string; /** Set when an event carries the exit code. */ exitCode?: number }
 export interface FlowGrant {
   grantId: string
   flowId: string

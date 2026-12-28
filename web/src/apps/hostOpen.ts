@@ -179,7 +179,8 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
       // 能改先得能看：ops_act 两项都要允许。
       const needs: OpsPermission[] = spec.needs === 'ops_act' ? ['ops_view', 'ops_act'] : ['ops_view']
       if (needs.some((id) => !asked(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
-      if (needs.some((id) => !allowed(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.permissionRequired))
+      const missing = needs.find((id) => !allowed(app, id))
+      if (missing) return Promise.reject(new AppApiError(APP_ERROR_CODES.permissionRequired, 0, { permission: missing }))
     }
     if (!spec.ignore && Object.keys(params).some((k) => (spec.strict || k !== 'installId') && !spec.params.includes(k))) return null
     switch (target) {

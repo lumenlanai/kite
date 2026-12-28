@@ -19,7 +19,7 @@ export interface Stop {
   met?: number
   total?: number
   handed: number
-  /** 当前版本所在的那一站 */
+  /** 当前版本所在的这一版（可能是修复版） */
   now: boolean
   fixes: Stop[]
   /** 正在做的：四段各做到多少，和首页的环一样 */
@@ -61,12 +61,13 @@ export function stopsOf(p: DeliveryProduct, dropped = false): Stop[] {
     mine.handed = live.requirements.length - total(live)
     mine.ring = { fills: h.stages.map((s) => s.fill), phase: h.phase, mood: h.mood }
   }
+  // 当前版本是主版本就标主版本，是修复版就标那一个修复版；不能把整条线的头标成当前。
+  for (const s of all) s.now = s === mine
   const lines = new Map<string, Stop[]>()
   for (const s of all.filter((x) => x.state !== 'abandoned')) lines.set(line(s.version), [...(lines.get(line(s.version)) ?? []), s])
   const mains = [...lines.values()].map((group) => {
     const [head, ...fixes] = group.sort((a, b) => compare(a.version, b.version))
     head.fixes = fixes
-    head.now = !!mine && group.includes(mine)
     return head
   }).sort((a, b) => compare(a.version, b.version))
   mains.forEach((s, i) => {
@@ -77,7 +78,14 @@ export function stopsOf(p: DeliveryProduct, dropped = false): Stop[] {
   // 放弃的排在同号的前面：先放弃，才有后来的那一版
   return dropped ? [...all.filter((x) => x.state === 'abandoned'), ...mains].sort((a, b) => compare(a.version, b.version)) : mains
 }
-export const find = (stops: Stop[], id?: string) => { const main = stops.find((s) => s.id === id || s.fixes.some((f) => f.id === id)); return main && { main, one: main.id === id ? main : main.fixes.find((f) => f.id === id)! } }
+export const find = (stops: Stop[], id?: string) => {
+  for (const s of stops) {
+    if (id === undefined ? s.now : s.id === id) return { main: s, one: s }
+    const f = s.fixes.find((x) => (id === undefined ? x.now : x.id === id))
+    if (f) return { main: s, one: f }
+  }
+  return undefined
+}
 
 const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')
 export function when(date: string, how: 'full' | 'day' | 'month' | 'short') {
@@ -90,7 +98,12 @@ export function when(date: string, how: 'full' | 'day' | 'month' | 'short') {
 export const spoken = (s: Stop) => [s.version, t(`delivery.journey.${s.state}`), s.date && when(s.date, 'full'), s.name].filter(Boolean).join(locale.value === 'en' ? ', ' : '，')
 
 /** 每一站算在哪个月：没有日期的跟着前一站，不另写日期；排在当前版本之后、一直到最后的计划才算「接下来」，夹在中间的不把一个月切成两段。 */
-export const monthsOf = (stops: Stop[]) => { let m = stops.find((s) => s.date)?.date?.slice(0, 7) ?? ''; const now = stops.findIndex((s) => s.now), next = (i: number) => i > now && stops.slice(i).every((s) => s.state === 'planned'); return stops.map((s, i) => (next(i) ? 'next' : s.now && !s.date ? 'now' : (m = s.date?.slice(0, 7) ?? m))) }
+export const monthsOf = (stops: Stop[]) => {
+  let m = stops.find((s) => s.date)?.date?.slice(0, 7) ?? ''
+  const current = (s: Stop) => s.now || s.fixes.some((f) => f.now)
+  const now = stops.findIndex(current), next = (i: number) => i > now && stops.slice(i).every((s) => s.state === 'planned')
+  return stops.map((s, i) => (next(i) ? 'next' : current(s) && !s.date ? 'now' : (m = s.date?.slice(0, 7) ?? m)))
+}
 /** 相邻、同一个键的合成一段。 */
 export function spans<T extends string>(keys: T[]) {
   const out: { key: T; from: number; to: number }[] = []

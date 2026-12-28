@@ -22,8 +22,8 @@ function page<T>(all: T[], after: string | undefined, limit: number) {
   return { rows: all.slice(from, to), next: to < all.length ? String(to) : undefined }
 }
 
-/** empty：一份步骤都没有；no：读什么都回这个码；act：开始和控制都回这个码。 */
-export function sampleHost({ empty = false, no = '', act = '' } = {}) {
+/** empty：一份步骤都没有；no：读什么都回这个码；act：开始和控制都回这个码；exitCode：失败步骤的退出码，blankLog 时日志为空。 */
+export function sampleHost({ empty = false, no = '', act = '', exitCode, exitCodeOn = 'step', blankLog = false }: { empty?: boolean; no?: string; act?: string; exitCode?: number; exitCodeOn?: 'step' | 'event' | 'both'; blankLog?: boolean } = {}) {
   const long = runsByState.running
   const scenes: Record<string, FlowRun[]> = {
     example: [runsByState.running, environmentRuns.open], ...Object.fromEntries(Object.entries({ ...runsByState, ...runsByReason, ...environmentRuns }).map(([k, r]) => [k, [r]])),
@@ -33,7 +33,7 @@ export function sampleHost({ empty = false, no = '', act = '' } = {}) {
   }
   const products = Object.entries(scenes).map(([id, list], i) => {
     const product = { id, name: i ? `示例产品 ${i + 1}` : '示例产品' }
-    return { product, list: list.map((r): FlowRun => ({ ...r, product, runId: `${id}-${r.kind}`, flowId: `${id}/${r.kind}` })) }
+    return { product, list: list.map((r): FlowRun => ({ ...r, product, runId: `${id}-${r.kind}`, flowId: `${id}/${r.kind}`, ...(exitCode === undefined || exitCodeOn === 'event' ? {} : { steps: r.steps.map((s) => (s.state === 'failed' ? { ...s, exitCode } : s)) }) })) }
   })
   const runs = new Map(products.flatMap((p) => p.list).map((r) => [r.runId, r]))
   const watchers = new Set<(e: FlowRunEvent) => void>()
@@ -41,7 +41,9 @@ export function sampleHost({ empty = false, no = '', act = '' } = {}) {
   const logs = new Map<string, FlowEvent[]>()
   function lines(runId: string, stepId: string): FlowEvent[] {
     const key = `${runId}/${stepId}`
-    if (!logs.has(key)) logs.set(key, Array.from({ length: 130 }, (_, i) => ({ seq: i + 1, at: ago(6 - i / 30), stepId, level: i ? 'output' : 'state', text: !i ? 'running' : i % 9 ? `checked ${i + 1} of 130` : `GET https://example.com/version → 0.53.0, waiting for 0.54.0 (attempt ${i + 1})` })))
+    if (!logs.has(key)) logs.set(key, blankLog
+      ? (exitCode !== undefined && exitCodeOn !== 'step' ? [{ seq: 1, at: ago(0), stepId, level: 'state', text: 'failed:step_failed', exitCode }] : [])
+      : Array.from({ length: 130 }, (_, i) => ({ seq: i + 1, at: ago(6 - i / 30), stepId, level: i ? 'output' : 'state', text: !i ? 'running' : i % 9 ? `checked ${i + 1} of 130` : `GET https://example.com/version → 0.53.0, waiting for 0.54.0 (attempt ${i + 1})` })))
     return logs.get(key)!
   }
   const find = (id: string) => products.find((p) => p.product.id === id)

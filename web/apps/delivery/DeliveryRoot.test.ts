@@ -80,11 +80,11 @@ const answers = (): Record<string, unknown> => ({
 let calls: string[] = []
 let ran = () => {}
 type Args = Record<string, any>
-const mounted = async (path: string, over: Record<string, unknown> = {}) => {
+const mounted = async (path: string, over: Record<string, unknown> = {}, locale = 'zh') => {
   const replies = { ...answers(), ...over }
   calls = []
   const app = {
-    locale: 'zh', hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, back: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {}, onRuns: (on: () => void) => { ran = on; return () => {} },
+    locale, hostContext: { timeZone: 'UTC' }, route: { path, query: {} }, navigate: async () => {}, back: async () => {}, onRoute: () => () => {}, onHostContext: () => () => {}, onRuns: (on: () => void) => { ran = on; return () => {} },
     hostOpen: vi.fn(async () => ({ changed: false })), openLink: vi.fn(async () => {}),
     callTool: async (name: string, args: Args = {}) => {
       calls.push(name)
@@ -473,4 +473,38 @@ it('换了里程碑项目，保存后马上不再显示旧项目的内容；移�
   await press('delivery-remove')
   await press('dialog-save')
   expect(w.values).toEqual({ products: [] })
+})
+
+it('当前版本是修复版时，时间线标当前的是它，不是它所属补丁线的头（中英一致）', async () => {
+  const milestone = (id: string, name: string, status: string, met = 0, total = 1, parentMilestoneId?: string) => ({ id, name, status, ...(parentMilestoneId ? { parentMilestoneId } : {}), criteria: { total, met, handedOff: 0 } })
+  const over = {
+    robin_list_milestones: plugin({ items: [
+      milestone('m0', 'v0.10 · 补丁线', 'planned', 0, 2),
+      milestone('m1', 'v0.10.1 · 修复一', 'closed', 1, 1, 'm0'),
+      milestone('m2', 'v0.10.2 · 修复二', 'planned', 0, 3, 'm0'),
+    ] }),
+    robin_get_milestone: ({ milestoneId }: Args) => plugin({
+      id: milestoneId, name: milestoneId === 'm2' ? 'v0.10.2 · 修复二' : 'v0.10 · 补丁线', goal: '把修复做完。', status: 'planned',
+      closeCriteria: Array.from({ length: milestoneId === 'm2' ? 3 : 2 }, (_, i) => ({ code: `C${i + 1}`, text: `要点 ${i + 1}`, met: false })),
+    }),
+    github_list_releases: plugin([]), github_list_tags: plugin([]),
+  }
+  for (const [localeName, version] of [['zh', 'v0.10.2'], ['en', 'v0.10.2']] as const) {
+    await mounted('/kite', over, localeName)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(at('delivery-version').text()).toBe(version)
+    const stops = page.findAll('[data-testid="trail-stop"]')
+    const now = stops.filter((x) => x.classes().includes('is-now'))
+    expect(now).toHaveLength(1)
+    expect(now[0]!.text()).toContain(version)
+    expect(now[0]!.text()).not.toContain('v0.10.0')
+    expect(stops.find((x) => x.text().includes('v0.10.0'))!.classes()).not.toContain('is-now')
+    if (localeName === 'en') expect(now[0]!.find('small').text()).not.toMatch(/[一-鿿]/)
+    page.unmount()
+    // 打开历程：默认也选中当前修复版，显示它的要求数。
+    await mounted(`/kite/${version}/journey`, over, localeName)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(page.find('[data-testid="journey-stop"] h4').text()).toBe(version)
+    page.unmount()
+  }
 })

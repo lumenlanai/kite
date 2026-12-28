@@ -388,9 +388,33 @@ it('没有允许查看：换成「去允许」，允许后接着打开原来要�
   h.replies.aliyun_start_server = () => { throw unpermitted() }
   for (const [button, first] of [['[data-testid="ops-policy-open"]', ['ops.policy']], ['[data-testid="ops-add"]', ['ops.connect']], ['[data-act="start"]', []]] as const) {
     h.opens = []
+    toastItems.value = []
     await click(w, button)
+    expect(h.opens.map((x) => (x as { target: string }).target)).toEqual(first)
+    // 说清缺的是「操作运维服务」权限，并给直达「改权限」的入口；点了才打开权限弹框。
+    expect(document.querySelector('[data-testid="k-toast"]')!.textContent).toContain('缺少「操作运维服务」权限')
+    expect(document.querySelector('[data-testid="k-toast-act"]')!.textContent).toBe('改权限')
+    await click(w, '[data-testid="k-toast-act"]')
     expect(h.opens.map((x) => (x as { target: string }).target)).toEqual([...first, 'app.permissions'])
   }
+  // 英文同样给出缺哪项权限和「改权限」入口。
+  toastItems.value = []
+  h.opens = []
+  locale.value = 'en'
+  await click(w, '[data-testid="ops-add"]')
+  expect(document.querySelector('[data-testid="k-toast"]')!.textContent).toContain('Missing the “Make changes in connected services” permission')
+  expect(document.querySelector('[data-testid="k-toast-act"]')!.textContent).toBe('Change permission')
+  locale.value = 'zh'
+  await flushPromises()
+  toastItems.value = []
+  // 应用的清单没声明这项权限（app_not_allowed）也给出缺哪项权限与改权限入口。
+  h.opens = []
+  h.replies.aliyun_start_server = () => { throw new KiteAppError('refused', 'app_not_allowed', -32010) }
+  await click(w, '[data-act="start"]')
+  expect(document.querySelector('[data-testid="k-toast"]')!.textContent).toContain('缺少「操作运维服务」权限')
+  await click(w, '[data-testid="k-toast-act"]')
+  expect(h.opens.map((x) => (x as { target: string }).target)).toEqual(['app.permissions'])
+  toastItems.value = []
   // 被这家的权限挡住：云鸢已经提示过，应用不重复。
   h.opens = []
   h.replies.aliyun_start_server = () => { throw new KiteAppError('refused', 'ops_not_allowed', -32010) }
@@ -493,4 +517,46 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
   const linked = await mountPage({ service: 'svc_a' })
   expect(linked.find('[data-testid="ops-account-line"]').exists()).toBe(true)
   linked.unmount()
+})
+
+it('操作记录：动作和位置用有业务含义的中英名称，认不出用通用说法，不露内部工具名或编号', async () => {
+  const call = (over: Record<string, unknown>): Record<string, unknown> => ({
+    callId: 'oc_1', serviceId: 'svc_a', serviceName: '甲云', tool: 'stop_server', toolLabel: '运维操作', risk: 'write',
+    status: 'succeeded', kind: 'call', who: { kind: 'agent', name: '智能体', actionName: '巡检' }, createdAt: new Date(2026, 11, 9, 12, 0).toISOString(), ...over,
+  })
+  h.catalog = [entry('a', '甲云', ['resources', 'activity'])]
+  h.conns = [conn('a', '甲云')]
+  h.plugins = [{
+    ...plugin('a'),
+    displayName: { zh: '甲云', en: 'Cloud A' }, toolPrefix: 'a',
+    permissions: { tools: [{ name: 'a_stop_server', label: { zh: '停止服务器', en: 'Stop server' }, risk: 'write' }], hosts: [], runOptions: [] },
+  }]
+  h.replies.kite_list_ops_calls = () => ({ calls: [
+    call({}),
+    call({ callId: 'oc_2', tool: 'unknown_tool', toolLabel: '运维操作', who: { kind: 'app', name: '产品交付', appName: '产品交付' } }),
+    call({ callId: 'oc_3', tool: 'kite.set_policy', toolLabel: '运维操作', who: { kind: 'me', name: '我' } }),
+    call({ callId: 'oc_4', tool: 'mcp_9f3a1c2d-1111-2222-3333-444444444444', toolLabel: '运维操作', serviceId: 'svc_missing', serviceName: 'svc_missing', who: { kind: 'agent', name: '智能体' } }),
+  ] })
+  const w = await mountPage()
+  await flushPromises()
+  const cells = () => w.findAll('[data-testid="k-table-row"]').map((r) => r.findAll('td').map((td) => td.text()))
+  expect(cells()).toEqual([
+    ['12月9日 12:00', '智能体', '巡检 · 甲云', '停止服务器', '写入', '已完成'],
+    ['12月9日 12:00', '产品交付', '甲云', '运维操作', '写入', '已完成'],
+    ['12月9日 12:00', '你', '甲云', '修改权限', '写入', '已完成'],
+    ['12月9日 12:00', '智能体', '其他服务', '运维操作', '写入', '已完成'],
+  ])
+  expect(w.text()).not.toContain('a_stop_server')
+  expect(w.text()).not.toContain('unknown_tool')
+  expect(w.text()).not.toContain('mcp_9f3a1c2d')
+
+  locale.value = 'en'
+  await flushPromises()
+  expect(cells()).toEqual([
+    ['Dec 9 12:00', '智能体', '巡检 · Cloud A', 'Stop server', 'Write', 'Done'],
+    ['Dec 9 12:00', '产品交付', 'Cloud A', 'Ops action', 'Write', 'Done'],
+    ['Dec 9 12:00', 'You', 'Cloud A', 'Change permissions', 'Write', 'Done'],
+    ['Dec 9 12:00', '智能体', 'Other service', 'Ops action', 'Write', 'Done'],
+  ])
+  w.unmount()
 })

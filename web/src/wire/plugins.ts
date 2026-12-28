@@ -133,7 +133,7 @@ export interface PluginDependency {
   name: LocalText
   minVersion: string
   optional: boolean
-  state: 'not_in_catalog' | 'missing' | 'untrusted' | 'preparing' | 'outdated' | 'disabled'
+  state: 'not_in_catalog' | 'missing' | 'untrusted' | 'preparing' | 'outdated' | 'disabled' | 'failed'
     | 'machine_offline' | 'not_connected' | 'tools_missing' | 'ready'
   installId?: string
   version?: string

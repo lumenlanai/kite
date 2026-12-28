@@ -8,13 +8,15 @@ import { toastError } from '../composables/useToast'
 import { pluginsApi, type PluginView } from '../api/plugins'
 import type { PluginDependency } from '../wire/plugins'
 import PluginDependencyRows from '../components/plugins/PluginDependencyRows.vue'
-import { depQuery, type CatalogState, type DepAct } from '../components/plugins/dependency'
+import { depQuery, withInstalledState, type CatalogState, type DepAct } from '../components/plugins/dependency'
+import { useAppsStore } from '../stores/apps'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 
 const props = defineProps<{ app: string; plugin: PluginView; here: () => { path: string; query: Record<string, string> } }>()
 const emit = defineEmits<{ look: [] }>()
 const router = useRouter()
-const items = computed(() => (props.plugin.dependencies ?? []).filter((d) => !d.optional && d.state !== 'ready'))
+const apps = useAppsStore()
+const items = computed(() => withInstalledState(props.plugin.dependencies ?? [], apps.plugins ?? []).filter((d) => !d.optional && d.state !== 'ready'))
 const busy = ref('')
 // 目录里没找到的那几项：看一眼目录是没设置、读不到，还是真的没有，三种情况的下一步不同。
 const lost = computed(() => items.value.some((d) => d.state === 'not_in_catalog'))

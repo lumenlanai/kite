@@ -264,6 +264,22 @@ try {
         check(!wide && before === await kept(), `${tag} flow/${name} ${width}: 横向溢出，或换内容后按钮挪了位置`)
         await page.screenshot({ path: path.join(out, `${tag}-${name}-${width}.png`) })
       }
+      // 连接账号确认卡：390 / 360 宽时动作按钮至少 44px 高，完整落在卡片与视口内，页面不横向溢出。
+      for (const width of [390, 360]) {
+        await page.setViewportSize({ width, height: 844 })
+        await openScene(page, sceneUrl('connect', lang.name, theme, { case: 'card' }))
+        await page.locator('[data-testid="ops-call-connect"]').waitFor({ timeout: 30000 })
+        const m = await page.evaluate(() => {
+          const card = document.querySelector('[data-testid="decision-card"]')
+          const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, h: b.height, w: b.width } }
+          const c = box(card)
+          const buttons = [...card.querySelectorAll('.dc-opt')].map(box)
+          return { c, buttons, overflow: card.scrollWidth - card.clientWidth, doc: document.documentElement.scrollWidth - innerWidth }
+        })
+        check(m.buttons.length === 2 && m.buttons.every((b) => b.h >= 44 - 0.5 && b.l >= m.c.l - 1 && b.r <= m.c.r + 1 && b.t >= m.c.t - 1 && b.b <= m.c.b + 1), `${tag} connect card ${width}: 按钮高度不足 44 或超出卡片 ${JSON.stringify(m)}`)
+        check(m.overflow <= 1 && m.doc <= 1, `${tag} connect card ${width}: 横向溢出 ${m.overflow}/${m.doc}`)
+        await page.screenshot({ path: path.join(out, `${tag}-connect-card-${width}.png`) })
+      }
       check(consoleErrors.length === 0, `${tag}: 控制台有报错 ${JSON.stringify(consoleErrors.slice(0, 3))}`)
       results.push({ tag, approvalCards: cards.length, briefCards: briefs.length, brief: { folded: folded?.card, opened: opened?.card }, flows })
     } finally {

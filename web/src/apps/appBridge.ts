@@ -331,7 +331,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     try {
       return await done
     } catch (e) {
-      if (e instanceof AppApiError) throw new RpcFailure(APP_RPC_CODES.notAllowed, e.code, o.errorText(e.code))
+      if (e instanceof AppApiError) throw new RpcFailure(APP_RPC_CODES.notAllowed, e.code, o.errorText(e.code), e.data ?? {})
       throw e
     }
   }
