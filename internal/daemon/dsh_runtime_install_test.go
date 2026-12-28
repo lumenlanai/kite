@@ -452,6 +452,9 @@ func TestRuntimeStoreUpgradeReusesUnchanged(t *testing.T) {
 	}
 	r, dl := runtimeFixture(t)
 	old := runtimeInstall(t, r)
+	if done := r.info().Plan; done == nil || done.DownloadBytes != 0 {
+		t.Fatalf("first install did not clear pending plan: %+v", done)
+	}
 	agentStoreEnabled.Store(true)
 	t.Cleanup(func() { agentStoreEnabled.Store(false) })
 	l := r.manager.lock
@@ -514,6 +517,9 @@ func TestRuntimeStoreUpgradeReusesUnchanged(t *testing.T) {
 	})
 	next := runtimeInstall(t, r)
 	r.manager.setOnChange(nil)
+	if done := r.info().Plan; done == nil || done.DownloadBytes != 0 || done.DiskBytes != 0 {
+		t.Fatalf("installed locked pair still reports pending plan: %+v", done)
+	}
 	wantTotal := idx.Objects[0].Size + idx.Objects[1].Size
 	midway, last := false, int64(0)
 	for _, p := range seen {

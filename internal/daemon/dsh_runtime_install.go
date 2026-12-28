@@ -157,6 +157,11 @@ func (r *dshRuntime) update(state, reason, platform string, need int64) {
 			r.retryTimer = nil
 		}
 	}
+	if state == wire.AgentInstallStateReady {
+		// 已是锁定配对：待下载量归零。relay 用 DownloadBytes 区分同版本旧 revision 的待下补丁，
+		// 装成后不清零会让状态与和解一直停在 update_available。
+		r.snapshot.Plan = &wire.AgentInstallPlan{}
+	}
 	r.manager.state, _ = wire.LegacyAgentInstallFields(state, reason)
 	r.manager.reason = reason
 	r.manager.mu.Unlock()

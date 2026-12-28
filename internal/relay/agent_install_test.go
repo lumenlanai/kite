@@ -421,4 +421,46 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	}
 	// IR13：失败重试的空窗读到 installing，且不再报旧的自动重试时间。
 	expect(listed(), "kimi", map[string]any{"state": "installing", "noRetryAt": true})
+
+	t.Run("same version revision patch", func(t *testing.T) {
+		facts["deepseek"] = wire.AgentInfo{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Version: "0.2.1-rc.2",
+			SelfInstall: true, InstallState: wire.AgentInstallStateReady, InstallVersion: "0.2.1-rc.2",
+			InstallPlan: plan(2_796_160, 803_000_000), InstallSource: wire.AgentInstallSourceManaged}
+		report(facts["deepseek"])
+		expect(listed(), "deepseek-harness", map[string]any{"state": "update_available", "source": "managed", "installedVersion": "0.2.1-rc.2", "lockedVersion": "0.2.1-rc.2"})
+		card, pv := cardOf(mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "deepseek", "idempotencyKey": "dsh-rev"}))
+		if pv["current"] != "update_available" || pv["version"] != "0.2.1-rc.2" || pv["downloadBytes"] != float64(2_796_160) || pv["downloadBytesKnown"] != true {
+			t.Fatalf("DSH 同版本旧 revision 预览：%v", pv)
+		}
+		if out := approve(card); out == nil || out.Status != "started" {
+			t.Fatalf("DSH 同版本旧 revision 确认：%+v", out)
+		}
+		if got := installFrames(); len(got) != 1 || got[0].Agent != "deepseek-harness" || got[0].Version != "0.2.1-rc.2" || got[0].Retry {
+			t.Fatalf("应下发同版本补丁帧：%v", got)
+		}
+		ap, _ := a.approvalOf(card)
+		if out, _ := a.reconcileAgentInstallApproval(ctx, AgentDecision{Owner: owner}, ap); out.Status != "unknown" || !out.Retryable {
+			t.Fatalf("未装完不应和解为已完成：%+v", out)
+		}
+		done := facts["deepseek"]
+		done.InstallPlan = plan(0, 0)
+		report(done)
+		expect(listed(), "deepseek-harness", map[string]any{"state": "installed"})
+		if out, _ := a.reconcileAgentInstallApproval(ctx, AgentDecision{Owner: owner}, ap); out.Status != "applied" {
+			t.Fatalf("装完应和解为 applied：%+v", out)
+		}
+		card, pv = cardOf(mustCall(wbInstallAgent, map[string]any{"machineId": "m1", "agent": "deepseek", "idempotencyKey": "dsh-done"}))
+		if pv["current"] != "installed" || pv["downloadBytesKnown"] != false {
+			t.Fatalf("已满足锁定包不应假报补丁：%v", pv)
+		}
+		if _, has := pv["downloadBytes"]; has {
+			t.Fatalf("已满足锁定包不应带下载量：%v", pv)
+		}
+		if out := approve(card); out == nil || out.Status != "applied" {
+			t.Fatalf("已满足锁定包确认应回 applied：%+v", out)
+		}
+		if got := installFrames(); len(got) != 0 {
+			t.Fatalf("已满足锁定包不应再下发：%v", got)
+		}
+	})
 }
