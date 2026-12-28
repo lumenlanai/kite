@@ -137,4 +137,24 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
 .ops-tile-v small { font-size: 12px; font-weight: 400; color: var(--k-text-3); }
 .ops-tile-note { min-height: 20px; margin: 4px 0 0; color: var(--k-warn); font-size: 12px; }
 .ops-filter { display: inline-flex; align-items: center; gap: 6px; color: var(--k-text-3); font-size: 12px; }
+@media (max-width: 680px) {
+  /* 窄屏：左栏收成一条可横向滑的服务条，把高度还给主区；标题不折成竖排，卡片内容不被截断。 */
+  .ops-root :deep(.k-shell) { gap: 8px; padding: 8px 8px 10px; }
+  .ops-root :deep(.k-main-head) { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+  .ops-root :deep(.k-main-head h2) { flex: none; white-space: nowrap; }
+  .ops-root :deep(.k-main-actions) { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; margin-left: 0; }
+  .ops-root :deep(.k-rail) { padding: 4px 6px; border-radius: 10px; }
+  .ops-root :deep(.k-rail-scroll) { display: flex; flex-direction: row; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; padding: 2px; scrollbar-gutter: auto; }
+  .ops-root :deep(.k-rail-head) { flex: none; margin: 0 4px 0 0; }
+  .ops-root :deep(.k-rail-head span) { display: none; }
+  .ops-root :deep(.k-rail-group) { display: none; }
+  .ops-root :deep(.k-rail-ind), .ops-root :deep(.k-rail-bead) { display: none; }
+  .ops-root :deep(.k-rail-item) { box-sizing: border-box; flex: 0 0 132px; width: 132px; min-height: 36px; margin: 0; padding: 6px 10px; border-color: var(--k-line); border-radius: 8px; }
+  .ops-root :deep(.k-rail-item::before), .ops-root :deep(.k-rail-item::after) { display: none; }
+  .ops-root :deep(.k-rail-item.is-on) { border-color: var(--k-accent-soft); background: var(--k-accent-bg); }
+  .ops-root :deep(.k-rail-meta) { display: none; }
+  .ops-root .ops-top { padding: 10px 12px 0; }
+  .ops-root .ops-line { font-size: 12.5px; }
+  .ops-root .ops-tiles { max-height: 216px; }
+}
 </style>

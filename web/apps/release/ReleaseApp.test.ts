@@ -182,4 +182,28 @@ describe('发布应用', () => {
     // 哪一种都只提交过一次
     expect(asked.filter((x) => x.startsWith('request_flow_run'))).toHaveLength(2)
   })
+
+  it('失败步骤查看输出：退出码事件按当前语言显示（中英双语）', async () => {
+    let w = await show('/step_failed/step_failed-release', recorded({ blankLog: true, exitCode: 1 }))
+    await click(w, '[data-output="publish"]')
+    expect(w.findAll('.release-line').map((x) => [x.attributes('data-level'), x.text()])).toEqual([['state', '没有成功'], ['exit', '退出码 1']])
+    expect(w.get('[data-testid="release-exit-code"]').text()).toBe('退出码 1')
+    expect(w.get('[data-testid="release-log"]').text()).not.toContain('还没有输出')
+
+    w = await show('/step_failed/step_failed-release', recorded({ blankLog: true, exitCode: 1 }), 'en-US')
+    await click(w, '[data-output="publish"]')
+    expect(w.get('[data-testid="release-exit-code"]').text()).toBe('Exit code 1')
+    expect(w.get('[data-testid="release-log"]').text()).not.toMatch(/[一-鿿]/)
+
+    // 有脚本输出时退出码也按事件本地化显示
+    w = await show('/step_failed/step_failed-release', recorded({ exitCode: 2 }))
+    await click(w, '[data-output="publish"]')
+    expect(w.get('[data-testid="release-exit-code"]').text()).toBe('退出码 2')
+    expect(w.get('[data-testid="release-exit-code"]').attributes('data-level')).toBe('exit')
+
+    w = await show('/step_failed/step_failed-release', recorded({ exitCode: 2 }), 'en-US')
+    await click(w, '[data-output="publish"]')
+    expect(w.get('[data-testid="release-exit-code"]').text()).toBe('Exit code 2')
+  })
+
 })

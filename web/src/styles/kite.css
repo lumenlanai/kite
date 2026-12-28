@@ -559,3 +559,14 @@ select option{background:var(--paper-2);color:var(--ink)}
 .risk-pill[data-r='write'] { background: var(--azure-wash); color: var(--risk-write-fg); }
 .risk-pill[data-r='cost'] { background: var(--gold-wash); color: var(--risk-cost-fg); }
 .risk-pill[data-r='delete'] { background: var(--verm-wash); color: var(--risk-delete-fg); }
+
+/* 窄屏确认卡动作按钮：手机宽度下统一至少 44px 高，避免按钮过小不好点；只加最小高度，不改变卡片与内容位置。 */
+@media (max-width: 680px) {
+  html .dc :is(.dc-opt, .ac-btn, .dc-send),
+  html .psc :is(.psc-opt),
+  html .ws :is(.ws-opt) {
+    box-sizing: border-box;
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

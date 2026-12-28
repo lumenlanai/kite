@@ -126,7 +126,8 @@ function brokenWord(p: PluginView): string {
 
 export function pluginStatus(p: PluginView): PluginStatus {
   if (p.state === 'revoked') return { text: pt('plugins.state.revoked'), cls: 'bad', dot: 'failed', need: pt('plugins.need.revoked') }
-  if (p.state === 'broken' || p.state === 'failed') return { text: pt('plugins.state.broken'), cls: 'bad', dot: 'failed', need: brokenWord(p) }
+  if (p.state === 'broken') return { text: pt('plugins.state.broken'), cls: 'bad', dot: 'failed', need: brokenWord(p) }
+  if (p.state === 'failed') return { text: pt('plugins.state.failed'), cls: 'bad', dot: 'failed', need: pt('plugins.need.failed') }
   // 有的插件要先连上账号才装得完：这时说的是「要你连接」，不是「正在安装」。
   const conn = connectTodo(p)
   if (p.state === 'installing' && !conn) return { text: pt('plugins.state.installing'), cls: 'az', dot: 'running' }
@@ -169,7 +170,12 @@ export const updateShort = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.
 /** 列表项副行：有事要处理时写那件事（短句，与状态胶囊不重复），否则写一句说明。 */
 export function railMeta(p: PluginView): string {
   if (p.state === 'revoked') return pt('plugins.short.revoked')
-  if (p.state === 'broken' || p.state === 'failed') return p.retryable === true ? pt('plugins.short.retryable') : p.retryable === false ? pt('plugins.short.cannotRetry') : pt('plugins.short.broken')
+  if (p.state === 'broken') return p.retryable === true ? pt('plugins.short.retryable') : p.retryable === false ? pt('plugins.short.cannotRetry') : pt('plugins.short.broken')
+  if (p.state === 'failed') {
+    if (p.retryable === true) return `${pt('plugins.state.failed')} · ${pt('plugins.short.retryable')}`
+    if (p.retryable === false) return `${pt('plugins.state.failed')} · ${pt('plugins.short.cannotRetry')}`
+    return pt('plugins.state.failed')
+  }
   if (p.state !== 'disabled') {
     if (p.kind === 'custom_guide' && (p.code === 'shadowed' || p.code === 'team_off')) return pt(p.code === 'shadowed' ? 'plugins.short.shadowed' : 'plugins.short.teamOff')
     if (unreadable(p)) return pt('plugins.short.unreachable')

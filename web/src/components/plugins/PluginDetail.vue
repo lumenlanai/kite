@@ -14,7 +14,7 @@ import type { PluginDependency } from '../../wire/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import AppPermissionsLive from './AppPermissionsLive.vue'
-import type { DepAct } from './dependency'
+import { withInstalledState, type DepAct } from './dependency'
 import PluginCards from './PluginCards.vue'
 import PluginDependencyRows from './PluginDependencyRows.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
@@ -24,11 +24,12 @@ import { useAppsStore } from '../../stores/apps'
 import { keeperName } from '../settings/vaultText'
 import AppNavDialog from '../AppNavDialog.vue'
 
-const props = defineProps<{ plugin: PluginView; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string; /** 正在找它用的那一把，「更换密钥」先转圈。 */ keyBusy?: boolean }>()
+const props = defineProps<{ plugin: PluginView; /** 已下载的插件列表，用来认出安装失败的依赖。 */ installed?: Pick<PluginView, 'installId' | 'state'>[]; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string; /** 正在找它用的那一把，「更换密钥」先转圈。 */ keyBusy?: boolean }>()
 export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect' | 'replaceKey'
 const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; peekKey: [plugin: PluginView]; dep: [dep: PluginDependency, act: DepAct]; changed: [plugin: PluginView] }>()
 
 const p = computed(() => props.plugin)
+const deps = computed(() => withInstalledState(p.value.dependencies ?? [], props.installed))
 const tools = computed(() => p.value.permissions.tools)
 const custom = computed(() => p.value.kind === 'custom_tools')
 // 连着哪个账号。对方没给账号名时写网站名；已失效的也留着，好断开或重新连接。
@@ -123,7 +124,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
       </div>
       <section v-if="p.dependencies?.length" data-testid="plugin-detail-uses">
         <p class="pd-card-t">{{ t('apps.dep.sec') }}</p>
-        <PluginDependencyRows :items="p.dependencies" @go="(d, a) => emit('dep', d, a)" />
+        <PluginDependencyRows :items="deps" @go="(d, a) => emit('dep', d, a)" />
       </section>
       <section v-if="p.permissions.app?.length" data-testid="plugin-detail-sees">
         <p class="pd-card-t">{{ t('apps.perm.see') }}</p>

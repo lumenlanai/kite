@@ -41,7 +41,7 @@ onUpdate(props.source, (e) => e.runId === props.runId, read)
       <div ref="box" class="release-log" tabindex="0" data-testid="release-log" @scroll.passive="scrolled">
         <KFailed v-if="log.failed" :message="sayOf(log.failed, 'release.failed')" :retry-label="t('release.reload')" @retry="read()" />
         <span v-else-if="!lines.length" class="k-dim">{{ t(log.ready ? 'release.none.output' : 'release.loading') }}</span>
-        <div v-for="e in lines" v-else :key="e.seq" class="release-line" :data-level="e.level">{{ e.text }}</div>
+        <div v-for="e in lines" v-else :key="e.seq" class="release-line" :data-level="e.level" :data-testid="e.level === 'exit' ? 'release-exit-code' : undefined">{{ e.text }}</div>
       </div>
     </KDialog>
   </div>

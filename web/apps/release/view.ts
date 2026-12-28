@@ -65,6 +65,10 @@ export function noteOf(r: RunBrief): string {
 /** 输出里的一行：原样的输出直接显示，进展写成一句话；对用户没有意义的不显示。 */
 export function lineOf(e: FlowEvent): string {
   if (e.level === 'omitted') return t('release.line.omitted')
+  if (e.level === 'exit') {
+    const code = e.text.trim()
+    return /^-?\d+$/.test(code) ? t('release.exitCode', { code }) : e.text
+  }
   if (e.level !== 'state') return e.text
   const what = e.text.split(':')[0]
   if (what === 'retry' || what === 'again') return t('release.line.again')

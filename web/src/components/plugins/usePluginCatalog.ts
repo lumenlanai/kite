@@ -23,8 +23,9 @@ export interface CatalogPart {
 const blank = (): CatalogPart => ({ items: [], next: undefined, loading: '', failed: '' })
 
 export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>, installed: Ref<PluginView[] | null>) {
-  const ids = computed(() => new Map((installed.value ?? []).filter((x) => x.kind === 'package').map((x) => [x.name, x.installId])))
-  const installedId = (x: PluginListing) => ids.value.get(x.name)
+  const found = computed(() => new Map((installed.value ?? []).filter((x) => x.kind === 'package').map((x) => [x.name, x])))
+  const installedOf = (x: PluginListing) => found.value.get(x.name)
+  const installedId = (x: PluginListing) => installedOf(x)?.installId
   /** 没有设置插件目录：整页说明原因与下一步，不分节。 */
   const unconfigured = ref(false)
   const sections = reactive<Record<CatalogCategory, CatalogPart>>({ ops: blank(), product: blank(), other: blank() })
@@ -81,6 +82,6 @@ export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>,
   watch(category, reload)
   reload()
 
-  return { sections, results, installedId, unconfigured, scrollTop, reload, more, searching, shownCats }
+  return { sections, results, installedId, installedOf, unconfigured, scrollTop, reload, more, searching, shownCats }
 }
 export type PluginCatalogState = ReturnType<typeof usePluginCatalog>

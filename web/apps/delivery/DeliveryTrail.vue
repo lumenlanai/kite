@@ -8,15 +8,21 @@ import { t } from './i18n'
 import { spoken, when, type Stop } from './journey'
 const props = defineProps<{ stops: Stop[]; /** 正在看哪一版 */ version: string }>()
 const emit = defineEmits<{ open: [version: string]; all: [] }>()
+const all = computed(() => {
+  const fixed = props.stops.flatMap((s) => s.fixes.filter((f) => f.now).map((f) => ({ host: s, fix: f })))[0]
+  if (!fixed) return props.stops
+  const { host, fix } = fixed
+  return props.stops.flatMap((s) => (s === host ? [s, fix] : [s]))
+})
 const near = computed(() => {
-  const now = props.stops.findIndex((s) => s.now), at = Math.max(0, now), from = Math.max(0, at - 5)
-  const list = props.stops.slice(from, at + 2)
+  const now = all.value.findIndex((s) => s.now), at = Math.max(0, now), from = Math.max(0, at - 5)
+  const list = all.value.slice(from, at + 2)
   const year = [...list].reverse().find((s) => s.date)?.date?.slice(0, 4)
   // 排在当前版本后面的才是「接下来」，更早的只说还没开始
   const planned = (i: number) => t(from + i > now ? 'delivery.journey.next' : 'delivery.journey.planned')
   return list.map((s, i) => ({ ...s, back: at - from - i, under: s.state === 'planned' ? planned(i) : !s.date ? (s.state === 'active' && !s.now ? t('delivery.journey.active') : '') : s.date.startsWith(year!) ? when(s.date, 'day') : when(s.date, 'short') }))
 })
-const seen = (s: Stop) => s.version === props.version || s.fixes.some((f) => f.version === props.version)
+const seen = (s: Stop) => s.version === props.version
 </script>
 <template>
   <nav class="dt" :aria-label="t('delivery.journey')" data-testid="home-trail">
