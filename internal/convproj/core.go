@@ -671,6 +671,7 @@ func (p *Projection) ProcessExited(at int64) {
 	p.processExited = true
 	p.clearCompactingLocked()
 	p.endTurnLocked(wire.ConvTurnEnded, "", at, 0)
+	p.retractRerunsLocked()
 	if p.st.ingest != nil {
 		p.settleOpenLocked(wire.ConvTurnEnded, at)
 		// Some non-blocking questions remain open after their turn was closed.
