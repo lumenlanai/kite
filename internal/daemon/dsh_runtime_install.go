@@ -123,10 +123,12 @@ func newDSHRuntime(m *dshManager) *dshRuntime {
 	}
 	r.check = r.selfCheck
 	r.snapshot.State = wire.AgentInstallStateAbsent
-	r.snapshot.Plan = r.plan("", "")
 	if pair, _, ok, _ := r.selected(false); ok && pair.PairID != "" {
 		r.snapshot.State = wire.AgentInstallStateReady
+		r.snapshot.Plan = r.planForPair(pair, true)
 		r.snapshot.Download = runtimeLastDownload(m.root, m.lock.Version)
+	} else {
+		r.snapshot.Plan = r.plan("", "")
 	}
 	return r
 }

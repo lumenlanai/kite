@@ -455,6 +455,10 @@ func TestRuntimeStoreUpgradeReusesUnchanged(t *testing.T) {
 	if done := r.info().Plan; done == nil || done.DownloadBytes != 0 {
 		t.Fatalf("first install did not clear pending plan: %+v", done)
 	}
+	restarted := newDSHRuntime(r.manager)
+	if p := restarted.info().Plan; p == nil || p.DownloadBytes != 0 || p.DiskBytes != 0 {
+		t.Fatalf("restart on installed locked pair reported pending plan: %+v", p)
+	}
 	agentStoreEnabled.Store(true)
 	t.Cleanup(func() { agentStoreEnabled.Store(false) })
 	l := r.manager.lock
