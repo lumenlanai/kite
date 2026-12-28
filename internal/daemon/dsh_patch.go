@@ -341,5 +341,5 @@ func dshEnvValue(env []string, key, goos string) string {
 func (s *acpSession) dshModelIsLegacy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return dshACPModelIsLegacy(s.modelRawLocked())
+	return dshACPModelIsLegacy(s.modelNativeLocked())
 }
