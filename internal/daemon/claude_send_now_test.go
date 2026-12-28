@@ -811,4 +811,33 @@ func TestUnclaimedMemberNoticeDoesNotBlockUserMessages(t *testing.T) {
 			t.Fatalf("an unwritten notice still holds a ledger slot: %+v", e)
 		}
 	})
+	t.Run("full ledger reuses untouched notice", func(t *testing.T) {
+		r := setup(t)
+		now := time.Now()
+		ledger := deliveryLedger{SessionID: sid, Entries: []deliveryEntry{{ID: "notice:host:1", Source: memberNoticeSource, Stage: "waiting", Text: notice, AcceptedAt: now}}}
+		for i := range deliveryLedgerMaxEntries - 1 {
+			ledger.Entries = append(ledger.Entries, deliveryEntry{ID: fmt.Sprintf("old-%d", i), Stage: "entered", Outcome: wire.DeliverDelivered, AcceptedAt: now, TerminalAt: now})
+		}
+		if len(ledger.Entries) != deliveryLedgerMaxEntries {
+			t.Fatalf("ledger entries = %d, want %d", len(ledger.Entries), deliveryLedgerMaxEntries)
+		}
+		if err := saveDeliveryLedger(r.sup.deliveryDir(sid), ledger); err != nil {
+			t.Fatal(err)
+		}
+		r.echo(notice)
+		r.ps.memberWorking.Store(false)
+		r.noticeReceipt(wire.MemberNotice{SessionID: sid, NoticeID: "notice:host:1", Text: notice, Generation: "g2"}, "injected")
+		after, err := loadDeliveryLedger(r.sup.deliveryDir(sid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.Entries) != deliveryLedgerMaxEntries {
+			t.Fatalf("ledger entries after reuse = %d, want %d", len(after.Entries), deliveryLedgerMaxEntries)
+		}
+		if _, e := after.entry("notice:host:1"); e == nil {
+			t.Fatal("reused notice entry disappeared")
+		} else if e.Stage == "waiting" {
+			t.Fatalf("reused notice still waiting: %+v", e)
+		}
+	})
 }

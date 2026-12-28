@@ -615,7 +615,7 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 	return res
 }
 func (c *deliveryCore) merge(it *deliveryItem, cmd wire.TermDeliver, now time.Time) {
-	if it.stage != deliveryStageAccepted || cmd.Join {
+	if it.stage != deliveryStageAccepted || cmd.Join || isMemberNotice(cmd) && cmd.Generation == "" {
 		return
 	}
 	// A generation may be supplied once; replay cannot change the identity of an accepted input.

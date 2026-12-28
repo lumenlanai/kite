@@ -337,7 +337,8 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		res.Outcome = wire.DeliverReady
 		return res
 	}
-	if len(ledger.Entries) >= 500 || len(ledger.Tombstones) >= 5000 {
+	reuseUntouched := at >= 0 && isMemberNotice(cmd) && noticeUntouched(ps, &ledger.Entries[at])
+	if len(ledger.Tombstones) >= 5000 || len(ledger.Entries) >= 500 && !reuseUntouched {
 		return fail("ledger_full")
 	}
 	if at < 0 {
