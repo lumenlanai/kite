@@ -371,6 +371,32 @@ func (a *App) cancelPreparedUpgradeRun(machineID string, attempt *upgradeAttempt
 	}
 }
 
+const upgradeFinishReasonDeviceIdle = "device_not_installing_run"
+
+// finishAbandonedUpgradeRun closes a recorded attempt's run when its computer
+// came back on the old version without an install in progress. The relay does
+// not know whether anything was applied, so the outcome is unknown rather than
+// cancelled.
+func (a *App) finishAbandonedUpgradeRun(machineID string, attempt *upgradeAttempt) {
+	if attempt.RunOwner == "" {
+		return
+	}
+	if a.upgradeWaiting.db == nil {
+		if a.updateRunRepo != nil {
+			if err := a.updateRunRepo.MarkUnknown(attempt.RunID, upgradeFinishReasonDeviceIdle, nil); err != nil {
+				a.log.Warn("abandoned update run settlement failed", zap.String("machine", machineID), zap.Error(err))
+			}
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
+	defer cancel()
+	if _, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason=?,finished_at=? WHERE machine_id=? AND run_id=? AND outcome='dispatched'`,
+		upgradeFinishReasonDeviceIdle, a.sessions.now().UTC(), machineID, attempt.RunID); err != nil {
+		a.log.Warn("abandoned update run settlement failed", zap.String("machine", machineID), zap.Error(err))
+	}
+}
+
 // restoreClaimedSchedule undoes a claim whose attempt failed the final recheck: in one
 // transaction the run returns to scheduled and the waiting row points at it again (CR F1).
 // When the waiting row already holds another schedule the claimed run is cancelled instead.

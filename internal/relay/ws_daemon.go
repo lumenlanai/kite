@@ -334,6 +334,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 
 	conn.heartbeatWake = make(chan struct{}, 1)
 	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
+	conn.upgradeStateInHeartbeatCap = wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat)
 	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
 	machineID := mt.MachineID
 	// Audit recovery must never gate machine connectivity, including lock acquisition.
@@ -982,6 +983,7 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 					heartbeat.DiskUsedPercent, heartbeat.Disks, heartbeat.FileDescriptors)
 				metricsChanged = true
 			}
+			conn.upgradeHeartbeatSeen.Store(true)
 		}) {
 			return
 		}
