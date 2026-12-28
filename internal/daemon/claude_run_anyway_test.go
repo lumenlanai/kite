@@ -260,11 +260,15 @@ func TestClaudeRunAnywayCard(t *testing.T) {
 			t.Fatalf("card: %+v", card)
 		}
 	})
+	cutShort := strings.Replace(prompt, " \"rc=$?\"; cat tmp/since; tools/ce status; curl -fsS --max-time 10 https://ip.sample.org; echo\n╰", " …\n╰", 1)
+	if cutShort == prompt {
+		t.Fatal("the command was not cut short on screen")
+	}
 	for _, tc := range []struct{ name, command, screen string }{
 		{"blocked without a prompt", "echo kite-probe-1 >> ran.txt; echo done", read("blocked-no-prompt-162")},
 		{"prompt for another command", "echo one", prompt},
 		{"prompt quoted in the reply", command, strings.Replace(prompt, "────", "✻ Baked for 1s\n\n────", 1)},
-		{"command cut short on screen", command, strings.Replace(prompt, ` "rc=$?"; cat tmp/since; tools/ce status; curl -fsS --max-time 10 https://ip.sample.org; echo\n╰`, " …\n╰", 1)},
+		{"command cut short on screen", command, cutShort},
 		{"no single-run choice", command, strings.Replace(prompt, "ctrl+x o once · ", "", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
