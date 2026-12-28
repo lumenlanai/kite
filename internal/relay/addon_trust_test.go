@@ -173,6 +173,47 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		app.addons.catalog.listings = nil
 		mcpCheck.Equal(t, svgSHA, catalog())
 		mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, iconPath+svgSHA, nil).Code)
+		// An installed official plugin stays downloadable when the directory is
+		// gone; revocation is still enforced through the local cache.
+		sha := release.Artifacts[0].SHA256
+		catalogIndex := app.addons.catalog.index
+		packageMode = 0
+		app.cfg.addonDir = t.TempDir()
+		app.addons.mu.Lock()
+		app.addons.catalog.index = nil
+		app.addons.mu.Unlock()
+		token, err := issueOwnedMachineToken(app.authn, "m-pkg-cache", "user-alice", MachineScope{})
+		mcpCheck.NoError(t, err)
+		machine := relaytestHTTP(router, token.Token)
+		reply := machine.Request(http.MethodGet, "/v1/plugins/packages/"+sha, nil)
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		mcpCheck.True(t, bytes.Equal(reply.Body.Bytes(), archive))
+		_, err = os.Stat(filepath.Join(app.cfg.addonDir, "cache", sha+".zip"))
+		mcpCheck.NoError(t, err)
+		_, err = os.Stat(filepath.Join(app.cfg.addonDir, sha+".zip"))
+		mcpCheck.True(t, os.IsNotExist(err))
+		app.addons.mu.Lock()
+		app.addons.catalog.index = &addon.Index{}
+		app.addons.mu.Unlock()
+		packageMode = 2
+		reply = machine.Request(http.MethodGet, "/v1/plugins/packages/"+sha, nil)
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		mcpCheck.True(t, bytes.Equal(reply.Body.Bytes(), archive))
+		mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: release.Name, Version: release.Version, SeenAtMS: mcpNow()}))
+		mcpCheck.Equal(t, http.StatusNotFound, machine.Request(http.MethodGet, "/v1/plugins/packages/"+sha, nil).Code)
+		_, _ = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name=? AND version=?", release.Name, release.Version)
+		_, err = app.addons.db.Exec("UPDATE addon_installs SET state='revoked' WHERE id=?", id)
+		mcpCheck.NoError(t, err)
+		app.addons.mu.Lock()
+		app.addons.catalog.index = nil
+		app.addons.mu.Unlock()
+		mcpCheck.Equal(t, http.StatusNotFound, machine.Request(http.MethodGet, "/v1/plugins/packages/"+sha, nil).Code)
+		_, err = app.addons.db.Exec("UPDATE addon_installs SET state='active' WHERE id=?", id)
+		mcpCheck.NoError(t, err)
+		app.addons.mu.Lock()
+		app.addons.catalog.index = catalogIndex
+		app.addons.mu.Unlock()
+		app.addons.catalog.listings = nil
 	})
 	_, err = app.setAddonState(t.Context(), "user-alice", id, "disabled", nil)
 	mcpCheck.NoError(t, err)

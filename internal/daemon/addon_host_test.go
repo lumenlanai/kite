@@ -171,6 +171,24 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		failureServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(failing.Bytes()) }))
 		t.Cleanup(failureServer.Close)
 		l.httpBase, l.http = failureServer.URL, failureServer.Client()
+		// The same valid preparation reuses its held copy instead of refetching.
+		l.dispatch(frameOf(wire.TypeAddonPrepare, prep))
+		if reply := receiveResumeDaemonFrame(t, l, wire.TypeAddonReady); !bytes.Contains(reply.Payload, []byte(`"fixture":{"tools":`)) {
+			t.Fatalf("held package was not reused: %s", reply.Payload)
+		}
+		// The same package bytes with another manifest digest must be checked,
+		// not read from the held copy.
+		l.httpBase, l.http = server.URL, server.Client()
+		manifest := prep.ManifestSHA256
+		prep.ManifestSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(plugin+" ")))
+		l.dispatch(frameOf(wire.TypeAddonPrepare, prep))
+		mismatchReply := receiveResumeDaemonFrame(t, l, wire.TypeAddonFailed)
+		var mismatch wire.AddonFailed
+		if err := mismatchReply.Decode(&mismatch); err != nil || mismatch.Code != "plugin_package_mismatch" {
+			t.Fatalf("changed manifest reused held package: %s (%v)", mismatchReply.Payload, err)
+		}
+		prep.ManifestSHA256 = manifest
+		l.httpBase, l.http = failureServer.URL, failureServer.Client()
 		prep.InstallID, prep.PrepareID = "ad_start_failure", "start_failure"
 		prep.Artifact.SHA256 = fmt.Sprintf("%x", sha256.Sum256(failing.Bytes()))
 		l.dispatch(frameOf(wire.TypeAddonPrepare, prep))

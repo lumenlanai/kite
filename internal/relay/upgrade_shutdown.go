@@ -734,6 +734,40 @@ func (a *App) attemptTargetAvailable(machineID string, attempt *upgradeAttempt) 
 	return !ok || attempt.Owner == "manual" || !containsStr(hello.FailedVersions, attempt.Target)
 }
 
+// upgradeAttemptAbandoned reports whether the replacement connection proves the
+// forced attempt is no longer installing: the connection that received Force is
+// gone, the computer still runs an older version, and a connection that reports
+// install state in every heartbeat reports no install in progress. A reconnect
+// that is still installing reports UpgradeInProgress, a missing report is
+// treated as unknown, and a replaced binary reports the target version, so none
+// is mistaken for an abandoned attempt.
+func (a *App) upgradeAttemptAbandoned(machineID string, attempt *upgradeAttempt) bool {
+	if attempt == nil || attempt.ForcedAt.IsZero() || attempt.Phase == "reserved" || attempt.Phase == "ending" {
+		return false
+	}
+	conn, online := a.hub.DaemonConn(machineID)
+	if !online || conn == nil || !a.hub.isCurrentDaemon(machineID, conn) || conn.admissionGen == attempt.ConnGen {
+		return false
+	}
+	if !conn.upgradeStateInHeartbeatCap || !conn.upgradeHeartbeatSeen.Load() {
+		return false
+	}
+	progress := conn.upgradeProgress.Load()
+	if progress == nil || progress.InProgress || progress.RunID != "" {
+		return false
+	}
+	var need bool
+	var err error
+	if conn.upgradeVersion != "" {
+		need, err = release.NeedsUpgrade(release.Baseline(conn.upgradeVersion), conn.upgradeBuildID, attempt.Target)
+	} else if machine, ok := a.registry.Get(machineID); ok {
+		need, err = machineNeedsUpgrade(&machine, attempt.Target)
+	} else {
+		return false
+	}
+	return err == nil && need
+}
+
 // recoverUpgradeAttemptLocked reads the persisted list only when no attempt is being prepared.
 // runOwner is the machine owner, read before the lock; it is restored on attempts bound to a run.
 func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time, runOwner string) (*upgradeAttempt, []Session) {
@@ -849,6 +883,14 @@ func (a *App) continueUpgradeShutdown(m Machine, attempt *upgradeAttempt, now ti
 		a.noteAttemptWait(m.ID, attempt, wire.UpdateWaitReason{Code: "blockers_unknown", Target: attempt.Target, RunID: attempt.RunID}, now)
 		return ""
 	}
+	if a.upgradeAttemptAbandoned(m.ID, attempt) {
+		// The computer came back on the old version with no install in progress:
+		// the forced attempt ended (or never started) and must not pin the drain.
+		attempt.Phase = "ending"
+		attempt.FinishOutcome = upgradeOutcomeNotRun
+		attempt.FinishReason = upgradeFinishReasonDeviceIdle
+		return upgradeOutcomeNotRun
+	}
 	for _, blocker := range m.UpgradeBlockers {
 		if blocker.JobID != "" {
 			a.noteAttemptWait(m.ID, attempt, wire.UpdateWaitReason{Code: "release_job", Target: attempt.Target, RunID: attempt.RunID, JobID: blocker.JobID}, now)
@@ -876,7 +918,11 @@ func (a *App) continueUpgradeShutdown(m Machine, attempt *upgradeAttempt, now ti
 
 func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, outcome string) {
 	if outcome == upgradeOutcomeNotRun {
-		a.cancelPreparedUpgradeRun(machineID, attempt, "target_changed")
+		if attempt.FinishReason == upgradeFinishReasonDeviceIdle {
+			a.finishAbandonedUpgradeRun(machineID, attempt)
+		} else {
+			a.cancelPreparedUpgradeRun(machineID, attempt, "target_changed")
+		}
 	}
 	a.claimShutdownList(machineID, attempt.Target, outcome)
 	unlock := a.lockMachineLifecycle(machineID)
@@ -886,6 +932,9 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 		a.setUpgradeAttemptLocked(machineID, nil)
 		a.upgradeScheduler.clearShutdown(machineID)
 		a.upgradeScheduler.clearDrain(machineID)
+		if outcome == upgradeOutcomeNotRun && attempt.FinishReason == upgradeFinishReasonDeviceIdle {
+			a.registry.clearUpgradingStatus(machineID)
+		}
 		if outcome == upgradeOutcomeUpdated {
 			s := a.upgradeScheduler
 			s.mu.Lock()

@@ -49,6 +49,9 @@ type flowJobStore interface {
 	FlowJobMissing(ctx context.Context, step flowJobStep) error
 	// SettleFlowJob writes the result only while that attempt is still open.
 	SettleFlowJob(ctx context.Context, step flowJobStep, result flowJobResult) error
+	// RetryFlowJob makes a step refused as busy or not started yet due again
+	// after a short backoff, keeping the same job id so the computer runs it once.
+	RetryFlowJob(ctx context.Context, step flowJobStep) (time.Duration, error)
 }
 
 func (s flowJobStep) jobID() string {
@@ -187,12 +190,26 @@ func (a *App) onFlowJobStatus(machineID string, st wire.JobStatus) {
 	}
 	result, settled := flowJobOutcome(step, st)
 	if !settled {
+		if flowJobRefusedTemporarily(st) {
+			delay, err := a.flowJobs.RetryFlowJob(ctx, step)
+			if err != nil {
+				a.log.Warn("flow job status: retry busy step", zap.String("jobId", st.JobID), zap.Error(err))
+			} else if delay > 0 {
+				a.wakeSAAt(flowRunsJob, time.Now().Add(delay))
+			}
+		}
 		return
 	}
 	result.Tail = flowJobTail(st.StdoutTail)
 	if err := a.flowJobs.SettleFlowJob(ctx, step, result); err != nil {
 		a.log.Warn("flow job status: settle step", zap.String("jobId", st.JobID), zap.Error(err))
 	}
+}
+
+// flowJobRefusedTemporarily reports a refusal that asked for the same attempt
+// to be sent again rather than settling the step.
+func flowJobRefusedTemporarily(st wire.JobStatus) bool {
+	return st.State == wire.JobStateRejected && (st.RejectCode == wire.JobRejectBusy || st.RejectCode == wire.JobRejectStartFailed)
 }
 
 // flowJobOutcome turns a job status into a step result. It reports false while

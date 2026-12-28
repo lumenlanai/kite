@@ -719,6 +719,7 @@ func (p *cleanPass) runningEntry(step wire.FlowStep, row flowRunStep) (flowWait,
 	}
 	job, err := flowJobFor(p.run, p.frozen, p.steps, step, row)
 	code := wire.FlowReasonStepFailed
+	busyRetry := flowMark(row).BusyRetry
 	if err == nil {
 		offline := flowMark(row).Dispatched && !p.a.hub.DaemonOnline(job.Entry.Machine)
 		if p.now < row.NextCheckAt {
@@ -732,7 +733,9 @@ func (p *cleanPass) runningEntry(step wire.FlowStep, row flowRunStep) (flowWait,
 		if code != "" && !flowMark(*row).Dispatched {
 			return t.failStep(step, row, code)
 		}
-		row.NextCheckAt = t.now + flowJobEvery.Milliseconds()
+		if flowMark(*row).BusyRetry == busyRetry {
+			row.NextCheckAt = t.now + flowJobEvery.Milliseconds()
+		}
 		return nil
 	})
 	return wait, false, err

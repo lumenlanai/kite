@@ -354,6 +354,23 @@ func flowSlotCases(t *testing.T) {
 	mcpCheck.Equal(t, decisionWithdrawn, cardStatus(card.ID))
 }
 
+type raceFlowJobs struct {
+	flowRunJobs
+	app    *App
+	reject bool
+}
+
+func (r *raceFlowJobs) MarkFlowJobDispatched(ctx context.Context, job flowJobStep) error {
+	if err := r.flowRunJobs.MarkFlowJobDispatched(ctx, job); err != nil {
+		return err
+	}
+	if r.reject {
+		r.reject = false
+		r.app.onFlowJobStatus(job.Entry.Machine, wire.JobStatus{JobID: job.jobID(), State: wire.JobStateRejected, RejectCode: wire.JobRejectBusy})
+	}
+	return nil
+}
+
 func flowWaitingStepCases(t *testing.T) {
 	app := newTestApp()
 	clock := &flowTestClock{}
@@ -492,6 +509,80 @@ func flowWaitingStepCases(t *testing.T) {
 	mcpCheck.Equal(t, wire.FlowRunPaused, run.State)
 	_, err = app.flowControl(t.Context(), flows.Caller{Kind: flows.CallerAgent, Owner: "user-alice"}, id, wire.FlowActionRetry, run.Rev)
 	mcpCheck.Equal(t, wire.FlowErrUserOnly, err.Error())
+
+	// A busy or not-started refusal is retried after a short backoff; a failed
+	// script with no output still logs its exit code.
+	defs["busy"] = flowTestDefinition("busy", defs["script"].Steps[0])
+	id = flowTestApprove(t, app, "busy")
+	mcpCheck.Equal(t, 1, sent())
+	reject := func(code string) {
+		app.handleDaemonFrame("m-flow", mustFrame(t, wire.TypeJobStatus, wire.JobStatus{JobID: start.JobID, State: wire.JobStateRejected, RejectCode: code}))
+	}
+	nextCheck := func() int64 {
+		_, steps := flowTestRead(t, app, id)
+		return flowTestRow(steps, "build").NextCheckAt
+	}
+	reject(wire.JobRejectBusy)
+	mcpCheck.Equal(t, clock.ms.Load()+int64(time.Second/time.Millisecond), nextCheck())
+	web(wire.FlowActionPause)
+	clock.pass(time.Second)
+	flowTickOnce(t, app)
+	mcpCheck.Len(t, collectDaemonFrames(daemon), 0)
+	run, _ = flowTestRead(t, app, id)
+	_, err = app.flowControl(t.Context(), flowWebCaller("user-alice"), id, wire.FlowActionResume, run.Rev)
+	mcpCheck.NoError(t, err)
+	flowTickOnce(t, app)
+	frames = collectDaemonFrames(daemon)
+	mcpCheck.Len(t, frames, 1)
+	mcpCheck.Equal(t, wire.TypeJobStart, frames[0].Type)
+	reject(wire.JobRejectStartFailed)
+	mcpCheck.Equal(t, clock.ms.Load()+int64(2*time.Second/time.Millisecond), nextCheck())
+	clock.pass(time.Second)
+	flowTickOnce(t, app)
+	mcpCheck.Len(t, collectDaemonFrames(daemon), 0)
+	clock.pass(time.Second)
+	flowTickOnce(t, app)
+	frames = collectDaemonFrames(daemon)
+	mcpCheck.Len(t, frames, 1)
+	mcpCheck.Equal(t, wire.TypeJobStart, frames[0].Type)
+	report(start.JobID, wire.JobStateSucceeded, 0)
+	_, steps = flowTestRead(t, app, id)
+	mcpCheck.Equal(t, wire.FlowStepDone, flowTestRow(steps, "build").State)
+
+	defs["exit"] = flowTestDefinition("exit", defs["script"].Steps[0])
+	id = flowTestApprove(t, app, "exit")
+	mcpCheck.Equal(t, 1, sent())
+	report(start.JobID, wire.JobStateFailed, 2)
+	_, steps = flowTestRead(t, app, id)
+	row = flowTestRow(steps, "build")
+	mcpCheck.Equal(t, []any{wire.FlowStepFailed, wire.FlowReasonNeedsPerson}, []any{row.State, row.Code})
+	page, err := app.flowReadEvents(t.Context(), flowWebCaller("user-alice"), id, flowEventQuery{stepID: "build"})
+	mcpCheck.NoError(t, err)
+	found := false
+	for _, event := range page.Events {
+		if event.Level == flowLogExit && event.Text == "2" {
+			found = true
+		}
+	}
+	mcpCheck.True(t, found, "exit code event missing: %+v", page.Events)
+
+	// A refusal that arrives while the first send is finishing keeps its short
+	// backoff; a waiting step's next check shortens the released lease.
+	defs["race"] = flowTestDefinition("race", defs["script"].Steps[0])
+	id = flowTestApprove(t, app, "race")
+	app.flowJobs = &raceFlowJobs{flowRunJobs: flowRunJobs{app}, app: app, reject: true}
+	mcpCheck.Equal(t, 1, sent())
+	app.flowJobs = flowRunJobs{app}
+	_, steps = flowTestRead(t, app, id)
+	row = flowTestRow(steps, "build")
+	mcpCheck.Equal(t, clock.ms.Load()+int64(time.Second/time.Millisecond), row.NextCheckAt)
+	mcpCheck.Equal(t, 1, flowMark(row).BusyRetry)
+	if got := flowWakeForSteps([]flowRunStep{{State: wire.FlowStepRunning, NextCheckAt: 1000}, {State: wire.FlowStepDone, NextCheckAt: 100}}, 30000); got != 1000 {
+		t.Fatalf("waiting step next check did not shorten lease: %d", got)
+	}
+	if !flowWakeSoon(1000, 1000+int64(time.Second/time.Millisecond)) || flowWakeSoon(1000, 1000+flowTick.Milliseconds()) {
+		t.Fatal("short future wake was not detected")
+	}
 
 	// A check address that is not public is never dialled.
 	var reached atomic.Int32

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -946,13 +947,43 @@ func checkDaemonMinVersion(cfg *Config) error {
 	return nil
 }
 
+// defaultAddonDir picks the plugin data directory when KITE_ADDON_DIR is not
+// set. A legacy <executable dir>/addons directory that exists is kept so
+// existing deployments keep their data. Otherwise a user-owned state directory
+// is used: the executable's directory is often read-only to the service user.
+func defaultAddonDir(executable string) string {
+	if executable != "" {
+		legacy := filepath.Join(filepath.Dir(executable), "addons")
+		if info, err := os.Stat(legacy); err == nil && info.IsDir() {
+			return legacy
+		}
+	}
+	if state := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); state != "" && filepath.IsAbs(state) {
+		return filepath.Join(state, "kite-relay", "addons")
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".local", "state", "kite-relay", "addons")
+		}
+	}
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "kite-relay", "addons")
+	}
+	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "kite-relay", "addons")
+	}
+	if executable != "" {
+		return filepath.Join(filepath.Dir(executable), "addons")
+	}
+	return ""
+}
+
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {
 	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
 	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
 	if cfg.addonDir == "" {
-		if executable, err := os.Executable(); err == nil {
-			cfg.addonDir = filepath.Join(filepath.Dir(executable), "addons")
-		}
+		executable, _ := os.Executable()
+		cfg.addonDir = defaultAddonDir(executable)
 	}
 	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
 	cfg.addonRunnerURL = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_URL", ""))

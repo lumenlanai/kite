@@ -363,6 +363,58 @@ func (m *releaseJobManager) ResendActive() {
 	}
 }
 
+// acquireTree reserves tree for jobID when no other job is on it. A job that
+// finished between polls still sits in running until its watcher looks; it is
+// reconciled here first so a finished probe never blocks the next job.
+func (m *releaseJobManager) acquireTree(jobID, tree string) bool {
+	for {
+		m.mu.Lock()
+		if _, exists := m.running[jobID]; exists {
+			m.mu.Unlock()
+			return false
+		}
+		var others []string
+		for id, t := range m.running {
+			if t == tree && id != jobID {
+				others = append(others, id)
+			}
+		}
+		if len(others) == 0 {
+			m.running[jobID] = tree
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Unlock()
+		released := false
+		for _, id := range others {
+			if m.trySettleStale(id) {
+				released = true
+			}
+		}
+		if !released {
+			return false
+		}
+	}
+}
+
+// trySettleStale reconciles one running job; true when it is now terminal and
+// no longer occupies its tree. A job without meta yet is still starting (or a
+// placeholder from another start) and keeps its claim.
+func (m *releaseJobManager) trySettleStale(id string) bool {
+	if _, err := os.Stat(filepath.Join(m.jobDir(id), releaseJobMetaFile)); err != nil {
+		return false
+	}
+	unlock := m.lockJob(id)
+	meta, err := m.readMeta(id)
+	if err != nil {
+		unlock()
+		return false
+	}
+	m.reconcile(&meta)
+	unlock()
+	return meta.State != ""
+}
+
 // Start 处理 job.start。被拒的请求返回 rejected 回执；只有真正起了单元的任务才会在磁盘上留痕。
 func (m *releaseJobManager) Start(req wire.JobStart) wire.JobStatus {
 	st := m.start(req)
@@ -402,15 +454,9 @@ func (m *releaseJobManager) start(req wire.JobStart) wire.JobStatus {
 
 	// 先占位再做慢检查：占位让「同一工作树只一个任务」与升级避让门立刻生效，且不必持 m.mu 去碰磁盘 / systemd。
 	tree := m.treeKey(req.Entry, script) // 与核对、启动用同一份登记
-	m.mu.Lock()
-	for _, t := range m.running {
-		if t == tree {
-			m.mu.Unlock()
-			return m.transientReject(req, wire.JobRejectBusy, "该发布入口已有任务在进行")
-		}
+	if !m.acquireTree(req.JobID, tree) {
+		return m.transientReject(req, wire.JobRejectBusy, "该发布入口已有任务在进行")
 	}
-	m.running[req.JobID] = tree
-	m.mu.Unlock()
 	launched := false
 	release := func() { // 拒绝 / 失败时先摘掉占位再组装回执，免得回执把自己算成「忙碌」
 		if !launched {

@@ -899,6 +899,16 @@ func (r *Registry) clearUpgradeStatus(id, detail string) {
 	}
 }
 
+// clearUpgradingStatus clears only an in-progress install badge; a rolled-back
+// or failed status stays visible until the daemon reports a new outcome.
+func (r *Registry) clearUpgradingStatus(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m, ok := r.machines[id]; ok && m.UpgradeStatus == "upgrading" {
+		m.UpgradeStatus, m.UpgradeDetail = "", ""
+	}
+}
+
 // setUpgradeFailed records an update that did not go through. A report that only
 // says it waits to try again keeps the cause reported before it.
 func (r *Registry) setUpgradeFailed(id, detail, cause string, waiting bool, target string, retryAt time.Time) {
