@@ -217,17 +217,18 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
         const range = document.createRange()
         range.selectNodeContents(title)
         const head = box(document.querySelector('[data-testid="k-main"] .k-main-head'))
+        const whiteSpace = getComputedStyle(title).whiteSpace
         const actions = [...document.querySelectorAll('[data-testid="k-main"] .k-main-actions button, [data-testid="k-main"] .k-main-actions .k-tag')].map(box)
         return {
           title: box(title), titleLines: range.getClientRects().length,
           rail: box(document.querySelector('[data-testid="k-rail"]')),
           main: box(document.querySelector('[data-testid="k-main"]')),
-          head, actions,
+          head, actions, whiteSpace,
           top: box(document.querySelector('.ops-top')), tabs: box(document.querySelector('[data-testid="k-tabs"]')),
           table: box(document.querySelector('[data-testid="k-table"]')),
         }
       })
-      check(layout.title.h <= 30 && layout.title.w >= 24 && layout.titleLines === 1, `${tag} 窄屏标题被挤成竖排：${JSON.stringify(layout.title)}`)
+      check(layout.title.h <= 30 && layout.title.w >= 18 && layout.titleLines === 1 && layout.whiteSpace === 'nowrap', `${tag} 窄屏标题被挤成竖排或可换行：${JSON.stringify([layout.title, layout.whiteSpace])}`)
       check(layout.rail.h <= 80, `${tag} 窄屏服务条占了太多高度：${layout.rail.h}`)
       check(layout.actions.length >= 1 && layout.actions.every((a) => a.l >= layout.head.l - 1 && a.r <= layout.head.r + 1 && a.t >= layout.head.t - 1 && a.b <= layout.head.b + 1), `${tag} 窄屏标题栏按钮被裁切：${JSON.stringify([layout.head, layout.actions])}`)
       check(layout.top.b <= layout.main.b + 1 && layout.tabs.b <= layout.main.b + 1 && layout.table.b <= layout.main.b + 1 && layout.table.h >= 80, `${tag} 窄屏主区内容被截断：${JSON.stringify(layout)}`)
@@ -251,7 +252,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(actionLabel === (lang === 'zh' ? '改权限' : 'Change permission'), `${tag} 缺权限提示没有直达「改权限」的入口：${actionLabel}`)
     const tip = await missing.evaluate((e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } })
     const fr = await rects(page, T('app-frame'))
-    check(tip.l >= fr[0] - 1 && tip.r <= fr[0] + fr[2] + 1 && tip.t >= fr[1] - 1 && tip.b <= fr[1] + fr[3] + 1, `${tag} 缺权限提示超出应用可见区域：${JSON.stringify([tip, fr])}`)
+    check(tip.l >= -1 && tip.r <= fr[2] + 1 && tip.t >= -1 && tip.b <= fr[3] + 1, `${tag} 缺权限提示超出应用可见区域：${JSON.stringify([tip, fr])}`)
     await page.waitForTimeout(200)
     check(same(before, await beforeMissing()), `${tag} 缺权限提示出现后应用主体或宿主布局被挤动`)
     await page.screenshot({ path: path.join(out, `ops-missing-permission-${size}-${theme}-${lang}.png`) })

@@ -149,7 +149,7 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
   .ops-root :deep(.k-rail-head span) { display: none; }
   .ops-root :deep(.k-rail-group) { display: none; }
   .ops-root :deep(.k-rail-ind), .ops-root :deep(.k-rail-bead) { display: none; }
-  .ops-root :deep(.k-rail-item) { flex: none; width: auto; max-width: 180px; min-height: 36px; margin: 0; padding: 6px 10px; border-color: var(--k-line); border-radius: 8px; }
+  .ops-root :deep(.k-rail-item) { box-sizing: border-box; flex: 0 0 132px; width: 132px; min-height: 36px; margin: 0; padding: 6px 10px; border-color: var(--k-line); border-radius: 8px; }
   .ops-root :deep(.k-rail-item::before), .ops-root :deep(.k-rail-item::after) { display: none; }
   .ops-root :deep(.k-rail-item.is-on) { border-color: var(--k-accent-soft); background: var(--k-accent-bg); }
   .ops-root :deep(.k-rail-meta) { display: none; }

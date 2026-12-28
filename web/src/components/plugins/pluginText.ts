@@ -171,7 +171,11 @@ export const updateShort = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.
 export function railMeta(p: PluginView): string {
   if (p.state === 'revoked') return pt('plugins.short.revoked')
   if (p.state === 'broken') return p.retryable === true ? pt('plugins.short.retryable') : p.retryable === false ? pt('plugins.short.cannotRetry') : pt('plugins.short.broken')
-  if (p.state === 'failed') return p.retryable === true ? pt('plugins.short.retryable') : p.retryable === false ? pt('plugins.short.cannotRetry') : pt('plugins.short.failed')
+  if (p.state === 'failed') {
+    if (p.retryable === true) return `${pt('plugins.state.failed')} · ${pt('plugins.short.retryable')}`
+    if (p.retryable === false) return `${pt('plugins.state.failed')} · ${pt('plugins.short.cannotRetry')}`
+    return pt('plugins.state.failed')
+  }
   if (p.state !== 'disabled') {
     if (p.kind === 'custom_guide' && (p.code === 'shadowed' || p.code === 'team_off')) return pt(p.code === 'shadowed' ? 'plugins.short.shadowed' : 'plugins.short.teamOff')
     if (unreadable(p)) return pt('plugins.short.unreachable')

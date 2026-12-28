@@ -479,6 +479,7 @@ it('当前版本是修复版时，时间线标当前的是它，不是它所属�
   const milestone = (id: string, name: string, status: string, met = 0, total = 1, parentMilestoneId?: string) => ({ id, name, status, ...(parentMilestoneId ? { parentMilestoneId } : {}), criteria: { total, met, handedOff: 0 } })
   const over = {
     robin_list_milestones: plugin({ items: [
+      milestone('m9', 'v0.9.0 · 之前', 'closed', 1, 1),
       milestone('m0', 'v0.10 · 补丁线', 'planned', 0, 2),
       milestone('m1', 'v0.10.1 · 修复一', 'closed', 1, 1, 'm0'),
       milestone('m2', 'v0.10.2 · 修复二', 'planned', 0, 3, 'm0'),

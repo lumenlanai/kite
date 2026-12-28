@@ -171,8 +171,8 @@ function toFind() {
                   <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                   <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
                   <template v-if="c.installedId(x)">
-                    <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad" :data-testid="`plugins-find-state-${x.name}`">{{ pt('plugins.state.failed') }}</span>
-                    <span v-else class="pvo-mark" :data-testid="`plugins-find-state-${x.name}`"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                    <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
+                    <span v-else class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
                   </template>
                   <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>
                 </div>
@@ -197,8 +197,8 @@ function toFind() {
                     <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                     <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
                     <template v-if="c.installedId(x)">
-                      <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad" :data-testid="`plugins-find-state-${x.name}`">{{ pt('plugins.state.failed') }}</span>
-                      <span v-else class="pvo-mark" :data-testid="`plugins-find-state-${x.name}`"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                      <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
+                      <span v-else class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
                     </template>
                     <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>
                   </div>

@@ -185,19 +185,19 @@ describe('发布应用', () => {
 
   it('失败步骤查看输出：没有脚本输出时显示退出码，步骤结果和事件里的都认（中英双语）', async () => {
     let w = await show('/step_failed/step_failed-release', recorded({ blankLog: true, exitCode: 1 }))
-    await click(w, '[data-output="online"]')
+    await click(w, '[data-output="publish"]')
     expect(w.get('[data-testid="release-exit-code"]').text()).toBe('退出码 1')
     expect(w.get('[data-testid="release-log"]').text()).not.toContain('还没有输出')
     expect(w.get('[data-testid="release-log"]').text()).not.toContain('mcp_')
 
     w = await show('/step_failed/step_failed-release', recorded({ blankLog: true, exitCode: 1 }), 'en-US')
-    await click(w, '[data-output="online"]')
+    await click(w, '[data-output="publish"]')
     expect(w.get('[data-testid="release-exit-code"]').text()).toBe('Exit code 1')
     expect(w.get('[data-testid="release-log"]').text()).not.toMatch(/[一-鿿]/)
 
     // 退出码在事件里而不是步骤结果里，也照样显示，并保留事件里的失败状态行。
     w = await show('/step_failed/step_failed-release', recorded({ blankLog: true, exitCode: 2, exitCodeOn: 'event' }))
-    await click(w, '[data-output="online"]')
+    await click(w, '[data-output="publish"]')
     expect(w.findAll('.release-line').map((x) => x.text())).toEqual(['没有成功', '退出码 2'])
   })
 

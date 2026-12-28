@@ -972,7 +972,11 @@ it('安装失败的插件在目录列表、详情和依赖里都写安装失败�
   await wait(50)
   await vi.waitFor(() => expect($(tid('plugins-ready'))).not.toBeNull())
 
-  // 「全部」里已下载但安装失败：写安装失败，不写已下载；点进去仍是这一项的详情。
+  // 「全部」里已下载但安装失败：写安装失败，不写已下载；「已下载」列表的说明行也明确写安装失败；点进去仍是这一项的详情。
+  await clickTab(1)
+  expect($(tid('plugins-row-ad_a'))!.textContent).toContain('安装失败')
+  expect($(tid('plugins-row-ad_a'))!.textContent).not.toContain('已下载')
+  await clickTab(0)
   const alpha = $(tid('plugins-find-alpha'))!
   expect(alpha.querySelector('.pvo-mark')!.textContent).toContain('安装失败')
   expect(alpha.textContent).not.toContain('已下载')
