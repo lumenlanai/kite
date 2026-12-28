@@ -906,7 +906,7 @@ func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID
 		return nil, err
 	}
 	if added {
-		a.emitDecisionEvent(card.Owner, card, "created")
+		a.announceDecision(card)
 	}
 	out := gin.H{"status": "needs_confirmation", "decisionId": card.ID}
 	if credential != nil {

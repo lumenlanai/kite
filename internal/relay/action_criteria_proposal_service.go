@@ -124,6 +124,7 @@ func (a *App) proposeCriteriaChange(ctx context.Context, owner string, actor dos
 	_, _ = a.appendDossierLog(ctx, t, logKindState, fmt.Sprintf("%s申请修改达成条件（%d 处），等你在「等你决定」里确认：%s", proposerLabel(res.Proposal), len(res.Proposal.Changes), textx.TruncRunes(reason, 120)), actor.writer(), nil)
 	a.refreshOverviewRevision(ctx, t)
 	a.broadcastProposal(res.Proposal)
+	a.emitDecisionNotice(proposalAsDecision(a.proposalAnswerLocale(res.Proposal), res.Proposal))
 	a.broadcastFleet()
 	return res, nil
 }

@@ -227,6 +227,9 @@ func TestDelegatedSSHCommandNeedsApprovalAndHostKey(t *testing.T) {
 	if code != "approval_required" || first == "" {
 		t.Fatalf("first command did not ask the member: %s", code)
 	}
+	if n := decisionNotices(t, a, actor, first); n != 1 {
+		t.Fatalf("first command card sent %d notices", n)
+	}
 	if _, code = run(agentA, map[string]any{"command": "hostname", "decisionId": first}); code != "approval_required" {
 		t.Fatalf("unanswered card ran the command: %s", code)
 	}
