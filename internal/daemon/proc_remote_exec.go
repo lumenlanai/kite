@@ -750,7 +750,9 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		cmd = agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
 	}
 	cmd.Dir = runDir
-	cmd.Env = envWithPWD(keyResult.Env, runDir) // OpenCode 2.x 按 $PWD 定工作目录，见 proc_env_pwd.go
+	launchEnv := envWithPWD(keyResult.Env, runDir) // OpenCode 2.x 按 $PWD 定工作目录，见 proc_env_pwd.go
+	cmd.Env = launchEnv
+	defer clear(launchEnv)
 	keyResult.Env = nil
 
 	// 在事件流收到最终结果时就保存它，避免后续输出截断造成丢失。
@@ -886,7 +888,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(launchEnv, cmd.Dir)
 		launchAt = time.Now()
 		r = runOnce(retry, nil)
 	}
@@ -902,7 +904,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		if err != nil {
 			return promptFailure(wire.RemoteAgentErrorProcessFailed)
 		}
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(launchEnv, cmd.Dir)
 		r = runOnce(retry, retryOwner)
 	}
 	// 结构化输出收不了尾（headless_stall.go）：还没开始干活（只有开场事件、没调过工具）就原样重跑一次，
@@ -915,7 +917,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		if err != nil {
 			return promptFailure(wire.RemoteAgentErrorProcessFailed)
 		}
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
+		retry.Dir, retry.Env = cmd.Dir, envWithPWD(launchEnv, cmd.Dir)
 		streamedFinal = ""
 		streamedCost = nil
 		streamedCostSeen = false
