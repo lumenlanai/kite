@@ -1001,8 +1001,9 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 			return findErr
 		}
 		if found {
-			// 失败回执先到时，这一轮的结束是云端补写的，没记成员事件；真正的报错结束到了在这里补记。
-			if settledByDeliveryFailure(settled) && a.turnDoneErrored(event) {
+			// 失败回执先到时，这一轮的结束是云端补写的，没记成员事件；真正的报错或正常结束到了在这里补记。
+			if settledByDeliveryFailure(settled) &&
+				!noAgent && event.Code != wire.DSRErrorCancelled && event.Code != turnInputNotDeliveredCode {
 				return a.storeLoopTurnDone(ctx, sess, event.Generation, event)
 			}
 			a.noteDuplicateTurnDone(inbox, event)
@@ -1060,13 +1061,14 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 }
 
 // settledByDeliveryFailure：这条结束记录是云端按送达失败补写的（不经可靠收件，没有投递编号）。
+// 云端补写带 MachineID；legacy streamToWeb 写入的历史没有，不能当成云端补写。
 func settledByDeliveryFailure(stored StoredEvent) bool {
 	var done wire.TurnDone
-	if stored.DeliveryID != "" || stored.Frame.Decode(&done) != nil {
+	if stored.DeliveryID != "" || stored.Frame.MachineID == "" || stored.Frame.Decode(&done) != nil {
 		return false
 	}
 	switch done.Code {
-	case wire.DeliverReasonAgentError, wire.DeliverReasonKeyMissing, turnInputNotDeliveredCode:
+	case wire.DeliverReasonAgentError, wire.DeliverReasonKeyMissing, turnInputNotDeliveredCode, turnInputUnconfirmedCode:
 		return true
 	}
 	return false

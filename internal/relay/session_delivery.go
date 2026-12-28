@@ -955,10 +955,14 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			return false
 		}
 	}
-	if dshACPSession(s) && res.Outcome == wire.DeliverFailed &&
-		(res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) &&
-		(d.Generation == "" || res.Generation != d.Generation) {
-		return false
+	if res.Outcome == wire.DeliverFailed &&
+		(res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) {
+		if dshACPSession(s) && (d.Generation == "" || res.Generation != d.Generation) {
+			return false
+		}
+		if isACPSession(s) && d.Generation != "" && res.Generation != "" && res.Generation != d.Generation {
+			return false
+		}
 	}
 	// Older daemons may report an absent process as ended in the interval
 	// between relay registration and process registration. No generation was
