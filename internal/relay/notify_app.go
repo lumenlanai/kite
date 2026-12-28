@@ -14,6 +14,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/kit/textx"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -150,6 +151,8 @@ type attentionEmission struct {
 	// 🔴 没有它，headless 领队发出的通知会在「说不清哪个会话」那道门上被静默丢弃——
 	// 它本来就没有会话。行动有名字，这就够说清是谁在等人了。
 	actionTitle string
+	// decisionID 让通知点开就落在那张卡上，而不是只落到会话。
+	decisionID string
 }
 
 // emitSessionAttention is the single fan-out seam for actionable waiting
@@ -191,6 +194,9 @@ func (a *App) emitAttention(in attentionEmission) {
 	if in.actionProjectID != "" {
 		payload["actionProjectId"] = in.actionProjectID
 	}
+	if in.decisionID != "" {
+		payload["decisionId"] = in.decisionID
+	}
 	if a.notifyEnabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -212,8 +218,56 @@ func (a *App) emitAttention(in attentionEmission) {
 	a.pushAttentionTo(pushAttentionInput{
 		owner: in.accountID, sessionID: sess.ID, agent: sess.Agent,
 		kind: in.kind, notifType: in.notifType, dedupeKey: dedupeKey,
-		actionProjectID: in.actionProjectID, target: target,
+		actionProjectID: in.actionProjectID, target: target, decisionID: in.decisionID,
 	})
+}
+
+// announceDecision 是一张等用户本人决定的卡刚建好之后要做的全部事：推给在线网页、记事件、发通知。
+func (a *App) announceDecision(d AgentDecision) {
+	a.broadcastDecision(d.Owner, d)
+	a.emitDecisionEvent(d.Owner, d, sessiontools.EventDecisionRequested)
+	a.emitDecisionNotice(d)
+}
+
+// emitDecisionNotice 告诉用户有一张卡在等他确认：站内一条、手机推送一条，按卡号去重，点开落在这张卡上。
+// 正文只写是哪台电脑、哪个对话，不带卡的内容。
+func (a *App) emitDecisionNotice(d AgentDecision) {
+	if d.Owner == "" || !d.pending() {
+		return
+	}
+	sess, ok := a.sessions.Get(d.SessionID)
+	if !ok || sess.Owner() != d.Owner {
+		// 没有对话，或是别人的对话（团队审批卡发给审批人）：不带那个对话的编号、电脑和标题。
+		other := ok && sess.Owner() != ""
+		sess = Session{Title: a.decisionAskerLabel(d)}
+		if !other {
+			sess.MachineID = d.MachineID
+		}
+	} else if a.attentionTargetOf(sess).describe() == "" {
+		sess.Title = a.decisionAskerLabel(d) // 对话没标题、电脑没名字：也不能让这张卡悄悄没人知道
+	}
+	a.emitAttention(attentionEmission{
+		accountID: d.Owner, session: sess, kind: AttentionApproval,
+		notifType: "review.request", eventID: d.ID, decisionID: d.ID,
+	})
+}
+
+// decisionAskerLabel 给没有对话可指的卡找一个说得清来源的名字：发起方、自动化或服务，都没有就叫「智能体」。
+func (a *App) decisionAskerLabel(d AgentDecision) string {
+	v := a.decisionViewOf(d)
+	if v.OpsCall != nil {
+		// 团队成员这一类的 Name 是账号号，不能给人看：只说是哪项服务。
+		if who := v.OpsCall.Who; who.Name != "" && who.Kind != "member" {
+			return who.Name
+		}
+		if v.OpsCall.ServiceName != "" {
+			return v.OpsCall.ServiceName
+		}
+	} else if v.Asker.Name != "" {
+		return v.Asker.Name
+	}
+	// 没起名字的智能体也要通知到：卡本身点得开，不能因为缺名字就不提醒。
+	return attentionAgentLabel(a.agentCredentialName(d.Owner, d.AskerCredential))
 }
 
 // ===================== 合并未读计数（DB 权威） =====================

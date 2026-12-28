@@ -70,12 +70,9 @@ func (s *agentKeyService) RequestDecision(ctx context.Context, owner, caller, to
 	if err != nil {
 		return agentKeyRequestReply{}, err
 	}
-	l := s.ownerLocks(owner)
-	l.commit.Lock()
-	defer l.commit.Unlock()
 	var reply agentKeyRequestReply
 	created := ""
-	saved, err := s.repo.Update(ctx, owner, func(o *agentKeyOwner) error {
+	saved, err := s.updateCommitted(ctx, owner, func(o *agentKeyOwner) error {
 		if op, ok := o.Operations[key]; ok && op.Invocation != nil {
 			if op.Invocation.Digest != agentKeyRequestDigest(caller, tool, in, op.Invocation.Target) {
 				return errAgentKeyConflict
@@ -140,6 +137,14 @@ func (s *agentKeyService) RequestDecision(ctx context.Context, owner, caller, to
 		s.publishDecision(owner, created)
 	}
 	return reply, err
+}
+
+// updateCommitted 只在写库这一段拿 commit 锁；返回（出错、panic 也一样）时锁已放开，发卡与通知都在锁外。
+func (s *agentKeyService) updateCommitted(ctx context.Context, owner string, change func(*agentKeyOwner) error) (agentKeyOwner, error) {
+	l := s.ownerLocks(owner)
+	l.commit.Lock()
+	defer l.commit.Unlock()
+	return s.repo.Update(ctx, owner, change)
 }
 func (s *agentKeyService) publishDecision(owner, id string) {
 	if s.decisionChanged != nil {
