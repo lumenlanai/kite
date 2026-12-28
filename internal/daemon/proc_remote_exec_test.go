@@ -965,4 +965,36 @@ echo '{"type":"result","result":"ok"}'
 			}
 		})
 	}
+	t.Run("saved key retry", func(t *testing.T) {
+		rig := newRuntimeRig(t)
+		version := answerRuntimeKeys(t, rig)
+		ws := t.TempDir()
+		fake := filepath.Join(ws, "deepseek")
+		log := filepath.Join(ws, "env.log")
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
+printf 'key=%%s|base=%%s|token=%%s\n' "${DEEPSEEK_API_KEY:-}" "${DEEPSEEK_BASE_URL:-}" "${KITE_DAEMON_TOKEN+x}" >> %q
+case " $* " in *" --model "*) printf "error: unknown option '--model'\n" >&2; exit 1;; esac
+echo '{"type":"result","result":"ok"}'
+`, log)
+		if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := newRemoteTestLink(&Config{Workspace: ws, MachineID: "m-target", AgentBins: map[string]AgentSpec{"deepseek-harness": {Bin: fake}}})
+		link.runtimeKeys = rig.s
+		resp := link.runRemoteAgent(wire.RemoteAgentRequest{
+			ReqID: "retry-env-saved-key", Agent: "deepseek", Prompt: "probe", Model: "sonnet", Effort: "low",
+			KeySource: wire.AgentKeySourceSaved, KeyVersion: version,
+		})
+		if resp.Status != wire.RemoteStatusOK || resp.Error != "" {
+			t.Fatalf("request failed: %+v", resp)
+		}
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Repeat(fmt.Sprintf("key=%s|base=|token=\n", runtimeSentinel), 2); string(got) != want {
+			t.Fatalf("retry environment = %q, want %q", got, want)
+		}
+	})
 }
