@@ -20,7 +20,7 @@ import (
 )
 
 func TestActionMemberNoticeDelivery(t *testing.T) {
-	for _, name := range []string{"idle", "busy", "replacement", "acp/idle", "acp/busy", "acp/replacement", "acp/failed", "acp/unconfirmed"} {
+	for _, name := range []string{"idle", "busy", "replacement", "acp/idle", "acp/busy", "acp/replacement", "acp/failed", "acp/unconfirmed", "acp/restart"} {
 		t.Run(name, func(t *testing.T) {
 			scenario, acp := strings.CutPrefix(name, "acp/")
 			a := newTestApp()
@@ -114,7 +114,7 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 			}
 			var submissionID string
 			switch scenario {
-			case "idle", "replacement", "failed", "unconfirmed":
+			case "idle", "replacement", "failed", "unconfirmed", "restart":
 				memberTurn := startTurn("sMember")
 				raw, err := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "交付报告", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/100"}}}, "idempotencyKey": "submit-member-work"})
 				if err != nil {
@@ -175,6 +175,28 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				t.Fatalf("expected exactly one new host turn for %s, got %+v", host, got)
 			}
 			notice := got[0]
+			if scenario == "restart" {
+				finishTurn(host, notice.Generation)
+				q := newMemberNoticeQueue()
+				q.rows = a.memberQueue.rows
+				a.memberQueue, a.declared = q, &declaredStatuses{}
+				if !step() {
+					t.Fatal("restarted notice queue not runnable")
+				}
+				confirm := notices()
+				if len(confirm) != 1 || confirm[0].NoticeID != notice.NoticeID || confirm[0].Generation != "" || confirm[0].Join {
+					t.Fatalf("after restart got %+v, want one confirmation of %s", confirm, notice.NoticeID)
+				}
+				if hostSession, _ := a.sessions.Get(host); hostSession.Phase == wire.PhaseTurnRunning {
+					t.Fatalf("confirmation opened a new turn: %+v", hostSession)
+				}
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{SessionID: host, DeliveryID: notice.NoticeID, Outcome: wire.DeliverDelivered, Generation: notice.Generation}))
+				if rows, err := a.pendingMemberNotices(ctx); err != nil || len(rows) != 0 {
+					t.Fatalf("old generation delivered receipt did not settle the notice: rows=%+v err=%v", rows, err)
+				}
+				state("delivered")
+				return
+			}
 			step()
 			if got := notices(); len(got) != 0 {
 				t.Fatalf("notice sent again while its receipt is in flight: %+v", got)

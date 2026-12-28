@@ -641,6 +641,19 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	groups, actionHosts, err := a.groupMemberNotices(ctx, rows)
+	if err != nil {
+		return err
+	}
+	for recipient, group := range groups {
+		if err := a.dispatchMemberNoticeGroup(ctx, recipient, group, actionHosts[recipient]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) groupMemberNotices(ctx context.Context, rows []memberNoticeRow) (map[string][]memberNoticeRow, map[string]bool, error) {
 	groups := map[string][]memberNoticeRow{}
 	actionHosts := map[string]bool{}
 	// 挂在行动名下、真正留下来的行（过了过期 / 开关 / 例行等检查才算）；上限只对它们计数，最后统一裁。
@@ -653,7 +666,7 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			}
 			disposition, err := a.classifyUpdateRow(ctx, row)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
 			switch disposition {
 			case "held":
@@ -667,7 +680,7 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		recipient, known := a.noticeRecipientOf(row)
 		if !known {
 			if err := a.memberNoticeDrop(ctx, row, "member_gone"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
@@ -678,46 +691,13 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		if reason := a.memberNoticeStale(ctx, row, child, haveChild); reason != "" {
 			a.hnTrace(row, "stale_"+reason)
 			if err := a.markMemberNotice(ctx, row, "superseded"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
 		if recipient != row.Recipient {
-			// An issued frame keeps its original recipient until its receipt or
-			// timeout. The next attempt is then routed using current ownership.
-			q := a.memberQueue
-			q.mu.Lock()
-			inFlight := false
-			for id, pending := range q.pending {
-				for _, item := range pending {
-					if item.Owner == row.Owner && item.Member == row.Member && item.Event.Cursor == row.Event.Cursor {
-						if sent := q.legacySent[id]; !sent.IsZero() && time.Since(sent) < 30*time.Second {
-							inFlight = true
-						} else {
-							delete(q.pending, id)
-							delete(q.boundaries, id)
-							delete(q.legacySent, id)
-						}
-						break
-					}
-				}
-			}
-			q.mu.Unlock()
-			if inFlight {
-				continue
-			}
-			if recipient != "" {
-				next := row
-				next.Recipient = recipient
-				if (isHoldRecipient(row.Recipient) || row.Status == "busy") && !isHoldRecipient(recipient) {
-					// An unavailable or busy former host already consumed the original delivery window.
-					next.Event.CreatedAt = time.Now().UTC()
-				}
-				if err := a.rerouteMemberNotice(ctx, row, next); err != nil {
-					return err
-				}
-			} else if err := a.markMemberNotice(ctx, row, "superseded"); err != nil {
-				return err
+			if err := a.rerouteChangedMemberNotice(ctx, row, recipient); err != nil {
+				return nil, nil, err
 			}
 			continue
 		}
@@ -734,31 +714,31 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		}
 		if !(actionHost && row.Status == "busy") && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) > maxAge {
 			if err := a.memberNoticeDrop(ctx, row, "expired"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
 		if !a.dispatchNotify.enabled(child.ID) {
 			if err := a.memberNoticeDrop(ctx, row, "disabled"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
 		prefs, err := a.memberPrefs.get(ctx, row.Owner, child.TaskID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		// 例行事件（后台仍在跑、进展、恢复、已被声明覆盖的一轮结束）只入事件流，不打扰派发者。
 		class, _ := sessiontools.ClassifyEvent(row.Event.Kind, eventDetail(row.Event))
 		if class == sessiontools.ClassRoutine {
 			if err := a.markMemberNotice(ctx, row, "routine"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
 		if !memberRowAllowed(prefs, row.Event) {
 			if err := a.markMemberNotice(ctx, row, "disabled"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
@@ -782,7 +762,7 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		// 派发者已结束或离线：不送、不堆积。
 		if target, ok := a.sessions.Get(recipient); !ok || !target.Running || !a.hub.DaemonOnline(target.MachineID) {
 			if err := a.memberNoticeDrop(ctx, row, "recipient_gone"); err != nil {
-				return err
+				return nil, nil, err
 			}
 			continue
 		}
@@ -794,243 +774,297 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			sort.SliceStable(kept, func(i, j int) bool { return kept[i].Event.Cursor < kept[j].Event.Cursor })
 			for _, row := range kept[:over] {
 				if err := a.memberNoticeDrop(ctx, row, "overflow"); err != nil {
-					return err
+					return nil, nil, err
 				}
 			}
 		}
 	}
-	for recipient, group := range groups {
-		target, ok := a.sessions.Get(recipient)
-		if !ok || !target.Running || !attendedSession(target) {
-			a.hnTraceGroup(group, "skip_recipient_unattended")
-			continue
-		}
-		owner := group[0].Owner
-		if !a.activeSessionExecutionAllowed(owner, recipient, "member.notice") || !a.allowSessionInput(owner, target.MachineID, "") {
-			a.hnTraceGroup(group, "skip_input_denied")
-			continue
-		}
-		if inputOwner, mirror := a.attaches.mirrorInputOwner(recipient); mirror && inputOwner != attachInputUser {
-			a.hnTraceGroup(group, "skip_observe_only")
-			continue
-		}
-		if !a.sessionAccessibleTo(owner, recipient) || a.loopOwnerOf(target) != owner {
-			a.hnTraceGroup(group, "skip_not_accessible")
-			continue
-		}
-		if _, allowed, err := a.sessionWorkspacePolicy(owner, target); err != nil || !allowed {
-			a.hnTraceGroup(group, "skip_workspace_policy")
-			continue
-		}
-		sort.Slice(group, func(i, j int) bool { return group[i].Event.Cursor < group[j].Event.Cursor })
-		if len(group) > 20 {
-			group = group[:20]
-		}
-		names := a.noticeNames()
-		loc := a.agentLocaleOf(recipient)
-		size, count := 0, 0
-		// Stable ID for the exact batch. Both delivery paths accept at most 160 bytes.
-		id := noticeBatchPrefix + recipient
-		for _, row := range group {
-			cursor := strconv.FormatUint(row.Event.Cursor, 10)
-			size += len(memberNoticeText(loc, []memberNoticeRow{row}, names).Body)
-			if size > 15000 || len(id)+1+len(cursor) > 160 {
+	return groups, actionHosts, nil
+}
+
+func (a *App) rerouteChangedMemberNotice(ctx context.Context, row memberNoticeRow, recipient string) error {
+	// An issued frame keeps its original recipient until its receipt or
+	// timeout. The next attempt is then routed using current ownership.
+	q := a.memberQueue
+	q.mu.Lock()
+	inFlight := false
+	for id, pending := range q.pending {
+		for _, item := range pending {
+			if item.Owner == row.Owner && item.Member == row.Member && item.Event.Cursor == row.Event.Cursor {
+				if sent := q.legacySent[id]; !sent.IsZero() && time.Since(sent) < 30*time.Second {
+					inFlight = true
+				} else {
+					delete(q.pending, id)
+					delete(q.boundaries, id)
+					delete(q.legacySent, id)
+				}
 				break
 			}
-			id += ":" + cursor
-			count++
 		}
-		if count == 0 {
-			continue
+	}
+	q.mu.Unlock()
+	if inFlight {
+		return nil
+	}
+	if recipient != "" {
+		next := row
+		next.Recipient = recipient
+		if (isHoldRecipient(row.Recipient) || row.Status == "busy") && !isHoldRecipient(recipient) {
+			// An unavailable or busy former host already consumed the original delivery window.
+			next.Event.CreatedAt = time.Now().UTC()
 		}
-		group = group[:count]
-		actionHost := actionHosts[recipient]
-		urgent := false
+		return a.rerouteMemberNotice(ctx, row, next)
+	}
+	return a.markMemberNotice(ctx, row, "superseded")
+}
+
+func (a *App) memberNoticeTarget(recipient string, group []memberNoticeRow) (Session, string, bool) {
+	target, ok := a.sessions.Get(recipient)
+	if !ok || !target.Running || !attendedSession(target) {
+		a.hnTraceGroup(group, "skip_recipient_unattended")
+		return Session{}, "", false
+	}
+	owner := group[0].Owner
+	if !a.activeSessionExecutionAllowed(owner, recipient, "member.notice") || !a.allowSessionInput(owner, target.MachineID, "") {
+		a.hnTraceGroup(group, "skip_input_denied")
+		return Session{}, "", false
+	}
+	if inputOwner, mirror := a.attaches.mirrorInputOwner(recipient); mirror && inputOwner != attachInputUser {
+		a.hnTraceGroup(group, "skip_observe_only")
+		return Session{}, "", false
+	}
+	if !a.sessionAccessibleTo(owner, recipient) || a.loopOwnerOf(target) != owner {
+		a.hnTraceGroup(group, "skip_not_accessible")
+		return Session{}, "", false
+	}
+	if _, allowed, err := a.sessionWorkspacePolicy(owner, target); err != nil || !allowed {
+		a.hnTraceGroup(group, "skip_workspace_policy")
+		return Session{}, "", false
+	}
+	return target, owner, true
+}
+
+func (a *App) dispatchMemberNoticeGroup(ctx context.Context, recipient string, group []memberNoticeRow, actionHost bool) error {
+	target, owner, ok := a.memberNoticeTarget(recipient, group)
+	if !ok {
+		return nil
+	}
+	sort.Slice(group, func(i, j int) bool { return group[i].Event.Cursor < group[j].Event.Cursor })
+	if len(group) > 20 {
+		group = group[:20]
+	}
+	names := a.noticeNames()
+	loc := a.agentLocaleOf(recipient)
+	size, count := 0, 0
+	// Stable ID for the exact batch. Both delivery paths accept at most 160 bytes.
+	id := noticeBatchPrefix + recipient
+	for _, row := range group {
+		cursor := strconv.FormatUint(row.Event.Cursor, 10)
+		size += len(memberNoticeText(loc, []memberNoticeRow{row}, names).Body)
+		if size > 15000 || len(id)+1+len(cursor) > 160 {
+			break
+		}
+		id += ":" + cursor
+		count++
+	}
+	if count == 0 {
+		return nil
+	}
+	group = group[:count]
+	urgent := false
+	for _, row := range group {
+		// 需要派发者的、会话的显式声明、结束与严重事件不受普通间隔限制；普通间隔只节制「这一轮停下」这类。
+		class, severity := sessiontools.ClassifyEvent(row.Event.Kind, eventDetail(row.Event))
+		urgent = urgent || class == sessiontools.ClassDispatcher || row.Event.Kind == sessiontools.EventSessionEnded || row.Event.Kind == sessiontools.EventActionUserUpdate ||
+			row.Event.Kind == sessiontools.EventSessionStatus || severity == sessiontools.SeverityAlert
+	}
+	prefs, err := a.memberPrefs.get(ctx, owner, target.TaskID)
+	if err != nil {
+		return err
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	last := q.last[recipient]
+	retry := q.retry[recipient]
+	q.mu.Unlock()
+	if !actionHost && !urgent && time.Since(last) < time.Duration(prefs.IntervalSeconds)*time.Second {
+		a.hnTraceGroup(group, "skip_interval")
+		return nil
+	}
+	if time.Now().Before(retry.next) {
+		a.hnTraceGroup(group, "skip_backoff")
+		return nil
+	}
+	if !a.hub.DaemonSupportsMemberEvents(target.MachineID) || !a.hub.DaemonSupportsTermDeliver(target.MachineID) {
 		for _, row := range group {
-			// 需要派发者的、会话的显式声明、结束与严重事件不受普通间隔限制；普通间隔只节制「这一轮停下」这类。
-			class, severity := sessiontools.ClassifyEvent(row.Event.Kind, eventDetail(row.Event))
-			urgent = urgent || class == sessiontools.ClassDispatcher || row.Event.Kind == sessiontools.EventSessionEnded || row.Event.Kind == sessiontools.EventActionUserUpdate ||
-				row.Event.Kind == sessiontools.EventSessionStatus || severity == sessiontools.SeverityAlert
+			if err := a.markMemberNotice(ctx, row, "outdated"); err != nil {
+				return err
+			}
 		}
-		prefs, err := a.memberPrefs.get(ctx, owner, target.TaskID)
-		if err != nil {
-			return err
-		}
-		q := a.memberQueue
-		q.mu.Lock()
-		last := q.last[recipient]
-		retry := q.retry[recipient]
-		q.mu.Unlock()
-		if !actionHost && !urgent && time.Since(last) < time.Duration(prefs.IntervalSeconds)*time.Second {
-			a.hnTraceGroup(group, "skip_interval")
+		return nil
+	}
+	q.mu.Lock()
+	awaitingReceipt := false
+	for pendingID, pendingRows := range q.pending {
+		if len(pendingRows) == 0 || pendingRows[0].Recipient != recipient {
 			continue
 		}
-		if time.Now().Before(retry.next) {
-			a.hnTraceGroup(group, "skip_backoff")
-			continue
+		sent := q.legacySent[pendingID]
+		if !sent.IsZero() && time.Since(sent) < 30*time.Second {
+			awaitingReceipt = true
+			break
 		}
-		if !a.hub.DaemonSupportsMemberEvents(target.MachineID) || !a.hub.DaemonSupportsTermDeliver(target.MachineID) {
-			for _, row := range group {
-				if err := a.markMemberNotice(ctx, row, "outdated"); err != nil {
+		turn := q.boundaries[pendingID].Generation
+		sameTurn := turn != "" && turn == target.PhaseGeneration && target.Phase == wire.PhaseTurnRunning
+		if sameTurn && isACPSession(target) {
+			awaitingReceipt = true
+			break
+		}
+		if !sent.IsZero() {
+			// 30 秒没有回执：这次发送只在这里计一次。
+			r := q.retry[recipient]
+			r.tries++
+			q.retry[recipient] = r
+			delete(q.legacySent, pendingID)
+		}
+		if sameTurn {
+			// Retry the same batch after a missing receipt, even if a member
+			// produced a newer event while its reminder was in flight.
+			id, group = pendingID, pendingRows
+			break
+		}
+		// Receipt loss is not proof that input was rejected. Keep the issued
+		// generation valid for a late real completion; never synthesize cancellation.
+		delete(q.pending, pendingID)
+		delete(q.boundaries, pendingID)
+	}
+	gaveUp := !awaitingReceipt && q.retry[recipient].tries >= memberNoticeMaxTries
+	if gaveUp {
+		// 不替收件对话结束那一轮：没有证据说明它是空的。
+		delete(q.retry, recipient)
+		delete(q.issued, recipient)
+		delete(q.pending, id)
+		delete(q.boundaries, id)
+		q.noteSettledLocked(id, "failed")
+	}
+	boundary, exists := q.boundaries[id]
+	q.mu.Unlock()
+	if gaveUp {
+		for _, row := range group {
+			if err := a.markMemberNotice(ctx, row, "gave_up"); err != nil {
+				return err
+			}
+		}
+	}
+	if awaitingReceipt || gaveUp {
+		return nil
+	}
+	return a.sendMemberNoticeBatch(ctx, target, owner, recipient, group, id, actionHost, boundary, exists)
+}
+
+func (a *App) sendMemberNoticeBatch(ctx context.Context, target Session, owner, recipient string, group []memberNoticeRow, id string, actionHost bool, boundary turnStartBoundary, exists bool) error {
+	// 主持正在一轮里：要紧的（交审、停下等人、异常结束、CI 失败）用「立即发送」并进这一轮；
+	// 其余、或这台电脑 / 这种对话接不了并入的，等主持这一轮做完再送。
+	interject := false
+	for _, row := range group {
+		interject = interject || memberNoticeInterjects(row.Event)
+	}
+	canJoin := !isACPSession(target) && a.hub.DaemonSupportsTermDeliverJoin(target.MachineID)
+	if actionHost && !exists && target.Phase == wire.PhaseTurnRunning && !(interject && canJoin) {
+		a.memberQueue.hnMarkHostBusy(recipient)
+		a.hnTraceGroup(group, "skip_turn_not_started")
+		for _, row := range group {
+			if row.Status == "pending" {
+				if err := a.markMemberNotice(ctx, row, "busy"); err != nil {
 					return err
 				}
 			}
-			continue
 		}
-		q.mu.Lock()
-		awaitingReceipt := false
-		for pendingID, pendingRows := range q.pending {
-			if len(pendingRows) == 0 || pendingRows[0].Recipient != recipient {
-				continue
-			}
-			sent := q.legacySent[pendingID]
-			if !sent.IsZero() && time.Since(sent) < 30*time.Second {
-				awaitingReceipt = true
-				break
-			}
-			turn := q.boundaries[pendingID].Generation
-			sameTurn := turn != "" && turn == target.PhaseGeneration && target.Phase == wire.PhaseTurnRunning
-			if sameTurn && isACPSession(target) {
-				awaitingReceipt = true
-				break
-			}
-			if !sent.IsZero() {
-				// 30 秒没有回执：这次发送只在这里计一次。
-				r := q.retry[recipient]
-				r.tries++
-				q.retry[recipient] = r
-				delete(q.legacySent, pendingID)
-			}
-			if sameTurn {
-				// Retry the same batch after a missing receipt, even if a member
-				// produced a newer event while its reminder was in flight.
-				id, group = pendingID, pendingRows
-				break
-			}
-			// Receipt loss is not proof that input was rejected. Keep the issued
-			// generation valid for a late real completion; never synthesize cancellation.
-			delete(q.pending, pendingID)
-			delete(q.boundaries, pendingID)
+		return nil
+	}
+	names := a.noticeNames()
+	loc := a.agentLocaleOf(recipient)
+	entries := make([]wire.MemberNoticeEntry, 0, len(group))
+	for _, row := range group {
+		entries = append(entries, wire.MemberNoticeEntry{ID: recipient + ":" + strconv.FormatUint(row.Event.Cursor, 10), Text: memberNoticeText(loc, []memberNoticeRow{row}, names).Body})
+	}
+	notice, entries := a.actionDigestNotice(ctx, owner, recipient, memberNoticeText(loc, group, names), entries)
+	a.memberQueue.mu.Lock()
+	if issued := a.memberQueue.issued[recipient]; issued != nil && issued.id == id {
+		notice, entries = issued.notice, issued.entries // 同一个编号重送，正文不变。
+	}
+	a.memberQueue.mu.Unlock()
+	next := &issuedNotice{id: id, rows: group, notice: notice, entries: entries}
+	joinable := canJoin && (!actionHost || interject) && target.Phase == wire.PhaseTurnRunning && target.PhaseGeneration != ""
+	if asked, err := a.confirmIssuedNotice(ctx, target, next, joinable); err != nil {
+		a.log.Warn("relay: 成员提醒的编号查不到，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
+		return nil
+	} else if asked {
+		return nil
+	}
+	// 先落库再发（NT I2）：编号记不下来，这一轮就不发；提醒仍在队列里，等下一轮重来。
+	// 放在登记在途批次和起新一轮之前，失败时没有任何要回滚的状态。
+	if err := a.noticeRefs.put(ctx, noticeRefRecord{Owner: owner, SessionID: recipient, NoticeID: id, Source: noticeSourceMember, Summary: noticeSummaryOf(notice.Body), Refs: notice.Refs}); err != nil {
+		a.log.Warn("relay: 成员提醒的编号没能落库，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
+		return nil
+	}
+	// 普通派发的提醒可以并入当前轮；代号会话的主持只并入要紧的，其余在它轮末另起一轮处理。
+	join, joinGeneration := false, ""
+	joinCurrent := func() bool {
+		if (actionHost && !interject) || !canJoin {
+			return false
 		}
-		gaveUp := !awaitingReceipt && q.retry[recipient].tries >= memberNoticeMaxTries
-		if gaveUp {
-			// 不替收件对话结束那一轮：没有证据说明它是空的。
-			delete(q.retry, recipient)
-			delete(q.issued, recipient)
-			delete(q.pending, id)
-			delete(q.boundaries, id)
-			q.noteSettledLocked(id, "failed")
+		cur, ok := a.sessions.Get(recipient)
+		if !ok || !cur.Running || cur.Phase != wire.PhaseTurnRunning || cur.PhaseGeneration == "" {
+			return false
 		}
-		boundary, exists := q.boundaries[id]
-		q.mu.Unlock()
-		if gaveUp {
-			for _, row := range group {
-				if err := a.markMemberNotice(ctx, row, "gave_up"); err != nil {
-					return err
-				}
+		join, joinGeneration = true, cur.PhaseGeneration
+		return true
+	}
+	if !exists {
+		var started bool
+		boundary, started = a.prepareTurnStarted(recipient)
+		if !started && joinCurrent() {
+			boundary, started = turnStartBoundary{}, true
+		}
+		if !started {
+			q := a.memberQueue
+			q.mu.Lock()
+			if q.registered == nil {
+				q.registered = map[string]struct{}{}
 			}
-		}
-		if awaitingReceipt || gaveUp {
-			continue
-		}
-		// 主持正在一轮里：要紧的（交审、停下等人、异常结束、CI 失败）用「立即发送」并进这一轮；
-		// 其余、或这台电脑 / 这种对话接不了并入的，等主持这一轮做完再送。
-		interject := false
-		for _, row := range group {
-			interject = interject || memberNoticeInterjects(row.Event)
-		}
-		canJoin := !isACPSession(target) && a.hub.DaemonSupportsTermDeliverJoin(target.MachineID)
-		if actionHost && !exists && target.Phase == wire.PhaseTurnRunning && !(interject && canJoin) {
-			a.memberQueue.hnMarkHostBusy(recipient)
+			q.registered[id] = struct{}{}
+			q.mu.Unlock()
+			q.hnMarkHostBusy(recipient) // 开不了新一轮＝它这一轮还没结束：提醒攒着，不按普通过期丢
 			a.hnTraceGroup(group, "skip_turn_not_started")
-			for _, row := range group {
-				if row.Status == "pending" {
-					if err := a.markMemberNotice(ctx, row, "busy"); err != nil {
-						return err
-					}
-				}
-			}
-			continue
+			return nil
 		}
-		entries := make([]wire.MemberNoticeEntry, 0, len(group))
-		for _, row := range group {
-			entries = append(entries, wire.MemberNoticeEntry{ID: recipient + ":" + strconv.FormatUint(row.Event.Cursor, 10), Text: memberNoticeText(loc, []memberNoticeRow{row}, names).Body})
-		}
-		notice, entries := a.actionDigestNotice(ctx, owner, recipient, memberNoticeText(loc, group, names), entries)
-		a.memberQueue.mu.Lock()
-		if issued := a.memberQueue.issued[recipient]; issued != nil && issued.id == id {
-			notice, entries = issued.notice, issued.entries // 同一个编号重送，正文不变。
-		}
-		a.memberQueue.mu.Unlock()
-		next := &issuedNotice{id: id, rows: group, notice: notice, entries: entries}
-		joinable := canJoin && (!actionHost || interject) && target.Phase == wire.PhaseTurnRunning && target.PhaseGeneration != ""
-		if asked, err := a.confirmIssuedNotice(ctx, target, next, joinable); err != nil {
-			a.log.Warn("relay: 成员提醒的编号查不到，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
-			continue
-		} else if asked {
-			continue
-		}
-		// 先落库再发（NT I2）：编号记不下来，这一轮就不发；提醒仍在队列里，等下一轮重来。
-		// 放在登记在途批次和起新一轮之前，失败时没有任何要回滚的状态。
-		if err := a.noticeRefs.put(ctx, noticeRefRecord{Owner: owner, SessionID: recipient, NoticeID: id, Source: noticeSourceMember, Summary: noticeSummaryOf(notice.Body), Refs: notice.Refs}); err != nil {
-			a.log.Warn("relay: 成员提醒的编号没能落库，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
-			continue
-		}
-		// 普通派发的提醒可以并入当前轮；代号会话的主持只并入要紧的，其余在它轮末另起一轮处理。
-		join, joinGeneration := false, ""
-		joinCurrent := func() bool {
-			if (actionHost && !interject) || !canJoin {
-				return false
-			}
-			cur, ok := a.sessions.Get(recipient)
-			if !ok || !cur.Running || cur.Phase != wire.PhaseTurnRunning || cur.PhaseGeneration == "" {
-				return false
-			}
-			join, joinGeneration = true, cur.PhaseGeneration
-			return true
-		}
-		if !exists {
-			var started bool
-			boundary, started = a.prepareTurnStarted(recipient)
-			if !started && joinCurrent() {
-				boundary, started = turnStartBoundary{}, true
-			}
-			if !started {
-				q.mu.Lock()
-				if q.registered == nil {
-					q.registered = map[string]struct{}{}
-				}
-				q.registered[id] = struct{}{}
-				q.mu.Unlock()
-				q.hnMarkHostBusy(recipient) // 开不了新一轮＝它这一轮还没结束：提醒攒着，不按普通过期丢
-				a.hnTraceGroup(group, "skip_turn_not_started")
-				continue
-			}
-		}
-		next.generation, next.join = boundary.Generation, join
-		if join {
-			next.generation = joinGeneration
-		}
-		generation := next.generation
-		q.mu.Lock()
-		delete(q.registered, id)
-		q.pending[id] = group
-		q.boundaries[id] = boundary
-		if q.legacySent == nil {
-			q.legacySent = map[string]time.Time{}
-		}
-		q.legacySent[id] = time.Now()
-		q.issued[recipient] = next
-		q.mu.Unlock()
-		frame, err := a.memberNoticeFrame(target, next, generation, join)
-		if err == nil && a.hub.SendToDaemon(target.MachineID, frame) {
-			a.hnTraceGroup(group, "sent")
-		} else {
-			a.settleMemberNoticeReceipt(target, id, generation, "failed")
-		}
+	}
+	next.generation, next.join = boundary.Generation, join
+	if join {
+		next.generation = joinGeneration
+	}
+	generation := next.generation
+	q := a.memberQueue
+	q.mu.Lock()
+	delete(q.registered, id)
+	q.pending[id] = group
+	q.boundaries[id] = boundary
+	if q.legacySent == nil {
+		q.legacySent = map[string]time.Time{}
+	}
+	q.legacySent[id] = time.Now()
+	q.issued[recipient] = next
+	q.mu.Unlock()
+	frame, err := a.memberNoticeFrame(target, next, generation, join)
+	if err == nil && a.hub.SendToDaemon(target.MachineID, frame) {
+		a.hnTraceGroup(group, "sent")
+	} else {
+		a.settleMemberNoticeReceipt(target, id, generation, "failed")
 	}
 	return nil
 }
+
 func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeReceipt) {
 	var seen []memberNoticeRow
 	turn := ev.Generation
