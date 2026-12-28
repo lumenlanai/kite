@@ -236,12 +236,17 @@ func (l *RelayLink) handleReadinessCheck(req wire.AgentReadinessCheck) {
 	}()
 	m := dshManaged()
 	if !req.KeyBalanceOnly {
+		if l.runtimeKeys == nil {
+			item, _, _ := dshRuntimeReadiness(ctx, m)
+			result.Items[0] = item
+			return
+		}
 		item, launch, lock, ready := dshRuntimeReadinessLocked(ctx, m)
 		result.Items[0] = item
 		if lock != nil {
 			defer func() { _ = lock.Close() }()
 		}
-		if !ready || l.runtimeKeys == nil {
+		if !ready {
 			return
 		}
 		// Keep the same shared lock held from runtime self-check through key probes.
