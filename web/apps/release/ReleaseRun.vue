@@ -43,6 +43,6 @@ const pick = (s: FlowStepView) => { if (s.attempt) emit('step', s.stepId) }
       </KTable>
     </div>
   </template>
-  <ReleaseOutputDialog v-if="shown" :key="`${runId}/${shown.stepId}`" :title="lt(shown.label)" :run-id="runId" :step-id="shown.stepId" :source="source" :output="output" :step="shown" @close="emit('step')" />
+  <ReleaseOutputDialog v-if="shown" :key="`${runId}/${shown.stepId}`" :title="lt(shown.label)" :run-id="runId" :step-id="shown.stepId" :source="source" :output="output" @close="emit('step')" />
   <ReleaseContentDialog v-if="content" :run-id="runId" :source="source" @close="content = false" />
 </template>

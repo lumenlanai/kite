@@ -34,7 +34,7 @@
 .release-wide .k-dialog { width: min(820px, 100%); }
 .release-log { height: min(440px, calc(100dvh - 130px)); padding: 10px 12px; overflow-x: hidden; overflow-y: auto; border: var(--k-bw) solid var(--k-line); border-radius: 8px; background: var(--k-bg); color: var(--k-text-2); font-family: var(--k-mono); font-size: 12px; line-height: 20px; overflow-anchor: none; }
 .release-line { white-space: pre-wrap; overflow-wrap: anywhere; }
-.release-line[data-level='error'] { color: var(--k-bad); }
+.release-line[data-level='error'], .release-line[data-level='exit'] { color: var(--k-bad); }
 .release-content { min-height: min(320px, calc(100dvh - 160px)); }
 .release-content ol { margin: 0 0 12px; padding-left: 22px; line-height: 30px; }
 .release-content .k-tag { line-height: 18px; vertical-align: middle; }
