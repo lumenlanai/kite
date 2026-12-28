@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -849,4 +851,150 @@ func TestRemoteAgentGrokAutomation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 一次性调用自动重试时沿用首次启动拼好的环境：注入的密钥与网关地址每次都一样，电脑端登录令牌仍不在里面。
+func TestRemoteAgentRetriesKeepInjectedEnv(t *testing.T) {
+	t.Setenv("KITE_DAEMON_FLAG_REFUSAL_RETRY", "1")
+	for _, key := range []string{"KITE_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"} {
+		t.Setenv(key, "")
+	}
+	// 真实 daemon 启动时会把登录令牌从进程环境取走（见 runDaemon）。
+	t.Setenv("KITE_DAEMON_TOKEN", "fake-daemon-login-token")
+	if err := os.Unsetenv("KITE_DAEMON_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(dshAgentsDirEnv, t.TempDir())
+	// 借 deepseek-harness 的平台通道注入假密钥与假网关地址，并借用 claude-code 的参数门与静默窗口触发重试。
+	original := agentRows["deepseek-harness"]
+	claude := agentRows["claude-code"]
+	row := original
+	row.self = nil
+	row.flagGates = claude.flagGates
+	spec := *claude.headless
+	spec.stall = time.Minute
+	row.headless = &spec
+	agentRows["deepseek-harness"] = row
+	t.Cleanup(func() { agentRows["deepseek-harness"] = original })
+
+	const gatewayKey = "gateway-injected-fixture-key"
+	pool := secretmem.NewUnlocked(4096)
+	password, err := pool.Alloc(len(gatewayKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(password.Bytes(), gatewayKey)
+	ticket, err := pool.Alloc(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(ticket.Bytes(), "ticket-f")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		password.Free()
+		ticket.Free()
+		_ = listener.Close()
+		_ = pool.Close()
+	})
+	keys := &runtimeKeys{containerMode: true}
+	keys.gateway.Store(&platformGateway{password: password, ticket: ticket, expiresAt: time.Now().Add(time.Minute).UnixMilli(), listener: listener, now: time.Now})
+	expectedEnv := fmt.Sprintf("key=%s|base=http://%s|token=\n", gatewayKey, listener.Addr().String())
+
+	for _, tc := range []struct {
+		name   string
+		script func(log, count string) string
+		req    wire.RemoteAgentRequest
+	}{
+		{
+			name: "flag refusal",
+			script: func(log, _ string) string {
+				return fmt.Sprintf(`#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
+printf 'key=%%s|base=%%s|token=%%s\n' "${DEEPSEEK_API_KEY:-}" "${DEEPSEEK_BASE_URL:-}" "${KITE_DAEMON_TOKEN+x}" >> %q
+case " $* " in *" --model "*) printf "error: unknown option '--model'\n" >&2; exit 1;; esac
+echo '{"type":"result","result":"ok"}'
+`, log)
+			},
+			req: wire.RemoteAgentRequest{ReqID: "retry-env-flag", Agent: "deepseek", Prompt: "probe", Model: "sonnet", Effort: "low"},
+		},
+		{
+			name: "structured stall",
+			script: func(log, count string) string {
+				return fmt.Sprintf(`#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
+printf 'key=%%s|base=%%s|token=%%s\n' "${DEEPSEEK_API_KEY:-}" "${DEEPSEEK_BASE_URL:-}" "${KITE_DAEMON_TOKEN+x}" >> %q
+echo x >> %q
+if [ $(wc -l < %q) -eq 1 ]; then
+  echo '{"type":"thread.started"}'
+  echo '{"type":"turn.started"}'
+  sleep 10
+fi
+echo '{"type":"result","result":"ok"}'
+`, log, count, count)
+			},
+			req: wire.RemoteAgentRequest{ReqID: "retry-env-stall", Agent: "deepseek", Prompt: "plan",
+				OutputSchema: `{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}}`, MaxRuntimeSeconds: 60},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			fake := filepath.Join(ws, "deepseek")
+			log := filepath.Join(ws, "env.log")
+			count := filepath.Join(ws, "count")
+			if err := os.WriteFile(fake, []byte(tc.script(log, count)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := newRemoteTestLink(&Config{Workspace: ws, MachineID: "m-target", AgentBins: map[string]AgentSpec{"deepseek-harness": {Bin: fake}}})
+			link.runtimeKeys = keys
+			link.headlessStallWindowForTest = stallWindow
+			req := tc.req
+			req.ReqID += "-" + strings.ReplaceAll(t.Name(), "/", "-")
+			resp := link.runRemoteAgent(req)
+			if resp.Status != wire.RemoteStatusOK || resp.Error != "" {
+				t.Fatalf("request failed: %+v", resp)
+			}
+			got, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Repeat(expectedEnv, 2); string(got) != want {
+				t.Fatalf("retry environment = %q, want %q", got, want)
+			}
+		})
+	}
+	t.Run("saved key retry", func(t *testing.T) {
+		rig := newRuntimeRig(t)
+		version := answerRuntimeKeys(t, rig)
+		ws := t.TempDir()
+		fake := filepath.Join(ws, "deepseek")
+		log := filepath.Join(ws, "env.log")
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
+printf 'key=%%s|base=%%s|token=%%s\n' "${DEEPSEEK_API_KEY:-}" "${DEEPSEEK_BASE_URL:-}" "${KITE_DAEMON_TOKEN+x}" >> %q
+case " $* " in *" --model "*) printf "error: unknown option '--model'\n" >&2; exit 1;; esac
+echo '{"type":"result","result":"ok"}'
+`, log)
+		if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := newRemoteTestLink(&Config{Workspace: ws, MachineID: "m-target", AgentBins: map[string]AgentSpec{"deepseek-harness": {Bin: fake}}})
+		link.runtimeKeys = rig.s
+		resp := link.runRemoteAgent(wire.RemoteAgentRequest{
+			ReqID: "retry-env-saved-key", Agent: "deepseek", Prompt: "probe", Model: "sonnet", Effort: "low",
+			KeySource: wire.AgentKeySourceSaved, KeyVersion: version,
+		})
+		if resp.Status != wire.RemoteStatusOK || resp.Error != "" {
+			t.Fatalf("request failed: %+v", resp)
+		}
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Repeat(fmt.Sprintf("key=%s|base=|token=\n", runtimeSentinel), 2); string(got) != want {
+			t.Fatalf("retry environment = %q, want %q", got, want)
+		}
+	})
 }

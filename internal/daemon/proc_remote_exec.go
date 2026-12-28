@@ -565,31 +565,17 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		processEnv = envWithout(processEnv, "GH_TOKEN", "GITHUB_TOKEN")
 	}
 
-	keyResult := l.runtimeKeys.EnvFor(childCtx, vendor, processEnv, headlessRun, runtimePlan(req.KeySource, req.KeyVersion))
+	keyPlan := runtimePlan(req.KeySource, req.KeyVersion)
+	keyResult, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
+	if !ok {
+		return resp
+	}
 	keyHanded := false
 	defer func() {
 		if !keyHanded && keyResult.Release != nil {
 			keyResult.Release()
 		}
 	}()
-	if keyResult.Code != "" {
-		resp.Status = wire.RemoteStatusError
-		resp.ErrorCode = keyResult.Code
-		resp.Error = keyResult.Reason
-		return resp
-	}
-	if keyResult.Identity.Source == "key" && time.Until(startDeadline(childCtx)) < 10*time.Second {
-		resp.Status = wire.RemoteStatusError
-		resp.ErrorCode = wire.RemoteAgentErrorDSHKeyUnavailable
-		resp.Error = "insufficient_runtime"
-		return resp
-	}
-	if childCtx.Err() != nil {
-		resp.Status = wire.RemoteStatusError
-		resp.ErrorCode = wire.RemoteAgentErrorTimeout
-		resp.Error = "preparation deadline exceeded"
-		return resp
-	}
 
 	// Select after building the final environment so DSH reads the same HOME/profile.
 	selectionSource := headlessSelectionSource{ctx: childCtx, bin: spec.Bin, dir: runDir, env: processEnv, extraArgs: spec.ExtraArgs, ephemeral: ephemeralEnv, savedKey: keyResult.Identity.Source == "key"}
@@ -750,8 +736,6 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		cmd = agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
 	}
 	cmd.Dir = runDir
-	cmd.Env = envWithPWD(keyResult.Env, runDir) // OpenCode 2.x 按 $PWD 定工作目录，见 proc_env_pwd.go
-	keyResult.Env = nil
 
 	// 在事件流收到最终结果时就保存它，避免后续输出截断造成丢失。
 	//
@@ -791,9 +775,19 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	if l.headlessStallWindowForTest > 0 && stallWindow > 0 {
 		stallWindow = l.headlessStallWindowForTest
 	}
-	runOnce := func(c *exec.Cmd, owner *managedCmd) cappedProcResult {
+	runOnce := func(c *exec.Cmd, owner *managedCmd, key *runtimeKeyResult) cappedProcResult {
+		keyHanded = true
+		c.Env = envWithPWD(key.Env, c.Dir) // OpenCode 2.x 按 $PWD 定工作目录，见 proc_env_pwd.go
+		key.Env = nil
+		defer clearEnvSecret(c)
+		release := func() {
+			if key.Release != nil {
+				key.Release()
+			}
+		}
 		if invocation.promptVia == headlessPromptArgv {
 			if code := checkPromptTransport(runtime.GOOS, isCmdShimInvocation(c.Args), c.Args, c.Env...); code != "" {
+				release()
 				return cappedProcResult{promptError: code}
 			}
 		}
@@ -803,16 +797,16 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 			var pipeErr error
 			stdin, pipeErr = c.StdinPipe()
 			if pipeErr != nil {
+				release()
 				return cappedProcResult{startErr: pipeErr}
 			}
 			defer func() { _ = stdin.Close() }()
 			inputDone = make(chan bool, 1)
 			c.WaitDelay = 10 * time.Second
 		}
-		keyHanded = true
-		start, wait := func() error { return startRuntimeCommand(c, keyResult) }, c.Wait
+		start, wait := func() error { return startRuntimeCommand(c, *key) }, c.Wait
 		if owner != nil {
-			owner.withRuntimeKey(keyResult)
+			owner.withRuntimeKey(*key)
 			start, wait = owner.Start, owner.Wait
 		}
 		runCtx, lineFn := childCtx, onLine
@@ -848,7 +842,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 			if toolSessionKey != "" {
 				l.sup.mcpIdentities.bindPID(req.ReqID, pid)
 			}
-		}, keyResult.Release, start, wait)
+		}, release, start, wait)
 		if watch != nil {
 			watch.close()
 			r.stalled, r.stalledAfterWork = watch.result()
@@ -868,7 +862,7 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return resp
 	}
 	launchAt := time.Now()
-	r := runOnce(cmd, owner)
+	r := runOnce(cmd, owner, &keyResult)
 	flagRetried := false
 	for managed == nil && r.exitCode > 0 && !r.timedOut && childCtx.Err() == nil && time.Since(launchAt) <= flagRefusalWindow {
 		gate, reason := gates.refused(argv, r.stderrTail)
@@ -885,10 +879,14 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		}
 		flagRetried = true
 		argv = removeLaunchFlag(argv, gate)
+		attemptKey, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
+		if !ok {
+			return resp
+		}
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
+		retry.Dir = cmd.Dir
 		launchAt = time.Now()
-		r = runOnce(retry, nil)
+		r = runOnce(retry, nil, &attemptKey)
 	}
 	// 2.x 的服务在启动那一刻被别的启动挤掉（共用数据库的锁），进程一句话都没处理就退出：
 	// 这时 prompt 没有被消费，原样再起一次是安全的。三条必须同时成立才重跑：stderr 里是那一句、
@@ -898,12 +896,19 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		features.waitStart(childCtx) == nil {
 		l.log.Info("OpenCode 的服务被并发启动挤掉，prompt 尚未被消费，原样重起一次",
 			zap.String("req", req.ReqID), zap.Int("exit", r.exitCode))
+		attemptKey, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
+		if !ok {
+			return resp
+		}
 		retry, retryOwner, err := attempt()
 		if err != nil {
+			if attemptKey.Release != nil {
+				attemptKey.Release()
+			}
 			return promptFailure(wire.RemoteAgentErrorProcessFailed)
 		}
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
-		r = runOnce(retry, retryOwner)
+		retry.Dir = cmd.Dir
+		r = runOnce(retry, retryOwner, &attemptKey)
 	}
 	// 结构化输出收不了尾（headless_stall.go）：还没开始干活（只有开场事件、没调过工具）就原样重跑一次，
 	// prompt 只是被读了、什么都没做；已经动过手的不重跑，免得同一件事做两遍。
@@ -911,15 +916,22 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		l.log.Warn("结构化输出长时间没有任何进展，收掉后原样重跑一次",
 			zap.String("req", req.ReqID), zap.String("vendor", vendor),
 			zap.Duration("window", stallWindow))
+		attemptKey, ok := l.acquireRemoteAgentKey(childCtx, vendor, processEnv, keyPlan, &resp)
+		if !ok {
+			return resp
+		}
 		retry, retryOwner, err := attempt()
 		if err != nil {
+			if attemptKey.Release != nil {
+				attemptKey.Release()
+			}
 			return promptFailure(wire.RemoteAgentErrorProcessFailed)
 		}
-		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
+		retry.Dir = cmd.Dir
 		streamedFinal = ""
 		streamedCost = nil
 		streamedCostSeen = false
-		r = runOnce(retry, retryOwner)
+		r = runOnce(retry, retryOwner, &attemptKey)
 	}
 	if r.promptError != "" {
 		return promptFailure(r.promptError)
@@ -1037,6 +1049,25 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	l.log.Info("跨机 remote_agent 完成", zap.String("origin", req.OriginMachineID),
 		zap.String("reqId", req.ReqID), zap.String("vendor", vendor), zap.Int("exit", r.exitCode))
 	return resp
+}
+
+// acquireRemoteAgentKey 取这一次尝试的运行密钥，沿用首启的错误码与剩余时间检查。
+func (l *RelayLink) acquireRemoteAgentKey(ctx context.Context, vendor string, processEnv []string, plan runtimeKeyPlan, resp *wire.RemoteAgentResponse) (runtimeKeyResult, bool) {
+	key := l.runtimeKeys.EnvFor(ctx, vendor, processEnv, headlessRun, plan)
+	if key.Code == "" && key.Identity.Source == "key" && time.Until(startDeadline(ctx)) < 10*time.Second {
+		key.Code, key.Reason = wire.RemoteAgentErrorDSHKeyUnavailable, "insufficient_runtime"
+	}
+	if key.Code == "" && ctx.Err() != nil {
+		key.Code, key.Reason = wire.RemoteAgentErrorTimeout, "preparation deadline exceeded"
+	}
+	if key.Code != "" {
+		if key.Release != nil {
+			key.Release()
+		}
+		resp.Status, resp.ErrorCode, resp.Error = wire.RemoteStatusError, key.Code, key.Reason
+		return runtimeKeyResult{}, false
+	}
+	return key, true
 }
 
 func withoutDeerlightTaskEnv(values []string) []string {
