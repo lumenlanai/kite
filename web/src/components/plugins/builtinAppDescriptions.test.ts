@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, it } from 'vitest'
 import delivery from '../../../apps/delivery/plugin/plugin.json'
 import ops from '../../../apps/ops/plugin/plugin.json'
@@ -22,5 +24,9 @@ it('内置应用的清单都有中英显示名和说明，中文界面不混英�
     expect(ext.description?.zh?.trim(), name).not.toMatch(/[A-Za-z]{4,}/)
     expect(ext.description?.en?.trim(), name).not.toBe('')
     expect(ext.description?.en?.trim(), name).not.toMatch(/[一-鿿]/)
+  }
+  for (const name of ['delivery', 'ops', 'release']) {
+    const root = readFileSync(resolve(__dirname, '../../../apps', name, 'index.html'), 'utf8').match(/<html\b[^>]*>/)?.[0] ?? ''
+    expect(root, name).toMatch(/\bdata-kite-ui="[^"]+"/)
   }
 })
