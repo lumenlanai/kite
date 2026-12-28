@@ -116,6 +116,12 @@ type wsConn struct {
 	heartbeatWake   chan struct{}
 	upgradeProgress atomic.Pointer[upgradeProgress]
 	upgradeStatus   upgradeStatusQueue
+	// upgradeStateInHeartbeatCap is frozen from hello before admission; a
+	// heartbeat's install state is authoritative only when this is true.
+	upgradeStateInHeartbeatCap bool
+	// upgradeHeartbeatSeen is set when this connection's heartbeat is applied,
+	// which is after hello reconciliation has finished.
+	upgradeHeartbeatSeen atomic.Bool
 	// shutdownContinued is set on this connection's first heartbeat with known
 	// blockers, the point at which an open shutdown list may continue.
 	shutdownContinued              atomic.Bool
