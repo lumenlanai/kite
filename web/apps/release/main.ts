@@ -5,7 +5,7 @@ import { createOutput } from './output'
 import { liveSource } from './source'
 
 function open(link?: HostLink) {
-  const app = createKiteApp(link, { name: 'release', version: '1.0.0' })
+  const app = createKiteApp(link, { name: 'release', version: '1.0.1' })
   const source = liveSource(app)
   const output = createOutput(source)
   void app.ready.catch(() => {}).then(() => createApp(ReleaseApp, { app, source, output }).mount('#app'))
