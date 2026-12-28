@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
 
+	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/lib/secrethpke"
@@ -41,16 +43,121 @@ func dshKeyFake(capture string) {
 		fmt.Println("ok")
 		return
 	}
+	provider, model := dshFakePatchModel(seen["patch"])
+	pair := dshFakePair(provider, model)
+	flashPair := dshFakePair("deepseek-official", "deepseek-flash")
+	proPair := dshFakePair("deepseek-official", "deepseek-v4-pro")
+	choices := []dshConfigChoice{
+		{Value: flashPair, Name: "DeepSeek-V4.1-Flash"},
+		{Value: proPair, Name: "DeepSeek-V4-Pro"},
+	}
+	if pair != flashPair && pair != proPair {
+		choices = append(choices, dshConfigChoice{Value: pair, Name: model})
+	}
+	state := dshConfigResult{SessionID: "native", ConfigOptions: []dshConfigOption{
+		{ID: dshOptModel, Category: dshCategoryModel, CurrentValue: pair, Options: []dshConfigChoice{{Group: provider, Name: provider, Options: choices}}},
+		{ID: dshOptEffort, Category: dshCategoryEffort, CurrentValue: "high", Options: []dshConfigChoice{
+			{Value: "off", Name: "Off"}, {Value: "low", Name: "Low"}, {Value: "high", Name: "High"}, {Value: "max", Name: "Max"},
+		}},
+	}}
+	image := provider == "deepseek-official" && model == "deepseek-flash"
 	_ = acp.NewPeer(os.Stdout, os.Stdin, func(_ context.Context, req acp.Request) (any, *acp.Error) {
 		switch req.Method {
-		case "session/new":
-			return map[string]string{"sessionId": "native"}, nil
+		case "initialize":
+			return map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"version": "0.2.1-rc.2-r3"},
+				"agentCapabilities": map[string]any{"promptCapabilities": map[string]bool{"image": image}}}, nil
+		case "session/new", "session/resume":
+			return state, nil
+		case "session/set_config_option":
+			var params struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				return nil, &acp.Error{Code: -32602, Message: "bad config"}
+			}
+			for i := range state.ConfigOptions {
+				if state.ConfigOptions[i].ID == params.ConfigID {
+					state.ConfigOptions[i].CurrentValue = params.Value
+				}
+			}
+			return state, nil
 		case "session/prompt":
 			return nil, &acp.Error{Code: -32603, Message: "Internal error: turn failed: Insufficient Balance",
 				Data: json.RawMessage(`{"failure":{"code":"QUOTA","status":402,"requestId":"fake"}}`)}
 		}
 		return map[string]any{"protocolVersion": 1}, nil
 	}, nil).Serve(context.Background())
+}
+
+func dshFakePair(provider, model string) string {
+	raw, _ := json.Marshal([]string{provider, model})
+	return string(raw)
+}
+
+func dshFakePatchModel(patch string) (string, string) {
+	provider, model := "deepseek-official", "deepseek-v4-flash"
+	if patch == "" {
+		return provider, model
+	}
+	var entries []struct {
+		ID     string         `yaml:"id"`
+		Config map[string]any `yaml:"config"`
+	}
+	if yaml.Unmarshal([]byte(patch), &entries) == nil {
+		for _, entry := range entries {
+			if entry.ID != "acp" {
+				continue
+			}
+			if value, ok := entry.Config["provider"].(string); ok && value != "" {
+				provider = value
+			}
+			if value, ok := entry.Config["model"].(string); ok && value != "" {
+				model = value
+			}
+		}
+	}
+	return provider, model
+}
+
+func dshPatchACPModel(patch string) (provider, model string, ok bool) {
+	var entries []struct {
+		ID     string         `yaml:"id"`
+		Config map[string]any `yaml:"config"`
+	}
+	if yaml.Unmarshal([]byte(patch), &entries) != nil {
+		return "", "", false
+	}
+	for _, entry := range entries {
+		if entry.ID != "acp" {
+			continue
+		}
+		provider, _ = entry.Config["provider"].(string)
+		model, _ = entry.Config["model"].(string)
+		return provider, model, true
+	}
+	return "", "", false
+}
+
+func requireDSHACPModel(t *testing.T, patch, wantProvider, wantModel string) {
+	t.Helper()
+	provider, model, ok := dshPatchACPModel(patch)
+	if !ok || provider != wantProvider || model != wantModel {
+		t.Fatalf("patch has no acp %s/%s: provider=%q model=%q:\n%s", wantProvider, wantModel, provider, model, patch)
+	}
+}
+
+type dshTestTeamChannel struct {
+	daemonext.GatewayChannel
+	selection daemonext.DSHSelection
+}
+
+func (c dshTestTeamChannel) ChildEnvironment(base []string, _ bool) ([]string, error) {
+	return base, nil
+}
+
+func (c dshTestTeamChannel) DSHSelection(string) (daemonext.DSHSelection, error) {
+	return c.selection, nil
 }
 
 // answerRuntimeKeys 替 relay 应答每一次取钥匙，交出的都是 runtimeSentinel。
@@ -132,6 +239,11 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 				}
 				_ = os.Remove(capture)
 				patch := seen["patch"]
+				wantACP := entry == "对话" || entry == "模型目录探测"
+				provider, model, hasACP := dshPatchACPModel(patch)
+				if wantACP && (!hasACP || provider != "deepseek-official" || model != "deepseek-flash") {
+					t.Fatalf("%s 没有落到默认启用图片的模型补丁: provider=%q model=%q patch=%q", entry, provider, model, patch)
+				}
 				if !saved {
 					if seen["saved"] != "" || seen["plain"] != localKey || strings.Contains(patch, "apiKeyEnv") {
 						t.Fatalf("%s 本机登录时不该改钥匙来源: patch=%q", entry, patch)
@@ -148,6 +260,9 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 			}
 			sup, out, version, sid := startKeyedDSH(t, t.Context(), home, self, source)
 			check("对话")
+			if conn := sup.acpSessionFor(sid).imageConn(); conn == nil || !*conn {
+				t.Fatal("默认模型对话没有声明图片能力")
+			}
 			sup.acpSessionFor(sid).Deliver(wire.TermDeliver{SessionID: sid, DeliveryID: "d1", Generation: "g1", Text: "hi"})
 			var done wire.TurnDone
 			eventuallyWithin(t, 20*time.Second, "turn.done", func() bool {
@@ -174,8 +289,140 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 			}
 			check("一次性运行")
 			launch, _ := resolveManagedLaunch("deepseek-harness")
-			_, _ = link.probeReadinessCatalog(t.Context(), launch, runtimePlan(source, version)) // 假运行包没有模型目录，只看它收到什么
+			catalog, err := link.probeReadinessCatalog(t.Context(), launch, runtimePlan(source, version))
 			check("模型目录探测")
+			if err != nil || catalog == nil || catalog.Default.Model != `["deepseek-official","deepseek-flash"]` {
+				t.Fatalf("模型目录探测没有以默认模型启动: %+v, %v", catalog, err)
+			}
 		})
 	}
+
+	t.Run("managed ACP launch model", func(t *testing.T) {
+		home := t.TempDir()
+		capture := filepath.Join(home, "seen.json")
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range map[string]string{"HOME": home, "DSH_HOME": filepath.Join(home, "dsh"), "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home, "KITE_DSH_KEY_FAKE": capture} {
+			t.Setenv(k, v)
+		}
+		lock, _ := agents.DSH()
+		t.Setenv(dshBinEnv, self)
+		dshManagerMu.Lock()
+		previous := dshManagerInst
+		dshManagerInst = newManagedDSHManager(filepath.Join(home, "agents", "dsh"), lock)
+		dshManagerMu.Unlock()
+		t.Cleanup(func() { dshManagerMu.Lock(); dshManagerInst = previous; dshManagerMu.Unlock() })
+		rig := newRuntimeRig(t)
+		out := &dshOut{}
+		cfg := &Config{MachineID: "m_fixture0001", Workspace: home, AgentBins: map[string]AgentSpec{"deepseek-harness": {Bin: self}}}
+		sup := NewProcSupervisor(t.Context(), cfg, out.emit, nil, zap.NewNop())
+		sup.runtimeKeys = rig.s
+		sup.state = &sessionStateStore{path: filepath.Join(home, "state.json")}
+		t.Cleanup(func() { sup.CloseAll(); waitGroupTimeout(&sup.sessWG, closeAllSettleTimeout) })
+		readPatch := func() string {
+			t.Helper()
+			raw, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seen map[string]string
+			if err := json.Unmarshal(raw, &seen); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(capture)
+			return seen["patch"]
+		}
+		start := func(model string) (string, string) {
+			t.Helper()
+			_ = os.Remove(capture)
+			sid, err := sup.StartAgent(wire.SessionStart{Agent: "deepseek", Workspace: home, Transport: wire.SessionTransportACP, Model: model, KeySource: wire.AgentKeySourceLocal, RunID: "start"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sid, readPatch()
+		}
+		closeSession := func(sid string) {
+			t.Helper()
+			if s := sup.acpSessionFor(sid); s != nil {
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return sup.acpSessionFor(sid) == nil })
+		}
+		resume := func(sid string) string {
+			t.Helper()
+			_ = os.Remove(capture)
+			if err := sup.ResumeSession(wire.SessionResume{SessionID: sid, RunID: "resume", KeySource: wire.AgentKeySourceLocal}); err != nil {
+				t.Fatal(err)
+			}
+			return readPatch()
+		}
+
+		sid, patch := start(`["deepseek-official","deepseek-v4-pro"]`)
+		requireDSHACPModel(t, patch, "deepseek-official", "deepseek-v4-pro")
+		closeSession(sid)
+
+		sid, patch = start(`["custom-provider","custom-vision"]`)
+		requireDSHACPModel(t, patch, "custom-provider", "custom-vision")
+		closeSession(sid)
+
+		sid, _ = start("deepseek-v4-pro")
+		closeSession(sid)
+		patch = resume(sid)
+		requireDSHACPModel(t, patch, "deepseek-official", "deepseek-v4-pro")
+		closeSession(sid)
+
+		sid, _ = start(`["deepseek-official","deepseek-v4-flash"]`)
+		closeSession(sid)
+		patch = resume(sid)
+		requireDSHACPModel(t, patch, "deepseek-official", "deepseek-flash")
+		closeSession(sid)
+
+		sid, _ = start("deepseek-v4-pro")
+		closeSession(sid)
+		st, err := loadDSHState(sup.deliveryDir(sid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.SelectedModel, st.Model = "", ""
+		if err := saveDurableJSON(sup.deliveryDir(sid), dshStateFile, st); err != nil {
+			t.Fatal(err)
+		}
+		patch = resume(sid)
+		requireDSHACPModel(t, patch, "deepseek-official", "deepseek-flash")
+		closeSession(sid)
+
+		profilePatch := filepath.Join(home, "dsh", "profiles", "acp", "cordis.patch.yml")
+		if err := os.MkdirAll(filepath.Dir(profilePatch), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(profilePatch, []byte("- id: acp\n  config:\n    provider: custom-provider\n    model: custom-vision\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sid, patch = start("")
+		if _, _, ok := dshPatchACPModel(patch); ok {
+			t.Fatalf("local user acp config was overridden:\n%s", patch)
+		}
+		closeSession(sid)
+		if err := os.Remove(profilePatch); err != nil {
+			t.Fatal(err)
+		}
+
+		rig.s.containerChannel = "team"
+		rig.s.gateway.Store(&platformGateway{channel: dshTestTeamChannel{selection: argvSelectionFixture{patch: []dshPatchEntry{{ID: "llm-deepseek-account", Name: "account"}}}}})
+		cfg.ContainerChannel = "team"
+		sid, patch = start("")
+		if !strings.Contains(patch, "id: llm-deepseek-account") {
+			t.Fatalf("team selection patch missing:\n%s", patch)
+		}
+		if _, _, ok := dshPatchACPModel(patch); ok {
+			t.Fatalf("team channel gained the non-team default model patch:\n%s", patch)
+		}
+		closeSession(sid)
+		rig.s.gateway.Store(nil)
+		cfg.ContainerChannel = ""
+	})
 }
