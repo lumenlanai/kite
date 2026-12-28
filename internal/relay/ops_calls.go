@@ -487,7 +487,7 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 	ids := make([]string, 0, len(cards))
 	for _, card := range cards {
 		ids = append(ids, card.ID)
-		a.emitDecisionEvent(card.Owner, card, "created")
+		a.announceDecision(card)
 	}
 	return call, ids, nil
 }
@@ -1042,17 +1042,12 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...s
 		}
 		d, found, err := a.decisions.GetDecision(ctx, card.owner, card.id)
 		if err == nil && found {
-			event := "answered"
-			if d.Status == decisionWithdrawn {
-				event = "withdrawn"
-				a.broadcastDecision(card.owner, d)
-			} else if d.Status == decisionExpired {
-				event = "expired"
+			if d.pending() {
+				continue // 调用还没有结局时什么都不送
 			}
-			a.emitDecisionEvent(card.owner, d, event)
-			if d.Status != decisionPending {
-				a.deliverDecisionToAsker(d) // 调用还没有结局时什么都不送
-			}
+			a.broadcastDecision(card.owner, d)
+			a.emitDecisionEvent(card.owner, d, decisionEventKind(d.Status))
+			a.deliverDecisionToAsker(d)
 		}
 	}
 }

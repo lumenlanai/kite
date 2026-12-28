@@ -308,8 +308,7 @@ func (a *App) openMCPChange(ctx context.Context, who mcpCaller, prefix, question
 		return nil, err
 	}
 	if inserted {
-		a.broadcastDecision(actor, card)
-		a.emitDecisionEvent(actor, card, sessiontools.EventDecisionRequested)
+		a.announceDecision(card)
 	}
 	return gin.H{"decisionId": card.ID, "preview": frozen.Preview}, nil
 }

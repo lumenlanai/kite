@@ -146,8 +146,7 @@ func (a *App) openMachineRemovalCard(ctx context.Context, owner, askerCredential
 		return AgentDecision{}, preview, errMachineUnavailable
 	}
 	if inserted {
-		a.broadcastDecision(owner, card)
-		a.emitDecisionEvent(owner, card, sessiontools.EventDecisionRequested)
+		a.announceDecision(card)
 	}
 	return card, preview, nil
 }

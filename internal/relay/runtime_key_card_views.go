@@ -40,6 +40,15 @@ func (a *App) publishAgentKeyDecision(owner, id string) {
 	if !a.broadcastAgentKeyDecision(ctx, owner, view) {
 		return
 	}
+	if op.Card.Status == "pending" && op.Caller != "" {
+		card := AgentDecision{ID: id, Owner: owner, Status: decisionPending, CreatedAt: op.Card.CreatedAt}
+		if sid, ok := strings.CutPrefix(op.Caller, "session:"); ok {
+			card.SessionID = sid
+		} else {
+			card.AskerCredential = op.Caller
+		}
+		go a.emitDecisionNotice(card) // 送达回执那条路的外层还拿着对话的送达锁，不能等通知写库
+	}
 	if op.Card.Status != "pending" {
 		callers := map[string]bool{op.Caller: true}
 		for _, invocation := range o.Operations {
