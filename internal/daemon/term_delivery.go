@@ -100,7 +100,11 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 			_, state := ps.convProj.CurrentTurn()
 			working = working || state == wire.ConvTurnRunning
 		}
-		hookJoin = working && !p.deliveryBlocked(ps) && !strings.ContainsAny(cmd.DeliveryID, "[]\r\n") && interjectInboxFits(ps.interjectInbox, cmd)
+		inbox := ps.interjectInbox
+		if isMemberNotice(cmd) { // 还在等钩子的旧提醒即将被这一批换掉，不占它的预算。
+			inbox = slices.DeleteFunc(slices.Clone(inbox), func(in wire.TermDeliver) bool { return isMemberNotice(in) })
+		}
+		hookJoin = working && !p.deliveryBlocked(ps) && !strings.ContainsAny(cmd.DeliveryID, "[]\r\n") && interjectInboxFits(inbox, cmd)
 	}
 	// 这一家没有登记「命令写进输入框」的方式（Codex 的送达走协议、不往输入框写字）：不支持就如实失败，不当普通消息发。
 	if cmd.Kind == wire.DeliverKindShell && (cs != nil || ps.tty.shellInput == shellInputNone) {
@@ -132,10 +136,13 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 			return fail("ledger_unavailable")
 		}
 	}
+	if p.dropUntouchedNotices(ps, cmd, &ledger, save) != nil {
+		return fail("ledger_unavailable")
+	}
 	hash := deliveryHashOf(cmd)
 	for _, t := range ledger.Tombstones {
 		if t.ID == cmd.DeliveryID {
-			if t.Hash != hash && !(t.Hash == "" && t.Outcome == wire.DeliverFailed) {
+			if t.Hash != hash && !(t.Hash == "" && t.Outcome == wire.DeliverFailed) && !isMemberNotice(cmd) {
 				return fail("delivery_conflict")
 			}
 			res.Outcome, res.Generation = t.Outcome, t.Generation
@@ -147,6 +154,17 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		if e.ID == cmd.DeliveryID {
 			at = i
 			break
+		}
+	}
+	if at >= 0 && ledger.Entries[at].Hash != hash && isMemberNotice(cmd) {
+		// 同编号换了正文：没写过就换成新的；写动过的沿用旧的，否则认不出已经贴进去的字；其余按原结果回。
+		switch e := &ledger.Entries[at]; {
+		case e.Stage == "waiting" && noticeUntouched(ps, e):
+			e.Hash, e.Text = hash, cmd.Text
+		case e.Stage == "waiting" && e.Text != "":
+			cmd.Text, hash = e.Text, e.Hash
+		default:
+			hash = e.Hash
 		}
 	}
 	if at >= 0 && ledger.Entries[at].Hash != hash && !(ledger.Entries[at].Stage == "canceled" && ledger.Entries[at].Hash == "") {
@@ -332,7 +350,8 @@ func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts,
 		res.Outcome = wire.DeliverReady
 		return res
 	}
-	if len(ledger.Entries) >= 500 || len(ledger.Tombstones) >= 5000 {
+	reuseUntouched := at >= 0 && isMemberNotice(cmd) && noticeUntouched(ps, &ledger.Entries[at])
+	if len(ledger.Tombstones) >= 5000 || len(ledger.Entries) >= 500 && !reuseUntouched {
 		return fail("ledger_full")
 	}
 	if at < 0 {

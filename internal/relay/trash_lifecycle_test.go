@@ -146,6 +146,9 @@ func TestActionFileTrashFreesDossierAndRestoreRechecks(t *testing.T) {
 		}) {
 			t.Fatalf("agent ticket TTL or selections: %s (%v)", raw, err)
 		}
+		if n := decisionNotices(t, a, owner, ticket.ID); n != 1 {
+			t.Fatalf("cleanup card sent %d notices", n)
+		}
 		return ticket
 	}
 	confirm := func(ticket storageCleanup, key string) {

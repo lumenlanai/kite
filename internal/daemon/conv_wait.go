@@ -39,6 +39,7 @@ func (s *ptySession) syncConvWaiting() {
 	defer s.convMu.Unlock()
 	s.syncQuestionLocked(signal)
 	s.syncApprovalLocked(signal)
+	s.syncRunAnywayLocked()
 }
 
 func (s *ptySession) syncApprovalLocked(signal *convSignal) {

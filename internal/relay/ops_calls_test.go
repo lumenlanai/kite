@@ -29,6 +29,7 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -63,6 +64,58 @@ func pushedCards(page *wsConn) (pushed []string) {
 	return pushed
 }
 
+// decisionNotices 数一张卡的站内通知，并核对每条点开都落在这张卡上。
+func decisionNotices(t *testing.T, a *App, owner, id string) int {
+	t.Helper()
+	rows, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), owner, "review.request", time.Time{}, 1000)
+	mcpCheck.NoError(t, err)
+	n := 0
+	for _, row := range rows {
+		if row.DedupeKey == attentionDedupeKey("review.request", id, "") {
+			target := notify.TargetFor(row.Type, row.ID, row.Payload)
+			mcpCheck.Equal(t, "decision", target.Kind)
+			mcpCheck.Equal(t, id, target.DecisionID)
+			n++
+		}
+	}
+	return n
+}
+
+// decisionFrames 取走这个网页连接收到的帧，返回其中这张卡依次出现过的状态。
+func decisionFrames(t *testing.T, web *wsConn, id string) []string {
+	t.Helper()
+	states := []string{}
+	for _, f := range collectDaemonFrames(web) {
+		if f.Type != wire.TypeDecisionUpdated {
+			continue
+		}
+		var card decisionView
+		mcpCheck.NoError(t, f.Decode(&card))
+		if card.ID == id {
+			states = append(states, card.Status)
+		}
+	}
+	return states
+}
+
+type recordedPushes struct {
+	mu     sync.Mutex
+	events []ext.PushEvent
+}
+
+func (p *recordedPushes) Dispatch(events ...ext.PushEvent) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, events...)
+}
+
+func (p *recordedPushes) DispatchSync(_ context.Context, events ...ext.PushEvent) error {
+	p.Dispatch(events...)
+	return nil
+}
+
+func (*recordedPushes) Readiness(context.Context) (string, error) { return "", nil }
+
 func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "ops-approvers"}, scopes: map[string]ext.MCPScope{"user-alice": {Active: true, TeamID: "A"}}}
 	app, router, daemon := setupMCP(t, opsTestApprovers{mcpTestPolicy: policy, approvers: []string{"user-admin", "user-bob"}})
@@ -86,12 +139,18 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Len(t, result.Structured.DecisionIDs, 1)
 		return result.Structured
 	}
+	page, pushes := fakeWebConn("user-alice", false), &recordedPushes{}
+	app.hub.addWeb(page)
+	defer app.hub.removeWeb(page)
+	app.pushNotifier = pushes
 	first := open(`{"ref":"approve"}`)
 	second := open(`{"ref":"approve"}`)
 	mcpCheck.Equal(t, first.CallID, second.CallID)
-	page := fakeWebConn("user-alice", false)
-	app.hub.addWeb(page)
-	defer app.hub.removeWeb(page)
+	// 卡一发出，开着的网页、站内通知和手机各收到一次；重复请求不再提醒。
+	mcpCheck.Equal(t, []string{decisionPending}, decisionFrames(t, page, first.DecisionIDs[0]))
+	mcpCheck.Equal(t, 1, decisionNotices(t, app, "user-alice", first.DecisionIDs[0]))
+	mcpCheck.Len(t, pushes.events, 1)
+	mcpCheck.Equal(t, first.DecisionIDs[0], pushes.events[0].Target.DecisionID)
 	callAttempts := func() int {
 		upstream.mu.Lock()
 		defer upstream.mu.Unlock()
@@ -119,6 +178,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusConflict, code)
 	}
 	mcpCheck.Equal(t, 1, success)
+	mcpCheck.Equal(t, []string{decisionAnswered}, decisionFrames(t, page, first.DecisionIDs[0]))
 	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
 	// Answered in one place, the card closes on every other open page.
@@ -212,6 +272,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	t.Cleanup(teamServer.Close)
 	org := mcpTestService(t, router, "admin", MCPServiceInput{Scope: "org", Name: "opsteam", DisplayName: "Team records", Endpoint: teamServer.URL, Auth: MCPAuthInput{Kind: "none"}})
 	policy.scopes["user-alice"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{org.ID}, Grants: map[string][]string{org.ID: {"report.write"}}}
+	_, err = app.sessions.SetTitle("s-mcp-fixture", "成员的私人对话")
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, app.registry.SetDisplayName("m-mcp-fixture", "成员的电脑"))
 	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opsteam__report_write", Arguments: json.RawMessage(`{"ref":"team"}`)})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
 	var team struct {
@@ -228,6 +291,30 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		}
 	}
 	mcpCheck.Len(t, cards, 2)
+	for owner, id := range cards {
+		mcpCheck.Equal(t, 1, decisionNotices(t, app, owner, id))
+		// 审批人收到的提醒和卡片都不带成员那个对话的内容。
+		rows, err := app.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), owner, "review.request", time.Time{}, 1000)
+		mcpCheck.NoError(t, err)
+		pushes.mu.Lock()
+		sent := slices.DeleteFunc(slices.Clone(pushes.events), func(e ext.PushEvent) bool { return e.UserID != owner })
+		pushes.mu.Unlock()
+		mcpCheck.Len(t, sent, 1)
+		mcpCheck.Equal(t, id, sent[0].Target.DecisionID)
+		for _, notice := range []any{rows, sent} {
+			raw, err := json.Marshal(notice)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Contains(t, string(raw), "Team records")
+			for _, private := range []string{"s-mcp-fixture", "m-mcp-fixture", "成员的私人对话", "成员的电脑"} {
+				mcpCheck.NotContains(t, string(raw), private)
+			}
+		}
+		card, found, err := app.decisions.GetDecision(t.Context(), owner, id)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found)
+		view := app.decisionViewOf(card)
+		mcpCheck.Equal(t, "", view.SessionTitle+view.Goal+view.Asker.Name)
+	}
 	mcpCheck.Equal(t, "ops_not_approver", mcpFailureCode(func() error {
 		_, err := app.answerOpsCall(t.Context(), team.Structured.CallID, "user-alice", team.Structured.Preview.PreviewHash, false)
 		return err

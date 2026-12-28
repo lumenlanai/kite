@@ -58,7 +58,7 @@ import { CONV_FEATURE_COMMAND_V1, CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1, 
 import { useMentionMachines } from '../../composables/useMentionMachines'
 import { expandWireText, toWireText, wireToDisplay, type MentionRef } from './mention/mentionText'
 import type { Session } from '../../wire/view'
-import { menuAnswerFailureMessage } from '../../util/menuAnswerFailure'
+import { asksBlockedRun, menuAnswerFailureMessage } from '../../util/menuAnswerFailure'
 import ChatComposer from './ChatComposer.vue'
 import SessionCommandDialog from './SessionCommandDialog.vue'
 import { pluginsLink } from '../plugins/pluginsLink'
@@ -852,7 +852,7 @@ async function submitAnswer(w: Waiting, index: number, label: string) {
   // 没成功：卡放回可点，原因走浮层，不占卡下面的位置。
   const fail = (reason?: string) => {
     asks.drop(s, menuId)
-    toast(menuAnswerFailureMessage(reason))
+    toast(reason === 'menu_changed' && asksBlockedRun(w) ? chatWords.value.waitFailPassed : menuAnswerFailureMessage(reason))
   }
   if (outcome.result === 'failed') return fail(outcome.reason)
   if (outcome.result === 'unconfirmed') {

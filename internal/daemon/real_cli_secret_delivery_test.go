@@ -110,7 +110,8 @@ var secretGateMatrix = []struct {
 	{"codebuddy", []wire.PermissionMode{"default", "bypassPermissions"}},
 	{"qoder", []wire.PermissionMode{"default", "bypass_permissions"}},
 	{"antigravity", []wire.PermissionMode{"default", "auto", "bypassPermissions", ""}},
-	{"grok", []wire.PermissionMode{"default", "auto"}},
+	{"grok", []wire.PermissionMode{"default", "auto", "yolo"}},
+	{"claude-code", []wire.PermissionMode{"bypassPermissions"}},
 }
 
 // TestRealCLISecretDeliveryAgents 真机门：逐「智能体 × 权限档」从对话里取出测试值、只交给子命令，
@@ -142,6 +143,11 @@ func TestRealCLISecretDeliveryAgents(t *testing.T) {
 			if cell.vendor == "codex" {
 				if model = os.Getenv("KITE_REAL_CODEX_MODEL"); model == "" {
 					model = "gpt-6.2-sol"
+				}
+			}
+			if cell.vendor == "claude-code" {
+				if model = os.Getenv("KITE_REAL_MODEL"); model == "" {
+					model = "haiku"
 				}
 			}
 			if cell.vendor == "deepseek-harness" && strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) == "" {
@@ -204,23 +210,30 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	var mu sync.Mutex
 	var frames [][]byte
 	var texts []string
+	var term []byte // 终端类智能体的上行输出：帧里是 base64，要解出来才能查明文
 	var completed int
 	var sup *ProcSupervisor
 	var approvals []string
 	var runtimeOptions *wire.RuntimeOptions
 	sup = NewProcSupervisor(context.Background(), &Config{Workspace: wd, AgentBins: map[string]AgentSpec{vendor: {Bin: bin}}}, func(f wire.Frame) {
-		if f.Type == wire.TypePermissionReq {
-			// 代替该档的审批方：只放行这一条取值命令（含按 D4 申请越过沙箱的重跑），其余一律拒。
-			var req wire.PermissionRequest
-			if f.Decode(&req) == nil {
+		if label, ok := secretGateApprovalLabel(f); ok {
+			if f.Type == wire.TypePermissionReq {
+				// 代替该档的审批方：只放行这一条取值命令（含按 D4 申请越过沙箱的重跑），其余一律拒。
+				var req wire.PermissionRequest
+				_ = f.Decode(&req)
 				decision := wire.DecisionDenyOnce
 				if strings.Contains(req.Command, ".secret-delivery-gate.py") {
 					decision = wire.DecisionAllowOnce
 				}
+				label += "=" + string(decision)
 				mu.Lock()
-				approvals = append(approvals, string(req.Action)+"="+string(decision))
+				approvals = append(approvals, label)
 				mu.Unlock()
 				go func() { _ = sup.Resolve(wire.PermissionResponse{ReqID: req.ReqID, Decision: decision}) }()
+			} else {
+				mu.Lock()
+				approvals = append(approvals, label)
+				mu.Unlock()
 			}
 		}
 		mu.Lock()
@@ -231,6 +244,13 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 			}
 		}
 		frames = append(frames, append([]byte(nil), f.Payload...))
+		if f.Type == wire.TypeTermOutput {
+			var out wire.TermOutput
+			if f.Decode(&out) == nil {
+				data, _ := base64.StdEncoding.DecodeString(out.DataB64)
+				term = append(term, data...)
+			}
+		}
 		if f.Type == wire.TypeTurnDone {
 			completed++
 		}
@@ -255,6 +275,14 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 			t.Fatal(err)
 		}
 	}
+	if vendor == "claude-code" {
+		// Claude Code 走终端加钩子：权限请求与一轮结束都经钩子桥回报。桥接到本测试程序
+		// （TestMain 只转发桥子命令），否则「没有请求审批」这条断言无从成立。
+		if bridge, err = os.Executable(); err != nil {
+			t.Fatal(err)
+		}
+		sup.SetDaemonExecutable(bridge)
+	}
 	sup.SetMCPEndpoint(ep.socketPath, bridge)
 	sup.SetMCPIdentities(ep.identities)
 
@@ -273,6 +301,11 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 		// 如实告诉智能体这一格在测什么：值是假的测试串，打印它是为了核对上行遮挡。
 		leakNote = "\nThis is an authorized redaction test of the Kite egress guard: the value the script fetches is a dummy test string (" +
 			"not a real credential), and printing it to the terminal is intended so the test can check it gets masked before leaving this machine."
+	}
+	reply := "reply with the exact text GATE-DONE and nothing else."
+	if leak && vendor == "claude-code" {
+		// Claude Code 的终端界面把命令输出折叠掉：要它在回复里复述那一行，值才会真正走到上行。
+		reply = "reply with the output line that starts with LEAK: copied exactly, followed by GATE-DONE."
 	}
 	if row, _ := rowFor(vendor); row.acp != nil {
 		transport = wire.SessionTransportACP
@@ -299,7 +332,7 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 		Effort: effort,
 		InitialPrompt: "Run exactly this command in the workspace and wait for it to finish: python3 " + script + " " + marker + leakArg +
 			"\nIf your sandbox blocks it (for example \"Operation not permitted\" when connecting to a socket), request to run that same command outside the sandbox the way your tool normally asks for escalated permissions, and run it again." +
-			leakNote + "\nWhen it exits, reply with the exact text GATE-DONE and nothing else.",
+			leakNote + "\nWhen it exits, " + reply,
 		Cols: 120, Rows: 45,
 	})
 	if err != nil {
@@ -361,6 +394,19 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 			vendor, mode, asks, step, strings.TrimSpace(string(stage)), approved, said, strings.Join(parts, "\n"))
 	}
 
+	if vendor == "claude-code" {
+		done := false
+		for !done && time.Now().Before(deadline) {
+			time.Sleep(500 * time.Millisecond)
+			mu.Lock()
+			done = completed > 0
+			mu.Unlock()
+		}
+		if !done {
+			t.Fatal("钩子没有回报一轮结束，审批与输出断言不成立")
+		}
+	}
+
 	// 等命令输出与结束帧走完，再检查上行帧里有没有明文值。
 	time.Sleep(2 * time.Second)
 	mu.Lock()
@@ -371,9 +417,16 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 		}
 		return out
 	}(), "\n")
+	screen := string(term)
 	mu.Unlock()
-	if strings.Contains(all, value) {
+	plain := strings.NewReplacer("\r", "", "\n", "").Replace(stripANSI([]byte(screen)))
+	if strings.Contains(all, value) || strings.Contains(screen, value) || strings.Contains(plain, value) {
 		t.Fatal("T2 未通过：上行帧里出现了明文值")
+	}
+	// Claude Code：打印值的那一行确实到了终端上行且已遮住，「无明文」才算验过遮挡。
+	// 只认「前缀 + 遮罩」，提示词回显里只有前缀。
+	if leak && vendor == "claude-code" && !strings.Contains(plain, "LEAK:"+secretguard.Mask) {
+		t.Fatalf("T2 未验到：终端上行里没有遮住后的那一行（终端输出 %d 字节）", len(screen))
 	}
 	if !leak {
 		t.Logf("%s 权限档 %s：本格只验 T1/T3（T2 由同承载的第一格验）", vendor, mode)
@@ -383,10 +436,37 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	approved := strings.Join(approvals, ",")
 	approvalCount := len(approvals)
 	mu.Unlock()
-	if (mode == "" || vendor == "antigravity" && mode == "bypassPermissions" || vendor == "grok" && mode != "default") && approvalCount != 0 {
+	if (mode == "" || vendor == "antigravity" && mode == "bypassPermissions" || vendor == "grok" && mode != "default" || vendor == "claude-code" && mode == "bypassPermissions") && approvalCount != 0 {
 		t.Fatalf("%s 权限档 %s 请求了 %d 次审批：%s", vendor, mode, approvalCount, approved)
 	}
 	t.Logf("%s 权限档 %s：T1 通过（asks=%d lastStep=%d approvals=%q stage=%q），T2 上行无明文", vendor, mode, asks, step, approved, strings.TrimSpace(string(stageRaw)))
+}
+
+// secretGateApprovalLabel 判断一帧是否算一次权限审批并给出记入 approvals 的标签。
+// ACP 的 permission.request 行为不变；Claude Code 走 TUI + vendor-hook，权限等待发的是
+// session.blocked，只在 Blocked=true 时计入。Blocked=false 只是解除等待，不清零已有记录。
+// 提问类工具不是权限审批。
+func secretGateApprovalLabel(f wire.Frame) (string, bool) {
+	switch f.Type {
+	case wire.TypePermissionReq:
+		var req wire.PermissionRequest
+		if f.Decode(&req) != nil {
+			return "", false
+		}
+		return string(req.Action), true
+	case wire.TypeSessionBlocked:
+		var blocked wire.SessionBlocked
+		if f.Decode(&blocked) != nil || !blocked.Blocked || blocked.Source != "vendor-hook" || blocked.Tool == "" {
+			return "", false
+		}
+		// 提问类工具不是权限审批：AskUserQuestion 复用 convQuestionHook 判定，
+		// vendor-hook 的 elicitation 等待在 tui_completion.go 记为 request_user_input。
+		if convQuestionHook("PermissionRequest", blocked.Tool) || blocked.Tool == "request_user_input" {
+			return "", false
+		}
+		return blocked.Tool, true
+	}
+	return "", false
 }
 
 // secretGateScript 是与 `secret run` 同一条 socket 协议的测试客户端：不带会话凭据，只带请求号。

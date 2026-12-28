@@ -1039,6 +1039,30 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		Fingerprint: strings.Repeat("e", 64), TimeoutSeconds: 30,
 	}))
 	ids := map[string]string{"acceptance_plan": "apc_pc_1", "access": "am_" + runID}
+	// 实时推送接线同生产安装；三条连接：手机应用本人、网页本人、别的账号。
+	f.a.agentKeys.decisionChanged = f.a.publishAgentKeyDecision
+	phoneConn, webConn, otherConn := fakeWebConn(adminFixtureOwner, false), fakeWebConn(adminFixtureOwner, false), fakeWebConn("user-other", false)
+	phoneConn.decisionApp, webConn.userWeb, otherConn.decisionApp = true, true, true
+	for _, c := range []*wsConn{phoneConn, webConn, otherConn} {
+		c.decisionKinds = true
+		f.a.hub.addWeb(c)
+	}
+	pushed := func(c *wsConn) (cards map[string]map[string]any, raw string) {
+		t.Helper()
+		cards = map[string]map[string]any{}
+		for _, fr := range collectDaemonFrames(c) {
+			if fr.Type != wire.TypeDecisionUpdated {
+				continue
+			}
+			var card map[string]any
+			if err := json.Unmarshal(fr.Payload, &card); err != nil {
+				t.Fatal(err)
+			}
+			cards[card["id"].(string)] = card
+			raw += string(fr.Payload)
+		}
+		return cards, raw
+	}
 	for kind, in := range map[string]agentKeyRequest{"agent_key.fill": {Agent: "deepseek", Intent: "replace"}, "agent_key.stop": {Agent: "deepseek"}} {
 		tool := "request"
 		if kind == "agent_key.stop" {
@@ -1097,6 +1121,17 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 	for _, secret := range []string{"98,765", "wipe-secret-command", "机密项目名", "机密方案正文", "digest-secret", "rb_keyname", "deepseek"} {
 		if strings.Contains(raw, secret) {
 			t.Errorf("phone list leaks %q: %s", secret, raw)
+		}
+	}
+	phonePush, phoneRaw := pushed(phoneConn)
+	webPush, _ := pushed(webConn)
+	for _, kind := range []string{"agent_key.fill", "agent_key.stop"} {
+		id := ids[kind]
+		if !reflect.DeepEqual(phonePush[id], want[kind]) {
+			t.Errorf("phone push %s = %v, want %v", kind, phonePush[id], want[kind])
+		}
+		if full, _ := webPush[id]["agentKey"].(map[string]any); full["agent"] != "deepseek" || full["status"] != "pending" {
+			t.Errorf("web push %s = %v", kind, webPush[id])
 		}
 	}
 	if quotes, _, _ := list("phone", "kind=media_quote&caps=web_handoff"); len(quotes) != 0 || reads != 0 {
@@ -1226,5 +1261,26 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 	}
 	if w, p, o := updates(web), updates(phone), updates(other); w != 1 || p != 0 || o != 0 {
 		t.Errorf("flow card pushes: web %d, phone %d, other ticket %d", w, p, o)
+	}
+	// 网页本人结掉一张：两边都收到同一编号的新状态，手机那份仍不带卡片内容。
+	if w := f.web(http.MethodPost, "/v1/decisions/"+ids["agent_key.fill"]+"/dismiss", "web", `{}`); w.Code != http.StatusOK {
+		t.Fatalf("web dismiss: %d %s", w.Code, w.Body.String())
+	}
+	phonePush, settledRaw := pushed(phoneConn)
+	webPush, _ = pushed(webConn)
+	settled := phonePush[ids["agent_key.fill"]]
+	if settled["status"] != "answered" || settled["kind"] != "agent_key.fill" || settled["agentKey"] != nil {
+		t.Errorf("phone settled push = %v", settled)
+	}
+	if full, _ := webPush[ids["agent_key.fill"]]["agentKey"].(map[string]any); full["status"] != "declined" {
+		t.Errorf("web settled push = %v", webPush[ids["agent_key.fill"]])
+	}
+	for _, secret := range []string{"agentKey", "rb_keyname", "deepseek"} {
+		if strings.Contains(phoneRaw+settledRaw, secret) {
+			t.Errorf("phone push leaks %q: %s%s", secret, phoneRaw, settledRaw)
+		}
+	}
+	if other, raw := pushed(otherConn); len(other) != 0 {
+		t.Errorf("other account push: %s", raw)
 	}
 }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { locale } from '../../i18n'
 import { agentKeyWords } from '../../i18n/agentKey'
 import type { AgentKeySupport } from '../../wire/events'
 import { dsrFailureView, hostedFailureCode } from '../../util/dsrFailure'
-import { projectKey, startFailureOf } from './agentKeyRows'
+import AgentKeyNote from './AgentKeyNote.vue'
+import { modelsOf, projectKey, startFailureOf } from './agentKeyRows'
 
 // 密钥保管应用里最近的改动还没同步完成（A3.version_conflict）：四种电脑状态下机器行怎么说、给什么按钮，启动失败那一句，中英各一遍、界面不出现码。
 const support = (machine: 'M0' | 'M1' | 'M2' | 'M3'): AgentKeySupport => ({
@@ -55,6 +58,42 @@ describe('密钥行：保存的密钥暂时用不了', () => {
     expect([bare.text, bare.hint, bare.actions, bare.canStart]).toEqual(['noKey', 'vaultStorage', [], true])
     expect([words.zh.hints.vaultStorage, words.en.hints.vaultStorage]).toEqual(['保存密钥前，需要先为云鸢配置数据库和数据加密', 'Set up a database and data encryption for Kite before saving a key'])
     for (const w of [words.zh.rows.vaultKeyUnavailable, words.en.rows.vaultKeyUnavailable, words.zh.hints.vaultStorage, words.en.hints.vaultStorage]) expect(w).not.toMatch(/vault_|Keytail|守狸/)
+  })
+})
+
+describe('可选模型读不到时的提示', () => {
+  it('组件需更新 / 正在安装按运行环境原因说清，不再只说笼统的读不到，中英都不露码', () => {
+    const priorLocale = locale.value
+    const ready: AgentKeySupport = {
+      account: { state: 'A1', checkedAt: '2026-12-01T00:00:00Z', keyVersion: { bindingId: 'rb_1', vaultVersion: 1 } },
+      machines: [{ machineId: 'm1', state: 'M3' }],
+      actions: { canSetup: false, canReplace: true, canStop: true, canManage: false, canRetry: false },
+    }
+    const view = projectKey(ready, 'm1')
+    for (const [reason, zh, en] of [
+      ['runtime_unsupported', '这台电脑上的 DeepSeek 组件需要更新。', 'Update the DeepSeek components on this computer.'],
+      ['runtime_installing', '正在安装所需组件，请稍候。', 'The required components are being installed.'],
+    ] as const) {
+      const models = modelsOf({ models: [], modelsReadState: 'failed', modelsReadReason: reason })
+      expect(models).toEqual({ state: 'failed', reason })
+      locale.value = 'zh'
+      const zhNote = mount(AgentKeyNote, { props: { agent: 'DeepSeek', view, models } })
+      expect(zhNote.get('[data-testid="agent-key-models"]').text()).toContain(zh)
+      expect(zhNote.get('[data-testid="agent-key-models"]').text()).not.toContain('暂时读不到可选模型')
+      expect(zhNote.text()).not.toContain(reason)
+      zhNote.unmount()
+      locale.value = 'en'
+      const enNote = mount(AgentKeyNote, { props: { agent: 'DeepSeek', view, models } })
+      expect(enNote.get('[data-testid="agent-key-models"]').text()).toContain(en)
+      expect(enNote.get('[data-testid="agent-key-models"]').text()).not.toContain("Can't load models right now")
+      expect(enNote.text()).not.toContain(reason)
+      enNote.unmount()
+    }
+    locale.value = 'zh'
+    const fallback = mount(AgentKeyNote, { props: { agent: 'DeepSeek', view, models: modelsOf({ models: [], modelsReadState: 'failed', modelsReadReason: 'catalog_unavailable' }) } })
+    expect(fallback.get('[data-testid="agent-key-models"]').text()).toContain('暂时读不到可选模型')
+    fallback.unmount()
+    locale.value = priorLocale
   })
 })
 

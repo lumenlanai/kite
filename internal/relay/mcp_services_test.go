@@ -2487,6 +2487,7 @@ func TestMCPTenantLimits(t *testing.T) {
 		var card struct{ DecisionID string }
 		mcpCheck.NoError(t, json.Unmarshal(res.Data, &card))
 		mcpCheck.True(t, strings.HasPrefix(card.DecisionID, "mc_"))
+		mcpCheck.Equal(t, 1, decisionNotices(t, app, "user-alice", card.DecisionID))
 		return card.DecisionID
 	}
 	confirm := func(c relaytest.Client, id string) *httptest.ResponseRecorder {
