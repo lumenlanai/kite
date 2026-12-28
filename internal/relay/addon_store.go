@@ -499,6 +499,38 @@ func (s *addonStore) listScope(ctx context.Context, scope wire.MCPSource, scopeI
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
+// installedArtifact finds a package digest still referenced by an installed
+// official or builtin plugin. It lets a reconnecting computer get its package
+// even when the plugin directory is unreachable or emptied.
+func (s *addonStore) installedArtifact(ctx context.Context, digest string) (addon.Artifact, addon.Release, bool, error) {
+	if s.db == nil || !addonDigest(digest) {
+		return addon.Artifact{}, addon.Release{}, false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT name, version, artifacts_json FROM addon_installs
+		WHERE source IN ('official','builtin') AND state <> 'revoked' ORDER BY id`)
+	if err != nil {
+		return addon.Artifact{}, addon.Release{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name, version string
+		var raw []byte
+		if err := rows.Scan(&name, &version, &raw); err != nil {
+			return addon.Artifact{}, addon.Release{}, false, err
+		}
+		var artifacts []addon.Artifact
+		if json.Unmarshal(raw, &artifacts) != nil {
+			continue
+		}
+		for _, artifact := range artifacts {
+			if strings.EqualFold(artifact.SHA256, digest) {
+				return artifact, addon.Release{Name: name, Version: version, Artifacts: artifacts}, true, nil
+			}
+		}
+	}
+	return addon.Artifact{}, addon.Release{}, false, rows.Err()
+}
+
 func (s *addonStore) listRevoked(ctx context.Context) ([]addonInstall, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i
 		WHERE i.source IN ('official','builtin') AND i.state<>'revoked' AND EXISTS

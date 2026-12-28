@@ -291,6 +291,37 @@ func (a *App) settleConnectCards(ctx context.Context, owner, catalogID, addonSer
 	}
 }
 
+// withdrawAddonConnectCards closes pending account connection cards of an
+// installation being removed. Every owner's unmounted card is closed: the
+// plugin is gone, so nothing could complete it afterwards. Closing goes through
+// the usual decision update so open pages drop the card at once.
+func (a *App) withdrawAddonConnectCards(ctx context.Context, install addonInstall, service mcpService) {
+	cards, err := a.decisions.ListPendingDecisions(ctx, 10000)
+	if err != nil {
+		a.log.Warn("unable to list plugin connection cards", zap.String("install", install.ID), zap.Error(err))
+		return
+	}
+	for _, card := range cards {
+		if !isOpsDecision(card.ID) || !card.pending() {
+			continue
+		}
+		var view connectCardContext
+		if json.Unmarshal([]byte(card.Context), &view) != nil || view.Kind != "connect" {
+			continue
+		}
+		if view.InstallID != "" {
+			if install.ID == "" || view.InstallID != install.ID {
+				continue
+			}
+		} else if service.ID == "" || view.ServiceID != service.ID {
+			continue
+		}
+		if _, _, err := a.closeConnectCard(ctx, card.Owner, card.ID, connectAnswerCanceled, decisionByRelay, "ops"); err != nil {
+			a.log.Warn("unable to close a plugin connection card", zap.String("decision", card.ID), zap.Error(err))
+		}
+	}
+}
+
 // connectCardOutcome 是插件连接卡此刻的结果与账号名；空串 = 还没办完，继续等。
 func (a *App) connectCardOutcome(ctx context.Context, owner string, view connectCardContext) (string, string) {
 	service, err := a.mcpVisibleService(ctx, owner, view.ServiceID)

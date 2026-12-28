@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -32,6 +33,10 @@ func (f *jobStepFixture) FlowJobStep(_ context.Context, id string) (flowJobStep,
 func (f *jobStepFixture) SettleFlowJob(_ context.Context, _ flowJobStep, r flowJobResult) error {
 	f.settled = append(f.settled, r)
 	return nil
+}
+
+func (f *jobStepFixture) RetryFlowJob(context.Context, flowJobStep) (time.Duration, error) {
+	return 0, nil
 }
 
 // job.status 按任务号分发：flow_ 归运行步骤，其余照旧归原接收者。

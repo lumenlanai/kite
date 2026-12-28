@@ -282,21 +282,48 @@ func (a *App) driveFlow(ctx context.Context, runID string, epoch int64) {
 		}
 	}
 	now := a.flowNow()
+	var leaseUntil int64
 	err := a.moveFlow(context.WithoutCancel(ctx), runID, epoch, func(t *flowTx) error {
 		// A request waiting for the user is looked at again when it runs out.
 		if ask := readFlowBook(t.steps).Undo; ask != nil {
 			wait.wake = min(wait.wake, ask.Until)
 		}
+		// A short retry decided while this run was being driven must not stay
+		// behind the longer wait this pass computed.
+		wait.wake = flowWakeForSteps(t.steps, wait.wake)
 		t.run.LeaseOwner, t.run.LeaseUntil = "", wait.wake
 		// A change made while this one was deciding to wait is looked at now.
 		if wait.rev >= 0 && t.run.Rev != wait.rev {
 			t.run.LeaseUntil = now
 		}
+		leaseUntil = t.run.LeaseUntil
 		return nil
 	})
 	if err != nil && !errors.Is(err, errFlowLost) {
 		a.warnFlow("A flow run lease could not be released", runID, err)
 	}
+	if err == nil && flowWakeSoon(now, leaseUntil) {
+		a.wakeSAAt(flowRunsJob, flowMoment(leaseUntil))
+	}
+}
+
+func flowWakeSoon(now, wake int64) bool {
+	return wake > now && wake-now < flowTick.Milliseconds()
+}
+
+func flowWakeForSteps(steps []flowRunStep, wake int64) int64 {
+	if wake <= 0 {
+		return wake
+	}
+	for _, row := range steps {
+		if row.State != wire.FlowStepPending && row.State != wire.FlowStepRunning || row.NextCheckAt <= 0 {
+			continue
+		}
+		if row.NextCheckAt < wake {
+			wake = row.NextCheckAt
+		}
+	}
+	return wake
 }
 
 func (a *App) stepFlow(ctx context.Context, runID string, epoch int64) (flowWait, error) {

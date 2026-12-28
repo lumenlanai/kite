@@ -65,6 +65,7 @@ KITE_RELAY_WEB_ORIGINS=https://<domain>
 KITE_RELAY_WEB_APP_BASE_URL=https://<domain>
 KITE_RELAY_INSTALL_BASE_URL=https://<domain>
 KITE_RELAY_TRUSTED_PROXIES=127.0.0.1
+KITE_RELAY_OP_PASSWORD_REQUIRED=true
 KITE_RELAY_ENCRYPTION_KEY=<generated, see below>
 KITE_RELAY_SECRET_HMAC_KEY=<generated, see below>
 GIN_MODE=release
@@ -76,6 +77,8 @@ KITE_RELAY_DAEMON_AUTOUPDATE=1
 - `KITE_ADDON_INDEX_URL` is the plugin directory that the Plugins page lists from. Set it by copying the line from `internal/relay/.env.example` in the release tag you are deploying. The relay reads the directory file and its signature over HTTPS when it starts, every 6 hours, and when you check for updates, and downloads a plugin package from the address the directory gives when you install or update one. These are plain download requests; no account data or conversations are sent. You can point it at another directory, or leave it empty to turn the directory off (the Plugins page then offers nothing to add). A deployment set up before this line was added has to add it itself and restart the relay.
 - `KITE_RELAY_ADDR` makes the relay listen on the local machine only (its default is `0.0.0.0:8789`); nginx forwards to `127.0.0.1:8789`.
 - `KITE_RELAY_TRUSTED_PROXIES` lets the relay count failed logins by the real client address that nginx passes on.
+- `KITE_RELAY_OP_PASSWORD_REQUIRED=true` requires the operation password for high-risk actions. Keep it set on for new self-hosted installations; leaving it unset defaults to on only when `KITE_RELAY_ENV=prod` and to off in development. Existing installations keep their current setting.
+- `KITE_ADDON_DIR` is where plugin data and cached packages live. When it is unset the relay keeps an existing `addons` directory beside the binary, and otherwise uses a directory under the relay user's home so the service account can write it.
 - Personal deployments allow private upstreams in the user scope for MCP services and plugin downloads. Set `KITE_RELAY_MCP_PRIVATE_UPSTREAMS=none` to disable private access or `KITE_RELAY_MCP_PRIVATE_ALLOWLIST` to limit it to specific addresses or networks. The relay always blocks loopback, link-local, and cloud metadata addresses. Public plugin downloads require HTTPS.
 - Set `KITE_RELAY_DB_DSN`, for example `kite:<password>@tcp(127.0.0.1:3306)/kite?charset=utf8mb4&parseTime=true&loc=UTC`. Do not write the password into files that are committed or shared, and do not print it in logs you show back. If the relay log says `No database configured`, stop: computers cannot be connected until this is set.
 - **Required: generate and set the two encryption keys before the relay first starts.** The site tells users that keys they enter (for example a coding agent's API key) are stored encrypted; that is only true when both `KITE_RELAY_ENCRYPTION_KEY` and `KITE_RELAY_SECRET_HMAC_KEY` are set. With either one missing, the relay stores those secrets in the database unencrypted. Each value is 32 random bytes in base64. Generate two different values:
@@ -233,6 +236,7 @@ Then give the user: the site address, the list of connected computers, and where
 | Password reset | `kite-relay admin-reset` (needs `KITE_RELAY_DB_DSN`) |
 | Database version | `deployments/mysql-version` |
 | Automatic computer updates | KITE_RELAY_DAEMON_VERSION=<tag> and KITE_RELAY_DAEMON_AUTOUPDATE=1 on the relay |
+| Operation password | KITE_RELAY_OP_PASSWORD_REQUIRED=true on new self-hosted installations |
 
 ## 7. What only the user can do
 

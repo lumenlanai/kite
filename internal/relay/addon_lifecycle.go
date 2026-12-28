@@ -14,9 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -1179,55 +1177,6 @@ func newerAddonVersion(next, current string) bool {
 	return err == nil && cmp > 0
 }
 
-func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([]byte, error) {
-	if !addonDigest(artifact.SHA256) {
-		return nil, addonProblem{Code: "plugin_package_mismatch"}
-	}
-	if data, found := a.readLocalAddonArtifact(artifact.SHA256); found {
-		return data, nil
-	}
-	origin, err := url.Parse(artifact.URL)
-	if err != nil || !officialAddonOrigin(origin) {
-		return nil, addonProblem{Code: "plugin_signature_invalid"}
-	}
-	client := *a.addonDownload()
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !officialAddonOrigin(req.URL) || len(via) >= 10 {
-			return addonsig.ErrInvalid
-		}
-		return nil
-	}
-	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit, "user")
-	if err != nil {
-		return nil, errMCPUpstreamDenied
-	}
-	if !addonMatchesDigest(data, artifact.SHA256) {
-		return nil, addonProblem{Code: "plugin_package_mismatch"}
-	}
-	return data, nil
-}
-
-// readLocalAddonArtifact looks a package up by digest in KITE_ADDON_DIR and its
-// preload folder.
-func (a *App) readLocalAddonArtifact(digest string) ([]byte, bool) {
-	if a.cfg.addonDir == "" || !addonDigest(digest) {
-		return nil, false
-	}
-	file := strings.ToLower(digest) + ".zip"
-	for _, name := range []string{file, filepath.Join("preload", file)} {
-		handle, err := os.Open(filepath.Join(a.cfg.addonDir, name))
-		if err != nil {
-			continue
-		}
-		data, err := io.ReadAll(io.LimitReader(handle, addonArchiveLimit+1))
-		_ = handle.Close()
-		if err == nil && len(data) <= addonArchiveLimit && addonMatchesDigest(data, digest) {
-			return data, true
-		}
-	}
-	return nil, false
-}
-
 func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version string) (addon.Release, string, error) {
 	a.addons.mu.RLock()
 	catalog := a.addons.catalog
@@ -1542,6 +1491,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 		return err
 	}
 	after := context.WithoutCancel(ctx)
+	a.withdrawAddonConnectCards(after, install, service)
 	a.closeAppPermissionCards(after, install.InstalledBy, install.ID, connectAnswerCanceled, decisionByRelay)
 	a.postWithdrawnOpsCalls(after, calls)
 	if vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding); ok {
