@@ -133,6 +133,7 @@ var (
 	}
 	codexIgnoredEvents = map[string]bool{
 		"token_count": true, "thread_settings_applied": true,
+		"raw_response_completed": true, // 一次模型回应的用量
 	}
 )
 

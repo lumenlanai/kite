@@ -53,7 +53,9 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 	mcpCheck.True(t, strings.HasPrefix(viaTool, "mx_"))
 	mcpCheck.Equal(t, viaTool, call())
 
-	// 并发请求同一张卡：只落一张。
+	// 并发请求同一张卡：只落一张，也只提醒一次。
+	page := fakeWebConn("user-alice", false)
+	app.hub.addWeb(page)
 	var wg sync.WaitGroup
 	ids := make([]string, 8)
 	errs := make([]error, len(ids))
@@ -72,6 +74,8 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 		mcpCheck.Equal(t, ids[0], ids[i])
 	}
 	first := ids[0]
+	mcpCheck.Equal(t, []string{decisionPending}, decisionFrames(t, page, first))
+	mcpCheck.Equal(t, 1, decisionNotices(t, app, "user-alice", first))
 	mcpCheck.True(t, strings.HasPrefix(first, "mx_") && strings.HasSuffix(first, "_1"))
 	pending := func() int {
 		cards, err := app.decisions.ListDecisions(t.Context(), "user-alice", true, 500)
