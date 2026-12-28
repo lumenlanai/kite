@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -17,6 +19,8 @@ const (
 	dshACPDefaultProvider = "deepseek-official"
 	dshACPDefaultModel    = "deepseek-flash"
 	dshACPLegacyModel     = "deepseek-v4-flash"
+	dshACPPluginName      = "@deepseek-ai/dsh-acp"
+	dshUserPatchMaxBytes  = 1 << 20
 )
 
 // dshPatchEntry 是 DeepSeek 运行包的插件配置补丁里的一项（headless 选型与团队通道共用，定义在 daemonext）。
@@ -42,7 +46,21 @@ func stageDSHPatch(tempDir string, patch []dshPatchEntry) ([]string, func(), err
 }
 
 func dshACPLaunchEntry(provider, model string) dshPatchEntry {
-	return dshPatchEntry{ID: "acp", Name: "@deepseek-ai/dsh-acp", Config: map[string]string{"provider": provider, "model": model}}
+	return dshPatchEntry{ID: "acp", Name: dshACPPluginName, Config: map[string]string{"provider": provider, "model": model}}
+}
+
+func dshACPLaunchEntryWithConfig(provider, model string, userConfig *yaml.Node) dshPatchEntry {
+	config := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if userConfig != nil && userConfig.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(userConfig.Content); i += 2 {
+			if key := userConfig.Content[i].Value; key != "provider" && key != "model" {
+				config.Content = append(config.Content, userConfig.Content[i], userConfig.Content[i+1])
+			}
+		}
+	}
+	setHeadlessSelectionField(config, "provider", provider)
+	setHeadlessSelectionField(config, "model", model)
+	return dshPatchEntry{ID: "acp", Name: dshACPPluginName, Config: config}
 }
 
 // dshSavedKeyEnv 是云鸢保存的 DeepSeek 钥匙交给 DSH 时用的变量名。DSH 先查自己的登录文件、再查启动环境：
@@ -50,9 +68,9 @@ func dshACPLaunchEntry(provider, model string) dshPatchEntry {
 const dshSavedKeyEnv = "KITE_DEEPSEEK_API_KEY"
 
 // dshACPPatch 是一次对话启动要叠加的全部配置：选定的模型，以及保存钥匙来源下的专用变量名。
-func dshACPPatch(ctx context.Context, cmd *exec.Cmd, vendor string, extraArgs []string, launch *managedLaunch, savedKey, selected bool, provider, model string) (patch []dshPatchEntry) {
+func dshACPPatch(ctx context.Context, cmd *exec.Cmd, vendor string, extraArgs []string, launch *managedLaunch, savedKey, selected bool, provider, model string, userConfig *yaml.Node) (patch []dshPatchEntry) {
 	if selected {
-		patch = []dshPatchEntry{dshACPLaunchEntry(provider, model)}
+		patch = []dshPatchEntry{dshACPLaunchEntryWithConfig(provider, model, userConfig)}
 	}
 	if savedKey {
 		patch = append(patch, dshSavedKeyPatch(headlessSelectionSource{ctx: ctx, vendor: vendor, dir: cmd.Dir, env: cmd.Env,
@@ -98,6 +116,16 @@ func dshModelPairValue(provider, model string) string {
 	return string(raw)
 }
 
+func dshACPModelIsLegacy(raw string) bool {
+	provider, model, ok := dshModelPair(raw)
+	return ok && provider == dshACPDefaultProvider && model == dshACPLegacyModel
+}
+
+func dshACPStoredModelValid(raw string) bool {
+	_, _, ok := dshModelPair(raw)
+	return ok && !dshACPModelIsLegacy(raw)
+}
+
 // dshACPLaunchModel picks the model overlay for a non-team managed DSH ACP process.
 // Explicit selections and valid stored selections win; otherwise the supported default
 // replaces the upstream stale default unless the user's own DSH patch files configure acp.
@@ -108,10 +136,9 @@ func dshACPLaunchModel(resume bool, requested, stored string, localOverride bool
 		}
 		return dshACPDefaultProvider, requested, dshModelPairValue(dshACPDefaultProvider, requested), true
 	}
-	if resume {
-		if p, m, paired := dshModelPair(stored); paired && !(p == dshACPDefaultProvider && m == dshACPLegacyModel) {
-			return p, m, stored, true
-		}
+	if resume && dshACPStoredModelValid(stored) {
+		p, m, _ := dshModelPair(stored)
+		return p, m, stored, true
 	}
 	if localOverride {
 		return "", "", "", false
@@ -125,51 +152,58 @@ func dshManagedACPPatch(ctx context.Context, cmd *exec.Cmd, vendor string, extra
 	if stored != nil {
 		original = *stored
 	}
-	configured := dshUserACPModelConfigured(cmd.Env, cmd.Dir)
+	userConfig := dshUserACPConfig(cmd.Env, cmd.Dir)
+	configured := dshACPConfigConfigured(userConfig)
 	provider, model, raw, selected := dshACPLaunchModel(resume, requested, original, configured)
 	if selected && resume && stored != nil {
 		*stored = raw
 	}
+	restoreStored := resume && dshACPStoredModelValid(original)
 	if !selected && !savedKey {
-		return selected, none, nil
+		return restoreStored, none, nil
 	}
-	patch := dshACPPatch(ctx, cmd, vendor, extraArgs, launch, savedKey, selected, provider, model)
+	patch := dshACPPatch(ctx, cmd, vendor, extraArgs, launch, savedKey, selected, provider, model, userConfig)
 	if len(patch) == 0 {
-		return selected, none, nil
+		return restoreStored, none, nil
 	}
 	args, cleanup, err := stageDSHPatch("", patch)
 	if err != nil {
-		return selected, none, err
+		return restoreStored, none, err
 	}
 	cmd.Args = append(cmd.Args, args...)
-	return selected, cleanup, nil
+	return restoreStored, cleanup, nil
 }
 
 func dshACPDefaultPatch(env []string, workdir string) []dshPatchEntry {
-	if dshUserACPModelConfigured(env, workdir) {
+	config := dshUserACPConfig(env, workdir)
+	if dshACPConfigConfigured(config) {
 		return nil
 	}
-	return []dshPatchEntry{dshACPLaunchEntry(dshACPDefaultProvider, dshACPDefaultModel)}
+	return []dshPatchEntry{dshACPLaunchEntryWithConfig(dshACPDefaultProvider, dshACPDefaultModel, config)}
 }
 
-// dshUserACPModelConfigured reports whether the user's own DSH patch files set the
-// acp provider or model. DSH applies bundle, profile, home, then --patch layers, so an
-// unconditional default --patch would override those local choices. Reading the two
-// user patch files avoids starting another Node process just to inspect them.
-func dshUserACPModelConfigured(env []string, workdir string) bool {
-	home := dshHomePath(env)
+// dshUserACPConfig returns the final acp config mapping from the user's own DSH patch
+// files. DSH applies bundle, profile, home, then --patch layers, so reading the two user
+// patch files in order avoids starting another Node process just to inspect them.
+func dshUserACPConfig(env []string, workdir string) *yaml.Node {
+	return dshUserACPConfigForOS(env, workdir, runtime.GOOS)
+}
+
+func dshUserACPConfigForOS(env []string, workdir, goos string) *yaml.Node {
+	home := dshHomePathForOS(env, goos)
 	if home == "" {
-		return false
+		return nil
 	}
 	if !filepath.IsAbs(home) && workdir != "" {
 		home = filepath.Join(workdir, home)
 	}
+	var final *yaml.Node
 	for _, path := range []string{
 		filepath.Join(home, "profiles", "acp", "cordis.patch.yml"),
 		filepath.Join(home, "cordis.patch.yml"),
 	} {
-		body, err := os.ReadFile(path)
-		if err != nil {
+		body, ok := dshReadUserPatch(path)
+		if !ok {
 			continue
 		}
 		var doc yaml.Node
@@ -177,19 +211,98 @@ func dshUserACPModelConfigured(env []string, workdir string) bool {
 			continue
 		}
 		for _, entry := range doc.Content[0].Content {
-			if dshPatchEntrySetsACPModel(entry) {
-				return true
-			}
+			dshApplyACPPatchEntry(&final, entry)
 		}
 	}
-	return false
+	return final
 }
 
-func dshHomePath(env []string) string {
-	home := strings.TrimSpace(dshEnvValue(env, "DSH_HOME"))
-	userHome := strings.TrimSpace(dshEnvValue(env, "HOME"))
-	if userHome == "" {
-		userHome = strings.TrimSpace(dshEnvValue(env, "USERPROFILE"))
+func dshReadUserPatch(path string) ([]byte, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = file.Close() }()
+	body, err := io.ReadAll(io.LimitReader(file, dshUserPatchMaxBytes+1))
+	if err != nil || len(body) > dshUserPatchMaxBytes {
+		return nil, false
+	}
+	return body, true
+}
+
+func dshApplyACPPatchEntry(final **yaml.Node, node *yaml.Node) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	var id, name string
+	var config, insert *yaml.Node
+	hasConfig := false
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		switch key {
+		case "id":
+			if value.Kind == yaml.ScalarNode {
+				id = value.Value
+			}
+		case "name":
+			if value.Kind == yaml.ScalarNode {
+				name = value.Value
+			}
+		case "config":
+			config, hasConfig = value, true
+		case "insert":
+			insert = value
+		}
+	}
+	if (id == "acp" || name == dshACPPluginName) && hasConfig {
+		if config != nil && config.Kind == yaml.MappingNode {
+			*final = config
+		} else {
+			*final = nil
+		}
+	}
+	if insert != nil && insert.Kind == yaml.SequenceNode {
+		for _, child := range insert.Content {
+			dshApplyACPPatchEntry(final, child)
+		}
+	}
+}
+
+func dshACPConfigConfigured(config *yaml.Node) bool {
+	provider := dshACPConfigValue(config, "provider")
+	model := dshACPConfigValue(config, "model")
+	if provider != "" && provider != dshACPDefaultProvider {
+		return true
+	}
+	return model != "" && !((provider == "" || provider == dshACPDefaultProvider) && model == dshACPLegacyModel)
+}
+
+func dshACPConfigValue(config *yaml.Node, key string) string {
+	if config == nil || config.Kind != yaml.MappingNode {
+		return ""
+	}
+	value := ""
+	for i := 0; i+1 < len(config.Content); i += 2 {
+		if config.Content[i].Value != key {
+			continue
+		}
+		node := config.Content[i+1]
+		if node.Kind != yaml.ScalarNode || node.Tag == "!!null" {
+			value = ""
+			continue
+		}
+		value = strings.TrimSpace(node.Value)
+	}
+	return value
+}
+
+func dshHomePathForOS(env []string, goos string) string {
+	home := strings.TrimSpace(dshEnvValue(env, "DSH_HOME", goos))
+	userHome := strings.TrimSpace(dshEnvValue(env, "USERPROFILE", goos))
+	if goos != "windows" {
+		userHome = strings.TrimSpace(dshEnvValue(env, "HOME", goos))
+	} else if userHome == "" {
+		userHome = strings.TrimSpace(dshEnvValue(env, "HOME", goos))
 	}
 	if home == "" {
 		if userHome == "" {
@@ -215,50 +328,18 @@ func dshHomePath(env []string) string {
 	return home
 }
 
-func dshEnvValue(env []string, key string) string {
-	for _, entry := range env {
-		name, value, ok := strings.Cut(entry, "=")
-		if ok && strings.EqualFold(name, key) {
+func dshEnvValue(env []string, key, goos string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		name, value, ok := strings.Cut(env[i], "=")
+		if ok && managedEnvKey(name, key, goos) {
 			return value
 		}
 	}
 	return ""
 }
 
-func dshPatchEntrySetsACPModel(node *yaml.Node) bool {
-	if node == nil || node.Kind != yaml.MappingNode {
-		return false
-	}
-	var id string
-	var config, insert *yaml.Node
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		switch node.Content[i].Value {
-		case "id":
-			if node.Content[i+1].Kind == yaml.ScalarNode {
-				id = node.Content[i+1].Value
-			}
-		case "config":
-			config = node.Content[i+1]
-		case "insert":
-			insert = node.Content[i+1]
-		}
-	}
-	if id == "acp" && config != nil && config.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(config.Content); i += 2 {
-			key := config.Content[i].Value
-			value := config.Content[i+1]
-			if (key == "provider" || key == "model") && value.Kind == yaml.ScalarNode &&
-				value.Tag != "!!null" && strings.TrimSpace(value.Value) != "" {
-				return true
-			}
-		}
-	}
-	if insert != nil && insert.Kind == yaml.SequenceNode {
-		for _, child := range insert.Content {
-			if dshPatchEntrySetsACPModel(child) {
-				return true
-			}
-		}
-	}
-	return false
+func (s *acpSession) dshModelIsLegacy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return dshACPModelIsLegacy(s.modelRawLocked())
 }

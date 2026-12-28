@@ -465,7 +465,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}
 	if managed != nil {
-		if resume && hasLaunch {
+		if resume && (hasLaunch || p.cfg.ContainerChannel != "team" && s.dshModelIsLegacy()) {
 			s.mu.Lock()
 			current := s.modelRawLocked()
 			s.mu.Unlock()

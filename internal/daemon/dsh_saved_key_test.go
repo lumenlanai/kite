@@ -139,6 +139,24 @@ func dshPatchACPModel(patch string) (provider, model string, ok bool) {
 	return "", "", false
 }
 
+func dshPatchACPConfig(t *testing.T, patch string) map[string]any {
+	t.Helper()
+	var entries []struct {
+		ID     string         `yaml:"id"`
+		Config map[string]any `yaml:"config"`
+	}
+	if err := yaml.Unmarshal([]byte(patch), &entries); err != nil {
+		t.Fatalf("patch is not YAML: %v\n%s", err, patch)
+	}
+	for _, entry := range entries {
+		if entry.ID == "acp" {
+			return entry.Config
+		}
+	}
+	t.Fatalf("patch has no acp entry:\n%s", patch)
+	return nil
+}
+
 func requireDSHACPModel(t *testing.T, patch, wantProvider, wantModel string) {
 	t.Helper()
 	provider, model, ok := dshPatchACPModel(patch)
@@ -368,6 +386,9 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 		sid, patch = start(`["custom-provider","custom-vision"]`)
 		requireDSHACPModel(t, patch, "custom-provider", "custom-vision")
 		closeSession(sid)
+		patch = resume(sid)
+		requireDSHACPModel(t, patch, "custom-provider", "custom-vision")
+		closeSession(sid)
 
 		sid, _ = start("deepseek-v4-pro")
 		closeSession(sid)
@@ -395,11 +416,26 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 		requireDSHACPModel(t, patch, "deepseek-official", "deepseek-flash")
 		closeSession(sid)
 
-		profilePatch := filepath.Join(home, "dsh", "profiles", "acp", "cordis.patch.yml")
-		if err := os.MkdirAll(filepath.Dir(profilePatch), 0700); err != nil {
-			t.Fatal(err)
+		writePatch := func(path, body string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.WriteFile(profilePatch, []byte("- id: acp\n  config:\n    provider: custom-provider\n    model: custom-vision\n"), 0o600); err != nil {
+		profilePatch := filepath.Join(home, "dsh", "profiles", "acp", "cordis.patch.yml")
+		homePatch := filepath.Join(home, "dsh", "cordis.patch.yml")
+		writePatch(profilePatch, "- id: acp\n  config:\n    provider: custom-provider\n    model: custom-vision\n    timeout: 30\n")
+		writePatch(homePatch, "- name: \"@deepseek-ai/dsh-acp\"\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-flash\n    timeout: 45\n")
+		sid, patch = start("")
+		requireDSHACPModel(t, patch, "deepseek-official", "deepseek-flash")
+		if got := fmt.Sprint(dshPatchACPConfig(t, patch)["timeout"]); got != "45" {
+			t.Fatalf("acp extra field = %q, want 45:\n%s", got, patch)
+		}
+		closeSession(sid)
+		if err := os.Remove(homePatch); err != nil {
 			t.Fatal(err)
 		}
 		sid, patch = start("")
@@ -424,5 +460,101 @@ func TestDSHSavedKeyReachesRuntime(t *testing.T) {
 		closeSession(sid)
 		rig.s.gateway.Store(nil)
 		cfg.ContainerChannel = ""
+	})
+
+	t.Run("env and cordis patch layering", func(t *testing.T) {
+		unixHome, winProfile := "/home/unix", "/profiles/windows"
+		if got := dshHomePathForOS([]string{"DSH_HOME=/first", "DSH_HOME=/last"}, "linux"); got != "/last" {
+			t.Fatalf("repeated DSH_HOME = %q, want /last", got)
+		}
+		if got := dshEnvValue([]string{"HOME=/first", "HOME=/last"}, "HOME", "linux"); got != "/last" {
+			t.Fatalf("repeated HOME = %q, want /last", got)
+		}
+		if got := dshHomePathForOS([]string{"DSH_HOME=/right", "dsh_home=/wrong", "HOME=" + unixHome}, "linux"); got != "/right" {
+			t.Fatalf("unix case-folded DSH_HOME = %q, want /right", got)
+		}
+		if got := dshHomePathForOS([]string{"dsh_home=/wrong", "HOME=" + unixHome}, "linux"); got != filepath.Join(unixHome, ".dsh") {
+			t.Fatalf("unix lowercase dsh_home = %q", got)
+		}
+		if got := dshHomePathForOS([]string{"HOME=" + unixHome, "USERPROFILE=" + winProfile}, "linux"); got != filepath.Join(unixHome, ".dsh") {
+			t.Fatalf("unix used USERPROFILE: %q", got)
+		}
+		if got := dshHomePathForOS([]string{"HOME=" + unixHome, "USERPROFILE=" + winProfile}, "windows"); got != filepath.Join(winProfile, ".dsh") {
+			t.Fatalf("windows did not prefer USERPROFILE: %q", got)
+		}
+		if got := dshHomePathForOS([]string{"HOME=" + unixHome, "userprofile=" + winProfile}, "windows"); got != filepath.Join(winProfile, ".dsh") {
+			t.Fatalf("windows lowercase userprofile = %q", got)
+		}
+		if got := dshHomePathForOS([]string{"HOME=" + unixHome, "USERPROFILE="}, "windows"); got != filepath.Join(unixHome, ".dsh") {
+			t.Fatalf("windows fallback HOME = %q", got)
+		}
+
+		home := t.TempDir()
+		profilePath := filepath.Join(home, "profiles", "acp", "cordis.patch.yml")
+		homePath := filepath.Join(home, "cordis.patch.yml")
+		writePatch := func(path, body string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := []string{"DSH_HOME=" + home}
+		configured := func() bool {
+			return dshACPConfigConfigured(dshUserACPConfigForOS(env, home, "linux"))
+		}
+		defaultConfig := func() *yaml.Node {
+			t.Helper()
+			patch := dshACPDefaultPatch(env, home)
+			if len(patch) != 1 {
+				t.Fatalf("default patch entries = %d, want 1", len(patch))
+			}
+			config, ok := patch[0].Config.(*yaml.Node)
+			if !ok || config == nil || dshACPConfigValue(config, "provider") != "deepseek-official" || dshACPConfigValue(config, "model") != "deepseek-flash" {
+				t.Fatalf("default patch config = %#v", patch[0].Config)
+			}
+			return config
+		}
+
+		writePatch(profilePath, "- id: acp\n  config:\n    provider: custom-provider\n    model: custom-vision\n    timeout: 30\n")
+		writePatch(homePath, "- name: \"@deepseek-ai/dsh-acp\"\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-flash\n    timeout: 45\n")
+		if configured() {
+			t.Fatal("home layer did not override profile layer")
+		}
+		if got := dshACPConfigValue(defaultConfig(), "timeout"); got != "45" {
+			t.Fatalf("preserved acp config timeout = %q, want 45", got)
+		}
+
+		if err := os.Remove(homePath); err != nil {
+			t.Fatal(err)
+		}
+		writePatch(profilePath, strings.Join([]string{
+			"- id: acp\n  config: {provider: custom-provider, model: custom-vision}",
+			"- id: acp\n  config: {provider: deepseek-official}",
+		}, "\n")+"\n")
+		if configured() {
+			t.Fatal("later provider-only official patch did not invalidate the custom model")
+		}
+		defaultConfig()
+
+		writePatch(profilePath, "- id: acp\n  config: {provider: custom-provider, model: custom-vision}\n"+strings.Repeat("#", 1<<20+1))
+		if configured() {
+			t.Fatal("oversized user patch was read past the limit")
+		}
+		defaultConfig()
+
+		for _, body := range []string{"- id: acp\n  config: [\n", "", "[]\n"} {
+			writePatch(profilePath, body)
+			if configured() {
+				t.Fatalf("corrupt or empty user patch treated as configured: %q", body)
+			}
+			defaultConfig()
+		}
+		writePatch(profilePath, "- name: \"@deepseek-ai/dsh-acp\"\n  config: {provider: custom-provider, model: custom-vision}\n")
+		if !configured() || dshACPDefaultPatch(env, home) != nil {
+			t.Fatal("name-matched custom provider was not preserved")
+		}
 	})
 }
