@@ -112,6 +112,10 @@ var claudeIgnoredTypes = map[string]bool{
 	"last-prompt": true, "mode": true, "atis-latch": true, "ai-title": true,
 	"file-history-snapshot": true, "cost-state": true, "api-request-blob": true,
 	"api-request-shape": true,
+	// 只记会话元数据：出网清单、请求路由、归属账号、工具清单、派生来源、关联 PR、文件备份增量；
+	// call-started 是工具调用的开始标记，调用本身在 assistant 记录的 tool_use 里。
+	"data-flow-records": true, "api-request-route": true, "session-owner": true, "call-started": true,
+	"pr-link": true, "tools-used": true, "derived-from": true, "file-history-delta": true,
 }
 
 func (c *claudeImpl) feed(p *Projection, line []byte, off, end int64) {
