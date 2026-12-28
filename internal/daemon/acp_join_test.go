@@ -323,10 +323,10 @@ func TestACPJoinRunningTurn(t *testing.T) {
 				}
 			}
 			r.s.mu.Lock()
-			_, inLedger := r.s.led.entry(nid)
+			_, entry := r.s.led.entry(nid)
 			queued := len(r.s.fifo) == 1
 			r.s.mu.Unlock()
-			return inLedger && queued
+			return entry != nil && queued
 		})
 		r.finish(a, "end_turn")
 		r.receipt("A", "delivered")
