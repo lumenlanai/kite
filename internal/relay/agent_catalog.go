@@ -83,6 +83,16 @@ func agentVersionBehind(lock agents.Lock, raw, target string) (behind, known boo
 	return semver.Compare("v"+v, "v"+target) < 0, true
 }
 
+// installPatchPending 报告 daemon 已明确算出待下补丁：DSH 的配对按 revision 区分，
+// 同版本号换 revision 时版本比较看不出落后，只有 daemon 报的 InstallPlan.DownloadBytes 说明
+// 本机当前那份不是锁定配对。其余各家的计划只表示安装整包大小，不能据此判待更新。
+func installPatchPending(lock agents.Lock, facts AgentInfo) bool {
+	if lock.Vendor != agents.SelfVendor || facts.InstallPlan == nil || facts.InstallPlan.DownloadBytes <= 0 {
+		return false
+	}
+	return installSourceOf(facts, true) == wire.AgentInstallSourceManaged
+}
+
 // installViewState 把 daemon 的安装事实投影成界面五态（英文码）。
 // 与 apps/kite-web/src/util/agentInstall.ts 的 installView() 是同一套口径；
 // relay 这一份供智能体工具与预览使用。请求空窗的叠加在调用方做（它不是 daemon 事实）。
@@ -106,7 +116,7 @@ func installViewState(facts AgentInfo, lock agents.Lock, lockedVersion string) s
 	if facts.InstallState != wire.AgentInstallStateReady && !facts.Installed {
 		return "not_installed"
 	}
-	if behind, _ := agentVersionBehind(lock, facts.Version, lockedVersion); behind {
+	if behind, _ := agentVersionBehind(lock, facts.Version, lockedVersion); behind || installPatchPending(lock, facts) {
 		return "update_available"
 	}
 	return "installed"

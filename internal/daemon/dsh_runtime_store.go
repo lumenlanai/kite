@@ -13,6 +13,7 @@ import (
 
 	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/lib/runtimedl"
+	"github.com/lumenlanai/kite/wire"
 )
 
 var agentStoreEnabled atomic.Bool
@@ -135,8 +136,9 @@ func (r *dshRuntime) installFromStore(ctx context.Context, stage string, idx run
 	return err
 }
 
-// Refresh the preview after negotiation; constructors run before hello.ack and
-// must therefore start with the full-bundle plan. Serialize with installation.
+// Refresh the preview after negotiation: the constructor already derives the plan
+// from the selected pair, and this adds the store-backed delta once agent.store.v1
+// is negotiated. Serialize with installation.
 func setAgentStoreCapability(enabled bool) {
 	if agentStoreEnabled.Swap(enabled) == enabled {
 		return
@@ -150,12 +152,10 @@ func setAgentStoreCapability(enabled bool) {
 	go manager.runtime.refreshStorePlan()
 }
 
-func (r *dshRuntime) refreshStorePlan() {
-	r.single.Lock()
-	defer r.single.Unlock()
+func (r *dshRuntime) planForPair(pair runtimePairRecord, usable bool) *wire.AgentInstallPlan {
 	l := r.manager.lock
 	node, dsh := "", ""
-	if pair, _, usable, _ := r.selected(false); usable {
+	if usable {
 		if checkRuntimeComplete(pair.NodeDir, l.Node.Platforms[r.platform].SHA256, false) {
 			node = pair.NodeDir
 		}
@@ -163,7 +163,14 @@ func (r *dshRuntime) refreshStorePlan() {
 			dsh = pair.DSHDir
 		}
 	}
-	plan := r.plan(node, dsh)
+	return r.plan(node, dsh)
+}
+
+func (r *dshRuntime) refreshStorePlan() {
+	r.single.Lock()
+	defer r.single.Unlock()
+	pair, _, usable, _ := r.selected(false)
+	plan := r.planForPair(pair, usable)
 	r.manager.mu.Lock()
 	r.snapshot.Plan = plan
 	r.manager.mu.Unlock()
