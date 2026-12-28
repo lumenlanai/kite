@@ -216,18 +216,24 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	var approvals []string
 	var runtimeOptions *wire.RuntimeOptions
 	sup = NewProcSupervisor(context.Background(), &Config{Workspace: wd, AgentBins: map[string]AgentSpec{vendor: {Bin: bin}}}, func(f wire.Frame) {
-		if f.Type == wire.TypePermissionReq {
-			// 代替该档的审批方：只放行这一条取值命令（含按 D4 申请越过沙箱的重跑），其余一律拒。
-			var req wire.PermissionRequest
-			if f.Decode(&req) == nil {
+		if label, ok := secretGateApprovalLabel(f); ok {
+			if f.Type == wire.TypePermissionReq {
+				// 代替该档的审批方：只放行这一条取值命令（含按 D4 申请越过沙箱的重跑），其余一律拒。
+				var req wire.PermissionRequest
+				_ = f.Decode(&req)
 				decision := wire.DecisionDenyOnce
 				if strings.Contains(req.Command, ".secret-delivery-gate.py") {
 					decision = wire.DecisionAllowOnce
 				}
+				label += "=" + string(decision)
 				mu.Lock()
-				approvals = append(approvals, string(req.Action)+"="+string(decision))
+				approvals = append(approvals, label)
 				mu.Unlock()
 				go func() { _ = sup.Resolve(wire.PermissionResponse{ReqID: req.ReqID, Decision: decision}) }()
+			} else {
+				mu.Lock()
+				approvals = append(approvals, label)
+				mu.Unlock()
 			}
 		}
 		mu.Lock()
@@ -434,6 +440,33 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 		t.Fatalf("%s 权限档 %s 请求了 %d 次审批：%s", vendor, mode, approvalCount, approved)
 	}
 	t.Logf("%s 权限档 %s：T1 通过（asks=%d lastStep=%d approvals=%q stage=%q），T2 上行无明文", vendor, mode, asks, step, approved, strings.TrimSpace(string(stageRaw)))
+}
+
+// secretGateApprovalLabel 判断一帧是否算一次权限审批并给出记入 approvals 的标签。
+// ACP 的 permission.request 行为不变；Claude Code 走 TUI + vendor-hook，权限等待发的是
+// session.blocked，只在 Blocked=true 时计入。Blocked=false 只是解除等待，不清零已有记录。
+// 提问类工具不是权限审批。
+func secretGateApprovalLabel(f wire.Frame) (string, bool) {
+	switch f.Type {
+	case wire.TypePermissionReq:
+		var req wire.PermissionRequest
+		if f.Decode(&req) != nil {
+			return "", false
+		}
+		return string(req.Action), true
+	case wire.TypeSessionBlocked:
+		var blocked wire.SessionBlocked
+		if f.Decode(&blocked) != nil || !blocked.Blocked || blocked.Source != "vendor-hook" || blocked.Tool == "" {
+			return "", false
+		}
+		// 提问类工具不是权限审批：AskUserQuestion 复用 convQuestionHook 判定，
+		// vendor-hook 的 elicitation 等待在 tui_completion.go 记为 request_user_input。
+		if convQuestionHook("PermissionRequest", blocked.Tool) || blocked.Tool == "request_user_input" {
+			return "", false
+		}
+		return blocked.Tool, true
+	}
+	return "", false
 }
 
 // secretGateScript 是与 `secret run` 同一条 socket 协议的测试客户端：不带会话凭据，只带请求号。

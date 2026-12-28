@@ -401,6 +401,41 @@ func TestAgentSecretDeliveryMatching(t *testing.T) {
 			t.Errorf("%s/%s 的拒绝原因=%q，期望 %q", tc.osName, tc.mode, got, tc.wantReason)
 		}
 	}
+	// 真机门的审批帧判定：Claude Code 的权限等待是 vendor-hook 的 session.blocked；解除等待与
+	// turn.done 不清零，提问类工具不算审批，ACP 的 permission.request 仍照旧计入。
+	frame := func(kind wire.Type, payload any) wire.Frame {
+		t.Helper()
+		f, err := wire.NewFrame(kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	approvals := 0
+	for _, f := range []wire.Frame{
+		frame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-gate", Blocked: true, Tool: "Bash", Source: "vendor-hook"}),
+		frame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-gate", Blocked: false, Source: "turn-ended"}),
+		frame(wire.TypeTurnDone, wire.TurnDone{SessionID: "s-gate"}),
+	} {
+		if label, ok := secretGateApprovalLabel(f); ok {
+			approvals++
+			if label != "Bash" {
+				t.Fatalf("审批帧标签 = %q，期望 Bash", label)
+			}
+		}
+	}
+	if approvals != 1 {
+		t.Fatalf("Bash 等待后解除与结束仍应计 1 次审批，得到 %d", approvals)
+	}
+	for _, tool := range []string{"AskUserQuestion", "request_user_input"} {
+		f := frame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-gate", Blocked: true, Tool: tool, Source: "vendor-hook"})
+		if label, ok := secretGateApprovalLabel(f); ok {
+			t.Fatalf("提问工具 %s 被误计为审批：%q", tool, label)
+		}
+	}
+	if label, ok := secretGateApprovalLabel(frame(wire.TypePermissionReq, wire.PermissionRequest{ReqID: "req-1", SessionID: "s-gate", Action: "execute", Command: "echo"})); !ok || label != "execute" {
+		t.Fatalf("ACP 权限请求未计入审批：label=%q ok=%t", label, ok)
+	}
 }
 
 // G2：不带会话凭据时按进程树认对话——最近的已登记根必须是请求所属的对话。
