@@ -4,7 +4,8 @@
 // 本组件不发请求：按钮只把用户点了什么交给外面。「停止使用」点一下就交出去，没有确认框，也没有撤销。
 // 可选模型（models）是单独的一行，只在这台电脑能开 DeepSeek 时才说；它不改变上面那句密钥状态。
 import { computed } from 'vue'
-import { interpolate } from '../../i18n'
+import { interpolate, locale } from '../../i18n'
+import { dsrRDErrors } from '../../i18n/dsrRDErrors'
 import { useAgentKeyWords } from '../../composables/useAgentKeyWords'
 import type { MachineKeyActionName } from '../../wire/events'
 import type { KeyView, ModelsView } from './agentKeyRows'
@@ -29,7 +30,9 @@ const modelsText = computed(() => {
   if (!m || !props.view.canStart) return ''
   const w = words.value.models
   if (m.state === 'ok') return interpolate(w.ok, { n: m.count })
-  return m.state === 'failed' ? w.failed : w.loading
+  if (m.state === 'loading') return w.loading
+  const runtime = m.reason === 'runtime_unsupported' || m.reason === 'runtime_installing' ? dsrRDErrors[m.reason]?.[locale.value] : ''
+  return runtime || w.failed
 })
 </script>
 
