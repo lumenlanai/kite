@@ -1,0 +1,8 @@
+{
+  "base": "v0.54.2",
+  "inherited": [],
+  "limits": {
+    "functions": 50,
+    "lines": 3800
+  }
+}
