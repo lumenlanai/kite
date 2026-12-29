@@ -155,11 +155,10 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 			Memories:           NewMysqlMemoryRepo(pg),            // 上下文记忆与记忆设置（可关闭，默认关）
 			ActionImages:       NewMysqlActionImageRepo(pg),       // 新建行动时贴的截图，跟着行动走
 
-			DB:               pg,
-			SecretBox:        box,                                // 与 mysqlAuthn/mysqlShareRepo 共享同一把钥
-			CrossAuthz:       newMysqlCrossMachineAuthz(pg, log), // 跨机四粒度授权 ②③ 落库（重启不丢）；④/①/一次性 grant 内存
-			OutboundChannels: NewMysqlOutboundStore(pg, box),     // 通知外发渠道配置落库（webhook URL/secret 加密）
-			Delegations:      NewMysqlDelegatedTaskStore(pg),     // 委派任务一等对象落库
+			DB:          pg,
+			SecretBox:   box,                                // 与 mysqlAuthn/mysqlShareRepo 共享同一把钥
+			CrossAuthz:  newMysqlCrossMachineAuthz(pg, log), // 跨机四粒度授权 ②③ 落库（重启不丢）；④/①/一次性 grant 内存
+			Delegations: NewMysqlDelegatedTaskStore(pg),     // 委派任务一等对象落库
 		}
 		log.Info("kite-relay 持久层已接入（MySQL，会话/审计/token/机群/审批落库，重启不丢）")
 		if box != nil {
@@ -217,6 +216,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	// Migrating operations connections runs beside startup: it never holds the
 	// listener back, and rows it does not finish go to the background retry.
 	go app.backfillOpsAddons(ctx)
+	go app.backfillNotifyAddons(ctx)
 	go app.sweepConnectOrphans(ctx)
 	if err := app.groupObjects.probe(ctx); err != nil {
 		return nil, fmt.Errorf("object storage probe: %w", err)
@@ -632,7 +632,7 @@ func (a *App) sweepStaleAndReap() {
 			case machineOfflineDeferred:
 				a.registry.releaseOfflineNotifyClaim(m.ID, m.OfflineSince)
 			case machineOfflineCreated:
-				a.outbound.DispatchMachineOffline(owner, m.ID, label)
+				a.notifyChannels.DispatchMachineOffline(owner, m.ID, label)
 			}
 		}
 	}

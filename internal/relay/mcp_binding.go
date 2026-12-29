@@ -610,6 +610,9 @@ func (a *App) restoreAccess(ctx context.Context, id, member string) error {
 }
 
 func (a *App) mcpBindingChanged(ctx context.Context, s mcpService, member string) {
+	if s.AddonInstallID != "" && a.notifyChannels != nil {
+		a.notifyChannels.ClearBackoff(member, s.AddonInstallID)
+	}
 	if s.AddonInstallID != "" {
 		if install, err := a.addons.getInstall(ctx, s.AddonInstallID); err == nil && install.InstalledBy == member {
 			if err := a.queueBoundRemoteAddon(ctx, install, s); err != nil {

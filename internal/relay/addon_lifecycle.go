@@ -595,6 +595,17 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	}
 	a.addDependencyView(ctx, actor, install, manifest, &view)
 	a.addAppPermissionView(ctx, actor, install, manifest, &view.Permissions)
+	if manifest.Notify != nil {
+		testTool := manifest.Notify.TestTool
+		if testTool == "" {
+			testTool = manifest.Notify.SendTool
+		}
+		events := append([]string{}, manifest.Notify.Events...)
+		if events == nil {
+			events = []string{}
+		}
+		view.Notify = &wire.PluginNotify{SendTool: manifest.Notify.SendTool, TestTool: testTool, Events: events}
+	}
 	return view
 }
 
@@ -1513,6 +1524,9 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 			a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
 		}
 		a.mcp.upstream.dropService(service.ID)
+		if a.notifySubs != nil {
+			_ = a.notifySubs.deleteByInstall(context.WithoutCancel(ctx), install.ID)
+		}
 		return nil
 	})
 	if err != nil {

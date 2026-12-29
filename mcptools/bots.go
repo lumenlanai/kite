@@ -125,4 +125,5 @@ var BotToolAllowlist = map[string]bool{
 	MemoryOverview: true, MemorySearch: true, "kite_lookup_workspace": true, "kite_list_workspaces": true,
 	BotGet: true, BotListRuns: true, BotGetRun: true, BotReadResult: true, BotPost: true,
 	wire.MethodMCPServicesList: true, wire.MethodMCPServicesCall: true,
+	ListNotifyChannels: true, SetNotifySubscription: true,
 }

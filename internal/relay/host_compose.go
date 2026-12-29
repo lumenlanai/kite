@@ -131,6 +131,10 @@ func registerRelayComposition(name string, compose relayComposition, offline boo
 	}
 }
 
+// soloRelay reports whether this relay runs the personal single-user edition.
+// Edition decisions stay in the composition root (G-OS1).
+func (cfg *Config) soloRelay() bool { return cfg != nil && cfg.Edition == "solo" }
+
 func relayPluginsFor(edition string) []ext.RelayPlugin {
 	if edition == "" {
 		edition = defaultEdition

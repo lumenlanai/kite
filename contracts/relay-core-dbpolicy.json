@@ -974,6 +974,27 @@
   },
   {
     "owner": "core",
+    "Name": "addon_notify_subscriptions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Stores each owner's subscription to one installed notification plugin, last delivery time and redacted error code.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "migration",
+        "Note": "Remove subscriptions and mark legacy rows in the same transaction as uninstalling a plugin."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed when the plugin is uninstalled or the owner is deleted.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_revocations",
     "Class": "direct",
     "Freshness": "",
@@ -4565,6 +4586,46 @@
         "File": "owner_purge_sql.go",
         "Kind": "purge",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "Account deletion removes legacy outbound channel rows."
+      },
+      {
+        "File": "addon_store.go",
+        "Kind": "migration",
+        "Note": "Uninstall marks migrated rows with user:uninstalled in the same transaction."
+      },
+      {
+        "File": "addon_notify_backfill.go",
+        "Kind": "read",
+        "Note": "Startup backfill reads unmigrated legacy rows."
+      },
+      {
+        "File": "addon_notify_backfill.go",
+        "Kind": "migration",
+        "Note": "Startup backfill writes migrated_install_id and duplicate markers."
+      },
+      {
+        "File": "notify_plugin_dispatch.go",
+        "Kind": "read",
+        "Note": "Legacy TestSend maps old channel id to migrated_install_id."
+      },
+      {
+        "File": "notify_subscription_store_mysql.go",
+        "Kind": "read",
+        "Note": "Channel list counts skipped duplicate legacy rows."
+      },
+      {
+        "File": "notify_outbound_compat.go",
+        "Kind": "read",
+        "Note": "Legacy TestSend maps an old channel id to migrated_install_id."
+      },
+      {
+        "File": "connect_release.go",
+        "Kind": "migration",
+        "Note": "User disconnect marks the legacy row user:disconnected."
       }
     ],
     "RuntimeColumns": null,
@@ -6450,6 +6511,11 @@
         "File": "addon_store.go",
         "Kind": "read",
         "Note": "Check that the installer's referenced key still exists before resuming preparation."
+      },
+      {
+        "File": "addon_notify_backfill.go",
+        "Kind": "read",
+        "Note": "Verify the staged notification secret reads back before committing the migrated binding."
       }
     ],
     "RuntimeColumns": null,

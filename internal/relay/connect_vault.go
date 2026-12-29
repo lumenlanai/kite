@@ -270,3 +270,10 @@ func (v externalConnectVault) Drop(ctx context.Context, key vaultKey, ref string
 	}
 	return v.oauth.DropOAuth(ctx, ext.OAuthVaultKey(key), ref)
 }
+
+// sweepLegacyConnectSecrets converts legacy non-OAuth secret_ct rows into
+// vault_items without touching OAuth rows or external custodial vaults.
+// compat: T-27 (scripts/guards/transitions.md).
+func (a *App) sweepLegacyConnectSecrets(ctx context.Context) (legacyConnectSweep, error) {
+	return a.sweepLegacyConnectSecretsImpl(ctx)
+}

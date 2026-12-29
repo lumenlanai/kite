@@ -73,6 +73,8 @@ const (
 	actionCodenameMigrationName = "0149_action_codename_columns.sql"
 	// notifyImportDigestMigrationName 给 notify_import_payloads 加 imported_digest（增量 import）；单条 ADD COLUMN，半途退出后补账。
 	notifyImportDigestMigrationName = "0142_notify_import_digest.sql"
+	// addonNotifySubscriptionsMigrationName 建通知渠道订阅表并给旧外发表加 migrated_install_id；混排，可重入。
+	addonNotifySubscriptionsMigrationName = "0375_addon_notify_subscriptions.sql"
 	// lifecycleRetentionMigrationName 给 lifecycle_actions 建一个普通索引（成功回执保留期清理用）；DDL 自动提交，重入同 0149 的 CREATE INDEX：索引已在就只补账。
 	lifecycleRetentionMigrationName = "0152_lifecycle_success_retention.sql"
 	// actionOverviewMigrationName 建达成条件 / 待办回复 / 幂等键等表并给 agent_task_todos 加五列（行动概览改版 W1）；建表与加列混排，逐句补账。
@@ -654,6 +656,7 @@ func (p *MySQLStore) migrateSequence(ctx context.Context) error {
 			name == actionOverviewMigrationName ||
 			name == agentTasksEndedIndexMigrationName || name == lightActionsMigrationName || name == lightActionWriterMigrationName ||
 			name == notifyImportDigestMigrationName ||
+			name == addonNotifySubscriptionsMigrationName ||
 			name == "0309_audit_via.sql" ||
 			name == "0321_submission_notice_origin.sql" || name == "0324_ssh_servers.sql" ||
 			name == "0326_mcp_services_egress.sql" || name == "0327_mcp_bindings_credential_ref.sql" ||

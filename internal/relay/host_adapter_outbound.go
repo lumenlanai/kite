@@ -23,13 +23,13 @@ func (h hostNotify) OutboundConfig() ext.OutboundServiceConfig {
 
 func (a *App) OutboundNoticeStore() notify.Store { return a.notifyStore }
 
-func (a *App) OutboundChannels() notify.OutboundStore { return a.outboundStore }
+func (a *App) OutboundChannels() notify.OutboundStore { return notifyOutboundCompatStore{a: a} }
 
 func (a *App) OutboundTester() notify.OutboundTester {
-	if a.outbound == nil {
+	if a.notifyChannels == nil {
 		return nil
 	}
-	return a.outbound
+	return a.notifyChannels
 }
 
 func (a *App) InstallNotificationJobs(forward, maintenance func() []schedule.Job) {

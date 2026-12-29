@@ -80,6 +80,7 @@ export interface PluginDiff {
   removed: PluginTool[]
   changed: PluginRiskChange[]
   credentialsChanged: boolean
+  notifyChanged?: boolean
   hostsChanged: string[]
   serversChanged: boolean
   widens: boolean

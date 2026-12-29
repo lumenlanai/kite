@@ -1323,5 +1323,10 @@
     "set": "core",
     "name": "0374_ops_app_permissions.sql",
     "sha256": "0396400dbce8bc793ccb1772f5e47c44038eb8897c55f3bdaeb182f8238b23fe"
+  },
+  {
+    "set": "core",
+    "name": "0375_addon_notify_subscriptions.sql",
+    "sha256": "4480500c64c342d1fbe0cf6ab56bf16e222ec5707c35cb3d7a9f43ffc47f7571"
   }
 ]

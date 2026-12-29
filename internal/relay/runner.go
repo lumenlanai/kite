@@ -712,6 +712,11 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 			return reply, addonProblem{Code: "connect_host_update_required"}
 		}
 	}
+	// Cloud handoff uses the runner bearer channel, not HPKE. Never send
+	// credentials or a fetch token to an uncontrolled plaintext HTTP address.
+	if (len(credentials) > 0 || fetch != nil) && !addonRunnerURL(client.url) {
+		return reply, addonProblem{Code: "runner_insecure"}
+	}
 	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials, FetchCredentials: fetch}
 	_, err = client.post(ctx, "/v1/run", req, &reply)
 	return reply, err

@@ -46,6 +46,12 @@ func (catalog relayToolCatalog) scope(name string) string {
 		}
 		return "sessions.write"
 	}
+	if sessiontools.IsNotifyTool(name) {
+		if sessiontools.IsNotifyWrite(name) {
+			return "sessions.write"
+		}
+		return "machines.read"
+	}
 	if sessiontools.IsMCPManagementSurface(name) {
 		if sessiontools.IsMCPServicePreview(name) {
 			return "sessions.write"

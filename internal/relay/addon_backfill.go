@@ -35,6 +35,9 @@ type addonBackfillState struct {
 	next     time.Time
 	attempts int
 	failures cache.Pending[string, string] // service ID → stable failure code
+
+	notifyNext     time.Time
+	notifyAttempts int
 }
 
 func (s *addonBackfillState) acquire(ctx context.Context, wait bool) bool {

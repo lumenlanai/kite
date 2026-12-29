@@ -104,6 +104,9 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 	if err != nil {
 		return err
 	}
+	if err := validateNotifyConnectFields(target.manifest, in.Fields); err != nil {
+		return err
+	}
 	switch external := a.mcpCredentialVault() != nil; {
 	case external && in.Ref == "":
 		return mcpFailure("connect_use_vault", "")
@@ -231,6 +234,9 @@ func (a *App) selectedSecret(ctx context.Context, target connectTarget, id strin
 		return none, err
 	}
 	defer held.clear()
+	if err := validateNotifySecretFields(target.manifest, held.Fields); err != nil {
+		return none, err
+	}
 	return fieldCredential(held.Fields, target.method.ID)
 }
 

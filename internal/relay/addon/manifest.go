@@ -195,8 +195,10 @@ type PluginDiff struct {
 	Removed            []wire.PluginTool
 	Changed            []wire.PluginRiskChange
 	CredentialsChanged bool
-	HostsChanged       []string
-	ServersChanged     bool
+	// NotifyChanged: the expression of notification delivery changed.
+	NotifyChanged  bool
+	HostsChanged   []string
+	ServersChanged bool
 	// ConnectChanged: a connection made before does not cover this version.
 	ConnectChanged bool
 	// ForwardsChanged and CreatesChanged name the affected tools.
@@ -221,6 +223,7 @@ func Diff(old, next *Manifest) PluginDiff {
 		Added: []wire.PluginTool{}, Removed: []wire.PluginTool{},
 		Changed: []wire.PluginRiskChange{}, HostsChanged: []string{},
 		CredentialsChanged: !reflect.DeepEqual(old.Credentials, next.Credentials),
+		NotifyChanged:      !reflect.DeepEqual(old.Notify, next.Notify),
 		forwardingChanged:  !maps.Equal(old.Forwards, next.Forwards),
 	}
 	d.diffDependencies(old.Dependencies, next.Dependencies)
@@ -364,7 +367,7 @@ func serverHost(raw string) string {
 
 func (d PluginDiff) Widens() bool {
 	renamesOnly := !slices.ContainsFunc(d.Changed, func(c wire.PluginRiskChange) bool { return c.Field != argumentNamesField })
-	if !renamesOnly || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged ||
+	if !renamesOnly || d.CredentialsChanged || d.NotifyChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged ||
 		d.forwardingChanged || len(d.ForwardsChanged) > 0 || len(d.CreatesChanged) > 0 || len(d.DependenciesAdded) > 0 {
 		return true
 	}
@@ -374,7 +377,7 @@ func (d PluginDiff) Widens() bool {
 func (d PluginDiff) Wire() wire.PluginDiff {
 	return wire.PluginDiff{
 		Added: d.Added, Removed: d.Removed, Changed: d.Changed,
-		CredentialsChanged: d.CredentialsChanged, HostsChanged: d.HostsChanged,
+		CredentialsChanged: d.CredentialsChanged, NotifyChanged: d.NotifyChanged, HostsChanged: d.HostsChanged,
 		ServersChanged: d.ServersChanged, ConnectChanged: d.ConnectChanged, Widens: d.Widens(),
 		ForwardsChanged: d.ForwardsChanged, CreatesChanged: d.CreatesChanged,
 		DependenciesAdded: d.DependenciesAdded, DependenciesChanged: d.DependenciesChanged,

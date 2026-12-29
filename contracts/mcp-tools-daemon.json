@@ -404,6 +404,9 @@
       "name": "kite_list_member_events"
     },
     {
+      "name": "kite_list_notify_channels"
+    },
+    {
       "name": "kite_list_ops_calls"
     },
     {
@@ -741,6 +744,9 @@
     },
     {
       "name": "kite_set_member_events"
+    },
+    {
+      "name": "kite_set_notify_subscription"
     },
     {
       "name": "kite_set_ops_policy"

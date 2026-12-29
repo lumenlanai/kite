@@ -172,7 +172,8 @@ func mcpWebStatus(code string) int {
 	case "connect_app_required", "connect_app_in_use", "connect_use_vault", "connect_host_update_required",
 		"connect_outcome_unknown", "vault_item_in_use", "vault_managed_elsewhere", "conflict":
 		return http.StatusConflict
-	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive":
+	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive",
+		"webhook_invalid_host":
 		return http.StatusUnprocessableEntity
 	case "connect_app_forbidden", "connect_issuer_mismatch":
 		return http.StatusForbidden

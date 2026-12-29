@@ -89,6 +89,7 @@ type PluginDiff struct {
 	Removed            []PluginTool       `json:"removed"`
 	Changed            []PluginRiskChange `json:"changed"`
 	CredentialsChanged bool               `json:"credentialsChanged"`
+	NotifyChanged      bool               `json:"notifyChanged,omitempty"`
 	HostsChanged       []string           `json:"hostsChanged"`
 	ServersChanged     bool               `json:"serversChanged"`
 	Widens             bool               `json:"widens"`

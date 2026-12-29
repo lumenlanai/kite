@@ -153,7 +153,7 @@ func (a *App) endBinding(ctx context.Context, serviceID, member string, write fu
 
 // disconnect removes the member's connection and any authorization in progress.
 func (a *App) disconnect(ctx context.Context, service, member string) (string, error) {
-	return a.endBinding(ctx, service, member, func(tx *sql.Tx, b mcpBinding) error {
+	revoked, err := a.endBinding(ctx, service, member, func(tx *sql.Tx, b mcpBinding) error {
 		if b.State == "revoked" {
 			return mcpFailure("mcp_access_revoked", "")
 		}
@@ -167,6 +167,38 @@ func (a *App) disconnect(ctx context.Context, service, member string) (string, e
 		}
 		return deleteGrantItem(ctx, tx, service, member)
 	})
+	if err == nil {
+		a.markNotifyChannelDisconnected(context.WithoutCancel(ctx), service, member)
+	}
+	return revoked, err
+}
+
+// markNotifyChannelDisconnected remembers a user-initiated disconnect on the
+// legacy outbound row so a restart never revives that bot into a new channel.
+func (a *App) markNotifyChannelDisconnected(ctx context.Context, serviceID, member string) {
+	if a.mcp == nil || a.mcp.store.db == nil {
+		return
+	}
+	service, err := a.mcp.store.getService(ctx, serviceID)
+	if err != nil || service.AddonInstallID == "" {
+		return
+	}
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return
+	}
+	manifest, err := install.manifest()
+	if err != nil || manifest.Notify == nil {
+		return
+	}
+	if _, err := a.mcp.store.db.ExecContext(ctx,
+		"UPDATE notify_outbound_channel SET migrated_install_id='user:disconnected' WHERE owner=? AND migrated_install_id=?",
+		member, install.ID); err != nil {
+		a.log.Warn("unable to remember a notification channel disconnect", zap.String("install", install.ID), zap.Error(err))
+	}
+	if a.notifyChannels != nil {
+		a.notifyChannels.ClearBackoff(member, install.ID)
+	}
 }
 
 func (a *App) disconnectMCP(ctx context.Context, service, member string) error {
