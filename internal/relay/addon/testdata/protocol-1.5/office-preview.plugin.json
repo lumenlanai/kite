@@ -1,0 +1,106 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "office-preview",
+  "version": "1.0.0",
+  "description": "Preview and extract text from Office documents (.docx, .xlsx, .pptx)",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.5",
+      "toolPrefix": "office",
+      "displayName": {
+        "zh": "文档预览",
+        "en": "Document Preview"
+      },
+      "description": {
+        "zh": "预览与提取常见办公文档（Word、Excel、PowerPoint）",
+        "en": "Preview and extract text from Word, Excel, and PowerPoint files"
+      },
+      "category": "other",
+      "hosts": [],
+      "tools": {
+        "extract_text": {
+          "server": "office",
+          "risk": "read",
+          "label": {
+            "zh": "提取文档文本",
+            "en": "Extract document text"
+          }
+        }
+      },
+      "app": {
+        "entry": "main",
+        "nav": {
+          "default": "hidden"
+        },
+        "permissions": [],
+        "uses": [
+          "extract_text"
+        ],
+        "views": [
+          {
+            "name": "main",
+            "file": "com.lumenlan.kite/ui/main.html",
+            "title": {
+              "zh": "文档预览",
+              "en": "Document Preview"
+            }
+          },
+          {
+            "name": "docx",
+            "file": "com.lumenlan.kite/ui/docx.html",
+            "title": {
+              "zh": "Word 文档",
+              "en": "Word Document"
+            }
+          },
+          {
+            "name": "xlsx",
+            "file": "com.lumenlan.kite/ui/xlsx.html",
+            "title": {
+              "zh": "电子表格",
+              "en": "Spreadsheet"
+            }
+          },
+          {
+            "name": "pptx",
+            "file": "com.lumenlan.kite/ui/pptx.html",
+            "title": {
+              "zh": "演示文稿",
+              "en": "Presentation"
+            }
+          }
+        ],
+        "fileHandlers": [
+          {
+            "view": "docx",
+            "extensions": [
+              ".docx"
+            ],
+            "maxBytes": 20971520,
+            "extractTool": "extract_text"
+          },
+          {
+            "view": "xlsx",
+            "extensions": [
+              ".xlsx"
+            ],
+            "maxBytes": 20971520,
+            "extractTool": "extract_text"
+          },
+          {
+            "view": "pptx",
+            "extensions": [
+              ".pptx"
+            ],
+            "maxBytes": 52428800,
+            "extractTool": "extract_text"
+          }
+        ]
+      }
+    }
+  }
+}

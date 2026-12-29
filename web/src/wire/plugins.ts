@@ -34,7 +34,7 @@ export interface PluginPermissions {
 
 /** 应用申请看的一样东西，以及本人的选择。 */
 export interface PluginAppPermission {
-  id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs'
+  id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs' | 'action_insights'
   name: LocalText
   detail: LocalText
   state: 'pending' | 'allowed' | 'denied'
@@ -163,6 +163,50 @@ export interface PluginApp {
   /** 清单里列出的、这个应用能打开的其它应用。 */
   canOpen?: string[]
   needsMachine?: string
+  /** 这个应用的视图能打开哪些类型的文件。 */
+  fileHandlers?: PluginFileHandler[]
+}
+
+export interface PluginFileHandler {
+  view: string
+  extensions: string[]
+  maxBytes: number
+  /** 清单里的局部名。 */
+  extractTool?: string
+}
+
+export type NotifyEvent = 'authz_pending' | 'delegation_done' | 'delegation_failed' | 'machine_offline'
+
+/** 插件能投递通知；工具名是清单里的局部名。 */
+export interface PluginNotify {
+  sendTool: string
+  testTool: string
+  events: NotifyEvent[]
+}
+
+/** 一个能投递通知的已装插件，以及本人的订阅。 */
+export interface NotifyChannelView {
+  installId: string
+  pluginName: string
+  title: LocalText
+  iconUrl?: string
+  pluginState: PluginView['state']
+  connected: boolean
+  connectionLabel?: LocalText
+  supportedEvents: NotifyEvent[]
+  enabled: boolean
+  events: NotifyEvent[]
+  lastDeliveredAt?: string
+  lastErrorCode?: string
+  lastErrorAt?: string
+}
+
+/** GET /v1/notify/channels */
+export interface NotifyChannelList {
+  channels: NotifyChannelView[]
+  /** 没有带过来的旧渠道数。 */
+  skippedDuplicates: number
+  catalogHasNotify: boolean
 }
 
 export interface PluginView {
@@ -203,6 +247,7 @@ export interface PluginView {
   retryable?: boolean
   autoRetryAt?: string
   app?: PluginApp
+  notify?: PluginNotify
   connection?: PluginConnection
   /** dependencies、appState 只在应用上有；usedBy 只在被应用用到的插件上有。 */
   dependencies?: PluginDependency[]
@@ -249,6 +294,8 @@ export interface PluginListing {
   source: PluginSource
   installId?: string
   app?: boolean
+  fileExtensions?: string[]
+  notifyEvents?: NotifyEvent[]
   dependencies?: PluginDependencyRef[]
 }
 

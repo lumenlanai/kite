@@ -1,0 +1,47 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "action-insights",
+  "version": "1.0.0",
+  "description": "Read-only action retrospectives, structured facts, and usage cost statistics",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.5",
+      "toolPrefix": "actioninsights",
+      "displayName": {
+        "zh": "行动洞察",
+        "en": "Action Insights"
+      },
+      "description": {
+        "zh": "只读查阅行动复盘、结构化事实与跨行动费用统计",
+        "en": "Browse action retrospectives, structured facts, and cross-action cost reports (read-only)"
+      },
+      "category": "other",
+      "hosts": [],
+      "tools": {},
+      "app": {
+        "entry": "main",
+        "nav": {
+          "default": "hidden"
+        },
+        "uses": [],
+        "permissions": [
+          "action_insights"
+        ],
+        "views": [
+          {
+            "name": "main",
+            "file": "com.lumenlan.kite/ui/main.html",
+            "title": {
+              "zh": "行动洞察",
+              "en": "Action Insights"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
