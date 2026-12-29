@@ -35,6 +35,7 @@ import { useViewportFallback } from './composables/useViewportFallback'
 import { useIdleTimeout } from './composables/useIdleTimeout'
 import { shellOf } from './layouts/shellKind'
 import { preloadOtherShell } from './layouts/shellPreload'
+import { clearOpsPluginCache } from './apps/hostOpen'
 
 // 两个外壳各自懒加载：创作台首屏不带控制台，控制台首屏不带创作台（scripts/check-mode-boundary.mjs 把关）。
 // 进了一边之后，浏览器空闲时先把另一边的代码取下来（不挂载），切过去那一刻不用现取（layouts/shellPreload.ts）。
@@ -126,30 +127,44 @@ const showSkeleton = computed(() => !config.mock && !auth.ready)
 // 这里承接：开弹框 + 定位 tab，随后抹掉 query——它是一次性意图，留在 URL 上会让刷新/后退重复弹框。
 const settingsUi = useSettingsUiStore()
 let settingsIntent = 0
+// 自己清理 settings 参数触发的 watcher 不应取消正在打开弹框的这次意图；用户离开页面/改参数仍会推进。
+let settingsCleanStep = 0
+let settingsCleanPath = ''
 watch(
   () => route.query[HOST_QUERY.settings],
   async (v) => {
-    if (!isSettingsTab(v)) return
-    settingsUi.beginSettingsIntent()
+    if (!isSettingsTab(v)) {
+      if (settingsCleanStep === settingsIntent && route.path === settingsCleanPath) {
+        settingsCleanStep = 0
+        return
+      }
+      settingsIntent++
+      return
+    }
     const mine = ++settingsIntent
+    settingsUi.beginSettingsIntent()
+    const path = route.path
+    const hash = route.hash
+    const stillHere = () => mine === settingsIntent && route.path === path && route.query[HOST_QUERY.settings] === v
     try {
       const q = { ...route.query }
       delete q[HOST_QUERY.settings]
       // compat: T-40 旧深链 ?settings=plugins&plugin=<id>：先单条确认是不是应用，是就换到应用页签（保留 item 定位）。
-      if (v === 'plugins' && typeof q.plugin === 'string' && q.plugin) {
+      // 带 add= 的是安装流程（plugin 是目录名不是编号），直接交给插件页，别误打成 404 单条查询。
+      if (v === 'plugins' && typeof q.plugin === 'string' && q.plugin && !q.add) {
         try {
           const item = await pluginsApi.get(q.plugin)
-          if (mine !== settingsIntent) return
+          if (!stillHere()) return
           if (item.app) {
             delete q.plugin
-            await router.replace({ path: route.path, query: { ...q, settings: 'apps', item: item.installId }, hash: route.hash }).catch(() => {})
+            await router.replace({ path, query: { ...q, settings: 'apps', item: item.installId }, hash }).catch(() => {})
             return
           }
         } catch {
-          if (mine !== settingsIntent) return
+          if (!stillHere()) return
         }
       }
-      if (mine !== settingsIntent) return
+      if (!stillHere()) return
       // 窄屏的「智能体接入」走整页（钥匙列表与命令块在窄弹框里放不下）：带着其余参数跳过去。
       if (v === 'agents' && narrow.value) {
         router.replace({ path: '/settings/agents', query: q }).catch(() => {})
@@ -157,7 +172,9 @@ watch(
       }
       // 带上 hash：只给 {path,query} 会把 /fleet?settings=x#anchor 的 #anchor 抹掉。
       // 先抹掉一次性 query 再开弹框：面板里的深链读取不会与这次 replace 抢同一份旧 query。
-      await router.replace({ path: route.path, query: q, hash: route.hash }).catch(() => {})
+      settingsCleanStep = mine
+      settingsCleanPath = path
+      await router.replace({ path, query: q, hash }).catch(() => {})
       if (mine !== settingsIntent) return
       settingsUi.openAt(v)
     } finally {
@@ -289,6 +306,8 @@ watch(
   () => auth.isAuthed,
   (authed) => {
     syncWs(authed)
+    // 登出就清掉按账号隔离的独立运维缓存。
+    if (!authed) clearOpsPluginCache()
     // 重新登录：刷新 lastActive，避免拿登出前的陈旧时间一上来就判 idle。
     if (authed && !config.mock) idleGuard.markActive()
   },
@@ -306,6 +325,7 @@ watch(
     if (actorId !== previousActorId) {
       agentQuota.reset()
       terminalDock.reset(actorId)
+      clearOpsPluginCache()
     }
   },
 )

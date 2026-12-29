@@ -187,10 +187,10 @@ function toFind() {
                   <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
                   <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
                   <template v-if="c.installedId(x)">
-                    <template v-if="app && x.app">
+                    <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
+                    <template v-else-if="app && x.app">
                       <button type="button" class="wb-btn" :data-testid="`${pre}-find-open-${x.name}`" @click.stop="openAppName(x)">{{ pt('apps.open') }}</button>
                     </template>
-                    <span v-else-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
                     <span v-else class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
                   </template>
                   <button v-else type="button" class="wb-btn" :data-testid="`${pre}-find-add-${x.name}`" @click.stop="emit('install', x)">{{ pt('plugins.add.install') }}</button>

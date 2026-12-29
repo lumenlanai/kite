@@ -4,7 +4,7 @@
 // 详情与流程顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签（搜索词、已取到的页与滚动位置不变）。
 // 设置本身就是一层弹框，这里不再叠第二层（选凭据、更换密钥的那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
 // 「关闭」照旧在最右。每个视图只有一个滚动体，提示一律浮层。状态、操作与深链在 ../plugins/usePluginsHub.ts。
-import { computed, watch } from 'vue'
+import { computed, provide, watch } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
@@ -22,11 +22,13 @@ import PluginsOverview from '../plugins/PluginsOverview.vue'
 import { pname, pt } from '../plugins/pluginText'
 import { usePluginCatalog } from '../plugins/usePluginCatalog'
 import { usePluginsHub, type HubMode } from '../plugins/usePluginsHub'
+import { pluginFootMode } from './footActions'
 
 const props = withDefaults(defineProps<{ mode?: HubMode; page?: boolean }>(), { mode: 'plugin', page: false })
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error']; vaultChanged: [] }>()
 const ui = useSettingsUiStore()
 const mode = props.mode
+provide(pluginFootMode, mode)
 const pre = computed(() => (mode === 'app' ? 'apps' : 'plugins'))
 const hub = usePluginsHub({
   mode, initialTab: mode === 'app' ? 'all' : 'installed',

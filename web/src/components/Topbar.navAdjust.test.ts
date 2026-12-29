@@ -5,6 +5,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import Topbar from './Topbar.vue'
+import AppNavDialog from './AppNavDialog.vue'
+import { pluginsApi } from '../api/plugins'
 import { useAppsStore } from '../stores/apps'
 import { useUiModeStore } from '../stores/uiMode'
 
@@ -95,4 +97,17 @@ it('窄屏有溢出：独立按钮撤掉、调整入口收进「更多」的 nav
   await measure(nav, total + 40)
   expect(nav.querySelectorAll('a.nav-hidden').length).toBe(0)
   expect(document.querySelector('[data-testid="nav-apps-adjust"]')).not.toBeNull()
+})
+
+it('首屏直接打开调整顶栏：appsStore 未加载时自动拉 kind=app 并在读完后初始化可用应用', async () => {
+  const list = vi.spyOn(pluginsApi, 'list').mockResolvedValue([app('a'), app('b')] as never)
+  const store = useAppsStore()
+  expect(store.loaded).toBe(false)
+  wrapper = mount(AppNavDialog, { attachTo: document.body })
+  await flushPromises()
+  expect(list).toHaveBeenCalledWith({ kind: 'app' })
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="app-nav-row-a"]')).not.toBeNull())
+  expect(document.querySelector('[data-testid="app-nav-row-b"]')).not.toBeNull()
+  expect(store.loaded).toBe(true)
+  vi.restoreAllMocks()
 })

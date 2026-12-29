@@ -18,6 +18,7 @@ import type { LocalText, OpsPolicy } from '../../wire/events'
 import type { PluginDependency } from '../../wire/plugins'
 import { isContentUpdate, upgradeOutcome, pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
 import { useAppsStore } from '../../stores/apps'
+import { clearOpsPluginCache } from '../../apps/hostOpen'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
@@ -78,12 +79,16 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   const viewKey = ref(0)
   function show(v: HubView) { view.value = v; viewKey.value++ }
   function back() { show({ v: 'detail' }) }
+  let pickSeq = 0
   async function pick(id: string) {
+    const mine = ++pickSeq
     if (!byId(id)) {
       if (mode === 'app') await load()
+      if (mine !== pickSeq) return
       if (!byId(id) && id) {
         try {
           const p = await pluginsApi.get(id)
+          if (mine !== pickSeq) return
           if (mode === 'app' ? p.app : !p.app) {
             list.value = [...(list.value ?? []).filter((x) => x.installId !== p.installId), p]
             changes++
@@ -92,6 +97,7 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
         } catch { return }
       }
     }
+    if (mine !== pickSeq) return
     if (!byId(id)) return
     selId.value = id
     show({ v: 'detail' })
@@ -190,10 +196,13 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   function load() { return request('load') }
   function replace(p: PluginView) {
     if (!list.value) return
+    const previous = list.value.find((x) => x.installId === p.installId)
     changes++
-    list.value = list.value.some((x) => x.installId === p.installId) ? list.value.map((x) => (x.installId === p.installId ? p : x)) : [p, ...list.value]
+    list.value = previous ? list.value.map((x) => (x.installId === p.installId ? p : x)) : [p, ...list.value]
     settlePlaces()
     report()
+    // 插件页改了被应用用着的插件（启停 / 连接 / 更新 / 策略）后，应用缓存里的依赖状态也跟着变。
+    if (mode === 'plugin' && (p.usedBy?.length || previous?.usedBy?.length)) void appsStore.load(true)
   }
 
   /** 启停、连接、更新一个插件，会改变用到它的应用的状态：有这样的应用时悄悄重读一次列表。 */
@@ -209,9 +218,19 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   const onBack = () => { if (document.visibilityState === 'visible' && view.value.v === 'detail') void refresh() }
   onMounted(() => { window.addEventListener('focus', onBack); document.addEventListener('visibilitychange', onBack) })
   onBeforeUnmount(() => { window.removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack) })
-  /** 应用用到的插件那一行上的按钮：启用当场办，其余去那个插件自己的界面。 */
-  function onDep(d: PluginDependency, a: DepAct) {
-    if (a === 'enable' && byId(d.installId)) return void act('enable', d.installId)
+  /** 应用用到的插件那一行上的按钮：启用当场办（应用页列表里没有这项依赖，不能走 act 的按列表找），其余去那个插件自己的界面。 */
+  async function onDep(d: PluginDependency, a: DepAct) {
+    if (a === 'enable' && d.installId) {
+      try {
+        const updated = await pluginsApi.setState(d.installId, 'active')
+        if (byId(updated.installId)) replace(updated)
+        await load()
+        say(pt('plugins.toast.enabled', { name: pname(updated) }))
+      } catch (e) {
+        say(failureText(e) || pt('plugins.toast.failed'), 'error')
+      }
+      return
+    }
     router.push(pluginsLink(depQuery(d, a as Exclude<DepAct, 'enable'>), { path: route.path, query: route.query })).catch(() => {})
   }
 
@@ -300,11 +319,12 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
     if (!p) return
     const edit = policyEdit(p.policy, policy)
     if (!Object.keys(edit).length) return
+    clearOpsPluginCache()
     replace({ ...p, policy })
     void queuePolicy(p, edit, (now, { failed, done }) => {
       if (byId(now.installId)) replace(now)
       if (failed.length) say(pt('plugins.toast.policyFailed', { risk: opsList(failed.map((r) => pt(RISK_KEY[r]))) }), 'error')
-      else if (done) say(pt('plugins.toast.policy', { name: pname(now) }))
+      else if (done) { clearOpsPluginCache(); say(pt('plugins.toast.policy', { name: pname(now) })) }
     })
   }
 
@@ -329,11 +349,13 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
       // 卸载后回到列表页「已下载」。
       changes++
       list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
+      clearOpsPluginCache()
       report()
       selId.value = ''
       tab.value = 'installed'
       back()
       void refreshApps()
+      if (mode === 'plugin' && before.usedBy?.length) void appsStore.load(true)
       if (kept.length) say(pt('plugins.toast.uninstalledKept', { name, names: opsList(kept.map(lt)) }))
       else say(pt(before.kind === 'package' ? 'plugins.toast.uninstalled' : before.kind === 'custom_guide' ? 'plugins.toast.deleted' : 'plugins.toast.removed', { name }))
       return
@@ -369,27 +391,47 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   // ── 深链 ──
   // 两个页签可能同时挂载（设置弹框用 v-show 切换）：各自只读并清理自己的深链键，
   // 免得隐藏的插件页把应用页的 ?item= 当成自己的参数抹掉（反之亦然）。
-  const deepKeys = () => (mode === 'app' ? (route.path === '/apps' ? ['item', 'tab'] : ['item']) : PLUGIN_DEEP_KEYS.filter((k) => k !== 'item'))
-  const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
+  const deepKeys = () => (mode === 'app'
+    ? (route.path === '/apps' ? ['item', 'tab', 'open'] : ['item', 'open'])
+    : PLUGIN_DEEP_KEYS.filter((k) => k !== 'item'))
+  /** 设置弹框里两个页签都常驻挂载：只有当前可见的页签才读深链，隐藏页签不碰不属于自己的 open/tab。 */
+  function paneActive(): boolean {
+    if (settingsUi.open) return settingsUi.activeTab === (mode === 'app' ? 'apps' : 'plugins')
+    return mode === 'app' && route.path === '/apps'
+  }
+  let landSeq = 0
   async function land() {
     const DEEP = deepKeys()
     // 设置类深链先由 App.vue 确认归属（旧插件深链可能指向应用），落定后再由页签读取。
-    if (settingsUi.intentPending) return
+    if (settingsUi.intentPending || !paneActive()) return
     if (!DEEP.some((k) => k in route.query)) return
+    const mine = ++landSeq
+    const snapshot = route.fullPath
+    const path = route.path
+    const hash = route.hash
+    const query = { ...route.query }
+    const q1 = (k: string) => { const v = query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
+    const stale = () => mine !== landSeq || route.fullPath !== snapshot || settingsUi.intentPending || !paneActive()
     const add = q1('add')
     const own = q1('own')
     // 运维页按服务号来（?plugin=<serviceId>），插件包的编号是 installId，两种都认；应用页签用 ?item=<installId>。
     const raw = q1('plugin') || q1('mcp')
     const id = byId(raw)?.installId ?? list.value?.find((x) => x.serviceId === raw)?.installId ?? raw
     const explicit = q1('item') || (!add ? raw : '')
-    if (explicit) await pick(mode === 'app' ? explicit : id)
+    if (explicit) {
+      await pick(mode === 'app' ? explicit : id)
+      if (stale()) return
+    }
     const open = q1('open')
     if (q1('tab') === 'installed' || q1('tab') === 'all') tab.value = q1('tab') as ListTab
     if (q1('focus') === 'egress' && byId(id)?.kind === 'custom_tools') show({ v: 'service', id, focus: 'egress' })
     else if (own === 'service' || own === 'guide') show({ v: own })
     // 要装的已经装着就停在它的详情。
-    else if (add === 'install' && raw) { const had = list.value?.find((x) => x.name === raw && x.kind === 'package'); if (had) await pick(had.installId); else show({ v: 'add', confirm: 'official', name: raw }) }
-    else if (add === 'find' || add === 'url' || add === 'own') {
+    else if (add === 'install' && raw) {
+      const had = list.value?.find((x) => x.name === raw && x.kind === 'package')
+      if (had) { await pick(had.installId); if (stale()) return }
+      else show({ v: 'add', confirm: 'official', name: raw })
+    } else if (add === 'find' || add === 'url' || add === 'own') {
       const c = q1('confirm')
       const cat = q1('category')
       findCat.value = cat === 'ops' || cat === 'product' || cat === 'other' ? cat : 'all'
@@ -405,9 +447,10 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
       if (q1('cred') || q1('method')) show({ v: 'signin', id: sel.value.installId, again: q1('cred') || undefined, method: q1('method') || undefined })
       else void act(connectTodo(sel.value)?.act === 'replaceKey' ? 'replaceKey' : 'signin')
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
-    const rest = { ...route.query }
+    if (stale()) return
+    const rest = { ...query }
     for (const k of DEEP) delete rest[k]
-    router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
+    router.replace({ path, query: rest, hash }).catch(() => {})
   }
   /** 正在更新、页面接着看的那一项：存的是提交更新前的样子。 */
   const upgrading = ref<PluginView | null>(null)
@@ -442,6 +485,9 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
     })
     watch(() => deepKeys().map((k) => route.query[k]), () => { void land() })
     watch(() => settingsUi.intentPending, (pending) => { if (!pending) void land() })
+    watch(() => [settingsUi.open, settingsUi.activeTab] as const, ([open, active]) => {
+      if (open && active === (mode === 'app' ? 'apps' : 'plugins')) void land()
+    })
     watch(tab, (t) => { if (t === 'installed' && !list.value && !failed.value) void load() })
   }
 

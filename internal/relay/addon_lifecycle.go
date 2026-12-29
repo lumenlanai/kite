@@ -141,10 +141,10 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 		for _, handler := range manifest.App.FileHandlers {
 			listing.FileExtensions = append(listing.FileExtensions, handler.Extensions...)
 		}
-	}
-	// A directory that annotates a release can fill what an older manifest cannot say.
-	if len(listing.FileExtensions) == 0 {
-		listing.FileExtensions = append(listing.FileExtensions, c.Release.FileExtensions...)
+		// A directory that annotates an app release can fill what an older manifest cannot say.
+		if len(listing.FileExtensions) == 0 {
+			listing.FileExtensions = append(listing.FileExtensions, c.Release.FileExtensions...)
+		}
 	}
 	if len(listing.FileExtensions) > 0 {
 		slices.Sort(listing.FileExtensions)

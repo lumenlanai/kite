@@ -144,7 +144,7 @@ export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>,
     if (!active()) { dirty = true; return }
     reload()
   })
-  if (opts.ext) watch(opts.ext, () => { if (active()) reload() })
+  if (opts.ext) watch(opts.ext, () => { if (!active()) { dirty = true; return } reload() })
   watch(opts.active, (on) => {
     if (!on) return
     if (!started || dirty) { started = true; reload() }

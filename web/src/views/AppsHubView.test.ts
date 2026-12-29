@@ -64,6 +64,7 @@ it('/apps 全部首屏只拉 catalog?kind=app，显示调整顶栏入口，不�
   await openAt('/apps')
   await vi.waitFor(() => expect($(tid('apps-ready'))).not.toBeNull())
   expect($(tid('apps-hub-page'))).not.toBeNull()
+  expect(($(tid('apps-hub-page')) as HTMLElement).style.height).not.toBe('')
   expect($(tid('apps-hub'))).not.toBeNull()
   expect(reqs.filter((r) => r.path === '/plugins/catalog').map((r) => r.query)).toEqual(['kind=app'])
   expect(reqs.filter((r) => r.path === '/plugins')).toEqual([])

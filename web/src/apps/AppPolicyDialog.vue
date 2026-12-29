@@ -11,7 +11,7 @@ import type { OpsPolicy } from '../wire/events'
 import GuardedDialog from '../components/plugins/GuardedDialog.vue'
 import OpsTierPicker from '../components/ops/OpsTierPicker.vue'
 import { policyEdit, type PolicyEdit } from '../components/plugins/policyQueue'
-import { cachedOpsPlugin, lookupOpsPlugin, rememberOpsPlugin } from './hostOpen'
+import { cachedOpsPlugin, clearOpsPluginCache, lookupOpsPlugin } from './hostOpen'
 
 const props = defineProps<{ installId: string }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
@@ -22,18 +22,23 @@ const policy = computed<OpsPolicy>({ get: () => ({ ...(plugin.value?.policy as O
 const dirty = computed(() => !!plugin.value?.policy && Object.keys(policyEdit(plugin.value.policy, policy.value)).length > 0)
 const readonly = computed(() => !plugin.value?.editable || plugin.value.state === 'revoked')
 const busy = ref(false)
-async function load() {
-  if (cachedOpsPlugin(props.installId)) { plugin.value = cachedOpsPlugin(props.installId) ?? null; return }
-  plugin.value = (await lookupOpsPlugin(props.installId)) ?? null
+async function load(id = props.installId) {
+  const hit = cachedOpsPlugin(id)
+  if (hit) { if (props.installId === id) plugin.value = hit; return }
+  const found = await lookupOpsPlugin(id)
+  // 换了目标以后，更早发出的查询回来不能盖掉现在这一项。
+  if (props.installId !== id) return
+  plugin.value = found ?? null
 }
-onMounted(() => { if (!plugin.value) void load() })
-watch(() => props.installId, () => { picked.value = {}; plugin.value = cachedOpsPlugin(props.installId) ?? null; if (!plugin.value) void load() })
+onMounted(() => { if (!plugin.value) void load(props.installId) })
+watch(() => props.installId, (id) => { picked.value = {}; plugin.value = cachedOpsPlugin(id) ?? null; if (!plugin.value) void load(id) })
 
 async function save() {
   if (busy.value || !dirty.value || !plugin.value) return
   busy.value = true
   try {
-    plugin.value = rememberOpsPlugin(await pluginsApi.setPolicy(plugin.value, policy.value))
+    plugin.value = await pluginsApi.setPolicy(plugin.value, policy.value)
+    clearOpsPluginCache()
     toast(t('plugins.toast.policy', { name: lt(plugin.value.displayName) }))
     emit('changed')
     emit('close')

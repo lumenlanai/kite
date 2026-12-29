@@ -96,3 +96,27 @@ it('appsStore.load 只拉 kind=app 的已安装应用', async () => {
   expect(list).toHaveBeenCalledWith({ kind: 'app' })
   expect(apps.apps.map((a) => a.name)).toEqual(['ops'])
 })
+
+it('应用详情依赖行点启用：直接 setState(active) 并刷新应用列表/详情', async () => {
+  const dep = plugin('dep', { state: 'disabled', serviceId: 'svc_dep' })
+  const board = appPlugin('board')
+  const list = vi.spyOn(pluginsApi, 'list').mockResolvedValue([board])
+  const setState = vi.spyOn(pluginsApi, 'setState').mockResolvedValue({ ...dep, state: 'active' })
+  const hub = await mountHub('app')
+  await hub.load()
+  const before = list.mock.calls.length
+  await hub.onDep({ plugin: 'dep', minVersion: '1.0.0', optional: false, state: 'disabled', installId: 'ad_dep', name: { zh: '依赖', en: 'Dep' }, purpose: { zh: '', en: '' } } as never, 'enable')
+  expect(setState).toHaveBeenCalledWith('ad_dep', 'active')
+  expect(list.mock.calls.length).toBe(before + 1)
+  expect(list).toHaveBeenLastCalledWith({ kind: 'app' })
+})
+
+it('插件页变更带 usedBy 的插件后强刷 appsStore.load(true)', async () => {
+  const apps = useAppsStore()
+  vi.spyOn(pluginsApi, 'list').mockResolvedValue([])
+  const load = vi.spyOn(apps, 'load').mockResolvedValue()
+  const hub = await mountHub('plugin')
+  await hub.load()
+  hub.replace(plugin('plain', { usedBy: [{ installId: 'ad_app', name: { zh: '应用', en: 'App' }, effect: 'blocked' }] }))
+  expect(load).toHaveBeenCalledWith(true)
+})

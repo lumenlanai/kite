@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { config } from '../../api/config'
 import { installTestAuth } from '../../test/auth.fixture'
+import { setLocale } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import { bootKiteApp, createKiteApp, kiteRouterOf } from '../../kite-core/createKiteApp'
@@ -33,6 +34,7 @@ let apps: ReturnType<typeof app>[] = []
 let plugins: ReturnType<typeof plug>[] = []
 let appCatalog: Record<string, unknown>[] = []
 let emptyPages: string[] = []
+let heldGets: Record<string, (() => void)[]> = {}
 let wrapper: VueWrapper | undefined
 
 async function fake(url: string, init?: RequestInit): Promise<Response> {
@@ -60,6 +62,8 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   }
   const one = /^\/plugins\/([^/:]+)$/.exec(path!)
   if (one) {
+    const waiters = heldGets[one[1]!]
+    if (waiters) await new Promise<void>((go) => waiters.push(go))
     const hit = [...apps, ...plugins].find((p) => p.installId === one[1])
     return hit ? reply(200, hit) : reply(404, { code: 'not_found' })
   }
@@ -86,6 +90,7 @@ beforeEach(() => {
   installTestAuth('tok')
   reqs = []
   emptyPages = []
+  heldGets = {}
   apps = [app('ops', 'ad_ops', '运维'), app('board', 'ad_board', '看板')]
   plugins = [plug('plug1', 'ad_plug1', '插件甲'), plug('alt', 'ad_alt', '插件乙')]
   appCatalog = [listing('ops', '运维', { installId: 'ad_ops', app: true, category: 'ops' }), listing('doc', '文档', { installId: undefined, app: true, category: 'other' })]
@@ -99,6 +104,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute('open', '') }
 })
 afterEach(() => {
+  setLocale('zh')
   wrapper?.unmount()
   wrapper = undefined
   document.body.innerHTML = ''
@@ -147,6 +153,45 @@ it('目录空页带 nextCursor 自动续取最多 3 轮后转手动继续态', a
   expect(calls()).toEqual(['', 'c1', 'c2', 'c3', 'c4'])
 })
 
+it('设置侧栏应用摘要默认不卡「加载中」，英文三路复数分支都生效', async () => {
+  await mountSettings('apps')
+  await vi.waitFor(() => expect($(tid('apps-ready'))).not.toBeNull())
+  const sum = () => $(tid('settings-tab-apps'))!.querySelector('.sd-nav-sum')!.textContent!.trim()
+  expect(sum()).toBe('浏览与安装应用')
+  setLocale('en')
+  useAppsStore().setPlugins([app('bad', 'ad_bad', '坏应用', { state: 'failed' })] as never)
+  await flushPromises()
+  expect(sum()).toBe('1 app, needs you')
+  useAppsStore().setPlugins([app('ok', 'ad_ok', '正常'), app('bad', 'ad_bad', '坏应用', { state: 'failed' })] as never)
+  await flushPromises()
+  expect(sum()).toBe('2 apps, 1 needs you')
+  useAppsStore().setPlugins([app('ok', 'ad_ok', '正常'), app('two', 'ad_two', '二号')] as never)
+  await flushPromises()
+  expect(sum()).toBe('2 apps')
+})
+
+it('settings=apps&item&open：应用页签消费并清掉 open，隐藏的插件页不响应 open', async () => {
+  apps = [app('board', 'ad_app_board', '看板')]
+  plugins = [plug('plug1', 'ad_plug1', '插件甲')]
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }, { path: '/apps', component: { template: '<div />' } }] })
+  await router.push('/?settings=plugins')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useSettingsUiStore().openAt('plugins')
+  const { default: SettingsDialog } = await import('./SettingsDialog.vue')
+  wrapper = mount(SettingsDialog, { global: { plugins: [pinia, router] }, attachTo: document.body })
+  await vi.waitFor(() => expect($(tid('plugins-row-ad_plug1'))).not.toBeNull())
+  await click(tid('plugins-row-ad_plug1'))
+  await vi.waitFor(() => expect($(tid('plugin-detail'))).not.toBeNull())
+  await click(tid('settings-tab-apps'))
+  await vi.waitFor(() => expect($(tid('apps-find-ops'))).not.toBeNull())
+  await router.push({ path: '/', query: { settings: 'apps', item: 'ad_app_board', open: 'uninstall' } })
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ settings: 'apps' }))
+  await vi.waitFor(() => expect($(tid('plugin-confirm-go'))).not.toBeNull())
+  expect(document.querySelector('[data-testid="settings-apps"] [data-testid="plugin-pane-title"]')!.textContent).toContain('看板')
+  expect(document.querySelector('[data-testid="settings-plugins"] [data-testid="plugin-confirm"]')).toBeNull()
+})
+
 const user = { id: 'u1', nickname: 'Lin', avatarUrl: '', role: 'user', adminLevel: '' }
 let fullApp: ReturnType<typeof createKiteApp> | undefined
 async function openFullApp(address: string) {
@@ -163,6 +208,11 @@ async function openFullApp(address: string) {
   const router = kiteRouterOf(fullApp)
   await bootKiteApp(fullApp)
   return router
+}
+function closeFullApp() {
+  fullApp?.unmount()
+  fullApp = undefined
+  document.body.innerHTML = ''
 }
 
 it('crossNavigateAndLegacyDeepLink：usedBy 跳应用详情；旧 settings=plugins&plugin=<appId> 单条确认后 replace 到 settings=apps', async () => {
@@ -194,3 +244,37 @@ it('crossNavigateAndLegacyDeepLink：usedBy 跳应用详情；旧 settings=plugi
   fullApp = undefined
   document.body.innerHTML = ''
 }, 30_000)
+
+it('T-40 深链：离开页面后慢请求不凭空弹窗；add=install 不误打单条 404；redirect 应用时消费 open', async () => {
+  apps = [app('board', 'ad_app_board', '看板')]
+  plugins = []
+  appCatalog = []
+  heldGets['ad_app_board'] = []
+  const router = await openFullApp('/actions?settings=plugins&plugin=ad_app_board')
+  await vi.waitFor(() => expect(heldGets['ad_app_board']!.length).toBe(1), { timeout: 15000 })
+  await router.push('/trust')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/trust'))
+  heldGets['ad_app_board']!.splice(0).forEach((go) => go())
+  await wait(60)
+  expect(useSettingsUiStore().open).toBe(false)
+  expect(router.currentRoute.value.fullPath).toBe('/trust')
+  closeFullApp()
+
+  reqs = []
+  heldGets = {}
+  await openFullApp('/actions?settings=plugins&add=install&plugin=plan')
+  await vi.waitFor(() => expect(useSettingsUiStore().open).toBe(true), { timeout: 15000 })
+  await wait(80)
+  expect(reqs.some((r) => r.method === 'GET' && r.path === '/plugins/plan')).toBe(false)
+  expect(useSettingsUiStore().activeTab).toBe('plugins')
+  closeFullApp()
+
+  apps = [app('board', 'ad_app_board', '看板')]
+  plugins = []
+  appCatalog = []
+  const router2 = await openFullApp('/actions?settings=plugins&plugin=ad_app_board&open=uninstall')
+  await vi.waitFor(() => expect(router2.currentRoute.value.query).toEqual({}), { timeout: 15000 })
+  await vi.waitFor(() => expect($(tid('plugin-confirm-go'))).not.toBeNull(), { timeout: 15000 })
+  expect(document.querySelector('[data-testid="settings-apps"] [data-testid="plugin-pane-title"]')!.textContent).toContain('看板')
+  closeFullApp()
+}, 40_000)

@@ -310,7 +310,7 @@ func TestSearchPluginsMCPKindExt(t *testing.T) {
 	publishCatalogApp(t, app, "docapp", "1.0.0", true)
 	publishCatalogPlugin(t, app, "notifyplug", "1.0.0", true)
 	setCatalogRelease(t, app, "docapp", "1.0.0", &yes, []string{".docx"}, nil)
-	setCatalogRelease(t, app, "notifyplug", "1.0.0", &no, nil, []string{"authz_pending"})
+	setCatalogRelease(t, app, "notifyplug", "1.0.0", &no, []string{".pdf"}, []string{"authz_pending"})
 
 	search := func(args any) (wire.PluginCatalogPage, error) {
 		t.Helper()
@@ -331,6 +331,8 @@ func TestSearchPluginsMCPKindExt(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []string{"notifyplug"}, pageNames(plugins))
 	mcpCheck.Equal(t, []string{"authz_pending", "delegation_done"}, plugins.Items[0].NotifyEvents)
+	// A directory annotation for an app-only field must not leak onto a non-app plugin.
+	mcpCheck.Len(t, plugins.Items[0].FileExtensions, 0)
 	docs, err := search(map[string]any{"kind": "app", "ext": ".docx"})
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, []string{"docapp"}, pageNames(docs))

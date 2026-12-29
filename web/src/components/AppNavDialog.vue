@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 「调整顶栏」弹框：每个应用一行——上移 / 下移、是否显示在顶栏、设为首页（单选，含「默认首页」）。
 // 弹框里改的是草稿，点「保存」才写回账号（与智能体同一份）；保存结果用浮层提示，不往页面里插条幅。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { useAppsStore } from '../stores/apps'
 import { useUiModeStore } from '../stores/uiMode'
@@ -12,12 +12,22 @@ const apps = useAppsStore()
 const ui = useUiModeStore()
 // 停用的应用不在顶栏上，也就不在这里排。
 const usable = computed(() => apps.ordered.filter((a) => a.state !== 'disabled' && a.state !== 'revoked'))
-const order = ref(usable.value.map((a) => a.name))
-const shown = ref(usable.value.filter((a) => apps.isShown(a)).map((a) => a.name))
-const home = ref(apps.homeApp?.name ?? '')
+const order = ref<string[]>([])
+const shown = ref<string[]>([])
+const home = ref('')
+let initialized = false
 const rows = computed(() => order.value.map((n) => usable.value.find((a) => a.name === n)).filter((a): a is NonNullable<typeof a> => !!a))
 const byAgent = computed(() => ui.setBy === 'agent' && !!ui.appNav)
 const busy = ref(false)
+
+/** 首屏直接点「调整顶栏」时 appsStore 可能还没读过：等它读完再按当前应用初始化一次草稿。 */
+function init() {
+  if (initialized || !apps.loaded) return
+  order.value = usable.value.map((a) => a.name)
+  shown.value = usable.value.filter((a) => apps.isShown(a)).map((a) => a.name)
+  home.value = apps.homeApp?.name ?? ''
+  initialized = true
+}
 
 function move(i: number, d: -1 | 1) {
   const j = i + d
@@ -45,7 +55,13 @@ async function save() {
   if (ok) emit('close')
 }
 const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') emit('close') }
-onMounted(() => window.addEventListener('keydown', onKey))
+watch(usable, init)
+watch(() => apps.loaded, init)
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  if (!apps.loaded) void apps.load().then(init)
+  else init()
+})
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 

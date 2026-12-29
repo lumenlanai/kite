@@ -22,6 +22,7 @@ import PluginDetailHead from './PluginDetailHead.vue'
 import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import { keeperName } from '../settings/vaultText'
 import AppNavDialog from '../AppNavDialog.vue'
 import { appsLink } from './pluginsLink'
@@ -62,11 +63,18 @@ const abilityLine = computed(() => {
 const signedIn = computed(() => p.value.credentialState === 'ready')
 // 应用：概览里多一块「在顶栏」——显示与否、是否首页、调整顺序（弹框）；状态变化只改这一行自己的字，不挤动别的行。
 const apps = useAppsStore()
+const settingsUi = useSettingsUiStore()
 const router = useRouter()
 const route = useRoute()
 const app = computed(() => apps.byInstall(p.value.installId))
 function openUsedBy(a: PluginAffectedApp) {
-  void router.push(appsLink({ item: a.installId }, { path: route.path, query: route.query }))
+  // 在 /apps 上盖着设置弹框点「用到它的应用」：先关弹框，让全页应用视图直接接住 item。
+  const query = { ...route.query }
+  if (route.path === '/apps') {
+    delete query.settings
+    if (settingsUi.open) settingsUi.close()
+  }
+  void router.push(appsLink({ item: a.installId }, { path: route.path, query }))
 }
 const shown = computed(() => !!app.value && apps.isShown(app.value))
 const isHome = computed(() => !!app.value && apps.prefs.home === app.value.name)

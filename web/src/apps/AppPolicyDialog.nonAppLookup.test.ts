@@ -7,7 +7,8 @@ import { config } from '../api/config'
 import { installTestAuth } from '../test/auth.fixture'
 import { useAppsStore } from '../stores/apps'
 import AppPolicyDialog from './AppPolicyDialog.vue'
-import { useHostOpen } from './hostOpen'
+import { cachedOpsPlugin, clearOpsPluginCache, lookupOpsPlugin, useHostOpen } from './hostOpen'
+import { useAuthStore } from '../stores/auth'
 
 const L = (zh: string, en = zh) => ({ zh, en })
 const policy = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
@@ -32,14 +33,18 @@ const reply = (status: number, data: unknown = {}) => ({
 
 let wrapper: VueWrapper | undefined
 let reqs: string[]
+let held: Record<string, (() => void)[]> = {}
 beforeEach(() => {
   config.mock = false
   installTestAuth('tok')
   setActivePinia(createPinia())
+  clearOpsPluginCache()
   reqs = []
+  held = {}
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.replace(/^\/api/, '')
     reqs.push(`${init?.method ?? 'GET'} ${path}`)
+    if (held[path]) await new Promise<void>((go) => held[path]!.push(go))
     if (path === '/plugins/mcp_svc_nonapp_lookup') return reply(200, opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'))
     if (path === '/plugins/ad_nonapp_policy_1') return reply(200, opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'))
     if (path === '/plugins/ad_nonapp_policy_2' || path === '/plugins/mcp_svc_nonapp_lookup_2') return reply(200, opsPlugin('ad_nonapp_policy_2', 'mcp_svc_nonapp_lookup_2', '火山引擎'))
@@ -67,6 +72,42 @@ it('运维权限弹框对非应用插件按 serviceId / installId 单条查询�
   await flushPromises()
   expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).toContain('「阿里云」允许做什么')
   expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_1'])
+})
+
+it('换目标时更早发出的查询回来不覆盖新目标（targetId 核对）', async () => {
+  held['/plugins/ad_nonapp_policy_1'] = []
+  wrapper = mount(AppPolicyDialog, { props: { installId: 'ad_nonapp_policy_1' }, attachTo: document.body })
+  await vi.waitFor(() => expect(held['/plugins/ad_nonapp_policy_1']!.length).toBe(1))
+  await wrapper.setProps({ installId: 'ad_nonapp_policy_2' })
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="app-policy-dialog"]')?.textContent).toContain('火山引擎'))
+  held['/plugins/ad_nonapp_policy_1']!.splice(0).forEach((go) => go())
+  await flushPromises()
+  expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).toContain('火山引擎')
+  expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).not.toContain('阿里云')
+})
+
+it('运维缓存按账号隔离，clear 后失效，跨号在途结果不回写', async () => {
+  const auth = useAuthStore()
+  auth.user = { id: 'u_a' } as never
+  expect(await lookupOpsPlugin('ad_nonapp_policy_2')).toBeTruthy()
+  expect(cachedOpsPlugin('mcp_svc_nonapp_lookup_2')).toBeTruthy()
+  expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_2'])
+  clearOpsPluginCache()
+  expect(cachedOpsPlugin('ad_nonapp_policy_2')).toBeUndefined()
+  await lookupOpsPlugin('ad_nonapp_policy_2')
+  expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_2', 'GET /plugins/ad_nonapp_policy_2'])
+
+  auth.user = { id: 'u_b' } as never
+  expect(cachedOpsPlugin('ad_nonapp_policy_2')).toBeUndefined()
+
+  auth.user = { id: 'u_a' } as never
+  held['/plugins/ad_nonapp_policy_1'] = []
+  const pending = lookupOpsPlugin('ad_nonapp_policy_1')
+  await vi.waitFor(() => expect(held['/plugins/ad_nonapp_policy_1']!.length).toBe(1))
+  auth.user = { id: 'u_c' } as never
+  held['/plugins/ad_nonapp_policy_1']!.splice(0).forEach((go) => go())
+  expect(await pending).toBeUndefined()
+  expect(cachedOpsPlugin('ad_nonapp_policy_1')).toBeUndefined()
 })
 
 it('host.open ops.policy 按 serviceId 单条查询并打开弹框', async () => {

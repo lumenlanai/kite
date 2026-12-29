@@ -68,21 +68,61 @@ const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignor
 }))
 // 运维权限弹框用到的服务（多为没有界面的运维插件）不在应用缓存里：按 serviceId / installId 单条查询后放这里，
 // 与 appsStore 完全独立；同一项再打开时直接命中，不重复查，也不依赖应用列表拉过没有。
+// 缓存按当前账号隔离，换号/登出/策略变更或卸载时清空；在途结果若跨账号或已被清掉则绝不回写。
 const opsPlugins = new Map<string, PluginView>()
-export function cachedOpsPlugin(id: string): PluginView | undefined { return opsPlugins.get(id) }
-export function rememberOpsPlugin(p: PluginView): PluginView {
+const opsRequests = new Map<string, Promise<PluginView | undefined>>()
+let opsOwner = ''
+let opsGeneration = 0
+function currentOpsOwner(): string {
+  try { return useAuthStore().user?.id ?? '' } catch { return '' }
+}
+function syncOpsOwner(): string {
+  const owner = currentOpsOwner()
+  if (owner !== opsOwner) {
+    opsOwner = owner
+    opsGeneration++
+    opsPlugins.clear()
+    opsRequests.clear()
+  }
+  return owner
+}
+/** 清空独立运维插件缓存（换号、登出、策略变更、卸载时调用）。 */
+export function clearOpsPluginCache(): void {
+  opsOwner = currentOpsOwner()
+  opsGeneration++
+  opsPlugins.clear()
+  opsRequests.clear()
+}
+export function cachedOpsPlugin(id: string): PluginView | undefined {
+  syncOpsOwner()
+  return opsPlugins.get(id)
+}
+function rememberOpsPlugin(p: PluginView): PluginView {
+  syncOpsOwner()
   opsPlugins.set(p.installId, p)
   if (p.serviceId) opsPlugins.set(p.serviceId, p)
   return p
 }
 export async function lookupOpsPlugin(id: string): Promise<PluginView | undefined> {
+  const owner = syncOpsOwner()
   const hit = opsPlugins.get(id)
   if (hit) return hit
-  try {
-    return rememberOpsPlugin(await pluginsApi.get(id))
-  } catch {
-    return undefined
+  const key = `${owner}\u0000${id}`
+  const generation = opsGeneration
+  let request = opsRequests.get(key)
+  if (!request) {
+    request = pluginsApi.get(id).then(
+      (p) => {
+        if (currentOpsOwner() === owner && opsGeneration === generation) rememberOpsPlugin(p)
+        return p
+      },
+      () => undefined,
+    ).finally(() => { if (opsRequests.get(key) === request) opsRequests.delete(key) })
+    opsRequests.set(key, request)
   }
+  const found = await request
+  if (currentOpsOwner() !== owner) return undefined
+  return found
 }
 
 const MAX_PREFILL = 20_000

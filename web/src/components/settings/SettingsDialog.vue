@@ -19,6 +19,8 @@ import { settingsTabVisible } from '@lumenlanai/kite-web/surface'
 import { pluginSettingsTab, SURFACE, surfaceComponent } from '@lumenlanai/kite-web/surface'
 import { useSettingsUiStore, type SettingsTab } from '../../stores/settingsUi'
 import { useFleetStore } from '../../stores/fleet'
+import { useAppsStore } from '../../stores/apps'
+import { pluginStatus } from '../plugins/pluginText'
 import { countCustomApprovalModes } from '../../util/approvalSummary'
 import SettingsAppearance from './SettingsAppearance.vue'
 import SettingsDispatchPolicy from './SettingsDispatchPolicy.vue'
@@ -43,6 +45,7 @@ const ui = useSettingsUiStore()
 // 「已连接的应用」这一栏的内容由版本给（团队版没有这一栏）。
 const SettingsConnections = surfaceComponent(SURFACE.settingsConnections)
 const fleet = useFleetStore()
+const appsStore = useAppsStore()
 const { activeTab } = storeToRefs(ui)
 
 // 弹出 / 收回的动效交给 DialogMotion（从齿轮长出来、收回到齿轮；所有关闭方式都只是 ui.close()，走同一个离场）。
@@ -106,6 +109,15 @@ const ruleCount = ref<number | 'error' | null>(null)
 // 应用 / 插件：总数与需要你处理的个数。
 const appSum = ref<{ total: number; need: number } | 'error' | null>(null)
 const pluginSum = ref<{ total: number; need: number } | 'error' | null>(null)
+// 应用默认停在「全部」不拉已下载列表；沿用顶栏已有的应用轻量状态，没有也不发首屏请求。
+const appSummary = computed(() => {
+  if (appSum.value !== null) return appSum.value
+  if (!appsStore.loaded) return null
+  return {
+    total: appsStore.apps.length,
+    need: appsStore.apps.filter((a) => a.state !== 'disabled' && ['bad', 'warn'].includes(pluginStatus(a.plugin).cls)).length,
+  }
+})
 // 保险箱：同上。两页说的是同一批连接，一页改了另一页就重读。
 const vaultSum = ref<{ total: number; need: number } | 'error' | null>(null)
 const bump = (tab: SettingsTab) => (reloadKeys.value = { ...reloadKeys.value, [tab]: (reloadKeys.value[tab] ?? 0) + 1 })
@@ -159,9 +171,9 @@ function selectTab(tab: SettingsTab) {
 // 摘要四态收敛到一处，避免每个 tab 各写一遍判断。
 //   未进过该 tab → 显这项设置**是什么**（静态一句，不为一行副标题去打一发请求）
 //   进过但没读到 → 加载中 / 加载失败，照旧诚实
-function summarize<T>(tab: SettingsTab, idle: string, v: T | 'error' | null, render: (v: T) => string): string {
+function summarize<T>(tab: SettingsTab, idle: string, v: T | 'error' | null, render: (v: T) => string, idleWhileUnknown = false): string {
   if (!mountedTabs.value.has(tab)) return idle
-  if (v === null) return t('common.loading')
+  if (v === null) return idleWhileUnknown ? idle : t('common.loading')
   if (v === 'error') return t('common.loadFailed')
   return render(v as T)
 }
@@ -171,8 +183,14 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
   {
     key: 'apps',
     label: t('settings.tab.apps'),
-    summary: summarize<{ total: number; need: number }>('apps', t('settings.tab.appsSum'), appSum.value, (v) =>
-      v.need ? t(v.total === 1 ? 'settings.tab.appsSumNeed.one' : 'settings.tab.appsSumNeed', { n: v.total, m: v.need }) : t(v.total === 1 ? 'settings.tab.appsSumOn.one' : 'settings.tab.appsSumOn', { n: v.total }),
+    summary: summarize<{ total: number; need: number }>(
+      'apps',
+      t('settings.tab.appsSum'),
+      appSummary.value,
+      (v) => v.need
+        ? t(v.total === 1 ? 'settings.tab.appsSumNeed.only' : v.need === 1 ? 'settings.tab.appsSumNeed.one' : 'settings.tab.appsSumNeed', { n: v.total, m: v.need })
+        : t(v.total === 1 ? 'settings.tab.appsSumOn.one' : 'settings.tab.appsSumOn', { n: v.total }),
+      true,
     ),
   },
   {
