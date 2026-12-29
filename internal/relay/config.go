@@ -116,6 +116,7 @@ type Config struct {
 	pluginConfigKeys     map[string][]string
 	addonIndexURL        string
 	addonDir             string
+	addonPreloadDir      string
 	addonRunnerMode      string
 	addonRunnerURL       string
 	addonRunnerTokenFile string
@@ -947,22 +948,39 @@ func checkDaemonMinVersion(cfg *Config) error {
 	return nil
 }
 
+func addonDirWritable(dir string) bool {
+	probe, err := os.CreateTemp(dir, ".write-check-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func legacyAddonDirsWritable(legacy string) bool {
+	for _, name := range []string{"packages", "data"} {
+		dir := filepath.Join(legacy, name)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() || !addonDirWritable(dir) {
+			return false
+		}
+	}
+	return true
+}
+
 // defaultAddonDir picks the plugin data directory when KITE_ADDON_DIR is not
 // set. An existing writable <executable dir>/addons directory is kept so
-// existing deployments keep their data. A read-only directory shipped beside
-// the executable (such as the release preload folder) is skipped, and a
-// user-owned state directory is used instead.
+// existing deployments keep their data. A read-only top-level directory is
+// still kept when its existing packages/ and data/ directories are writable.
+// A read-only directory shipped beside the executable (such as the release
+// preload folder) is skipped, and a user-owned state directory is used instead.
 func defaultAddonDir(executable string) string {
 	if executable != "" {
 		legacy := filepath.Join(filepath.Dir(executable), "addons")
-		if info, err := os.Stat(legacy); err == nil && info.IsDir() {
-			probe, err := os.CreateTemp(legacy, ".write-check-*")
-			if err == nil {
-				name := probe.Name()
-				_ = probe.Close()
-				_ = os.Remove(name)
-				return legacy
-			}
+		if info, err := os.Stat(legacy); err == nil && info.IsDir() &&
+			(addonDirWritable(legacy) || legacyAddonDirsWritable(legacy)) {
+			return legacy
 		}
 	}
 	if state := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); state != "" && filepath.IsAbs(state) {
@@ -985,12 +1003,34 @@ func defaultAddonDir(executable string) string {
 	return ""
 }
 
+// defaultAddonPreloadDir returns a readable preload directory shipped beside
+// the executable when the read-only addons directory beside it was skipped.
+func defaultAddonPreloadDir(executable, addonDir string) string {
+	if executable == "" {
+		return ""
+	}
+	legacy := filepath.Join(filepath.Dir(executable), "addons")
+	if addonDir == legacy {
+		return ""
+	}
+	preload := filepath.Join(legacy, "preload")
+	if info, err := os.Stat(preload); err != nil || !info.IsDir() {
+		return ""
+	}
+	if _, err := os.ReadDir(preload); err != nil {
+		return ""
+	}
+	return preload
+}
+
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {
 	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
 	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
+	cfg.addonPreloadDir = ""
 	if cfg.addonDir == "" {
 		executable, _ := os.Executable()
 		cfg.addonDir = defaultAddonDir(executable)
+		cfg.addonPreloadDir = defaultAddonPreloadDir(executable, cfg.addonDir)
 	}
 	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
 	cfg.addonRunnerURL = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_URL", ""))
