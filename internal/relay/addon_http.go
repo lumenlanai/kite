@@ -585,14 +585,22 @@ func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([
 }
 
 // readLocalAddonArtifact looks up an administrator-placed package by digest in
-// KITE_ADDON_DIR and its preload folder; it never reads the automatic cache/.
+// KITE_ADDON_DIR, its preload folder, or the readable preload directory shipped
+// beside the executable; it never reads the automatic cache/.
 func (a *App) readLocalAddonArtifact(digest string) ([]byte, bool) {
-	if a.cfg.addonDir == "" || !addonDigest(digest) {
+	if (a.cfg.addonDir == "" && a.cfg.addonPreloadDir == "") || !addonDigest(digest) {
 		return nil, false
 	}
 	file := strings.ToLower(digest) + ".zip"
-	for _, name := range []string{file, filepath.Join("preload", file)} {
-		handle, err := os.Open(filepath.Join(a.cfg.addonDir, name))
+	paths := make([]string, 0, 3)
+	if a.cfg.addonDir != "" {
+		paths = append(paths, filepath.Join(a.cfg.addonDir, file), filepath.Join(a.cfg.addonDir, "preload", file))
+	}
+	if a.cfg.addonPreloadDir != "" {
+		paths = append(paths, filepath.Join(a.cfg.addonPreloadDir, file))
+	}
+	for _, path := range paths {
+		handle, err := os.Open(path)
 		if err != nil {
 			continue
 		}

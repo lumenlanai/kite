@@ -398,6 +398,25 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		})
 	}
 
+	t.Run("first install records daemon release", func(t *testing.T) {
+		for _, ready := range []bool{true, false} {
+			f := newHostFixture(t)
+			f.baseline(t)
+			writeFixture(t, f.data+"/state/first-install", []byte(oldVersion+"\n"), 0600)
+			if ready {
+				writeFixture(t, f.data+"/private/relay.log", []byte("电脑端自动更新已就绪：已核对 "+oldVersion+" 的更新包。\n"), 0600)
+			}
+			f.invoke(t, "kite-testenv-pull", nil)
+			want := "not_ready"
+			if ready {
+				want = "ready"
+			}
+			if receipt := f.latest(t); receipt["result"] != "installed" || receipt["tag"] != oldVersion || receipt["daemonRelease"] != want {
+				t.Fatalf("ready=%v receipt=%v", ready, receipt)
+			}
+		}
+	})
+
 	// A candidate environment has no login and no timer: one pull must end in a public answer.
 	for _, test := range []struct{ name, config, result, reason, fault string }{
 		{"candidate installed", candidate, "installed", "none", ""},
@@ -463,6 +482,9 @@ func TestPullReleaseAndRollback(t *testing.T) {
 			receipt := f.latest(t)
 			if receipt["tag"] != tag || receipt["result"] != test.result || receipt["reasonCode"] != test.reason {
 				t.Fatalf("receipt=%v events=%s", receipt, events)
+			}
+			if test.fault == "first-install" && receipt["daemonRelease"] != "ready" {
+				t.Fatalf("receipt=%v", receipt)
 			}
 			if test.result != "not_deployed" {
 				return

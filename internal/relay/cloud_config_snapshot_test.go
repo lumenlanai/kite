@@ -34,4 +34,40 @@ func testDefaultAddonDirKeepsLegacyAndFallsBackToUserState(t *testing.T) {
 	if got := defaultAddonDir(exe); got != want {
 		t.Fatalf("fallback addon dir = %q, want %q", got, want)
 	}
+	packagedRoot := t.TempDir()
+	packagedExe := filepath.Join(packagedRoot, "bin", "kite-relay")
+	packaged := filepath.Join(packagedRoot, "bin", "addons")
+	preload := filepath.Join(packaged, "preload")
+	if err := os.MkdirAll(preload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultAddonPreloadDir(packagedExe, want); got != preload {
+		t.Fatalf("read-only preload dir = %q, want %q", got, preload)
+	}
+	layoutRoot := t.TempDir()
+	layoutExe := filepath.Join(layoutRoot, "bin", "kite-relay")
+	layout := filepath.Join(layoutRoot, "bin", "addons")
+	for _, name := range []string{"packages", "data"} {
+		if err := os.MkdirAll(filepath.Join(layout, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(packaged, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(layout, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(packaged, 0o755)
+			_ = os.Chmod(layout, 0o755)
+		})
+		if got := defaultAddonDir(packagedExe); got != want {
+			t.Fatalf("read-only packaged addon dir = %q, want %q", got, want)
+		}
+		if got := defaultAddonDir(layoutExe); got != layout {
+			t.Fatalf("addon dir with writable packages and data = %q, want %q", got, layout)
+		}
+	}
 }
