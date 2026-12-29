@@ -423,12 +423,14 @@ func checkConnectContract(t *testing.T) {
 func TestManifestProtocol15TieredRules(t *testing.T) {
 	const mcp = `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}}`
 	const handler = `{"view":"main","extensions":[".abc"],"extractTool":"read"}`
-	const notify = `{"sendTool":"read","events":["authz_pending"]}`
+	const notify = `{"sendTool":"send","events":["authz_pending"]}`
 	const all = `"conversations","action_files","ops_view","ops_act","flow_runs","action_insights"`
 	parse := func(protocol, uses, permissions, handlers, notify string) (*addon.Manifest, error) {
 		return addon.Parse(fmt.Appendf(nil, `{"name":"mosaic","version":"1.0.0","extensions":{"com.lumenlan.kite":{
 			"protocol":%q,"toolPrefix":"mosaic","displayName":{"en":"Mosaic"},"description":{"zh":"拼图","en":"Mosaic"},
-			"category":"other","tools":{"read":{"risk":"read","label":{"en":"Read"}}},
+			"category":"other","tools":{"read":{"risk":"read","label":{"en":"Read"}},
+				"send":{"risk":"write","confirmWrite":true,"label":{"en":"Send"}},
+				"quiet":{"risk":"write","label":{"en":"Quiet"}},"unrated":{"label":{"en":"Unrated"}}},
 			"app":{"entry":"main","uses":[%s],"permissions":[%s],"fileHandlers":%s,
 				"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}]},
 			"notify":%s}}}`, protocol, uses, permissions, handlers, notify), []byte(mcp))
@@ -448,12 +450,27 @@ func TestManifestProtocol15TieredRules(t *testing.T) {
 		t.Fatalf("1.2 permissions: %v", err)
 	}
 	full, err := parse("1.5", ``, all, handlers(), notify)
-	if err != nil || len(full.App.Permissions) != 6 || full.Notify.TestTool != "read" ||
+	if err != nil || len(full.App.Permissions) != 6 || full.Notify.TestTool != "send" ||
 		full.App.FileHandlers[0].MaxBytes != addon.MaxFileHandlerBytes {
 		t.Fatalf("1.5 manifest: %v %+v", err, full)
 	}
 	if _, err := parse("1.5", ``, ``, handlers(), `null`); err != nil {
 		t.Fatalf("a viewer needs no tool of its own: %v", err)
+	}
+	// A later protocol is unsupported however it shapes a key.
+	for _, protocol := range []string{"1.6", "2.0"} {
+		if _, err := parse(protocol, `7`, ``, `"x"`, `[]`); !errors.Is(err, addon.ErrProtocolUnsupported) {
+			t.Fatalf("%s = %v", protocol, err)
+		}
+	}
+	// Validate holds the same version gate as Parse.
+	for _, field := range []string{"notify", "app.fileHandlers"} {
+		full.Protocol = "1.4"
+		var invalid *addon.InputError
+		if err := full.Validate(); !errors.As(err, &invalid) || invalid.Field != field {
+			t.Fatalf("Validate before 1.5: want %q, got %v", field, err)
+		}
+		full.Notify = nil
 	}
 	many := "[" + strings.Repeat(handler+",", 16) + handler + "]"
 	for _, tc := range []struct{ name, protocol, uses, permissions, handlers, notify, field string }{
@@ -471,12 +488,20 @@ func TestManifestProtocol15TieredRules(t *testing.T) {
 		{name: "repeated extension", handlers: handlers(`".abc"`, `".abc",".abc"`), field: "app.fileHandlers.0.extensions"},
 		{name: "zero bytes", handlers: handlers(`"view"`, `"maxBytes":0,"view"`), field: "app.fileHandlers.0.maxBytes"},
 		{name: "over the limit", handlers: handlers(`"view"`, `"maxBytes":52428801,"view"`), field: "app.fileHandlers.0.maxBytes"},
+		{name: "null bytes", handlers: handlers(`"view"`, `"maxBytes":null,"view"`), field: "app.fileHandlers.0.maxBytes"},
+		{name: "extension taken by another handler", handlers: "[" + handler + "," + handler + "]", field: "app.fileHandlers.1.extensions"},
+		{name: "extract tool that writes", handlers: handlers(`"read"`, `"send"`), field: "app.fileHandlers.0.extractTool"},
 		{name: "unknown extract tool", handlers: handlers(`"read"`, `"other"`), field: "app.fileHandlers.0.extractTool"},
 		{name: "no send tool", notify: `{"events":["authz_pending"]}`, field: "notify.sendTool"},
-		{name: "unknown test tool", notify: `{"sendTool":"read","testTool":"other","events":["authz_pending"]}`, field: "notify.testTool"},
-		{name: "no event", notify: `{"sendTool":"read","events":[]}`, field: "notify.events"},
-		{name: "unknown event", notify: `{"sendTool":"read","events":["other"]}`, field: "notify.events"},
-		{name: "repeated event", notify: `{"sendTool":"read","events":["authz_pending","authz_pending"]}`, field: "notify.events"},
+		{name: "send tool that reads", notify: `{"sendTool":"read","events":["authz_pending"]}`, field: "notify.sendTool"},
+		{name: "unrated send tool", notify: `{"sendTool":"unrated","events":["authz_pending"]}`, field: "notify.sendTool"},
+		{name: "send tool not asked about", notify: `{"sendTool":"quiet","events":["authz_pending"]}`, field: "notify.sendTool"},
+		{name: "test tool that reads", notify: `{"sendTool":"send","testTool":"read","events":["authz_pending"]}`, field: "notify.testTool"},
+		{name: "test tool not asked about", notify: `{"sendTool":"send","testTool":"quiet","events":["authz_pending"]}`, field: "notify.testTool"},
+		{name: "unknown test tool", notify: `{"sendTool":"send","testTool":"other","events":["authz_pending"]}`, field: "notify.testTool"},
+		{name: "no event", notify: `{"sendTool":"send","events":[]}`, field: "notify.events"},
+		{name: "unknown event", notify: `{"sendTool":"send","events":["other"]}`, field: "notify.events"},
+		{name: "repeated event", notify: `{"sendTool":"send","events":["authz_pending","authz_pending"]}`, field: "notify.events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			switch tc.uses {

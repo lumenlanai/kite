@@ -264,12 +264,20 @@ type AppFileHandler struct {
 	ExtractTool string   `json:"extractTool,omitempty"`
 }
 
-// UnmarshalJSON fills the default limit, so that a written 0 stays invalid.
+// UnmarshalJSON fills the default limit only where maxBytes is left out, so
+// that a written 0 or null stays invalid.
 func (h *AppFileHandler) UnmarshalJSON(data []byte) error {
 	type plain AppFileHandler
-	out := plain{MaxBytes: MaxFileHandlerBytes}
+	limit := int64(MaxFileHandlerBytes)
+	out := struct {
+		plain
+		MaxBytes *int64 `json:"maxBytes"`
+	}{MaxBytes: &limit}
 	err := json.Unmarshal(data, &out)
-	*h = AppFileHandler(out)
+	*h = AppFileHandler(out.plain)
+	if out.MaxBytes != nil {
+		h.MaxBytes = *out.MaxBytes
+	}
 	return err
 }
 
@@ -502,6 +510,16 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	if !pluginUnique || json.Unmarshal(pluginJSON, &p) != nil {
 		return nil, &InputError{Field: "plugin.json"}
 	}
+	// A later protocol may shape any key differently, so say it is unsupported
+	// before reading the rest.
+	var head struct {
+		Protocol string `json:"protocol"`
+	}
+	if json.Unmarshal(p.Extensions[extensionName], &head) == nil && protocolPattern.MatchString(head.Protocol) {
+		if _, supported := protocolMinor(head.Protocol); !supported {
+			return nil, ErrProtocolUnsupported
+		}
+	}
 	var m Manifest
 	m.Name, m.Version, m.Description = p.Name, p.Version, p.Description
 	extension := ignoreUnknownKeys(p.Extensions[extensionName])
@@ -699,6 +717,14 @@ func (m *Manifest) Validate() error {
 	minor, supported := protocolMinor(m.Protocol)
 	if !supported {
 		return ErrProtocolUnsupported
+	}
+	// Parse leaves these unread before 1.5; a manifest built otherwise may not
+	// carry them either.
+	if minor < 5 && m.Notify != nil {
+		return &InputError{Field: "notify"}
+	}
+	if minor < 5 && m.App != nil && len(m.App.FileHandlers) > 0 {
+		return &InputError{Field: "app.fileHandlers"}
 	}
 	if minor >= 3 {
 		if !guideText(m.Extension.Description, maxBlurbRunes) {
@@ -1016,18 +1042,25 @@ func (m *Manifest) validateFileHandlers(views map[string]bool) error {
 	if len(handlers) < 1 || len(handlers) > 16 {
 		return &InputError{Field: "app.fileHandlers"}
 	}
+	// One extension opens in one view of the app.
+	taken := make(map[string]bool)
 	for i, h := range handlers {
 		field := fmt.Sprintf("app.fileHandlers.%d.", i)
-		_, declared := m.Tools[h.ExtractTool]
+		free := func(extension string) bool {
+			ok := extensionPattern.MatchString(extension) && !taken[extension]
+			taken[extension] = true
+			return ok
+		}
 		switch {
 		case !views[h.View]:
 			return &InputError{Field: field + "view"}
-		case len(h.Extensions) < 1 || !distinct(h.Extensions, 16, extensionPattern.MatchString):
+		case len(h.Extensions) < 1 || !distinct(h.Extensions, 16, free):
 			return &InputError{Field: field + "extensions"}
 		case h.MaxBytes < 1 || h.MaxBytes > MaxFileHandlerBytes:
 			return &InputError{Field: field + "maxBytes"}
-		// A declared tool is bound to a server, so this also asks for a backend.
-		case h.ExtractTool != "" && !declared:
+		// The core calls it by itself, so it may only read. A declared tool is
+		// bound to a server, so this also asks for a backend.
+		case h.ExtractTool != "" && m.Tools[h.ExtractTool].Risk != "read":
 			return &InputError{Field: field + "extractTool"}
 		}
 	}
@@ -1042,10 +1075,15 @@ func (m *Manifest) validateNotify() error {
 	if n.TestTool == "" {
 		n.TestTool = n.SendTool
 	}
-	if _, ok := m.Tools[n.SendTool]; !ok {
+	// Both send something out, so both declare a write that is asked about.
+	sends := func(name string) bool {
+		t := m.Tools[name]
+		return t.Risk == "write" && t.ConfirmWrite
+	}
+	if !sends(n.SendTool) {
 		return &InputError{Field: "notify.sendTool"}
 	}
-	if _, ok := m.Tools[n.TestTool]; !ok {
+	if !sends(n.TestTool) {
 		return &InputError{Field: "notify.testTool"}
 	}
 	known := func(event string) bool {
