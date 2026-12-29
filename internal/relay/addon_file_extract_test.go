@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
@@ -228,5 +230,98 @@ func awaitAddonInvoke(t *testing.T, daemon *wsConn) wire.AddonInvoke {
 		case <-deadline:
 			t.Fatal("no addon.invoke reached the daemon")
 		}
+	}
+}
+
+func TestCloudAddonFileStageCallIDMatchesInvoke(t *testing.T) {
+	app, _, daemon := setupMCP(t)
+	daemon.mcpServicesCap = true
+	runner := newPluginRunner("fixture-runner-token", t.TempDir())
+	t.Cleanup(func() { _ = runner.host.Close() })
+	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+		http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+			reply := httptest.NewRecorder()
+			runner.routes().ServeHTTP(reply, r)
+			return reply.Result(), nil
+		})}})
+	tools := `{"read":{"server":"mosaic","risk":"read","label":{"en":"Read","zh":"读"}}}`
+	servers := `{"mosaic":{"type":"stdio","command":"./bin/server"}}`
+	appDecl := `,"app":{"entry":"main","uses":["read"],` +
+		`"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}},` +
+		`{"name":"doc","file":"com.lumenlan.kite/ui/doc.html","title":{"en":"Doc","zh":"文档"}}],` +
+		`"fileHandlers":[{"view":"doc","extensions":[".xyz"],"maxBytes":65536,"extractTool":"read"}]}`
+	views := map[string][]byte{
+		"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>main</p>"),
+		"com.lumenlan.kite/ui/doc.html":  []byte("<!doctype html><p>doc</p>"),
+	}
+	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"en":"Cloud reader","zh":"云端读取器"}`, addonFixtureOptions{
+		name: "cloudreader", prefix: "cloudreader", protocol: "1.5", tools: tools, servers: servers,
+		platform: addonRunnerPlatform, native: cloudPackageServer, app: appDecl, views: views,
+		zhName: "云端读取器", enName: "Cloud reader", assets: map[string][]byte{"skills/cloudreader/SKILL.md": []byte("# Reader")},
+	})
+	runner.app.addons.download = app.addons.download
+	input := addonInstallInput{Name: "cloudreader", RunOn: wire.PluginRunOn{Kind: "cloud"}, IdempotencyKey: "cloudreader"}
+	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.PreviewHash = preview.PreviewHash
+	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
+	if err != nil || installed.Plugin == nil {
+		t.Fatalf("install cloudreader: %v %+v", err, installed)
+	}
+	drain(daemon)
+	awaitAddonActive(t, app, installed.Plugin.InstallID)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	now := time.Now().UTC()
+	task := AgentTask{ID: "tk_cloud_extract", Owner: "user-alice", Codename: "云端提取", State: actionStateActive, CreatedAt: now, UpdatedAt: now}
+	if err := app.tasks.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = app.addons.db.Exec("DELETE FROM agent_task_docs WHERE task_id=?", task.ID)
+		_, _ = app.addons.db.Exec("DELETE FROM agent_tasks WHERE id=?", task.ID)
+	})
+	for path, body := range map[string]string{"报告/a.xyz": "hello cloud file", "报告/notes.md": "must not reach the extractor"} {
+		if _, err := app.dossier.PutDoc(ctx, ActionDocPut{Owner: "user-alice", TaskID: task.ID, Path: path, Kind: "report",
+			Content: []byte(body), WriterKind: "session", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install, err := app.addons.getInstall(ctx, installed.Plugin.InstallID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := withAddonExtractCaller(ctx, addonExtractCaller{Member: "user-alice"})
+	// Path B still refuses an undeclared extension on the action-file branch.
+	bad := addonDispatch{install: install, manifest: manifest, definition: manifest.Tools["read"],
+		call: opsCall{ID: "ops-bad", Member: "user-alice"}, tool: "read",
+		args: json.RawMessage(`{"source":"action_file","actionId":"tk_cloud_extract","path":"报告/notes.md","version":0}`),
+		meta: map[string]any{"com.lumenlan.kite/callId": "ops-bad"}, timeout: 30}
+	if _, matched, err := app.prepareAddonToolFile(caller, bad); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
+		t.Fatalf("action-file .md extension should be rejected: matched=%v err=%v", matched, err)
+	}
+	// Path B valid action file runs the real invokeLocalAddon -> runner stage-file + /v1/run chain.
+	d := addonDispatch{install: install, manifest: manifest, definition: manifest.Tools["read"],
+		call: opsCall{ID: "ops-call", Member: "user-alice"}, tool: "read",
+		args: json.RawMessage(`{"source":"action_file","actionId":"tk_cloud_extract","path":"报告/a.xyz","version":0}`),
+		meta: map[string]any{"com.lumenlan.kite/callId": "ops-call"}, timeout: 30}
+	attempt := app.dispatchAddonTool(caller, d, mcpCredential{}, mcpBinding{})
+	if attempt.err != nil {
+		t.Fatalf("cloud extract call failed: %v", attempt.err)
+	}
+	if !strings.Contains(string(attempt.safe), "from the platform package") {
+		t.Fatalf("cloud extract result did not reach plugin: %s", attempt.safe)
+	}
+	runner.stagedMu.Lock()
+	staged := len(runner.staged)
+	runner.stagedMu.Unlock()
+	if staged != 0 {
+		t.Fatalf("staged file left after run: %d", staged)
 	}
 }

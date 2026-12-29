@@ -12,7 +12,13 @@ import { kite } from '../api/ws'
 import { locale } from '../i18n'
 import { installTestAuth } from '../test/auth.fixture'
 import type { FileReadResponse } from '../wire/events'
+import { useAppsStore } from '../stores/apps'
 import FilePreview from './FilePreview.vue'
+
+vi.mock('../api/plugins', async (orig) => ({
+  ...(await orig<typeof import('../api/plugins')>()),
+  previewAppForExt: vi.fn(async () => null),
+}))
 
 const FIX = resolve(__dirname, '../test/fixtures/preview')
 const sample = (name: string) => new Uint8Array(readFileSync(resolve(FIX, name)))
@@ -38,6 +44,7 @@ const SLOW = 30_000
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  useAppsStore().setPlugins([])
   locale.value = 'zh'
   if (!URL.createObjectURL) Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} })
 })

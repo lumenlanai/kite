@@ -78,7 +78,7 @@ func TestStageDaemonAddonFile(t *testing.T) {
 	defer server.Close()
 	l.httpBase = server.URL
 	download := invoke
-	download.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", MaxBytes: 1024, SHA256: digest}
+	download.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", Size: int64(len(data)), MaxBytes: 1024, SHA256: digest}
 	meta, size, cleanup, err = l.stageDaemonAddonFile(t.Context(), h, download, download.Meta)
 	if err != nil || size != int64(len(data)) {
 		t.Fatalf("download: %v size=%d", err, size)
@@ -91,13 +91,31 @@ func TestStageDaemonAddonFile(t *testing.T) {
 		t.Fatal("download cleanup left file")
 	}
 	bad := download
-	bad.File = &wire.AddonFile{GetURL: server.URL + "/redirect", Name: "a.xyz", MaxBytes: 1024, SHA256: digest}
+	bad.File = &wire.AddonFile{GetURL: server.URL + "/redirect", Name: "a.xyz", Size: int64(len(data)), MaxBytes: 1024, SHA256: digest}
 	if _, _, _, err := l.stageDaemonAddonFile(t.Context(), h, bad, bad.Meta); err == nil {
 		t.Fatal("redirected download was accepted")
 	}
 	wrong := download
-	wrong.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", MaxBytes: 1024, SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}
+	wrong.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", Size: int64(len(data)), MaxBytes: 1024, SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}
 	if _, _, _, err := l.stageDaemonAddonFile(t.Context(), h, wrong, wrong.Meta); err == nil {
 		t.Fatal("download digest mismatch accepted")
+	}
+	noDigest := download
+	noDigest.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", Size: int64(len(data)), MaxBytes: 1024}
+	if _, _, _, err := l.stageDaemonAddonFile(t.Context(), h, noDigest, noDigest.Meta); err == nil {
+		t.Fatal("download without SHA-256 accepted")
+	}
+	wrongSize := download
+	wrongSize.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", Size: int64(len(data) + 1), MaxBytes: 1024, SHA256: digest}
+	if _, _, _, err := l.stageDaemonAddonFile(t.Context(), h, wrongSize, wrongSize.Meta); err == nil {
+		t.Fatal("download with wrong size accepted")
+	}
+	// An external plain-http URL is refused even when loopback/private dialing
+	// would otherwise be allowed by test transports.
+	l.httpBase = "https://kite.example"
+	external := download
+	external.File = &wire.AddonFile{GetURL: server.URL + "/file", Name: "a.xyz", Size: int64(len(data)), MaxBytes: 1024, SHA256: digest}
+	if _, _, _, err := l.stageDaemonAddonFile(t.Context(), h, external, external.Meta); err == nil {
+		t.Fatal("external http download accepted")
 	}
 }

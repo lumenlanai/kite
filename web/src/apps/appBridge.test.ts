@@ -54,6 +54,9 @@ describe('appBridge inline 文件预览门禁', () => {
     await ready(b)
     const init = b.inbox.find((m) => m.id === 1)!
     expect(init.result).toMatchObject({ hostContext: { displayMode: 'inline', 'com.lumenlan.kite/view': 'doc' } })
+    expect((init.result as { hostCapabilities?: Record<string, unknown> }).hostCapabilities).not.toHaveProperty('serverTools')
+    expect((init.result as { hostCapabilities?: Record<string, unknown> }).hostCapabilities).not.toHaveProperty('viewState')
+    expect(b.api.getState).not.toHaveBeenCalled()
     for (const [id, method] of [
       [2, APP_RPC_METHODS.toolsCall], [3, APP_RPC_METHODS.setViewState], [4, APP_RPC_METHODS.navigate], [5, APP_RPC_METHODS.hostOpen],
     ] as const) {
@@ -70,11 +73,17 @@ describe('appBridge inline 文件预览门禁', () => {
     b.port.postMessage({ jsonrpc: '2.0', id: 7, method: APP_RPC_METHODS.fileOpenLocal, params: { view: 'doc', name: 'a.xyz', buffer: new ArrayBuffer(2) } })
     expect((await reply(b, 7)).error?.data?.code).toBe(APP_ERROR_CODES.notAllowed)
     expect(b.onOpenLocal).not.toHaveBeenCalled()
+    // 即使 view=main，inline 也绝不把 openLocal 放给应用。
+    const inlineMain = openBridge({ displayMode: 'inline', view: 'main', fileHandlers: handlers })
+    await ready(inlineMain)
+    inlineMain.port.postMessage({ jsonrpc: '2.0', id: 8, method: APP_RPC_METHODS.fileOpenLocal, params: { view: 'doc', name: 'a.xyz', buffer: new ArrayBuffer(2) } })
+    expect((await reply(inlineMain, 8)).error?.data?.code).toBe(APP_ERROR_CODES.notAllowed)
+    expect(inlineMain.onOpenLocal).not.toHaveBeenCalled()
   })
 
   it('仅 main 视图可 openLocal：同包声明、扩展名、maxBytes 与禁递归都校验', async () => {
     const handlers: PluginFileHandler[] = [{ view: 'doc', extensions: ['.xyz'], maxBytes: 4 }]
-    const b = openBridge({ displayMode: 'inline', view: 'main', fileHandlers: handlers })
+    const b = openBridge({ displayMode: 'fullscreen', view: 'main', fileHandlers: handlers })
     await ready(b)
     const okBuffer = Uint8Array.from([1, 2, 3, 4]).buffer
     b.port.postMessage({ jsonrpc: '2.0', id: 2, method: APP_RPC_METHODS.fileOpenLocal, params: { view: 'doc', name: 'a.xyz', buffer: okBuffer } })
@@ -92,7 +101,7 @@ describe('appBridge inline 文件预览门禁', () => {
     expect((await reply(b, 5)).error).toBeTruthy()
     expect(b.onOpenLocal).toHaveBeenCalledTimes(1)
     // 递归打开自己也被拒
-    const recursive = openBridge({ displayMode: 'inline', view: 'main', fileHandlers: [{ view: 'main', extensions: ['.xyz'], maxBytes: 4 }] })
+    const recursive = openBridge({ displayMode: 'fullscreen', view: 'main', fileHandlers: [{ view: 'main', extensions: ['.xyz'], maxBytes: 4 }] })
     await ready(recursive)
     recursive.port.postMessage({ jsonrpc: '2.0', id: 2, method: APP_RPC_METHODS.fileOpenLocal, params: { view: 'main', name: 'a.xyz', buffer: new ArrayBuffer(3) } })
     expect((await reply(recursive, 2)).error).toBeTruthy()

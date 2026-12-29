@@ -9,6 +9,7 @@ import { createAppBridge, type AppBridge, type BridgeStatus } from '../../apps/a
 import { hostStyleVariables, readDocumentThemeVar } from '../../apps/hostStyles'
 import { useThemeStore } from '../../stores/theme'
 import { useLinkGateStore } from '../../stores/linkGate'
+import { limitFrames } from '../../apps/frameLimit'
 import type { PluginFileHandler } from '../../wire/plugins'
 
 const props = defineProps<{
@@ -53,7 +54,8 @@ function teardown() {
 
 function fail(code: string, mine: number) {
   if (mine !== generation.value) return
-  clearTimer()
+  teardown()
+  src.value = ''
   loading.value = false
   emit('failed', code || 'failed')
 }
@@ -126,12 +128,6 @@ function attach(el: HTMLIFrameElement | null) {
       emit('ready')
     },
     onFileFailed: (code) => fail(code, mine),
-    onOpenLocal: (file) => {
-      if (mine !== generation.value) return
-      const handler = (props.fileHandlers ?? []).find((item) => item.view === file.view)
-      const bytes = new Uint8Array(file.buffer)
-      void openView(file.view, bytes, handler?.maxBytes ?? props.maxBytes, file.name)
-    },
   })
 }
 
@@ -148,6 +144,11 @@ async function openView(view: string, bytes: Uint8Array, maxBytes: number, name:
   try {
     ticket = await appsApi.openView(props.installId, view)
   } catch {
+    if (mine === generation.value) fail('failed', mine)
+    return
+  }
+  if (mine !== generation.value) return
+  if (!(await limitFrames())) {
     if (mine === generation.value) fail('failed', mine)
     return
   }

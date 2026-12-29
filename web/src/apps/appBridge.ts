@@ -179,16 +179,20 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
   }
 
   async function initialize(id: number | string) {
+    const inline = o.displayMode === 'inline'
     let viewState: unknown = null
-    try {
-      viewState = (await o.api.getState(o.installId, o.view)).state ?? null
-      canSaveState = true
-    } catch {
-      // 读私有存储失败：不宣告 viewState 能力，免得应用覆盖它没看见的状态。
+    if (!inline) {
+      try {
+        viewState = (await o.api.getState(o.installId, o.view)).state ?? null
+        canSaveState = true
+      } catch {
+        // 读私有存储失败：不宣告 viewState 能力，免得应用覆盖它没看见的状态。
+      }
     }
     if (closed) return
-    const capabilities: Record<string, unknown> = { serverTools: {}, openLinks: {}, logging: {} }
-    if (canSaveState) capabilities.viewState = { maxBytes: 65536 }
+    const capabilities: Record<string, unknown> = inline
+      ? { openLinks: {}, logging: {} }
+      : { serverTools: {}, openLinks: {}, logging: {}, ...(canSaveState ? { viewState: { maxBytes: 65536 } } : {}) }
     reply(id, {
       protocolVersion: '2026-01-26',
       hostInfo: { name: 'kite', version: o.hostVersion },
@@ -245,7 +249,7 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
       return
     }
     const inlineAllowed = m.method === APP_RPC_METHODS.openLink || m.method === APP_RPC_METHODS.fileReady ||
-      m.method === APP_RPC_METHODS.fileFailed || m.method === APP_RPC_METHODS.fileOpenLocal
+      m.method === APP_RPC_METHODS.fileFailed
     if (inline && !inlineAllowed) {
       fail(id, APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
       return

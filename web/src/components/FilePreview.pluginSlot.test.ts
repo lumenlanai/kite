@@ -106,4 +106,20 @@ describe('FilePreview 文件处理应用扩展槽', () => {
     expect(w.find('[data-testid="preview-fallback-retry"]').exists()).toBe(false)
     expect(w.find('[data-testid="preview-fallback-download"]').exists()).toBe(true)
   })
+  it('任意二进制扩展名（.epub）未装处理器时也按 ext 查目录并出安装卡', async () => {
+    const apps = useAppsStore()
+    apps.setPlugins([])
+    vi.mocked(previewAppForExt).mockResolvedValue({
+      name: 'epubviewer', displayName: { zh: '电子书', en: 'Ebook' }, description: { zh: '', en: '' }, category: 'other',
+      version: '1.0.0', source: 'official', app: true, fileExtensions: ['.epub'],
+    } as never)
+    const w = mount(FilePreview, {
+      props: { machineId: 'm1', root: '/ws', relPath: 'book.epub', name: 'book.epub', embedded: true },
+      global: { stubs: { AppFileView: StubView, PreviewInstallDialog: StubDialog } },
+    })
+    await vi.waitFor(() => expect(w.find('[data-testid="preview-fallback-install"]').exists()).toBe(true), { timeout: 3000 })
+    expect(previewAppForExt).toHaveBeenCalledWith('epub')
+    expect(w.get('[data-testid="preview-fallback-text"]').text()).toContain('电子书')
+  })
+
 })

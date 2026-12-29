@@ -123,7 +123,7 @@ class PortLink implements HostLink {
   private nextId = 1
   private readonly pending = new Map<number | string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
   private readonly handlers: ((method: string, params: unknown) => void)[] = []
-  private readonly queue: JsonRpcMessage[] = []
+  private readonly queue: { message: JsonRpcMessage; options?: { transfer?: Transferable[] } }[] = []
 
   constructor(private readonly parent: Window) {
     void acceptHostPort(window, parent).then((port) => {
@@ -132,7 +132,9 @@ class PortLink implements HostLink {
       transport.onclose = () => this.failAll(new KiteAppError('closed', 'app_unavailable', -32005))
       this.transport = transport
       void transport.start()
-      for (const message of this.queue.splice(0)) void transport.send(message)
+      for (const item of this.queue.splice(0)) {
+        void Promise.resolve(transport.send(item.message, item.options)).catch(() => { /* port closed before flush */ })
+      }
     })
   }
 
@@ -157,9 +159,12 @@ class PortLink implements HostLink {
   }
 
   private post(message: JsonRpcMessage, viaWindow: boolean, options?: { transfer?: Transferable[] }) {
-    if (this.transport) void this.transport.send(message, options)
-    else if (viaWindow) this.parent.postMessage(message, '*', options?.transfer ?? [])
-    else this.queue.push(message)
+    if (this.transport) {
+      void Promise.resolve(this.transport.send(message, options)).catch((error) => {
+        this.failAll(error instanceof Error ? error : new KiteAppError('closed', 'app_unavailable', -32005))
+      })
+    } else if (viaWindow) this.parent.postMessage(message, '*', options?.transfer ?? [])
+    else this.queue.push({ message, options })
   }
 
   private receive(message: JsonRpcMessage) {

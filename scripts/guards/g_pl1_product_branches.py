@@ -24,6 +24,10 @@ BRANCH = re.compile("|".join((
     rf"{LITERAL}\s*[=!]==?",
     rf"\bcase\s+(?:{QUOTE}[^\"'`]*{QUOTE}\s*,\s*)*{LITERAL}",
     rf"\b(?:EqualFold|HasPrefix|startsWith)\s*\([^)\n]*{LITERAL}",
+    # Set/array literal membership is a product branch too, even without an
+    # explicit equality operator: new Set(['docx', ...]) or ['docx'].includes(x).
+    rf"\b(?:new\s+)?Set\s*\(\s*\[[^\]\n]*{LITERAL}[^\]\n]*\]",
+    rf"\[[^\]\n]*{LITERAL}[^\]\n]*\]\s*\.\s*(?:includes|has|indexOf)\s*\(",
 )), re.IGNORECASE)
 
 

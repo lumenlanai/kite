@@ -1,6 +1,7 @@
 // 文件格式表：对话里的文件卡、气泡附件、输入框附件共用这一份。
 // 与 Go internal/wire/file_format.go 是同一张表，TestFileFormatTableMatchesWeb 逐行比对，改一处要改两处。
 import { filePreviewKindOf } from './filePreviewKind'
+import { useAppsStore } from '../stores/apps'
 
 export type FileFormat =
   | 'word' | 'sheet' | 'slides' | 'pdf' | 'markdown' | 'text' | 'archive'
@@ -67,21 +68,18 @@ export function isDelimitedFile(name: string): boolean {
   return ext === 'csv' || ext === 'tsv'
 }
 
-// 可由文件处理应用打开的新格式（未安装时打开一键安装引导）；老格式与压缩包仍只给下载。
-const APP_PREVIEW_EXTS = new Set(['docx', 'xlsx', 'pptx'])
-
-/** 这个扩展名是否由文件处理应用（而非核心内置视图）打开。 */
-export function mayPreviewViaApp(name: string): boolean {
-  return APP_PREVIEW_EXTS.has(extOf(name))
-}
-
 /**
  * 点开能不能在网页里预览：核心富预览分类认得，或是文本 / Markdown / 代码、CSV / TSV，
- * 或属于文件处理应用可以打开的扩展名。
+ * 或已安装的文件处理应用声明能打开这个扩展名。
  */
 export function previewable(name: string, format?: string): boolean {
   const f = format ? asFormat(format) : fileFormatOf(name)
-  return filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name) || APP_PREVIEW_EXTS.has(extOf(name))
+  if (filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name)) return true
+  try {
+    return !!useAppsStore().handlerForExt(extOf(name))
+  } catch {
+    return false
+  }
 }
 
 /** 能当纯文字直接读的文件（输入框附件卡的文字预览用）：文本 / Markdown / 代码 / 网页源码，以及 csv / tsv。 */

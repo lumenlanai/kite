@@ -514,7 +514,7 @@ async function restore(it: StorageFile) {
 .afl-where { align-self: flex-start; padding: 2px 6px; font-size: 12px; }
 .afl-view { min-width: 0; min-height: 0; overflow-y: auto; padding: 14px 18px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
 .afl-view--preview { overflow: hidden; display: flex; flex-direction: column; padding: 0; }
-.afl-view--preview > .afl-vhead { margin: 0; padding: 12px 18px; }
+.afl-view--preview > .afl-vhead { position: static; top: auto; margin: 0; padding: 12px 18px; }
 .afl-view--preview > :deep(.filepreview) { flex: 1 1 auto; min-height: 0; }
 .afl-vhead { position: sticky; top: -14px; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -14px -18px 12px; padding: 12px 18px; border-bottom: 1px solid var(--line-2); background: var(--paper); }
 .afl-vhead b { font-size: 14px; font-weight: 600; }
@@ -526,8 +526,6 @@ async function restore(it: StorageFile) {
 .afl-dl .wb-ico { width: 13px; height: 13px; }
 .afl-dl + .afl-ver { margin-left: 0; }
 .afl-err { margin: 0 0 10px; color: var(--danger, #d24); font-size: 12.5px; }
-.afl-img { margin: 0; }
-.afl-img img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line-2); border-radius: 8px; background: var(--paper-2); }
 .afl-ver { margin-left: auto; }
 .afl-text { font-size: 13.5px; line-height: 1.75; }
 .afl-text pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.6; }

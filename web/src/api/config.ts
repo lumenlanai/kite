@@ -153,7 +153,7 @@ function useMockNav(): boolean {
 function useMockStorage(): string {
   if (import.meta.env.PROD) return ''
   const v = new URLSearchParams(location.search).get('mockStorage') ?? ''
-  return ['over', 'unknown', 'fail', 'deerlight', 'card', 'many'].includes(v) ? v : ''
+  return ['over', 'unknown', 'fail', 'docs', 'card', 'many'].includes(v) ? v : ''
 }
 
 // ?mockCleanup=partial|exhausted|failed（仅 dev，视觉门用）：确认清理之后没清完的三种形态——partial=最后一项没成、稍后会自动再试

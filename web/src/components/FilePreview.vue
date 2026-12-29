@@ -35,7 +35,7 @@ import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
 import AppFileView from './preview/AppFileView.vue'
 import PreviewInstallDialog from './preview/PreviewInstallDialog.vue'
 import { decodeText } from '../util/textDecode'
-import { extOf, isDelimitedFile, mayPreviewViaApp } from '../util/fileFormat'
+import { extOf, isDelimitedFile, isPlainTextFile } from '../util/fileFormat'
 import { filePreviewKindOf } from '../util/filePreviewKind'
 import {
   HIGHLIGHT_MAX_BYTES,
@@ -174,6 +174,9 @@ const activeHandlerKey = computed(() => {
   const entry = activeHandlerEntry.value
   return entry ? `${entry.app.installId}|${entry.handler.view}` : ''
 })
+function needsAppLookup(name: string): boolean {
+  return extOf(name) !== '' && filePreviewKindOf(name) === '' && !isDelimitedFile(name) && !isPlainTextFile(name)
+}
 const pluginTarget = ref<{ installId: string; view: string; name: string; title: string } | null>(null)
 const pluginBytes = shallowRef<Uint8Array | null>(null)
 const pluginMaxBytes = ref(0)
@@ -378,7 +381,11 @@ function onAppFailed(code: string) {
   const map: Record<string, PreviewFailure> = {
     ooxml_unsafe_archive: 'unsafe',
     ooxml_external_link_or_macro: 'unsafe',
+    unsafe_archive: 'unsafe',
+    external_link_or_macro: 'unsafe',
     ooxml_encrypted: 'encrypted',
+    encrypted: 'encrypted',
+    encrypted_file: 'encrypted',
     corrupt_file: 'failed',
     failed_timeout: 'timeout',
     timeout: 'timeout',
@@ -440,6 +447,10 @@ async function load() {
       await loadBodyPage(generation, true)
       return
     }
+    if (!props.groupFile && !apps.loaded) {
+      await apps.load()
+      if (generation !== loadGeneration) return
+    }
     const handlerEntry = activeHandlerEntry.value
     if (handlerEntry && !props.groupFile) {
       const limit = handlerEntry.handler.maxBytes
@@ -463,7 +474,7 @@ async function load() {
       pluginBytes.value = raw.bytes
       return
     }
-    if (!props.groupFile && mayPreviewViaApp(props.name)) {
+    if (!props.groupFile && needsAppLookup(props.name)) {
       const listing = await previewAppForExt(extOf(props.name))
       if (generation !== loadGeneration) return
       if (listing) {

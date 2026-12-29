@@ -108,6 +108,7 @@ type addonDispatch struct {
 	fileHandler bool
 	fileSize    *int64
 	fileOffset  int64
+	invokeReqID string
 }
 
 // addonAttempt is how one sending went. refused means the service did not
@@ -119,6 +120,9 @@ type addonAttempt struct {
 }
 
 func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential mcpCredential, binding mcpBinding) addonAttempt {
+	if d.invokeReqID == "" {
+		d.invokeReqID = uuid.NewString()
+	}
 	if err := a.admitRecipient(ctx, d.install, d.manifest, binding); err != nil {
 		return addonAttempt{err: err}
 	}
@@ -244,8 +248,16 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 		}
 		defer clear(secrets)
 	}
+	reqID := d.invokeReqID
+	if reqID == "" {
+		if d.file != nil && d.call.ID != "" {
+			reqID = d.call.ID
+		} else {
+			reqID = uuid.NewString()
+		}
+	}
 	invoke := wire.AddonInvoke{
-		ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, PackageSha256: installPackageSHA(install, a.addonPlatform(install)),
+		ReqID: reqID, InstallID: install.ID, Version: install.Version, PackageSha256: installPackageSHA(install, a.addonPlatform(install)),
 		Server: d.definition.Server, Tool: d.tool, Arguments: d.args, Meta: metaJSON, TimeoutMs: d.timeout * 1000, File: d.file,
 	}
 	if install.RunKind == "machine" {

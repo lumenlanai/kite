@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAppsStore } from '../../stores/apps'
 import { nextTick } from 'vue'
 import { locale } from '../../i18n'
 import FileCard, { type FileCardFile } from './FileCard.vue'
@@ -10,7 +12,19 @@ const f = (over: Partial<FileCardFile> = {}): FileCardFile => ({ name: 'report.d
 const card = (state: FileCardState, file = f(), layout: 'block' | 'inline' = 'block', extra: Record<string, unknown> = {}) =>
   mount(FileCard, { props: { file, layout, state, ...extra } })
 
-beforeEach(() => { locale.value = 'zh' })
+const fileApp = {
+  installId: 'ad_file', kind: 'package', name: 'fileapp', displayName: { zh: '文件应用', en: 'Files' },
+  description: { zh: '', en: '' }, category: 'other', version: '1.0.0', source: 'official', scope: 'user', state: 'active',
+  runOn: { kind: 'cloud' }, permissions: { tools: [], hosts: [], runOptions: [] },
+  app: { views: [{ name: 'main', title: { zh: '主', en: 'Main' } }, { name: 'doc', title: { zh: '文档', en: 'Doc' } }], entry: 'main',
+    navDefault: 'shown', uses: [], opens: '/apps/fileapp',
+    fileHandlers: [{ view: 'doc', extensions: ['.docx', '.xlsx', '.pptx'], maxBytes: 4096 }] },
+} as never
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useAppsStore().setPlugins([fileApp])
+  locale.value = 'zh'
+})
 afterEach(() => { locale.value = 'zh' })
 
 describe('块卡各状态', () => {

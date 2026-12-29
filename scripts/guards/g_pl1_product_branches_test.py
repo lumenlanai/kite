@@ -35,6 +35,20 @@ func f(kind, ext string) bool {
             for word in ("docx", "pptx", "xlsx", "office"):
                 self.assertTrue(any(word in key for key in keys), (word, keys))
 
+    def test_set_and_array_literal_branches_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = """export const exts = new Set(['docx', 'pdf'])
+export const ok = ['pptx'].includes(ext)
+export const ok2 = ['office'].indexOf(name) >= 0
+"""
+            (root / "web/src/a.ts").parent.mkdir(parents=True, exist_ok=True)
+            (root / "web/src/a.ts").write_text(source, encoding="utf-8")
+            keys = [v.key for v in run(root)]
+            self.assertEqual(len(keys), 3, keys)
+            for word in ("docx", "pptx", "office"):
+                self.assertTrue(any(word in key for key in keys), (word, keys))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,12 @@ type runnerPackage struct {
 // pluginRunner keeps prepared packages. mu guards only the two maps: downloads,
 // unpacking, process start and tools/list run outside it, and concurrent
 // preparations of one key share a single attempt.
+const (
+	addonStageReadTimeout = 5 * time.Minute
+	addonStagedMaxFiles   = 64
+	addonStagedMaxBytes   = int64(256 << 20)
+)
+
 type runnerStagedFile struct {
 	installID string
 	callID    string
@@ -83,14 +89,15 @@ type runnerStagedFile struct {
 }
 
 type pluginRunner struct {
-	app       *App
-	token     string
-	host      *addonhost.Host
-	mu        sync.Mutex
-	packages  map[addonhost.Key]runnerPackage
-	preparing map[addonhost.Key]*runnerPreparation
-	stagedMu  sync.Mutex
-	staged    map[string]runnerStagedFile
+	app           *App
+	token         string
+	host          *addonhost.Host
+	mu            sync.Mutex
+	packages      map[addonhost.Key]runnerPackage
+	preparing     map[addonhost.Key]*runnerPreparation
+	stagedMu      sync.Mutex
+	staged        map[string]runnerStagedFile
+	stagedCleanup *time.Timer
 }
 
 type runnerPreparation struct {
@@ -119,6 +126,7 @@ func (r *pluginRunner) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
 		if r.authorized(w, req) {
+			r.cleanupStaged(time.Now())
 			w.Header().Set(wire.AddonRunnerCapsHeader, wire.AddonRunnerCapFetch+","+wire.AddonRunnerCapFile)
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -207,6 +215,11 @@ func (r *pluginRunner) stageFileHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
+	// The server's 10s ReadTimeout is for small JSON calls; a 50 MiB upload
+	// gets its own bounded window instead of being cut off mid-transfer.
+	if rc := http.NewResponseController(w); rc != nil {
+		_ = rc.SetReadDeadline(time.Now().Add(addonStageReadTimeout))
+	}
 	dir := filepath.Join(r.app.cfg.addonDir, "staged")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -253,27 +266,67 @@ func (r *pluginRunner) stageFileHTTP(w http.ResponseWriter, req *http.Request) {
 	id := uuid.NewString()
 	now := time.Now()
 	r.stagedMu.Lock()
+	r.cleanupStagedLocked(now)
+	var used int64
+	for _, item := range r.staged {
+		used += item.size
+	}
+	if len(r.staged) >= addonStagedMaxFiles || used+size > addonStagedMaxBytes {
+		r.stagedMu.Unlock()
+		cleanup()
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	r.staged[id] = runnerStagedFile{installID: installID, callID: callID, sha256: digest, size: size, path: tmpName, expires: now.Add(time.Minute)}
+	// poll-ok: staged file expires after one minute; stage/take/healthz also sweep immediately.
+	r.scheduleStagedCleanupLocked()
+	r.stagedMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stagedFileId": id, "sha256": digest, "size": size})
+}
+
+func (r *pluginRunner) cleanupStagedLocked(now time.Time) {
 	for key, item := range r.staged {
 		if !now.Before(item.expires) {
 			_ = os.Remove(item.path)
 			delete(r.staged, key)
 		}
 	}
-	r.staged[id] = runnerStagedFile{installID: installID, callID: callID, sha256: digest, size: size, path: tmpName, expires: now.Add(time.Minute)}
+}
+
+func (r *pluginRunner) scheduleStagedCleanupLocked() {
+	if r.stagedCleanup != nil || len(r.staged) == 0 {
+		return
+	}
+	// poll-ok: timer only bounds how long an expired staged file can stay on disk.
+	r.stagedCleanup = time.AfterFunc(time.Minute, func() {
+		now := time.Now()
+		r.stagedMu.Lock()
+		r.cleanupStagedLocked(now)
+		r.stagedCleanup = nil
+		// poll-ok: reschedule only while staged entries remain.
+		r.scheduleStagedCleanupLocked()
+		r.stagedMu.Unlock()
+	})
+}
+
+func (r *pluginRunner) cleanupStaged(now time.Time) {
+	r.stagedMu.Lock()
+	r.cleanupStagedLocked(now)
 	r.stagedMu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"stagedFileId": id, "sha256": digest, "size": size})
 }
 
 func (r *pluginRunner) takeStagedFile(id string) (runnerStagedFile, bool) {
 	r.stagedMu.Lock()
 	defer r.stagedMu.Unlock()
+	now := time.Now()
+	r.cleanupStagedLocked(now)
 	item, ok := r.staged[id]
 	if !ok {
 		return runnerStagedFile{}, false
 	}
 	delete(r.staged, id)
-	if !time.Now().Before(item.expires) {
+	if !now.Before(item.expires) {
 		_ = os.Remove(item.path)
 		return runnerStagedFile{}, false
 	}
@@ -297,7 +350,7 @@ func (r *pluginRunner) prepareInvokeFile(ctx context.Context, call wire.AddonInv
 	case f.StagedFileID != "":
 		item, ok := r.takeStagedFile(f.StagedFileID)
 		if !ok || item.installID != call.InstallID || item.callID != call.ReqID ||
-			!strings.EqualFold(item.sha256, f.SHA256) || item.size > limit || f.Size > 0 && item.size != f.Size {
+			!strings.EqualFold(item.sha256, f.SHA256) || item.size > limit || item.size != f.Size {
 			if ok {
 				_ = os.Remove(item.path)
 			}
@@ -324,8 +377,8 @@ func (r *pluginRunner) prepareInvokeFile(ctx context.Context, call wire.AddonInv
 }
 
 func (r *pluginRunner) downloadInvokeFile(ctx context.Context, f *wire.AddonFile, limit int64) (string, int64, error) {
-	if f.SHA256 != "" && !addonDigest(f.SHA256) {
-		return "", 0, errors.New("invalid file digest")
+	if f.SHA256 == "" || !addonDigest(f.SHA256) {
+		return "", 0, errors.New("missing file digest")
 	}
 	if f.Size < 0 || f.Size > limit {
 		return "", 0, errors.New("file too large")
@@ -347,7 +400,7 @@ func (r *pluginRunner) downloadInvokeFile(ctx context.Context, f *wire.AddonFile
 		return http.ErrUseLastResponse
 	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.GetURL, nil)
-	if err != nil || (req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+	if err != nil || req.URL.Scheme != "https" {
 		return "", 0, errors.New("invalid file address")
 	}
 	res, err := client.Do(req)
@@ -355,7 +408,7 @@ func (r *pluginRunner) downloadInvokeFile(ctx context.Context, f *wire.AddonFile
 		return "", 0, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK || res.ContentLength > limit {
+	if res.StatusCode != http.StatusOK || res.ContentLength > limit || res.ContentLength >= 0 && res.ContentLength != f.Size {
 		return "", 0, errors.New("file download failed")
 	}
 	dir := filepath.Join(r.app.cfg.addonDir, "staged")
@@ -373,7 +426,7 @@ func (r *pluginRunner) downloadInvokeFile(ctx context.Context, f *wire.AddonFile
 	}
 	hash := sha256.New()
 	size, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(res.Body, limit+1))
-	if err != nil || size > limit || f.Size > 0 && size != f.Size || f.SHA256 != "" && hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(f.SHA256) {
+	if err != nil || size > limit || size != f.Size || !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), f.SHA256) {
 		cleanup()
 		return "", 0, errors.New("file download invalid")
 	}

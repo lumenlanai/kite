@@ -33,6 +33,8 @@ const addonFileMaxBytes = int64(50 << 20)
 const addonExtractResultMaxBytes = 48 << 10
 
 const addonFileHandoffTTL = 60 * time.Second
+const addonFileHandoffMaxBytes = int64(128 << 20)
+const addonFileHandoffMaxEntries = 32
 
 type addonFileHandlerMatch struct {
 	install  addonInstall
@@ -159,6 +161,7 @@ type addonFileHandoff struct {
 	expires   time.Time
 	installID string
 	callID    string
+	machineID string
 	sha256    string
 }
 
@@ -167,19 +170,53 @@ type addonFileHandoffStore struct {
 	files map[string]addonFileHandoff
 }
 
-func (s *addonFileHandoffStore) add(token string, f addonFileHandoff) {
+func (s *addonFileHandoffStore) purgeLocked(now time.Time) {
+	for key, item := range s.files {
+		if !now.Before(item.expires) {
+			delete(s.files, key)
+		}
+	}
+}
+
+// add stores a single-use handoff. It fails closed when the in-memory quota
+// (entries or bytes) would be exceeded; expired entries are purged first.
+func (s *addonFileHandoffStore) add(token string, f addonFileHandoff) bool {
+	if token == "" || len(f.data) > int(addonFileHandoffMaxBytes) {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.files == nil {
 		s.files = make(map[string]addonFileHandoff)
 	}
 	now := time.Now()
-	for key, item := range s.files {
-		if !now.Before(item.expires) {
-			delete(s.files, key)
-		}
+	s.purgeLocked(now)
+	if len(s.files) >= addonFileHandoffMaxEntries {
+		return false
+	}
+	var total int64
+	for _, item := range s.files {
+		total += int64(len(item.data))
+	}
+	if total+int64(len(f.data)) > addonFileHandoffMaxBytes {
+		return false
 	}
 	s.files[token] = f
+	return true
+}
+
+func (s *addonFileHandoffStore) takeFor(token, machineID string) (addonFileHandoff, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.files[token]
+	if !ok || f.machineID == "" || f.machineID != machineID {
+		return addonFileHandoff{}, false
+	}
+	delete(s.files, token)
+	if !time.Now().Before(f.expires) {
+		return addonFileHandoff{}, false
+	}
+	return f, true
 }
 
 func (s *addonFileHandoffStore) take(token string) (addonFileHandoff, bool) {
@@ -196,20 +233,28 @@ func (s *addonFileHandoffStore) take(token string) (addonFileHandoff, bool) {
 	return f, true
 }
 
-func (a *App) storeAddonFileHandoff(install addonInstall, callID, name string, data []byte, digest string) string {
+func (a *App) storeAddonFileHandoff(install addonInstall, callID, name string, data []byte, digest string) (string, bool) {
 	token := uuid.NewString() + uuid.NewString()
 	token = strings.ReplaceAll(token, "-", "")
-	a.addonFileHandoffs.add(token, addonFileHandoff{data: bytes.Clone(data), expires: time.Now().Add(addonFileHandoffTTL),
-		installID: install.ID, callID: callID, sha256: digest})
+	machineID := install.RunMachineID.String
+	if machineID == "" || !a.addonFileHandoffs.add(token, addonFileHandoff{data: bytes.Clone(data),
+		expires: time.Now().Add(addonFileHandoffTTL), installID: install.ID, callID: callID, machineID: machineID, sha256: digest}) {
+		return "", false
+	}
 	base := ""
 	if a.cfg != nil {
 		base = strings.TrimRight(a.cfg.WebAppBaseURL, "/")
 	}
-	return base + "/v1/addon-files/" + token
+	return base + "/v1/addon-files/" + token, true
 }
 
 func (a *App) httpAddonFileHandoff(c *gin.Context) {
-	item, ok := a.addonFileHandoffs.take(c.Param("token"))
+	machine, err := a.authn.Verify(bearerToken(c.Request))
+	if err != nil || machine.MachineID == "" {
+		c.Status(http.StatusUnauthorized)
+		return
+	}
+	item, ok := a.addonFileHandoffs.takeFor(c.Param("token"), machine.MachineID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"code": "not_found"})
 		return
@@ -217,6 +262,7 @@ func (a *App) httpAddonFileHandoff(c *gin.Context) {
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "no-store")
+	c.Header("X-Kite-File-Sha256", item.sha256)
 	c.Header("Content-Length", fmt.Sprintf("%d", len(item.data)))
 	c.Status(http.StatusOK)
 	_, _ = c.Writer.Write(item.data)
@@ -265,7 +311,10 @@ func (a *App) prepareAddonFileForHost(ctx context.Context, owner string, install
 		if err := a.addonFileHostReady(ctx, install); err != nil {
 			return nil, err
 		}
-		url := a.storeAddonFileHandoff(install, callID, name, src.Bytes, digest)
+		url, ok := a.storeAddonFileHandoff(install, callID, name, src.Bytes, digest)
+		if !ok {
+			return nil, addonProblem{Code: "file_too_large"}
+		}
 		return &wire.AddonFile{GetURL: url, Name: name, Size: int64(len(src.Bytes)), MaxBytes: limit, SHA256: digest}, nil
 	case "cloud":
 		if err := a.addonFileHostReady(ctx, install); err != nil {
@@ -414,7 +463,16 @@ func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.
 		}
 		src = addonFileSource{Name: doc.Path, Bytes: doc.Content}
 	}
-	file, err := a.prepareAddonFileForHost(ctx, caller.Member, d.install, handler, d.call.ID, src)
+	// The handler only ever receives the extensions it declared. Direct calls
+	// must not be able to feed .env or other unrelated files to an extractor.
+	if !addonHandlerMatchesExt(handler, addonFileExt(src.Name)) {
+		return nil, true, addonProblem{Code: "mcp_input_invalid"}
+	}
+	callID := d.invokeReqID
+	if callID == "" {
+		callID = d.call.ID
+	}
+	file, err := a.prepareAddonFileForHost(ctx, caller.Member, d.install, handler, callID, src)
 	if err != nil {
 		return nil, true, err
 	}
@@ -483,7 +541,7 @@ func (a *App) invokeAddonExtract(ctx context.Context, req addonExtractRequest) (
 		tool: req.Handler.ExtractTool, args: req.Args,
 		meta:    map[string]any{"com.lumenlan.kite/callId": callID, "com.lumenlan.kite/locale": locale},
 		timeout: timeout, en: req.English, file: req.File, fileHandler: true,
-		fileSize: &fileSize, fileOffset: req.Offset,
+		fileSize: &fileSize, fileOffset: req.Offset, invokeReqID: callID,
 	}
 	attempt := a.dispatchAddonTool(ctx, d, mcpCredential{}, mcpBinding{})
 	if attempt.err != nil {
@@ -572,7 +630,11 @@ func redactAddonExtractJSON(raw json.RawMessage) json.RawMessage {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if dec.Decode(&value) != nil {
-		return raw
+		return redact.Bytes(raw)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return redact.Bytes(raw)
 	}
 	var walk func(any) any
 	walk = func(v any) any {
@@ -595,7 +657,7 @@ func redactAddonExtractJSON(raw json.RawMessage) json.RawMessage {
 	}
 	clean, err := json.Marshal(walk(value))
 	if err != nil {
-		return raw
+		return redact.Bytes(raw)
 	}
 	return clean
 }
@@ -658,9 +720,9 @@ func boundAddonExtractResult(raw json.RawMessage, en bool, limit int, offset int
 	if payload == "" {
 		payload = string(envelope.Structured)
 	}
-	build := func(keep string) json.RawMessage {
+	build := func(keep string, restricted, includeSource bool) json.RawMessage {
 		content := []any{}
-		if source != "" {
+		if includeSource && source != "" {
 			content = append(content, map[string]any{"type": "text", "text": source})
 		}
 		if keep != "" {
@@ -669,8 +731,23 @@ func boundAddonExtractResult(raw json.RawMessage, en bool, limit int, offset int
 		body := map[string]any{"content": content, "_meta": map[string]any{"kite/truncated": true}}
 		if structured != nil {
 			copyStructured := make(map[string]any, len(structured))
-			for k, v := range structured {
-				copyStructured[k] = v
+			if restricted {
+				// Keep only the fields the conversation preview understands so
+				// arbitrary plugin metadata cannot pierce the 48 KiB budget.
+				for _, key := range []string{"content", "format", "truncated", "textTruncated", "nextOffset", "size", "errorCode", "code"} {
+					value, ok := structured[key]
+					if !ok {
+						continue
+					}
+					if text, isString := value.(string); isString {
+						value = utf8Prefix(text, 256)
+					}
+					copyStructured[key] = value
+				}
+			} else {
+				for k, v := range structured {
+					copyStructured[k] = v
+				}
 			}
 			if _, ok := copyStructured["content"]; ok {
 				copyStructured["content"] = keep
@@ -690,18 +767,39 @@ func boundAddonExtractResult(raw json.RawMessage, en bool, limit int, offset int
 		}
 		return encoded
 	}
+	restricted := len(build("", false, true)) > limit
+	includeSource := true
+	if restricted {
+		if len(build("", true, true)) > limit {
+			includeSource = false
+		}
+		if len(build("", true, includeSource)) > limit {
+			minimal := json.RawMessage(`{"content":[],"_meta":{"kite/truncated":true}}`)
+			if len(minimal) <= limit {
+				return minimal
+			}
+			return json.RawMessage(`{}`)
+		}
+	}
 	// Binary search the longest prefix that still fits.
 	lo, hi := 0, len(payload)
 	keep := ""
 	for lo <= hi {
 		mid := (lo + hi) / 2
 		prefix := utf8Prefix(payload, mid)
-		if len(build(prefix)) <= limit {
+		if len(build(prefix, restricted, includeSource)) <= limit {
 			keep = prefix
 			lo = mid + 1
 		} else {
 			hi = mid - 1
 		}
 	}
-	return build(keep)
+	result := build(keep, restricted, includeSource)
+	if len(result) > limit {
+		if minimal := json.RawMessage(`{"content":[],"_meta":{"kite/truncated":true}}`); len(minimal) <= limit {
+			return minimal
+		}
+		return json.RawMessage(`{}`)
+	}
+	return result
 }

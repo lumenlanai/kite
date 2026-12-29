@@ -5,9 +5,11 @@ import { createPinia, setActivePinia } from 'pinia'
 import AppFileView from './AppFileView.vue'
 import { appsApi } from '../../api/apps'
 import { APP_RPC_METHODS } from '../../wire/apps'
+import { limitFrames } from '../../apps/frameLimit'
 
 const gateOpen = vi.hoisted(() => vi.fn())
 vi.mock('../../stores/linkGate', () => ({ useLinkGateStore: () => ({ open: gateOpen }) }))
+vi.mock('../../apps/frameLimit', () => ({ limitFrames: vi.fn(async () => true) }))
 
 interface Rpc { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { data?: { code?: string } } }
 afterEach(() => { vi.restoreAllMocks(); gateOpen.mockReset(); document.body.innerHTML = '' })
@@ -52,4 +54,18 @@ describe('AppFileView 内联文件视图', () => {
     w.unmount()
     await flushPromises()
   })
+  it('limitFrames 拒绝时失败且不挂 iframe', async () => {
+    setActivePinia(createPinia())
+    vi.spyOn(appsApi, 'openView').mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
+    vi.mocked(limitFrames).mockResolvedValueOnce(false)
+    const w = mount(AppFileView, {
+      props: { installId: 'ad_1', view: 'doc', name: 'a.docx', bytes: new Uint8Array([1]), maxBytes: 10, fileHandlers: [] },
+      attachTo: document.body,
+    })
+    await vi.waitFor(() => expect(w.emitted('failed')).toBeTruthy(), { timeout: 3000 })
+    expect(w.emitted('failed')![0]).toEqual(['failed'])
+    expect(document.querySelector('iframe')).toBeNull()
+    w.unmount()
+  })
+
 })
