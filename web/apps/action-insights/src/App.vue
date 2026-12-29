@@ -20,6 +20,7 @@ const loading = ref(false)
 const loadingMore = ref(false)
 const failed = ref(false)
 const permissionDenied = ref(false)
+const usageRefresh = ref(0)
 let listSeq = 0
 
 const topTabs = computed(() => [
@@ -82,8 +83,16 @@ function pickAction(action: ActionSummary) {
   selectedId.value = action.actionId
 }
 
-function openSettings() {
-  void props.app.hostOpen('app.permissions', {})
+async function openSettings() {
+  try {
+    const outcome = await props.app.hostOpen('app.permissions', {}) as { changed?: boolean } | undefined
+    if (outcome?.changed) {
+      await loadList(true)
+      usageRefresh.value += 1
+    }
+  } catch {
+    // Keep the current view when the host cannot open settings.
+  }
 }
 
 const headTitle = computed(() => t('actionInsights.title'))
@@ -117,7 +126,7 @@ onMounted(() => { void loadList(true) })
           <RetroView v-else-if="selectedAction" :app="app" :action="selectedAction" @open-settings="openSettings" />
           <KEmpty v-else :title="t('actionInsights.detail.pick')" />
         </div>
-        <UsageView v-if="usageMounted" v-show="topTab === 'usage'" :app="app" @open-settings="openSettings" />
+        <UsageView v-if="usageMounted" v-show="topTab === 'usage'" :app="app" :refresh-key="usageRefresh" @open-settings="openSettings" />
       </KMain>
     </KShell>
   </div>

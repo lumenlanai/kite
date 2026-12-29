@@ -112,8 +112,8 @@ export interface ActionLogPage {
 
 export interface UsageAmount {
   costUsd?: number | null
-  reportedCostUsd?: number
-  estimatedCostUsd?: number
+  reportedCostUsd?: number | null
+  estimatedCostUsd?: number | null
   estimateUsd?: number | null
   tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
   reasoningTokens?: number

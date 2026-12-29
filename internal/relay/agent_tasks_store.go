@@ -488,9 +488,14 @@ func (s *memAgentTaskStore) ActionInsightFacts(_ context.Context, owner string, 
 	for _, id := range taskIDs {
 		facts := actionInsightFacts{}
 		versions := s.dossier.docs[docKey(id, actionRetroPath)]
-		if len(versions) > 0 {
-			last := versions[len(versions)-1]
-			facts.HasRetroDoc = last.Owner == owner && (last.State == "" || last.State == "active")
+		var last *ActionDoc
+		for i := range versions {
+			if versions[i].Owner == owner && (last == nil || versions[i].Version > last.Version) {
+				last = &versions[i]
+			}
+		}
+		if last != nil {
+			facts.HasRetroDoc = last.State == "" || last.State == "active"
 		}
 		seen := map[string]bool{}
 		for _, lane := range s.dossier.lanes[id] {
@@ -722,9 +727,9 @@ func (s *mysqlAgentTaskStore) ActionInsightFacts(ctx context.Context, owner stri
 	for _, id := range taskIDs {
 		args = append(args, id)
 	}
-	// 1）档案表里未删除的复盘文档。
+	// 1）档案表里复盘文档的最新版本仍为 active（只认最新版本，旧版本被删不算）。
 	docArgs := append(append([]any{}, args...), actionRetroPath)
-	rows, err := s.pg.db.QueryContext(ctx, `SELECT DISTINCT task_id FROM agent_task_docs WHERE owner=? AND task_id IN (`+ph+`) AND path=? AND state='active'`, docArgs...)
+	rows, err := s.pg.db.QueryContext(ctx, `SELECT d.task_id FROM agent_task_docs d WHERE d.owner=? AND d.task_id IN (`+ph+`) AND d.path=? AND d.state='active' AND d.version=(SELECT MAX(m.version) FROM agent_task_docs m WHERE m.owner=d.owner AND m.task_id=d.task_id AND m.path=d.path)`, docArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -744,56 +749,47 @@ func (s *mysqlAgentTaskStore) ActionInsightFacts(ctx context.Context, owner stri
 		return nil, err
 	}
 	rows.Close()
-	// 2）成员/分路数：agent_task_lanes 非重复 lane_key。
-	rows, err = s.pg.db.QueryContext(ctx, `SELECT task_id, COUNT(DISTINCT lane_key) FROM agent_task_lanes WHERE owner=? AND task_id IN (`+ph+`) GROUP BY task_id`, args...)
+	// 2）一次读回该页全部成员分路：去重 lane_key 计成员/分路数，并在 Go 内存统计 must_fix 返工。
+	rows, err = s.pg.db.QueryContext(ctx, `SELECT task_id, lane_key, contract_json FROM agent_task_lanes WHERE owner=? AND task_id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
+	seenLanes := make(map[string]map[string]bool, len(taskIDs))
 	for rows.Next() {
-		var id string
-		var n int
-		if err := rows.Scan(&id, &n); err != nil {
+		var id, laneKey string
+		var raw sql.NullString
+		if err := rows.Scan(&id, &laneKey, &raw); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if f, ok := out[id]; ok {
-			f.MemberCount = n
-			out[id] = f
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	// 3）返工轮次：批量读 contract_json，在 Go 内存统计 reviews[].verdict==must_fix。
-	rows, err = s.pg.db.QueryContext(ctx, `SELECT task_id, contract_json FROM agent_task_lanes WHERE owner=? AND task_id IN (`+ph+`) AND contract_json IS NOT NULL`, args...)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var id string
-		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		var contract struct {
-			Reviews []struct {
-				Verdict string `json:"verdict"`
-			} `json:"reviews"`
-		}
-		if json.Unmarshal(raw, &contract) != nil {
+		f, ok := out[id]
+		if !ok {
 			continue
 		}
-		if f, ok := out[id]; ok {
-			for _, review := range contract.Reviews {
-				if review.Verdict == "must_fix" {
-					f.ReworkCount++
+		seen := seenLanes[id]
+		if seen == nil {
+			seen = map[string]bool{}
+			seenLanes[id] = seen
+		}
+		if !seen[laneKey] {
+			seen[laneKey] = true
+			f.MemberCount++
+		}
+		if raw.Valid {
+			var contract struct {
+				Reviews []struct {
+					Verdict string `json:"verdict"`
+				} `json:"reviews"`
+			}
+			if json.Unmarshal([]byte(raw.String), &contract) == nil {
+				for _, review := range contract.Reviews {
+					if review.Verdict == "must_fix" {
+						f.ReworkCount++
+					}
 				}
 			}
-			out[id] = f
 		}
+		out[id] = f
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()

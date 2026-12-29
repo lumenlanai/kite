@@ -113,6 +113,10 @@ func appActionInsightError(err error) error {
 	if errors.As(err, &he) && strings.TrimSpace(he.code) != "" {
 		return mcpFailure(he.code, "")
 	}
+	var storageFailure *storageFileError
+	if errors.As(err, &storageFailure) && storageFailure.Code != "" {
+		return mcpFailure(storageFailure.Code, "")
+	}
 	var addonErr addonProblem
 	if errors.As(err, &addonErr) {
 		return err

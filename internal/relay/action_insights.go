@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	actionInsightsDefaultLimit = 20
-	actionInsightsMaxLimit     = 50
+	actionInsightsDefaultLimit          = 20
+	actionInsightsMaxLimit              = 50
+	actionInsightsRestrictedScanBatches = 5
 )
 
 type actionInsightCursor struct {
@@ -107,13 +108,17 @@ func (a *App) listActionInsights(ctx context.Context, c agentCredential, raw jso
 			return nil, mcpFailure("mcp_input_invalid", "after")
 		}
 	}
+	if c.MachineMode == machineModeExhausted {
+		return actionInsightPage{Actions: []actionInsightItem{}}, nil
+	}
 	if a.tasks == nil || a.dossier == nil {
 		return nil, mcpFailure("request_unavailable", "")
 	}
-	restricted := len(c.Machines) > 0 || c.MachineMode == machineModeExhausted
+	restricted := len(c.Machines) > 0
 	ended := state == "ended"
 	page := []AgentTask{}
 	hasMore := false
+	nextAfter := ""
 	if !restricted {
 		list, err := a.tasks.ListTasksPage(ctx, c.Owner, AgentTaskPageQuery{Kind: "codename", Ended: ended, After: after, Limit: limit})
 		if err != nil {
@@ -125,31 +130,38 @@ func (a *App) listActionInsights(ctx context.Context, c agentCredential, raw jso
 		page = list
 	} else {
 		cursor := after
-		for len(page) <= limit {
+		rawExhausted := false
+		var lastScanned AgentTask
+		for batches := 0; len(page) <= limit && batches < actionInsightsRestrictedScanBatches; batches++ {
 			list, err := a.tasks.ListTasksPage(ctx, c.Owner, AgentTaskPageQuery{Kind: "codename", Ended: ended, After: cursor, Limit: limit})
 			if err != nil {
 				return nil, mcpFailure("request_unavailable", "")
 			}
 			if len(list) == 0 {
+				rawExhausted = true
 				break
+			}
+			moreRaw := len(list) > limit
+			if moreRaw {
+				list = list[:limit]
 			}
 			visible, err := a.filterActionInsightsScope(ctx, c, list)
 			if err != nil {
 				return nil, mcpFailure("request_unavailable", "")
 			}
 			page = append(page, visible...)
-			moreRaw := len(list) > limit
-			last := list[len(list)-1]
+			lastScanned = list[len(list)-1]
 			if !moreRaw {
+				rawExhausted = true
 				break
 			}
-			if len(page) > limit {
-				break
-			}
-			cursor = &cursorPos{Key: actionInsightTaskKey(last, state), ID: last.ID}
+			cursor = &cursorPos{Key: actionInsightTaskKey(lastScanned, state), ID: lastScanned.ID}
 		}
 		if len(page) > limit {
 			hasMore, page = true, page[:limit]
+		} else if !rawExhausted && lastScanned.ID != "" {
+			hasMore = true
+			nextAfter = encodeActionInsightCursor(state, actionInsightTaskKey(lastScanned, state), lastScanned.ID)
 		}
 	}
 	ids := make([]string, len(page))
@@ -173,15 +185,19 @@ func (a *App) listActionInsights(ctx context.Context, c agentCredential, raw jso
 			HasRetroDoc: f.HasRetroDoc, MemberCount: f.MemberCount, ReworkCount: f.ReworkCount,
 		})
 	}
-	if hasMore && len(page) > 0 {
+	if nextAfter == "" && hasMore && len(page) > 0 {
 		last := page[len(page)-1]
-		out.NextAfter = encodeActionInsightCursor(state, actionInsightTaskKey(last, state), last.ID)
+		nextAfter = encodeActionInsightCursor(state, actionInsightTaskKey(last, state), last.ID)
 	}
+	out.NextAfter = nextAfter
 	return out, nil
 }
 
 func (a *App) filterActionInsightsScope(ctx context.Context, c agentCredential, tasks []AgentTask) ([]AgentTask, error) {
-	if len(c.Machines) == 0 && c.MachineMode != machineModeExhausted {
+	if c.MachineMode == machineModeExhausted {
+		return []AgentTask{}, nil
+	}
+	if len(c.Machines) == 0 {
 		return tasks, nil
 	}
 	if len(tasks) == 0 {

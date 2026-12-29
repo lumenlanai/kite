@@ -4,17 +4,24 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
+const rawHtmlTag = /<\/?(?:script|style|img|image|video|audio|iframe|object|embed|svg|link|meta|source|track|form|input|button|textarea|select|option|a|div|span|p|br|hr|table|thead|tbody|tr|td|th|pre|code|blockquote|ul|ol|li|h[1-6])\b(?=\s|\/?>)[^>]*>/gi
+
 function inline(text: string): string {
-  let value = text
-    .replace(/<[^>]*>/g, '')
+  const code: string[] = []
+  let value = text.replace(/`([^`]+)`/g, (_, body: string) => {
+    const index = code.push(`<code>${escapeHtml(body)}</code>`) - 1
+    return `\u0000K${index}\u0000`
+  })
+  value = value
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-  // 此时文本仍是已转义内容，只插入固定的强调/代码标签。
-  const escaped = escapeHtml(value)
-  return escaped
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(rawHtmlTag, '')
+  // 全量转义后再插入固定标签；code span 用占位符隔离，避免 * 与 < > 破坏代码或泛型文本。
+  let escaped = escapeHtml(value)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+  escaped = escaped.replace(/\u0000K(\d+)\u0000/g, (_, index: string) => code[Number(index)] ?? '')
+  return escaped
 }
 
 export function renderMarkdown(source: string): string {

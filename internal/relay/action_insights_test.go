@@ -70,6 +70,22 @@ func callInsightList(t *testing.T, a *App, c agentCredential, args string) (acti
 	return page, nil
 }
 
+type insightTaskStoreCounter struct {
+	AgentTaskStore
+	listCalls   int
+	memberCalls int
+}
+
+func (s *insightTaskStoreCounter) ListTasksPage(ctx context.Context, owner string, q AgentTaskPageQuery) ([]AgentTask, error) {
+	s.listCalls++
+	return s.AgentTaskStore.ListTasksPage(ctx, owner, q)
+}
+
+func (s *insightTaskStoreCounter) ListMembersForTasks(ctx context.Context, owner string, taskIDs []string) (map[string][]AgentTaskMember, error) {
+	s.memberCalls++
+	return s.AgentTaskStore.ListMembersForTasks(ctx, owner, taskIDs)
+}
+
 func TestActionInsightsListRemoteIsolationCursorsAndFacts(t *testing.T) {
 	a := newTestApp()
 	owner := "userA"
@@ -313,14 +329,20 @@ func TestActionInsightsPermissionArbitrationAndBridge(t *testing.T) {
 	if len([]rune(large2.Text)) != 50 || large2.Version != large.Version {
 		t.Fatalf("large page 2: runes=%d version=%d", len([]rune(large2.Text)), large2.Version)
 	}
-	if binary := appInsightCall(t, alice, ins, "kite_read_action_doc", gin.H{"actionId": taskID, "path": "报告/二进制.bin"}); binary.Status != "failed" || binary.Code == "mcp_upstream_error" || binary.Code == "" {
+	if binary := appInsightCall(t, alice, ins, "kite_read_action_doc", gin.H{"actionId": taskID, "path": "报告/二进制.bin"}); binary.Status != "failed" || binary.Code != "doc_binary_unsupported" {
 		t.Fatalf("binary doc: %+v", binary)
+	}
+	if unpinned := appInsightCall(t, alice, ins, "kite_read_action_doc", gin.H{"actionId": taskID, "path": actionRetroPath, "offset": 1}); unpinned.Status != "failed" || unpinned.Code != "mcp_input_invalid" {
+		t.Fatalf("offset without version: %+v", unpinned)
 	}
 	files := appInsightDone[map[string]any](t, appInsightCall(t, alice, ins, "kite_list_action_files", gin.H{"actionId": taskID, "dir": "", "limit": 50}), "files")
 	for _, key := range []string{"files", "folders", "dossier"} {
 		if _, ok := files[key]; !ok {
 			t.Fatalf("files missing %s: %+v", key, files)
 		}
+	}
+	if badDir := appInsightCall(t, alice, ins, "kite_list_action_files", gin.H{"actionId": taskID, "dir": strings.Repeat("x", 256), "limit": 50}); badDir.Status != "failed" || badDir.Code != "storage_invalid_request" {
+		t.Fatalf("storage error mapping: %+v", badDir)
 	}
 	logs := appInsightDone[actionLogPage](t, appInsightCall(t, alice, ins, "kite_list_action_log", gin.H{"actionId": taskID}), "log")
 	if len(logs.Items) == 0 {
@@ -348,6 +370,14 @@ func TestActionInsightsPermissionArbitrationAndBridge(t *testing.T) {
 	setInsightChoices(t, alice, ins, gin.H{"action_insights": "deny"})
 	if got := appInsightCall(t, alice, ins, "kite_list_action_insights", gin.H{}); got.Status != "failed" || got.Code != "app_permission_required" {
 		t.Fatalf("revoked single permission: %+v", got)
+	}
+	if _, err := app.sqlDB().ExecContext(t.Context(), "UPDATE agent_task_docs SET state='trashed' WHERE task_id=? AND path=? AND version=1", taskID, actionRetroPath); err != nil {
+		t.Fatal(err)
+	}
+	local := localSessionAgent(owner, "s-lead")
+	pageAfterTrash, err := callInsightList(t, app, local, `{"state":"ended"}`)
+	if err != nil || len(pageAfterTrash.Actions) == 0 || pageAfterTrash.Actions[0].HasRetroDoc {
+		t.Fatalf("trashed latest retro doc still reported active: %+v err=%v", pageAfterTrash, err)
 	}
 }
 
@@ -452,5 +482,68 @@ func TestActionInsightsListMySQLPagination(t *testing.T) {
 		if len(second.Actions) != 5 || second.NextAfter != "" {
 			t.Fatalf("%s second: %d next=%q", state, len(second.Actions), second.NextAfter)
 		}
+	}
+}
+
+func TestActionInsightsMachineExhaustedEmptyPageAndScopeDenied(t *testing.T) {
+	a := newTestApp()
+	owner := "userA"
+	seedCodenameTask(t, a, "耗尽01")
+	counter := &insightTaskStoreCounter{AgentTaskStore: a.tasks}
+	a.tasks = counter
+	local := localSessionAgent(owner, "sLead")
+	local.MachineMode = machineModeExhausted
+	page, err := callInsightList(t, a, local, `{"state":"open"}`)
+	if err != nil || len(page.Actions) != 0 || page.NextAfter != "" {
+		t.Fatalf("exhausted list: page=%+v err=%v", page, err)
+	}
+	if counter.listCalls != 0 || counter.memberCalls != 0 {
+		t.Fatalf("exhausted executed store queries: list=%d member=%d", counter.listCalls, counter.memberCalls)
+	}
+	emptyApp := newTestApp()
+	emptyApp.tasks, emptyApp.dossier = nil, nil
+	out, err := emptyApp.listActionInsights(t.Context(), local, json.RawMessage(`{}`))
+	page0, ok := out.(actionInsightPage)
+	if err != nil || !ok || len(page0.Actions) != 0 || page0.NextAfter != "" {
+		t.Fatalf("exhausted short-circuit: page=%+v err=%v", out, err)
+	}
+	task := AgentTask{ID: "tk_x", Owner: owner}
+	if got, err := a.filterActionInsightsScope(t.Context(), local, []AgentTask{task}); err != nil || len(got) != 0 {
+		t.Fatalf("exhausted filter: %+v err=%v", got, err)
+	}
+	noScope := localSessionAgent(owner, "sLead")
+	noScope.Scopes = []string{"sessions.write"}
+	if a.agentToolPermitted(noScope, sessiontools.ListActionInsights) {
+		t.Fatal("missing machines.read scope was permitted")
+	}
+	if _, err := a.agentToolCall(t.Context(), noScope, sessiontools.ListActionInsights, json.RawMessage(`{}`)); err == nil || err.Error() != "scope_denied" {
+		t.Fatalf("missing machines.read call: %v", err)
+	}
+}
+
+func TestActionInsightsRestrictedPaginationBounded(t *testing.T) {
+	a := newTestApp()
+	owner := "user-restricted"
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 40; i++ {
+		seedInsightTask(t, a, owner, fmt.Sprintf("限%02d", i), true, base.Add(time.Duration(i)*time.Minute))
+	}
+	counter := &insightTaskStoreCounter{AgentTaskStore: a.tasks}
+	a.tasks = counter
+	local := localSessionAgent(owner, "s-lead")
+	local.Machines = []string{"m-not-present"}
+	page, err := callInsightList(t, a, local, `{"limit":5}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter.listCalls != 5 || len(page.Actions) != 0 || page.NextAfter == "" {
+		t.Fatalf("restricted scan: listCalls=%d actions=%d next=%q", counter.listCalls, len(page.Actions), page.NextAfter)
+	}
+	rest, err := callInsightList(t, a, local, `{"limit":5,"after":`+mustJSON(t, page.NextAfter)+`}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter.listCalls != 8 || len(rest.Actions) != 0 || rest.NextAfter != "" {
+		t.Fatalf("restricted continuation: listCalls=%d actions=%d next=%q", counter.listCalls, len(rest.Actions), rest.NextAfter)
 	}
 }

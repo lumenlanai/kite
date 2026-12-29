@@ -12,6 +12,7 @@ const h = {
   opens: [] as { target: string; [key: string]: unknown }[],
   replies: {} as Record<string, (args: Record<string, unknown>) => unknown>,
   errors: {} as Record<string, KiteAppError>,
+  openChanged: false,
 }
 let page: VueWrapper | undefined
 const ok = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
@@ -27,7 +28,7 @@ function fakeHost(): HostLink {
       if (method === 'ui/initialize') return { hostContext: { theme: 'light', locale: 'zh-CN' } }
       if (method === 'kite/host.open') {
         h.opens.push(body as { target: string })
-        return { changed: false }
+        return { changed: h.openChanged }
       }
       if (method !== 'tools/call') return {}
       const name = body.name as string
@@ -64,16 +65,16 @@ function retroFacts(over: Partial<RetroFacts> = {}): RetroFacts {
 function usage(args: Record<string, unknown>): UsageReport {
   const dim = Array.isArray(args.groupBy) ? String(args.groupBy[0] ?? 'model') : 'model'
   const rows = dim === 'action'
-    ? [{ group: { action: '拆分一批 tk_action_1' }, reportedCostUsd: 1, estimatedCostUsd: 0.2, estimateUsd: 1.4, tokens: { input: 10 }, calls: 2 }]
+    ? [{ group: { action: '拆分一批 tk_action_1' }, costUsd: 1.2, reportedCostUsd: 1, estimatedCostUsd: 0.2, estimateUsd: 1.4, tokens: { input: 10 }, calls: 2 }]
     : dim === 'role'
-      ? [{ group: { role: 'host' }, reportedCostUsd: 1, estimatedCostUsd: 0.2, estimateUsd: 1.4, tokens: { input: 10 }, calls: 2 }]
+      ? [{ group: { role: 'host' }, costUsd: 1.2, reportedCostUsd: 1, estimatedCostUsd: 0.2, estimateUsd: 1.4, tokens: { input: 10 }, calls: 2 }]
       : [
-          { group: { model: 'claude-sonnet' }, modelLabel: 'Claude Sonnet', reportedCostUsd: 1.2, estimatedCostUsd: 0.4, estimateUsd: 1.8, tokens: { input: 100, output: 20 }, calls: 3 },
-          { group: { model: 'raw-model-key' }, reportedCostUsd: 0.03, estimatedCostUsd: 0.05, estimateUsd: 0.1, tokens: { input: 10 }, calls: 1 },
+          { group: { model: 'claude-sonnet' }, modelLabel: 'Claude Sonnet', costUsd: 1.6, reportedCostUsd: 1.2, estimatedCostUsd: 0.4, estimateUsd: 1.8, tokens: { input: 100, output: 20 }, calls: 3 },
+          { group: { model: 'raw-model-key' }, costUsd: 0.08, reportedCostUsd: 0.03, estimatedCostUsd: 0.5, estimateUsd: 0.1, tokens: { input: 10 }, calls: 1 },
         ]
   return {
     from: String(args.from), to: String(args.to), groupBy: [dim], priceVersion: '2026.12', actions: 2,
-    total: { reportedCostUsd: 1.23, estimatedCostUsd: 0.45, estimateUsd: 1.9, unpricedModels: [{ model: 'raw-unpriced-key' }], tokens: { input: 110, output: 20 }, calls: 4, turns: 2 },
+    total: { costUsd: 1.68, reportedCostUsd: 1.23, estimatedCostUsd: 0.45, estimateUsd: 1.9, unpricedModels: [{ model: 'raw-unpriced-key' }], tokens: { input: 110, output: 20 }, calls: 4, turns: 2 },
     rows, prices: [], notes: [],
   }
 }
@@ -85,7 +86,7 @@ async function openApp() {
   return page
 }
 const callsOf = (name: string) => h.calls.filter((c) => c.name === name)
-afterEach(() => { page?.unmount(); page = undefined; h.calls = []; h.opens = []; h.replies = {}; h.errors = {}; setLocale('zh') })
+afterEach(() => { page?.unmount(); page = undefined; h.calls = []; h.opens = []; h.replies = {}; h.errors = {}; h.openChanged = false; setLocale('zh') })
 
 it('首屏只发一次已结束列表，零预取；切进行中只发对应 state', async () => {
   await openApp()
@@ -127,7 +128,7 @@ it('点选行动才拉复盘事实与原文；缺复盘原文显示友好空态�
 it('复盘 Markdown 阻断原始 HTML、外链图片与媒体资源', async () => {
   h.replies.kite_read_action_doc = () => ({
     path: '报告/复盘.md', version: 1, offset: 0, totalRunes: 100, truncated: false,
-    text: '# 结论\n<img src="https://evil.test/a.png">\n![图](https://evil.test/b.png)\n<script>alert(1)</script>\n**通过**\n[链接](https://evil.test/c)',
+    text: '# 结论\n<img src="https://evil.test/a.png">\n![图](https://evil.test/b.png)\n<script>alert(1)</script>\n**通过**\n[链接](https://evil.test/c)\n泛型 Array<string, number> 与 1 < 2 及 Array<a, b> 保留\n`a < b && **not bold**`',
   })
   await openApp()
   await page!.get('[data-testid="ai-action"]').trigger('click')
@@ -139,6 +140,11 @@ it('复盘 Markdown 阻断原始 HTML、外链图片与媒体资源', async () =
   expect(md.html()).not.toContain('<script')
   expect(md.html()).not.toContain('evil.test')
   expect(md.html()).toContain('<strong>通过</strong>')
+  expect(md.text()).toContain('Array<string, number>')
+  expect(md.text()).toContain('1 < 2')
+  expect(md.text()).toContain('Array<a, b>')
+  expect(md.get('code').text()).toBe('a < b && **not bold**')
+  expect(md.find('code em').exists()).toBe(false)
 })
 
 it('档案文件与行动动态切到页签才懒加载，点文件走 host.open action.file', async () => {
@@ -237,9 +243,12 @@ it('复盘原文按固定版本续页；行动不可用时提示重新选择', a
   await openApp()
   await page!.get('[data-testid="ai-action"]').trigger('click')
   await flushPromises()
-  await page!.get('[data-testid="ai-doc-more"]').trigger('click')
+  const more = page!.get('[data-testid="ai-doc-more"]')
+  expect(more.text()).toBe('继续读取')
+  await Promise.all([more.trigger('click'), more.trigger('click')])
   await flushPromises()
   const docs = callsOf('kite_read_action_doc')
+  expect(docs).toHaveLength(2)
   expect(docs[1].args).toEqual({ actionId: 'tk_a1', path: '报告/复盘.md', version: 3, offset: 3 })
   expect(page!.get('[data-testid="ai-markdown"]').text()).toBe('前半段后半段')
   page!.unmount()
@@ -250,4 +259,157 @@ it('复盘原文按固定版本续页；行动不可用时提示重新选择', a
   await page!.get('[data-testid="ai-action"]').trigger('click')
   await flushPromises()
   expect(page!.get('[data-testid="ai-retro"]').text()).toContain('这条行动已不可用')
+})
+
+it('费用页缺省/空值成本显 —，绝不伪造 $0.00，且区分实付/估算/不可用', async () => {
+  let release!: (value: UsageReport) => void
+  h.replies.kite_get_usage_report = () => new Promise<UsageReport>((resolve) => { release = resolve })
+  await openApp()
+  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-usage"]').text()).not.toContain('$0.00')
+  expect(page!.get('[data-testid="usage-reported"]').text()).toContain('—')
+  expect(page!.get('[data-testid="usage-estimated"]').text()).toContain('—')
+  expect(page!.get('[data-testid="usage-full"]').text()).toContain('—')
+  release({
+    from: '2026-11-29T00:00:00.000Z', to: '2026-12-29T00:00:00.000Z', groupBy: ['model'], priceVersion: '2026.12', actions: 3,
+    total: { costUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0, estimateUsd: null, tokens: {}, calls: 1, unpricedModels: [{ model: 'raw-unpriced', modelLabel: '未定价模型甲' }] },
+    rows: [
+      { group: { model: 'raw-unpriced' }, modelLabel: '未定价模型甲', costUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0, tokens: { input: 10 }, calls: 1 },
+      { group: { model: 'reported-model' }, modelLabel: '实付模型', costUsd: 1.2, reportedCostUsd: 1.2, estimatedCostUsd: 0, tokens: { input: 1 }, calls: 1 },
+      { group: { model: 'estimated-model' }, modelLabel: '估算模型', costUsd: 0.4, reportedCostUsd: 0, estimatedCostUsd: 0.4, tokens: { input: 1 }, calls: 1 },
+    ],
+    prices: [], notes: [],
+  })
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-usage"]').text()).not.toContain('$0.00')
+  expect(page!.get('[data-testid="usage-reported"]').text()).toContain('—')
+  expect(page!.get('[data-testid="usage-estimated"]').text()).toContain('—')
+  expect(page!.get('[data-testid="usage-full"]').text()).toContain('—')
+  const rows = page!.findAll('[data-testid="ai-usage-table"] [data-testid="k-table-row"]')
+  expect(rows[0].text()).toContain('未定价模型甲')
+  expect(rows[0].text()).toContain('—')
+  expect(rows[0].text()).toContain('不可用')
+  expect(rows[1].text()).toContain('$1.20')
+  expect(rows[1].text()).toContain('实付')
+  expect(rows[2].text()).toContain('$0.40')
+  expect(rows[2].text()).toContain('估算')
+})
+
+it('费用按行动分组无代号时不回落成未知模型', async () => {
+  h.replies.kite_get_usage_report = (args) => {
+    const groupBy = Array.isArray(args.groupBy) ? args.groupBy : []
+    return groupBy[0] === 'action'
+      ? { from: '2026-11-29T00:00:00.000Z', to: '2026-12-29T00:00:00.000Z', groupBy: ['action'], priceVersion: '2026.12', total: { costUsd: null }, rows: [{ group: { action: ' tk_deadbeef' }, costUsd: null, tokens: {}, calls: 1 }], prices: [], notes: [] }
+      : usage(args)
+  }
+  await openApp()
+  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await flushPromises()
+  await page!.get('[data-testid="ai-dim-action"]').trigger('click')
+  await flushPromises()
+  const usageText = page!.get('[data-testid="ai-usage"]').text()
+  expect(usageText).toContain('未命名行动')
+  expect(usageText).not.toContain('未知模型')
+})
+
+it('行动动态 100 条按游标补齐 31..70，不丢中间记录且防重入', async () => {
+  const logs = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, kind: 'note', body: `第${i + 1}条`, at: '2026-12-29T08:00:00Z' }))
+  h.replies.kite_list_action_log = (args) => {
+    if (args.after === undefined) return { items: logs.slice(-30), earlier: true }
+    const after = Number(args.after)
+    const rest = logs.filter((item) => item.id > after)
+    const items = rest.slice(0, 30)
+    const nextAfter = rest.length > 30 ? items[items.length - 1].id : undefined
+    return { items, ...(nextAfter ? { nextAfter } : {}) }
+  }
+  await openApp()
+  await page!.get('[data-testid="ai-action"]').trigger('click')
+  await flushPromises()
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="log"]').trigger('click')
+  await flushPromises()
+  expect(page!.findAll('[data-testid="ai-log"] [data-testid="k-table-row"]')).toHaveLength(30)
+  expect(page!.get('[data-testid="ai-log-earlier"]').text()).toBe('读更早的记录')
+  const first = page!.get('[data-testid="ai-log-earlier"]')
+  await Promise.all([first.trigger('click'), first.trigger('click')])
+  await flushPromises()
+  expect(callsOf('kite_list_action_log').map((c) => c.args.after)).toEqual([undefined, 0])
+  expect(page!.findAll('[data-testid="ai-log"] [data-testid="k-table-row"]')).toHaveLength(60)
+  await page!.get('[data-testid="ai-log-earlier"]').trigger('click')
+  await flushPromises()
+  expect(callsOf('kite_list_action_log').map((c) => c.args.after)).toEqual([undefined, 0, 30])
+  expect(page!.findAll('[data-testid="ai-log"] [data-testid="k-table-row"]')).toHaveLength(90)
+  await page!.get('[data-testid="ai-log-earlier"]').trigger('click')
+  await flushPromises()
+  expect(callsOf('kite_list_action_log').map((c) => c.args.after)).toEqual([undefined, 0, 30, 60])
+  expect(page!.findAll('[data-testid="ai-log"] [data-testid="k-table-row"]')).toHaveLength(100)
+  expect(page!.find('[data-testid="ai-log-earlier"]').exists()).toBe(false)
+  const logText = page!.get('[data-testid="ai-log"]').text()
+  expect(logText).toContain('第31条')
+  expect(logText).toContain('第70条')
+})
+
+it('档案文件子目录翻页合并文件夹并去重，保留第一页子目录', async () => {
+  h.replies.kite_list_action_files = (args) => {
+    if (args.dir === 'docs' && args.after) {
+      return {
+        folders: [{ path: 'docs/b', name: 'b' }, { path: 'docs/a', name: 'a' }],
+        files: [{ path: 'docs/a.md', name: 'a.md', bytes: 3, version: 1 }, { path: 'docs/b.md', name: 'b.md', bytes: 4, version: 1 }],
+      }
+    }
+    if (args.dir === 'docs') {
+      return {
+        folders: [{ path: 'docs/a', name: 'a' }],
+        files: [{ path: 'docs/a.md', name: 'a.md', bytes: 3, version: 1 }],
+        nextAfter: 'c1',
+      }
+    }
+    return { folders: [{ path: 'docs', name: 'docs' }], files: [{ path: 'root.md', name: 'root.md', bytes: 2, version: 1 }] }
+  }
+  await openApp()
+  await page!.get('[data-testid="ai-action"]').trigger('click')
+  await flushPromises()
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="files"]').trigger('click')
+  await flushPromises()
+  await page!.findAll('[data-testid="ai-files-table"] [data-testid="k-table-row"]')[0].trigger('click')
+  await flushPromises()
+  expect(page!.findAll('[data-testid="ai-files-table"] [data-testid="k-table-row"]').map((r) => r.text())).toEqual([
+    expect.stringContaining('a'), expect.stringContaining('a.md'),
+  ])
+  const scroller = page!.get('[data-testid="ai-files-table"] [data-testid="k-table-scroll"]').element as HTMLElement
+  Object.defineProperty(scroller, 'clientHeight', { value: 100, configurable: true })
+  Object.defineProperty(scroller, 'scrollHeight', { value: 300, configurable: true })
+  Object.defineProperty(scroller, 'scrollTop', { value: 250, configurable: true })
+  await page!.get('[data-testid="ai-files-table"] [data-testid="k-table-scroll"]').trigger('scroll')
+  await flushPromises()
+  expect(callsOf('kite_list_action_files').at(-1)!.args).toEqual({ actionId: 'tk_a1', dir: 'docs', limit: 50, after: 'c1' })
+  const rows = page!.findAll('[data-testid="ai-files-table"] [data-testid="k-table-row"]').map((r) => r.text())
+  expect(rows).toHaveLength(4)
+  expect(rows.filter((r) => r.includes('a') || r.includes('a.md'))).toHaveLength(2)
+  expect(rows.some((r) => r.includes('b') && !r.includes('b.md'))).toBe(true)
+  expect(rows.some((r) => r.includes('b.md'))).toBe(true)
+})
+
+it('档案文件与行动动态页签遇到权限拒绝显示设置入口', async () => {
+  h.errors.kite_list_action_files = new KiteAppError('denied', 'app_permission_required', -32010)
+  h.errors.kite_list_action_log = new KiteAppError('denied', 'app_permission_required', -32010)
+  await openApp()
+  await page!.get('[data-testid="ai-action"]').trigger('click')
+  await flushPromises()
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="files"]').trigger('click')
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-files-permission"]').text()).toContain('前往设置开启')
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="log"]').trigger('click')
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-log-permission"]').text()).toContain('前往设置开启')
+})
+
+it('openSettings 收到 changed=true 后自动刷新列表并更新已挂载费用页', async () => {
+  h.openChanged = true
+  h.errors.kite_list_action_insights = new KiteAppError('denied', 'app_permission_required', -32010)
+  await openApp()
+  await page!.get('[data-testid="ai-open-settings"]').trigger('click')
+  await flushPromises()
+  expect(callsOf('kite_list_action_insights')).toHaveLength(2)
+  expect(h.opens).toEqual([{ target: 'app.permissions' }])
 })

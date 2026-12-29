@@ -193,8 +193,8 @@ func (a *App) agentToolPermitted(c agentCredential, name string) bool {
 
 // agentToolPermittedWith 是列工具与调用共用的判断；releaseOffered 由调用方先算好（列清单时只问一次）。
 func (a *App) agentToolPermittedWith(c agentCredential, name string, releaseOffered bool, access func(string) bool) bool {
-	if sessiontools.Canonical(name) == sessiontools.ListActionInsights {
-		return c.Source == "session" && callerSessionOf(c) != ""
+	if sessiontools.Canonical(name) == sessiontools.ListActionInsights && !(c.Source == "session" && callerSessionOf(c) != "") {
+		return false
 	}
 	if groupMethod(name) != "" && (len(c.Machines) != 0 || c.MachineMode == machineModeExhausted) {
 		return false
@@ -399,7 +399,7 @@ func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...stri
 	return out
 }
 func (a *App) agentMachineAllowed(c agentCredential, id string) bool {
-	return a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
+	return c.MachineMode != machineModeExhausted && a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
 }
 func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
 	requested := name

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { KButton, KEmpty, KFailed, KTable, type KiteApp, type KTableColumn } from '../../../../packages/kite-app-ui/src'
 import { errorCode, readTool } from '../api'
 import { locale, t } from '../i18n'
 import { formatUsd, friendlyModel, safeGroupText, unpricedNames } from '../format'
 import type { UsageAmount, UsageReport, UsageRow } from '../types'
 
-const props = defineProps<{ app: KiteApp }>()
+const props = defineProps<{ app: KiteApp; refreshKey?: number }>()
 const emit = defineEmits<{ openSettings: [] }>()
 
 type Dim = 'model' | 'action' | 'role'
@@ -65,6 +65,22 @@ function pickDim(next: Dim) {
 
 const total = computed<UsageAmount>(() => report.value?.total ?? {})
 const rows = computed<UsageRow[]>(() => report.value?.rows ?? [])
+const costsAvailable = computed(() => report.value !== null && total.value.costUsd !== null)
+function cardCost(value: number | null | undefined): string {
+  if (!costsAvailable.value) return t('actionInsights.usage.unknownValue')
+  return formatUsd(value)
+}
+type CostKind = 'reported' | 'estimated' | 'mixed' | 'unavailable'
+function rowCost(row: UsageRow): { text: string; kind: CostKind; label: string } {
+  if (row.costUsd === null || row.costUsd === undefined) {
+    return { text: t('actionInsights.usage.unknownValue'), kind: 'unavailable', label: t('actionInsights.usage.costUnavailable') }
+  }
+  const reported = typeof row.reportedCostUsd === 'number' && Number.isFinite(row.reportedCostUsd) && row.reportedCostUsd > 0
+  const estimated = typeof row.estimatedCostUsd === 'number' && Number.isFinite(row.estimatedCostUsd) && row.estimatedCostUsd > 0
+  const kind: CostKind = reported && estimated ? 'mixed' : estimated ? 'estimated' : 'reported'
+  const label = kind === 'mixed' ? t('actionInsights.usage.costMixed') : kind === 'estimated' ? t('actionInsights.usage.costEstimated') : t('actionInsights.usage.costReported')
+  return { text: formatUsd(row.costUsd), kind, label }
+}
 const columns = computed<KTableColumn[]>(() => [
   { key: 'group', label: t('actionInsights.usage.group') },
   { key: 'cost', label: t('actionInsights.usage.cost'), align: 'right', nowrap: true },
@@ -75,13 +91,15 @@ const rowData = computed(() => rows.value.map((row, index) => ({
   ...row,
   key: `${index}:${dim.value}:${JSON.stringify(row.group ?? {})}`,
   label: rowLabel(row),
-  costValue: row.costUsd ?? ((row.reportedCostUsd ?? 0) + (row.estimatedCostUsd ?? 0)),
+  cost: rowCost(row),
   tokenValue: tokenTotal(row),
   callValue: row.calls ?? 0,
 })))
 function rowLabel(row: UsageRow): string {
   if (dim.value === 'model') return friendlyModel(row.modelLabel)
-  return safeGroupText(row.group?.[dim.value], dim.value, row) || t('actionInsights.usage.unknownModel')
+  const label = safeGroupText(row.group?.[dim.value], dim.value, row)
+  if (label) return label
+  return dim.value === 'action' ? t('actionInsights.usage.unknownAction') : t('actionInsights.usage.unknownModel')
 }
 function tokenTotal(item: UsageAmount): number {
   const tk = item.tokens
@@ -93,6 +111,7 @@ const unpricedText = computed(() => {
   return t('actionInsights.usage.unpriced', { names: unpricedNames(unpriced.value).join(locale.value === 'en' ? ', ' : '、'), n: unpriced.value.length })
 })
 
+watch(() => props.refreshKey, (next, prev) => { if (next !== undefined && next !== prev) void load() })
 onMounted(() => { void load() })
 </script>
 
@@ -124,15 +143,15 @@ onMounted(() => { void load() })
       <div class="ai-cards">
         <div class="ai-card" data-testid="usage-reported">
           <span>{{ t('actionInsights.usage.reported') }}</span>
-          <b>{{ formatUsd(total.reportedCostUsd ?? 0) }}</b>
+          <b>{{ cardCost(total.reportedCostUsd) }}</b>
         </div>
         <div class="ai-card" data-testid="usage-estimated">
           <span>{{ t('actionInsights.usage.estimatedGap') }}</span>
-          <b>{{ formatUsd(total.estimatedCostUsd ?? 0) }}</b>
+          <b>{{ cardCost(total.estimatedCostUsd) }}</b>
         </div>
         <div class="ai-card" data-testid="usage-full">
           <span>{{ t('actionInsights.usage.fullEstimate') }}</span>
-          <b>{{ formatUsd(total.estimateUsd) }}</b>
+          <b>{{ cardCost(total.estimateUsd) }}</b>
           <small v-if="report?.priceVersion" data-testid="usage-price-version">{{ t('actionInsights.usage.priceVersion', { v: report.priceVersion }) }}</small>
         </div>
       </div>
@@ -140,7 +159,12 @@ onMounted(() => { void load() })
       <KTable :columns="columns" :rows="rowData" row-key="key" :data-testid="'ai-usage-table'">
         <template #empty>{{ loading && !report ? t('actionInsights.loading') : t('actionInsights.usage.empty') }}</template>
         <template #cell-group="{ row }">{{ row.label }}</template>
-        <template #cell-cost="{ row }">{{ formatUsd(row.costValue) }}</template>
+        <template #cell-cost="{ row }">
+          <span class="ai-cost-cell" :data-cost-kind="row.cost.kind">
+            <span>{{ row.cost.text }}</span>
+            <small>{{ row.cost.label }}</small>
+          </span>
+        </template>
         <template #cell-tokens="{ row }">{{ row.tokenValue }}</template>
         <template #cell-calls="{ row }">{{ row.callValue }}</template>
       </KTable>
@@ -157,6 +181,9 @@ onMounted(() => { void load() })
 .ai-card span { color: var(--k-text-3); font-size: 12.5px; }
 .ai-card b { color: var(--k-text); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ai-card small { color: var(--k-text-3); font-size: 12px; }
+.ai-cost-cell { display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 6px; }
+.ai-cost-cell small { color: var(--k-text-3); font-size: 11px; }
+.ai-cost-cell[data-cost-kind='unavailable'] small { color: var(--k-warn); }
 .ai-unpriced { flex: none; padding: 8px 12px; border: var(--k-bw) solid var(--k-warn); border-radius: 8px; background: var(--k-warn-bg); color: var(--k-warn); font-size: 12.5px; }
 .ai-usage :deep(.k-table) { flex: 1 1 auto; min-height: 0; }
 @media (max-width: 680px) {
