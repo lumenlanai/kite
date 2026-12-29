@@ -34,4 +34,17 @@ func testDefaultAddonDirKeepsLegacyAndFallsBackToUserState(t *testing.T) {
 	if got := defaultAddonDir(exe); got != want {
 		t.Fatalf("fallback addon dir = %q, want %q", got, want)
 	}
+	packagedRoot := t.TempDir()
+	packagedExe := filepath.Join(packagedRoot, "bin", "kite-relay")
+	packaged := filepath.Join(packagedRoot, "bin", "addons")
+	if err := os.MkdirAll(filepath.Join(packaged, "preload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(packaged, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(packaged, 0o755) })
+	if got := defaultAddonDir(packagedExe); got != want {
+		t.Fatalf("read-only packaged addon dir = %q, want %q", got, want)
+	}
 }

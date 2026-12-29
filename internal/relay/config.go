@@ -948,14 +948,21 @@ func checkDaemonMinVersion(cfg *Config) error {
 }
 
 // defaultAddonDir picks the plugin data directory when KITE_ADDON_DIR is not
-// set. A legacy <executable dir>/addons directory that exists is kept so
-// existing deployments keep their data. Otherwise a user-owned state directory
-// is used: the executable's directory is often read-only to the service user.
+// set. An existing writable <executable dir>/addons directory is kept so
+// existing deployments keep their data. A read-only directory shipped beside
+// the executable (such as the release preload folder) is skipped, and a
+// user-owned state directory is used instead.
 func defaultAddonDir(executable string) string {
 	if executable != "" {
 		legacy := filepath.Join(filepath.Dir(executable), "addons")
 		if info, err := os.Stat(legacy); err == nil && info.IsDir() {
-			return legacy
+			probe, err := os.CreateTemp(legacy, ".write-check-*")
+			if err == nil {
+				name := probe.Name()
+				_ = probe.Close()
+				_ = os.Remove(name)
+				return legacy
+			}
 		}
 	}
 	if state := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); state != "" && filepath.IsAbs(state) {
