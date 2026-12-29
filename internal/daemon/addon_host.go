@@ -555,6 +555,135 @@ func addonPackageHTTPS(u *url.URL) bool {
 	return u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && u.Opaque == ""
 }
 
+const addonFileMaxBytes = int64(50 << 20)
+
+func injectAddonFileMeta(meta []byte, filePath, name string, size int64) ([]byte, error) {
+	fields := map[string]json.RawMessage{}
+	if len(meta) > 0 && string(meta) != "null" {
+		if err := json.Unmarshal(meta, &fields); err != nil {
+			return nil, err
+		}
+	}
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	raw, err := json.Marshal(map[string]any{"path": filePath, "name": name, "size": size})
+	if err != nil {
+		return nil, err
+	}
+	fields[wire.AddonFileMetaKey] = raw
+	return json.Marshal(fields)
+}
+
+func (l *RelayLink) writeAddonTemp(h *daemonAddonHost, r io.Reader, limit int64, digest string) (string, int64, error) {
+	dir := filepath.Join(h.dir, "tmp")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", 0, err
+	}
+	tmp, err := os.CreateTemp(dir, ".file-*")
+	if err != nil {
+		return "", 0, err
+	}
+	path := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(path)
+	}
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(r, limit+1))
+	if err != nil || size > limit {
+		cleanup()
+		return "", 0, errors.New("addon file too large")
+	}
+	if digest != "" && !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), digest) {
+		cleanup()
+		return "", 0, errors.New("addon file digest mismatch")
+	}
+	if err := tmp.Chmod(0o400); err != nil {
+		cleanup()
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", 0, err
+	}
+	return path, size, nil
+}
+
+func (l *RelayLink) stageDaemonAddonFile(ctx context.Context, h *daemonAddonHost, invoke wire.AddonInvoke, baseMeta []byte) ([]byte, int64, func(), error) {
+	noop := func() {}
+	f := invoke.File
+	if f == nil {
+		return baseMeta, 0, noop, nil
+	}
+	if f.MaxBytes <= 0 || f.MaxBytes > addonFileMaxBytes {
+		return nil, 0, noop, errors.New("invalid file limit")
+	}
+	limit := min(f.MaxBytes, addonFileMaxBytes)
+	var filePath string
+	var size int64
+	cleanup := noop
+	switch {
+	case f.Root != "" || f.RelPath != "":
+		abs, err := resolveInWorkspaceWithPolicy(f.Root, f.RelPath, f.WorkspacePolicy)
+		if err != nil {
+			return nil, 0, noop, err
+		}
+		source, err := os.Open(abs)
+		if err != nil {
+			return nil, 0, noop, err
+		}
+		defer source.Close()
+		fi, err := source.Stat()
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() < 0 || fi.Size() > limit {
+			return nil, 0, noop, errors.New("invalid addon source file")
+		}
+		filePath, size, err = l.writeAddonTemp(h, source, limit, f.SHA256)
+		if err != nil {
+			return nil, 0, noop, err
+		}
+		cleanup = func() { _ = os.Remove(filePath) }
+	case f.GetURL != "":
+		address := f.GetURL
+		if parsed, err := url.Parse(address); err == nil && !parsed.IsAbs() {
+			if base, berr := url.Parse(l.httpBase); berr == nil && base.IsAbs() {
+				address = base.ResolveReference(parsed).String()
+			}
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil || (req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+			return nil, 0, noop, errors.New("invalid addon file address")
+		}
+		client := &http.Client{Transport: l.xferClient().Transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		res, err := client.Do(req)
+		if err != nil {
+			return nil, 0, noop, err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK || res.ContentLength > limit {
+			return nil, 0, noop, errors.New("addon file download failed")
+		}
+		filePath, size, err = l.writeAddonTemp(h, res.Body, limit, f.SHA256)
+		if err != nil {
+			return nil, 0, noop, err
+		}
+		cleanup = func() { _ = os.Remove(filePath) }
+	default:
+		return nil, 0, noop, errors.New("missing addon file source")
+	}
+	meta, err := injectAddonFileMeta(baseMeta, filePath, f.Name, size)
+	if err != nil {
+		cleanup()
+		return nil, 0, noop, err
+	}
+	return meta, size, cleanup, nil
+}
+
 func (l *RelayLink) invokeAddonPackage(ctx context.Context, h *daemonAddonHost, gen uint64, invoke wire.AddonInvoke, deadline time.Time) {
 	result := wire.AddonResult{ReqID: invoke.ReqID}
 	timeout := time.Duration(invoke.TimeoutMs) * time.Millisecond
@@ -588,6 +717,17 @@ func (l *RelayLink) invokeAddonPackage(ctx context.Context, h *daemonAddonHost, 
 		return
 	}
 	defer release()
+	fileMeta, fileSize, cleanupFile, fileErr := l.stageDaemonAddonFile(ctx, h, invoke, meta)
+	if fileErr != nil {
+		result.Code = "mcp_input_invalid"
+		l.replyAddonResult(gen, result)
+		return
+	}
+	meta = fileMeta
+	defer cleanupFile()
+	if invoke.File != nil {
+		result.FileSize = fileSize
+	}
 	var fetch *addonhost.Fetch
 	if invoke.Fetch != nil {
 		var drop func()

@@ -252,6 +252,11 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	if identity.botRunID != "" {
 		session = opsBotSessionPrefix + identity.botRunID
 	}
+	extractCaller := addonExtractCaller{Member: identity.member, SessionID: session, Machine: machine}
+	if identity.app != nil {
+		extractCaller.AppInstallID = identity.app.installID
+	}
+	ctx = withAddonExtractCaller(ctx, extractCaller)
 	if state.ops {
 		via := identity.via
 		if via == "" {
@@ -373,6 +378,13 @@ func (a *App) mcpServiceError(state *mcpServiceCallState, err error) *wire.MCPSe
 			locale = agenttext.EN
 		}
 		d.Next = agenttext.T(locale, "mcp.machine.unavailable."+d.MachineState, agenttext.P{"machine": d.Machine})
+	}
+	if d.Code == "host_outdated" {
+		locale := agenttext.ZH
+		if state.identity.en {
+			locale = agenttext.EN
+		}
+		d.Next = agenttext.T(locale, "mcp.error.host_outdated.next", nil)
 	}
 	return d
 }

@@ -3070,10 +3070,9 @@ type FileReadRequest struct {
 	ForceUpload     bool   `json:"forceUpload,omitempty"`
 	// MaxBytes lowers the normal type limit; zero keeps that limit. Oversize files are never uploaded.
 	MaxBytes int64 `json:"maxBytes,omitempty"`
-	// OfficeKinds opts into docx/xlsx/pptx; absent keeps the legacy binary response.
-	OfficeKinds bool `json:"officeKinds,omitempty"`
-	// Extract stages Office text on the machine instead of the original bytes.
-	Extract bool `json:"extract,omitempty"`
+	// RawMaxBytes asks for the original bytes regardless of built-in preview type,
+	// up to the 50 MiB addon file handoff limit. Zero keeps the built-in behavior.
+	RawMaxBytes int64 `json:"rawMaxBytes,omitempty"`
 }
 
 // FilePreviewKind 标识富预览类型。空值表示按文本、代码或二进制路径处理。
@@ -3086,9 +3085,6 @@ const (
 	FilePreviewKindHTML  = "html"
 	FilePreviewKindVideo = "video"
 	FilePreviewKindAudio = "audio"
-	FilePreviewKindDocx  = "docx"
-	FilePreviewKindXlsx  = "xlsx"
-	FilePreviewKindPptx  = "pptx"
 )
 
 const (
@@ -3111,9 +3107,6 @@ const (
 // 媒体（video/audio）**恒走旁路**，不论大小：网页要的是可拖进度条的边下边播，那需要一个浏览器能自己发
 // Range 请求的地址，而不是一坨内联 base64。所以这类响应的 ContentB64 恒空、GetURL 才是正主。
 type FileReadResponse struct {
-	Extracted     bool   `json:"extracted,omitempty"`
-	TextSize      int64  `json:"textSize,omitempty"`
-	TextTruncated bool   `json:"textTruncated,omitempty"`
 	ReqID         string `json:"reqId"`
 	MachineID     string `json:"machineId,omitempty"`
 	Status        string `json:"status"` // ok | error

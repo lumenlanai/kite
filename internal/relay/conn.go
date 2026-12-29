@@ -232,12 +232,12 @@ type wsConn struct {
 	mcpServicesCap       bool
 	conversationToolsCap bool
 	mcpEgressCap         bool
-	fileReadExtractCap   bool
 	addonHost            *wire.AddonHostHello
 	addonBootID          string
 	addonLocalCap        bool
 	addonAppCap          bool
 	addonFetchCap        bool
+	addonFileCap         bool
 	cachePutTaggingCap   bool // actual uploader supports signed x-oss-tagging, reset on each connection
 	termComposeCap       bool // 本连接 daemon 认得「把一整条草稿填进输入行、不提交」
 	endActionToolCap     bool // 本连接 daemon 的会话内工具里有 end_action

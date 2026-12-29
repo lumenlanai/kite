@@ -94,6 +94,9 @@ export interface PluginDiff {
   permissionsRemoved?: LocalText[]
   /** 更新后会缺能力的应用（只算请求者自己能看到的）。 */
   affectedApps?: PluginAffectedApp[]
+  /** 新打开或提取的文件类型 / 不再打开或提取的。 */
+  fileHandlersAdded?: PluginFileHandler[]
+  fileHandlersRemoved?: PluginFileHandler[]
 }
 
 /** 卸载的结果；keptPlugins 是应用用到、仍然装着的插件。 */

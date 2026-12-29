@@ -20,6 +20,7 @@ func (conn *wsConn) recordAddonHost(hello wire.Hello) {
 		conn.addonLocalCap = wire.HasCap(hello.Caps, wire.CapAddonLocal)
 		conn.addonAppCap = wire.HasCap(hello.Caps, wire.CapAddonApp)
 		conn.addonFetchCap = wire.HasCap(hello.Caps, wire.CapAddonFetch)
+		conn.addonFileCap = wire.HasCap(hello.Caps, wire.CapAddonFile)
 	}
 }
 

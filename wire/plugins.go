@@ -104,6 +104,10 @@ type PluginDiff struct {
 	// or no longer does. Neither widens: an upgrade allows nothing by itself.
 	PermissionsAdded   []LocalText `json:"permissionsAdded,omitempty"`
 	PermissionsRemoved []LocalText `json:"permissionsRemoved,omitempty"`
+	// FileHandlersAdded and FileHandlersRemoved say what an app opens or
+	// extracts now that it did not before.
+	FileHandlersAdded   []PluginFileHandler `json:"fileHandlersAdded,omitempty"`
+	FileHandlersRemoved []PluginFileHandler `json:"fileHandlersRemoved,omitempty"`
 	// AffectedApps are the asker's apps that would lose a tool to this update.
 	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
@@ -474,6 +478,8 @@ type AddonResult struct {
 	RetryAfterSec int             `json:"retryAfterSec,omitempty"` // with plugin_unavailable: seconds until a retry can succeed
 	// CredentialRejected: the service answered 401 to a request the host sent.
 	CredentialRejected bool `json:"credentialRejected,omitempty"`
+	// FileSize is the staged input file's size when the call carried one.
+	FileSize int64 `json:"fileSize,omitempty"`
 }
 
 type AddonStop struct {
@@ -556,7 +562,15 @@ type AddonFile struct {
 	MaxBytes     int64  `json:"maxBytes"`
 	SHA256       string `json:"sha256"`
 	Token        string `json:"token,omitempty"`
+	// Local staging for same-machine extraction: the daemon validates the
+	// workspace and works from its own copy without a network hop.
+	Root            string           `json:"root,omitempty"`
+	RelPath         string           `json:"relPath,omitempty"`
+	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 }
+
+// AddonFileMetaKey is the _meta key under which the host names the staged input file.
+const AddonFileMetaKey = "com.lumenlan.kite/file"
 
 // PluginConnectMethod is one way to connect an account. Recipients say who
 // receives the token or key: kind is kite_signs, kite_signs_third_party,

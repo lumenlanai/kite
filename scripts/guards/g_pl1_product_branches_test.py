@@ -17,5 +17,24 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual([v.key for v in run(root)], ["web/src/a.ts::if (app === 'robin') open()"])
 
 
+class OfficeKeywordsTest(unittest.TestCase):
+    def test_office_keywords_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = """package core
+func f(kind, ext string) bool {
+	if kind == "docx" { return true }
+	switch kind { case "pptx": return true }
+	if strings.EqualFold(ext, "xlsx") { return true }
+	if kind == "office" { return true }
+	return false
+}
+"""
+            (root / "core.go").write_text(source, encoding="utf-8")
+            keys = [v.key for v in run(root)]
+            for word in ("docx", "pptx", "xlsx", "office"):
+                self.assertTrue(any(word in key for key in keys), (word, keys))
+
+
 if __name__ == "__main__":
     unittest.main()

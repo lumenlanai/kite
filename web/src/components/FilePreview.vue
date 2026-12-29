@@ -8,8 +8,8 @@
 //   - html → 沙箱 iframe（srcdoc + 空 sandbox + 严格 CSP，脚本绝不执行）。
 //   - video / audio → 原生播放器，src 直接指向对象存储的预签名地址：边下边播、可拖进度条，
 //     几百 MB 的片子也不必先整份落进标签页内存（见 api/files.ts mediaPreviewUrl）。
-//   - docx / pptx / xlsx / CSV·TSV→ preview/ 下的视图，点开对应类型时才加载。
-//   - 只给下载的类型 / 超限 / 打不开 / 读错 → PreviewFallbackCard 文件卡，不预览（红线 G1）。
+//   - CSV·TSV → 核心 SheetView；其余扩展名由已装应用 fileHandlers 的视图沙箱渲染（AppFileView）。
+//   - 未装处理应用时按 ext 查一次目录给按需安装引导；只给下载的类型 / 超限 / 打不开 / 读错 → PreviewFallbackCard。
 // 文件字节统一取自 OSS；媒体用预签名 Range 地址，文本与其他预览类型共用取字节入口。
 // 编辑态：仅对可编辑（非富预览）文件开放；textarea 改内容 → 保存走 file.write（daemon 沙箱 + 原子写）→
 // 保存成功重新拉取刷新预览。
@@ -30,9 +30,12 @@ import { readGroupFileContent, type GroupFileRef } from '../api/groupFiles'
 import { readActionFileContent, type ActionFilePreview } from '../api/actionFilePreview'
 import { readConvBody } from '../api/chatData'
 import { toast } from '../composables/useToast'
+import { previewAppForExt } from '../api/plugins'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
+import AppFileView from './preview/AppFileView.vue'
+import PreviewInstallDialog from './preview/PreviewInstallDialog.vue'
 import { decodeText } from '../util/textDecode'
-import { extOf, isDelimitedFile } from '../util/fileFormat'
+import { extOf, isDelimitedFile, mayPreviewViaApp } from '../util/fileFormat'
 import { filePreviewKindOf } from '../util/filePreviewKind'
 import {
   HIGHLIGHT_MAX_BYTES,
@@ -43,13 +46,15 @@ import {
   type PreviewView,
 } from '../util/previewLimits'
 import { useFleetStore } from '../stores/fleet'
+import { useAppsStore } from '../stores/apps'
 import MarkdownRenderer from './MarkdownRenderer.vue'
 import { sanitizeHtml } from '../util/sanitizeHtml'
 import { localImageRel } from '../util/localImage'
 import { useImageZoom } from '../composables/useImageZoom'
 import { buildSandboxedHtmlDoc } from '../util/sandboxHtml'
-import { t } from '../i18n'
+import { locale, t } from '../i18n'
 import type { FileReadResponse, FilePreviewKind } from '../wire/events'
+import type { PluginListing } from '../wire/plugins'
 
 // pdf.js 体积较大，懒加载：只在真需要渲染 pdf 时才拉取该 chunk（按需分包，不撑大主包）。
 // 懒加载失败要有诚实错误块：受限环境（无 DOMMatrix 等 canvas 前置，
@@ -62,15 +67,10 @@ const PdfPreview = defineAsyncComponent({
   },
 })
 
-// Office 与表格视图：各自一个懒加载块，只在打开对应类型时才拉；加载失败落「没能打开」的文件卡。
-type OfficeKind = 'docx' | 'xlsx' | 'pptx'
-const VIEW_LOADERS: Record<OfficeKind | 'csv', () => Promise<{ default: Component }>> = {
-  docx: () => import('./preview/DocxView.vue'),
-  xlsx: () => import('./preview/SheetView.vue'),
-  pptx: () => import('./preview/PptxView.vue'),
+// CSV / TSV 表格视图：只在打开表格类文件时才拉；加载失败落「没能打开」的文件卡。
+const VIEW_LOADERS: Record<'csv', () => Promise<{ default: Component }>> = {
   csv: () => import('./preview/SheetView.vue'),
 }
-const isOfficeKind = (k: string): k is OfficeKind => k === 'docx' || k === 'xlsx' || k === 'pptx'
 
 const props = defineProps<{
   machineId?: string
@@ -161,17 +161,29 @@ const htmlRaw = ref('') // html：原始源码文本（供「源码」视图高�
 // html 视图切换：默认 source（可控、不受缺 CSS 影响、裸标签也可读）；render 切回沙箱 iframe。
 const htmlMode = ref<'source' | 'render'>('source')
 const pdfData = shallowRef<Uint8Array | null>(null) // pdf：原始字节（浅响应，避免大 TypedArray 被深代理）
-// docx / xlsx / pptx：原始字节 + 懒加载来的视图组件。
-const officeBytes = shallowRef<Uint8Array | null>(null)
 const richView = shallowRef<Component | null>(null)
 // CSV / TSV：默认表格，可切「原文」（原文才可编辑）。
 const isCsv = computed(() => !kind.value && isDelimitedFile(props.name))
 const csvMode = ref<'table' | 'source'>('table')
 const csvTable = computed(() => isCsv.value && csvMode.value === 'table' && !!richView.value)
-const richProps = computed(() => {
-  if (kind.value === 'xlsx' && officeBytes.value) return { source: { kind: 'xlsx', bytes: officeBytes.value } }
-  if (officeBytes.value) return { bytes: officeBytes.value }
-  return { source: { kind: 'csv', text: content.value, name: props.name, tsv: extOf(props.name) === 'tsv' } }
+const richProps = computed(() => ({ source: { kind: 'csv', text: content.value, name: props.name, tsv: extOf(props.name) === 'tsv' } }))
+const apps = useAppsStore()
+const activeHandlerEntry = computed(() => apps.handlerForExt(extOf(props.name)))
+const handlerChoices = computed(() => apps.handlersForExt(extOf(props.name)))
+const activeHandlerKey = computed(() => {
+  const entry = activeHandlerEntry.value
+  return entry ? `${entry.app.installId}|${entry.handler.view}` : ''
+})
+const pluginTarget = ref<{ installId: string; view: string; name: string; title: string } | null>(null)
+const pluginBytes = shallowRef<Uint8Array | null>(null)
+const pluginMaxBytes = ref(0)
+const catalogApp = ref<PluginListing | null>(null)
+const installOpen = ref(false)
+let installedRefresh = false
+const catalogTitle = computed(() => {
+  const a = catalogApp.value
+  if (!a) return ''
+  return locale.value === 'en' ? a.displayName?.en || a.name : a.displayName?.zh || a.name
 })
 const fleet = useFleetStore()
 const machineName = computed(() => {
@@ -268,18 +280,13 @@ async function loadRichPreview(resp: FileReadResponse, generation: number) {
     htmlSrcdoc.value = buildSandboxedHtmlDoc(text)
   } else if (kind.value === 'pdf') {
     pdfData.value = bytes
-  } else if (isOfficeKind(kind.value)) {
-    const view = await loadView(kind.value)
-    if (generation !== loadGeneration || !view) return
-    officeBytes.value = bytes
-    richView.value = view
   } else {
     const blob = new Blob([bytes], { type: resp.mimeType || 'application/octet-stream' })
     previewUrl.value = URL.createObjectURL(blob)
   }
 }
 
-async function loadView(view: OfficeKind | 'csv'): Promise<Component | null> {
+async function loadView(view: 'csv'): Promise<Component | null> {
   try {
     return (await VIEW_LOADERS[view]()).default
   } catch {
@@ -288,7 +295,7 @@ async function loadView(view: OfficeKind | 'csv'): Promise<Component | null> {
   }
 }
 
-// 视图自己打不开（损坏、加密、不是真的 Office 包）：落「没能打开」的文件卡；CSV 退回原文。
+// 视图自己打不开：CSV 退回原文。
 function onViewFailed(err?: unknown) {
   console.warn('[file-preview] view failed', props.name, err)
   if (isCsv.value) {
@@ -297,8 +304,90 @@ function onViewFailed(err?: unknown) {
     return
   }
   richView.value = null
-  officeBytes.value = null
   failure.value = 'failed'
+}
+
+type PluginRawResult = { bytes?: Uint8Array; failure?: PreviewFailure; failureMessage?: string; tooLarge?: number }
+
+async function readPluginRaw(limit: number, generation: number): Promise<PluginRawResult> {
+  try {
+    if (props.actionFile) {
+      const resp = await readActionFileContent(props.actionFile, props.name)
+      if (generation !== loadGeneration) return {}
+      if (resp.status !== 'ok') return { failure: 'failed', failureMessage: resp.error || '' }
+      if (resp.contentB64) return { bytes: decodeFileBytes(resp.contentB64) }
+      if (resp.mode === 'presigned' && resp.getUrl) {
+        const blob = await fetchPreviewBlob(resp)
+        return { bytes: new Uint8Array(await blob.arrayBuffer()) }
+      }
+      return { failure: 'failed' }
+    }
+    if (props.sessionFile) {
+      const resp = await readSessionFileContent(props.sessionFile.sessionId, props.sessionFile.fileRef, props.name, props.sessionFile.size)
+      if (generation !== loadGeneration) return {}
+      if (resp.status !== 'ok') return { failure: 'failed', failureMessage: resp.error || '' }
+      if (resp.contentB64) return { bytes: decodeFileBytes(resp.contentB64) }
+      if (resp.getUrl) {
+        const blob = await fetchPreviewBlob(resp)
+        return { bytes: new Uint8Array(await blob.arrayBuffer()) }
+      }
+      return { failure: 'failed' }
+    }
+    const resp = await readFileContent(props.machineId ?? '', props.root ?? '', props.relPath ?? '', { maxBytes: limit, rawMaxBytes: limit })
+    if (generation !== loadGeneration) return {}
+    if (resp.status !== 'ok') {
+      if (resp.failure === 'tooLarge') return { tooLarge: limit }
+      return { failure: resp.failure ?? 'retry' }
+    }
+    if (resp.binary) return { failure: 'failed' }
+    if (resp.contentB64) return { bytes: decodeFileBytes(resp.contentB64) }
+    if (resp.mode === 'presigned') {
+      const blob = await fetchPreviewBlob(resp)
+      return { bytes: new Uint8Array(await blob.arrayBuffer()) }
+    }
+    return { failure: 'failed' }
+  } catch {
+    return { failure: 'retry' }
+  }
+}
+
+function openInstall() {
+  if (catalogApp.value) installOpen.value = true
+}
+async function onInstalled() {
+  installOpen.value = false
+  installedRefresh = true
+  try {
+    await apps.load(true)
+  } finally {
+    installedRefresh = false
+  }
+  catalogApp.value = null
+  failure.value = ''
+  if (activeHandlerEntry.value) void load()
+  else failure.value = 'uninstalled'
+}
+function onHandlerSelect(e: Event) {
+  const value = (e.target as HTMLSelectElement).value
+  if (!value) return
+  apps.setHandlerForExt(extOf(props.name), value)
+  catalogApp.value = null
+  void load()
+}
+function onAppFailed(code: string) {
+  const map: Record<string, PreviewFailure> = {
+    ooxml_unsafe_archive: 'unsafe',
+    ooxml_external_link_or_macro: 'unsafe',
+    ooxml_encrypted: 'encrypted',
+    corrupt_file: 'failed',
+    failed_timeout: 'timeout',
+    timeout: 'timeout',
+    host_outdated: 'hostOutdated',
+    handler_not_installed: 'uninstalled',
+  }
+  failure.value = map[code] ?? 'failed'
+  pluginTarget.value = null
+  pluginBytes.value = null
 }
 
 /** 还没读到响应时按文件名猜的视图：决定这次请求带多大的 maxBytes。 */
@@ -327,12 +416,15 @@ async function load() {
   htmlRaw.value = ''
   htmlMode.value = 'source' // 每次换文件回默认源码视图
   pdfData.value = null
-  officeBytes.value = null
   richView.value = null
   csvMode.value = 'table'
   content.value = ''
   lang.value = ''
   size.value = props.sessionFile?.size ?? props.actionFile?.size ?? 0
+  pluginTarget.value = null
+  pluginBytes.value = null
+  pluginMaxBytes.value = 0
+  catalogApp.value = null
   mediaReloadFailed.value = false
   mediaMetaOk = false
   mediaRefreshed.value = false
@@ -347,6 +439,38 @@ async function load() {
       size.value = props.convBody.bytes
       await loadBodyPage(generation, true)
       return
+    }
+    const handlerEntry = activeHandlerEntry.value
+    if (handlerEntry && !props.groupFile) {
+      const limit = handlerEntry.handler.maxBytes
+      if ((props.sessionFile || props.actionFile) && size.value > limit) return tooLarge(limit)
+      const raw = await readPluginRaw(limit, generation)
+      if (generation !== loadGeneration) return
+      if (raw.tooLarge) return tooLarge(raw.tooLarge)
+      if (raw.failure) {
+        failure.value = raw.failure
+        failureMessage.value = raw.failureMessage ?? ''
+        return
+      }
+      if (!raw.bytes) {
+        failure.value = 'failed'
+        return
+      }
+      if (raw.bytes.byteLength > limit) return tooLarge(limit)
+      size.value = raw.bytes.byteLength
+      pluginMaxBytes.value = limit
+      pluginTarget.value = { installId: handlerEntry.app.installId, view: handlerEntry.handler.view, name: props.name, title: handlerEntry.app.title }
+      pluginBytes.value = raw.bytes
+      return
+    }
+    if (!props.groupFile && mayPreviewViaApp(props.name)) {
+      const listing = await previewAppForExt(extOf(props.name))
+      if (generation !== loadGeneration) return
+      if (listing) {
+        catalogApp.value = listing
+        failure.value = 'uninstalled'
+        return
+      }
     }
     // 宿主给了视频播放地址：直接用，不向电脑要。
     if (props.mediaUrl && !skipGivenUrl && !props.sessionFile && filePreviewKindOf(props.name) === 'video') {
@@ -364,7 +488,7 @@ async function load() {
       : props.sessionFile
       ? await readSessionFileContent(
           props.sessionFile.sessionId, props.sessionFile.fileRef, props.name, props.sessionFile.size)
-      : await readFileContent(props.machineId ?? '', props.root ?? '', props.relPath ?? '', { maxBytes, officeKinds: true })
+      : await readFileContent(props.machineId ?? '', props.root ?? '', props.relPath ?? '', { maxBytes })
     if (generation !== loadGeneration) return
     if (resp.status !== 'ok') {
       if (props.sessionFile || props.groupFile) {
@@ -493,7 +617,7 @@ async function refreshMedia(v: HTMLVideoElement) {
   mediaRefreshing = true
   mediaMetaOk = false
   try {
-    const resp = await readFileContent(props.machineId ?? '', props.root ?? '', props.relPath ?? '', { maxBytes: maxBytesOf('video'), officeKinds: true })
+    const resp = await readFileContent(props.machineId ?? '', props.root ?? '', props.relPath ?? '', { maxBytes: maxBytesOf('video') })
     if (generation !== loadGeneration) return
     if (resp.status !== 'ok') throw new Error(resp.error)
     const got = await mediaPreviewUrl(resp)
@@ -678,6 +802,12 @@ watch(
   },
   { immediate: true },
 )
+watch(activeHandlerKey, (key) => {
+  if (installedRefresh || loading.value) return
+  if (key && pluginTarget.value?.installId === activeHandlerEntry.value?.app.installId) return
+  if (key || pluginTarget.value) void load()
+})
+
 onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() })
 </script>
 
@@ -685,6 +815,11 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
   <div ref="rootEl" class="filepreview" :class="{ 'css-full': cssFull }">
     <div class="fp-head">
       <span class="fp-name" :title="relPath ?? groupFile?.path ?? actionFile?.path">{{ name }}</span>
+      <span v-if="handlerChoices.length > 1" class="fp-handler" :title="t('preview.app.switchHandler')">
+        <select class="fp-btn" :value="activeHandlerEntry?.app.installId ?? ''" :aria-label="t('preview.app.switchHandler')" data-testid="preview-handler-switch" @change="onHandlerSelect">
+          <option v-for="choice in handlerChoices" :key="choice.app.installId" :value="choice.app.installId">{{ choice.app.title }}</option>
+        </select>
+      </span>
       <span class="fp-spacer"></span>
       <!-- 宿主要在表头加自己的操作（比如对话页变更卡里的「下载」）就放进这个槽。 -->
       <slot name="actions" />
@@ -707,7 +842,7 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         </button>
       </div>
       <button
-        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !actionFile && !convBody && !csvTable"
+        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !actionFile && !convBody && !csvTable && !pluginTarget"
         class="fp-btn"
         :disabled="loading"
         @click="startEdit"
@@ -759,7 +894,8 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         centered: loading || !!error || !!failure || isMedia || kind === 'pdf',
         'image-mode': kind === 'image' && !loading && !error && !failure,
         'media-mode': isMedia && !loading && !error && !failure,
-        'office-mode': (!!officeBytes || csvTable) && !loading && !error && !failure && !editing,
+        'office-mode': csvTable && !loading && !error && !failure && !editing,
+        'app-mode': !!pluginTarget && !loading && !error && !failure,
       }"
     >
       <div v-if="loading" class="fp-empty fp-loading" data-testid="file-preview-loading">
@@ -772,6 +908,17 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         <button type="button" class="fp-btn" data-testid="file-preview-media-retry" @click="retryMedia">{{ t('preview.retry') }}</button>
       </div>
       <div v-else-if="error" class="fp-empty fp-errtext" data-testid="file-preview-error">{{ error }}</div>
+      <AppFileView
+        v-else-if="pluginTarget && pluginBytes"
+        :key="`${pluginTarget.installId}:${pluginTarget.view}:${pluginTarget.name}`"
+        :install-id="pluginTarget.installId"
+        :view="pluginTarget.view"
+        :name="pluginTarget.name"
+        :bytes="pluginBytes"
+        :max-bytes="pluginMaxBytes"
+        :file-handlers="activeHandlerEntry?.app.plugin.app?.fileHandlers ?? []"
+        @failed="onAppFailed"
+      />
       <PreviewFallbackCard
         v-else-if="failure"
         :name="name"
@@ -780,15 +927,10 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         :limit="failureLimit"
         :machine-name="machineName"
         :message="failureMessage"
+        :app="catalogApp ? { name: catalogApp.name, title: catalogTitle } : undefined"
         :download="download"
         @retry="load"
-      />
-      <component
-        :is="richView"
-        v-else-if="richView && officeBytes"
-        :key="`${kind}:${relPath ?? ''}:${sessionFile?.fileRef ?? ''}`"
-        v-bind="richProps"
-        @failed="onViewFailed"
+        @install="openInstall"
       />
       <div
         v-else-if="kind === 'image'"
@@ -867,6 +1009,7 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
       </p>
     </div>
   </div>
+  <PreviewInstallDialog v-if="installOpen && catalogApp" :listing="catalogApp" @close="installOpen = false" @installed="onInstalled" />
 </template>
 
 <style scoped>
@@ -1043,6 +1186,20 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
 .fp-body.office-mode > * {
   flex: 1;
   min-height: 0;
+}
+.fp-body.app-mode {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.fp-body.app-mode > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.fp-handler select {
+  height: 26px;
+  padding: 0 6px;
 }
 .fp-loading {
   display: flex;

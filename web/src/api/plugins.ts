@@ -194,6 +194,8 @@ export function upgradeDiffLines(p: PluginView): PluginDiffLine[] {
     ...(d.dependenciesRemoved ?? []).map((x) => row('removed', x, message('plugins.diff.dep.removed'))),
     ...(d.forwardsChanged ?? []).map((x) => row('changed', x, message('plugins.diff.forwards'))),
     ...(d.createsChanged ?? []).map((x) => row('changed', x, message('plugins.diff.creates'))),
+    ...(d.fileHandlersAdded ?? []).map((h) => row('added', same(h.extensions.join(', ')), message('plugins.diff.fileHandler.added'))),
+    ...(d.fileHandlersRemoved ?? []).map((h) => row('removed', same(h.extensions.join(', ')), message('plugins.diff.fileHandler.removed'))),
     ...(d.hostsChanged.length ? [row('changed', message('plugins.row.hosts'), same(d.hostsChanged.join(', ')))] : []),
     ...(d.credentialsChanged ? [row('changed', message('plugins.diff.credentials'))] : []),
     ...(d.serversChanged ? [row('changed', message('plugins.diff.servers'))] : []),
@@ -249,9 +251,9 @@ export const pluginsApi = {
     const p = new URLSearchParams()
     if (q.q) p.set('q', q.q)
     if (q.category && q.category !== 'all') p.set('category', q.category)
-    if (q.cursor) p.set('cursor', q.cursor)
     if (q.kind) p.set('kind', q.kind)
     if (q.ext) p.set('ext', q.ext)
+    if (q.cursor) p.set('cursor', q.cursor)
     const s = p.toString()
     return call('GET', `/plugins/catalog${s ? `?${s}` : ''}`)
   },
@@ -437,6 +439,39 @@ export const pluginsApi = {
     const saved = await mcpApi.addSkill({ scope, ...(scope === 'team' && input.scopeId ? { scopeId: input.scopeId } : {}), name: '', title: input.title, summary: input.when, body: input.body, toolRefs: input.refs })
     return call('GET', `/plugins/${enc(saved.id)}`)
   },
+}
+
+// 预览位按扩展名查一次目录（60s 缓存、零预取）：只有点开未装处理器的文件才查。
+const previewCatalogCache = new Map<string, { at: number; listing: PluginListing | null }>()
+const PREVIEW_CATALOG_TTL = 60_000
+
+/** 测试或切换账号后清掉预览目录缓存。 */
+export function clearPreviewCatalogCache(): void {
+  previewCatalogCache.clear()
+}
+
+/** 按扩展名找可以打开它的应用；没有就回 null。 */
+export async function previewAppForExt(ext: string): Promise<PluginListing | null> {
+  const clean = ext.trim().toLowerCase()
+  if (!clean) return null
+  const wanted = clean.startsWith('.') ? clean : `.${clean}`
+  const now = Date.now()
+  const hit = previewCatalogCache.get(wanted)
+  if (hit && now - hit.at < PREVIEW_CATALOG_TTL) return hit.listing
+  let listing: PluginListing | null = null
+  try {
+    const page = await pluginsApi.catalog({ kind: 'app', ext: wanted })
+    listing = page.items.find((item) => {
+      if (item.app === false) return false
+      if (item.source && item.source !== 'official' && item.source !== 'builtin') return false
+      const exts = item.fileExtensions
+      return !exts || exts.length === 0 || exts.some((value) => value.toLowerCase() === wanted)
+    }) ?? null
+  } catch {
+    listing = null
+  }
+  previewCatalogCache.set(wanted, { at: Date.now(), listing })
+  return listing
 }
 
 function serviceBody(input: PluginServiceInput): MCPServiceInput {

@@ -67,13 +67,21 @@ export function isDelimitedFile(name: string): boolean {
   return ext === 'csv' || ext === 'tsv'
 }
 
+// 可由文件处理应用打开的新格式（未安装时打开一键安装引导）；老格式与压缩包仍只给下载。
+const APP_PREVIEW_EXTS = new Set(['docx', 'xlsx', 'pptx'])
+
+/** 这个扩展名是否由文件处理应用（而非核心内置视图）打开。 */
+export function mayPreviewViaApp(name: string): boolean {
+  return APP_PREVIEW_EXTS.has(extOf(name))
+}
+
 /**
- * 点开能不能在网页里预览：富预览分类认得（含 docx / xlsx / pptx），或是文本 / Markdown / 代码、CSV / TSV。
- * 老格式（doc / xls / ppt）、压缩包等其它类型点卡片直接下载。
+ * 点开能不能在网页里预览：核心富预览分类认得，或是文本 / Markdown / 代码、CSV / TSV，
+ * 或属于文件处理应用可以打开的扩展名。
  */
 export function previewable(name: string, format?: string): boolean {
   const f = format ? asFormat(format) : fileFormatOf(name)
-  return filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name)
+  return filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name) || APP_PREVIEW_EXTS.has(extOf(name))
 }
 
 /** 能当纯文字直接读的文件（输入框附件卡的文字预览用）：文本 / Markdown / 代码 / 网页源码，以及 csv / tsv。 */

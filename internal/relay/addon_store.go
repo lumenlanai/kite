@@ -499,6 +499,15 @@ func (s *addonStore) listScope(ctx context.Context, scope wire.MCPSource, scopeI
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
+// listActiveFileHandlers returns active installations a member may use as file
+// processors: official packages and packages the member explicitly installed.
+func (s *addonStore) listActiveFileHandlers(ctx context.Context, owner string) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
+		" FROM addon_installs WHERE state='active' AND scope='user' AND scope_id=?"+
+		" ORDER BY created_at_ms DESC, id ASC", owner)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
 // installedArtifact finds a package digest still referenced by an installed
 // official or builtin plugin. It lets a reconnecting computer get its package
 // even when the plugin directory is unreachable or emptied.

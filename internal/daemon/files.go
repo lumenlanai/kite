@@ -323,20 +323,25 @@ func (l *RelayLink) handleFileRead(req wire.FileReadRequest) wire.FileReadRespon
 	}
 	resp.Name = filepath.Base(abs)
 	resp.Kind, resp.MimeType = filePreviewKind(resp.Name)
-	if wire.IsOfficePreviewKind(resp.Kind) && !req.OfficeKinds {
-		resp.Kind, resp.MimeType = "", ""
+	if info, err := os.Stat(abs); err == nil && info.Mode().IsRegular() {
+		resp.Size = info.Size()
 	}
 	limit := int64(maxFileBytes)
 	if wire.IsMediaPreviewKind(resp.Kind) {
 		limit = wire.MaxMediaPreviewBytes
 	}
+	rawMode := req.RawMaxBytes > 0 && resp.Kind == ""
+	if rawMode {
+		if req.RawMaxBytes > limit {
+			req.RawMaxBytes = limit
+		}
+		limit = req.RawMaxBytes
+	}
 	if req.MaxBytes > 0 && req.MaxBytes < limit {
 		limit = req.MaxBytes
 	}
-	if req.Extract {
-		return l.extractFileRead(req, resp, abs, limit)
-	}
-	staged, err := l.stageLocalFile(abs, limit, resp.Kind == "", presignedUpload{
+	textMode := resp.Kind == "" && !rawMode
+	staged, err := l.stageLocalFile(abs, limit, textMode, presignedUpload{
 		putURL: req.PutURL, ref: req.Ref, contentType: presignedPutContentType(req.PutContentType), disposition: contentDisposition("inline", resp.Name),
 		cacheScope: req.CacheScope, cacheTTLSeconds: req.CacheTTLSeconds, force: req.ForceUpload})
 	if err != nil {

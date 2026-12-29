@@ -176,6 +176,15 @@ export const appsZh = {
   'apps.err.app_state_rate_limited': '保存得太频繁，请稍后再试',
   'apps.err.app_data_conflict': '内容刚刚在别处改过，请刷新后再保存',
   'apps.err.secret_like_content': '内容里像是有密钥或密码，这里不能保存',
+  'preview.app.install': '安装预览应用',
+  'preview.app.installing': '正在安装…',
+  'preview.app.switchHandler': '切换预览应用',
+  'preview.app.need': '需要安装「{app}」才能预览这个文件。',
+  'preview.app.installTitle': '安装「{app}」',
+  'preview.err.unsafeArchive': '文件包含受限内容，无法预览',
+  'preview.err.encrypted': '加密文件不支持预览',
+  'preview.err.timeout': '预览超时',
+  'preview.err.hostOutdated': '请先更新设备端再读取此文件',
 }
 
 export const appsEn: Record<keyof typeof appsZh, string> = {
@@ -355,4 +364,13 @@ export const appsEn: Record<keyof typeof appsZh, string> = {
   'apps.err.app_state_rate_limited': 'Saving too often. Try again shortly.',
   'apps.err.app_data_conflict': 'This was just changed somewhere else. Refresh and save again.',
   'apps.err.secret_like_content': 'This looks like it contains a key or password, so it can’t be saved here.',
+  'preview.app.install': 'Install preview app',
+  'preview.app.installing': 'Installing…',
+  'preview.app.switchHandler': 'Switch preview app',
+  'preview.app.need': 'Install {app} to preview this file.',
+  'preview.app.installTitle': 'Install {app}',
+  'preview.err.unsafeArchive': 'File contains restricted content and cannot be previewed',
+  'preview.err.encrypted': 'Encrypted files cannot be previewed',
+  'preview.err.timeout': 'Preview timed out',
+  'preview.err.hostOutdated': 'Update the device agent to read this file',
 }

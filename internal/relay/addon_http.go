@@ -34,6 +34,7 @@ func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.DELETE("/plugins/:id", a.httpUninstallAddon)
 	web.GET("/plugins/:id/cards", a.httpAddonCards)
 	router.GET("/v1/plugins/packages/:sha256", a.httpAddonPackage)
+	router.GET("/v1/addon-files/:token", a.httpAddonFileHandoff)
 	a.registerConnectRoutes(web)
 }
 

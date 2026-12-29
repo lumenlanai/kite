@@ -47,6 +47,7 @@ const DecisionCard = defineComponent({ props: { decision: { type: Object as Prop
 // 新建对话框与文件预览各有自己的用例，这里只看宿主把什么交给它们、它们交回什么之后宿主做什么。
 const NewWorkComposer = defineComponent({ props: ['prefill'], emits: ['started'], template: '<button data-testid="start" @click="$emit(\'started\', \'s_new\')">{{ prefill }}</button>' })
 const FilePreviewModal = defineComponent({ props: ['name', 'actionFile'], emits: ['close'], template: '<button data-testid="file" @click="$emit(\'close\')">{{ name }} {{ actionFile.version }}</button>' })
+const AppFileViewStub = defineComponent({ props: ['installId', 'view', 'name', 'bytes', 'maxBytes'], template: '<div data-testid="app-file-view-stub">{{ installId }} {{ view }} {{ name }} {{ bytes.length }} {{ maxBytes }}</div>' })
 const settle = async (cond: () => unknown) => {
   const t0 = performance.now()
   while (!cond() && performance.now() - t0 < 3000) await new Promise<void>((r) => setImmediate(r))
@@ -71,7 +72,7 @@ async function open(over: Record<string, unknown> = {}) {
   api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }] })
   await router.push('/apps/ops')
-  wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DecisionCard, NewWorkComposer, FilePreviewModal } } })
+  wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DecisionCard, NewWorkComposer, FilePreviewModal, AppFileView: AppFileViewStub } } })
   await flushPromises()
   const frame = document.querySelector('iframe') as HTMLIFrameElement
   const win = { postMessage: vi.fn() }
@@ -600,4 +601,21 @@ describe('应用宿主', () => {
       ['ad_ops', { key: 'links:plan-1', add: { sessions: [{ id: 's_1', covers: ['R2'] }], actions: [] }, remove: { sessions: [{ id: 's_2' }], actions: [] } }],
     ])
   })
+  it('文件处理应用：全屏 main 视图发 kite/file.openLocal 时打开目标视图，只认同包扩展名', async () => {
+    const handler = { view: 'doc', extensions: ['.docx'], maxBytes: 16 }
+    const appBase = plugin() as { app: Record<string, unknown> }
+    const { win } = await open({ app: { ...appBase.app, fileHandlers: [handler] } })
+    const app = await handshake(win)
+    const buffer = Uint8Array.from([1, 2, 3]).buffer
+    app.port.postMessage({ jsonrpc: '2.0', id: 41, method: 'kite/file.openLocal', params: { view: 'doc', name: 'a.docx', buffer } })
+    expect((await app.reply(41)).result).toEqual({})
+    await settle(() => q('app-file-view-stub'))
+    expect(q('app-file-view-stub')!.textContent).toBe('ad_ops doc a.docx 3 16')
+    expect(q('app-local-file')).toBeTruthy()
+    app.port.postMessage({ jsonrpc: '2.0', id: 42, method: 'kite/file.openLocal', params: { view: 'doc', name: 'a.txt', buffer: new ArrayBuffer(1) } })
+    expect((await app.reply(42)).error?.data?.code).toBe('invalid_params')
+    q('app-local-close')!.click()
+    await settle(() => !q('app-local-file'))
+  })
+
 })

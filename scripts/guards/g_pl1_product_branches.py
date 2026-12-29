@@ -13,7 +13,8 @@ from pathlib import Path
 from scripts.guards.core import Gate, Violation, code_lines, dedupe_keys, tracked_files
 
 NAMES = (r"robin|flicker|deerlight|keytail|beemail|lumi|xunzhi|zhigeng"
-         r"|github|aliyun|cloudflare|volcengine|postmark")
+         r"|github|aliyun|cloudflare|volcengine|postmark"
+         r"|office|docx|pptx|xlsx")
 QUOTE = r"""["'`]"""
 # A name alone, or as the prefix of a tool or item id. "delivery" is also an
 # everyday word in error codes, so only the bare name counts.

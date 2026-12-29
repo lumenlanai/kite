@@ -8,6 +8,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
+import FilePreview from '../FilePreview.vue'
 import PopupMenu, { type PopupMenuItem } from '../PopupMenu.vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import KTree, { type KTreeRow } from '../ui/KTree.vue'
@@ -150,27 +151,10 @@ const selDoc = computed<Picked | undefined>(() => {
   return s?.path === sel.value ? { path: s.path, version: s.version, bytes: s.size } : undefined
 })
 const baseName = (p: string) => p.split('/').pop() || p
-const isMarkdown = computed(() => /\.(md|markdown|txt)$/i.test(sel.value))
-// 只预览位图：SVG 能带脚本，一律只给下载。
-const IMAGE_TYPE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
-const imageType = (p: string) => IMAGE_TYPE[p.split('.').pop()?.toLowerCase() ?? '']
-const image = ref('')
-const imageFailed = ref(false)
-function dropImage() {
-  if (image.value) URL.revokeObjectURL(image.value)
-  image.value = ''
-  imageFailed.value = false
-}
-onBeforeUnmount(dropImage)
-async function loadImage(path: string, v: number, mine: number) {
-  try {
-    const blob = await downloadDoc(props.taskId, path, v)
-    if (mine !== seq) return
-    image.value = URL.createObjectURL(new Blob([blob], { type: imageType(path) }))
-  } catch {
-    if (mine === seq) imageFailed.value = true
-  }
-}
+// .md/.markdown 保留文档版式，.txt 保留纯文本，其余文件统一交给核心 FilePreview（含预览应用扩展槽）。
+const isMarkdown = computed(() => /\.(md|markdown)$/i.test(sel.value))
+const isPlainText = computed(() => /\.txt$/i.test(sel.value))
+const isFilePreview = computed(() => !!sel.value && !isMarkdown.value && !isPlainText.value)
 
 // 计划这类按名册当下生成的文件没有原件：下载拿的是服务端当下生成的那一份（与读同源），按钮不叫「下载原件」。
 const generated = computed(() => slice.value?.writerKind === 'generated')
@@ -215,13 +199,11 @@ async function openFile(path: string, v = 0) {
   failed.value = false
   downloadFailed.value = false
   slice.value = null
-  dropImage()
   try {
     const [s, vs] = await Promise.all([readDoc(props.taskId, path, { version: v || undefined, limit: 20000 }), listDocVersions(props.taskId, path)])
     if (mine !== seq) return
     slice.value = s
     versions.value = vs.sort((a, b) => b.version - a.version)
-    if (imageType(path)) void loadImage(path, s.version, mine)
     if (narrow.value) void nextTick(() => viewEl.value?.scrollIntoView({ block: 'start' }))
   } catch {
     if (mine === seq) failed.value = true
@@ -361,7 +343,7 @@ const flow = files ? files.useCleanup(() => {
   // 选着的文件被删了：不再停在一份已经不在目录里的文件上。
   void (async () => {
     for (const dir of Object.keys(boxes.value)) await loadBox(dir, true)
-    if (sel.value && !allDocs.value.some((d) => d.path === sel.value)) { sel.value = ''; slice.value = null; dropImage() }
+    if (sel.value && !allDocs.value.some((d) => d.path === sel.value)) { sel.value = ''; slice.value = null }
     if (!sel.value) {
       const first = rows.value.find((r) => r.doc)?.doc
       if (first) void openFile(first.path)
@@ -458,7 +440,7 @@ async function restore(it: StorageFile) {
       <button v-if="!embedded" type="button" class="afl-link afl-where" data-testid="afl-in-storage" @click="router.push('/storage')">{{ t('storage.viewInStorage') }}</button>
       <DossierUsageRow v-if="usage" :task-id="taskId" :usage="usage" :can-free-up="!!files?.FreeUp" @free-up="emit('freeUp')" @expanded="emit('expanded', $event)" />
     </div>
-    <section ref="viewEl" class="afl-view">
+    <section ref="viewEl" class="afl-view" :class="{ 'afl-view--preview': isFilePreview && !!slice && !loading && !failed }">
       <p v-if="!selDoc" class="afl-faint">{{ t('actionCodename.files.pick') }}</p>
       <template v-else>
         <header class="afl-vhead">
@@ -479,17 +461,21 @@ async function restore(it: StorageFile) {
         <p v-if="generated && !loading && !failed" class="afl-faint afl-gen" data-testid="afl-generated">{{ t('actionCodename.files.generatedNote') }}</p>
         <p v-if="downloadFailed" class="afl-err" role="alert" data-testid="afl-download-failed">{{ t('actionCodename.files.downloadFailed') }}</p>
         <template v-if="loading || failed" />
-        <figure v-else-if="slice && imageType(slice.path)" class="afl-img" data-testid="afl-image">
-          <img v-if="image" :src="image" :alt="t('actionCodename.files.imageAlt', { name: baseName(slice.path) })" @error="imageFailed = true" />
-          <p v-else-if="imageFailed" class="afl-faint">{{ t('actionCodename.files.imageFailed') }}</p>
-          <p v-else class="afl-faint">{{ t('actionCodename.loading') }}</p>
-        </figure>
-        <p v-else-if="slice?.binary" class="afl-faint" data-testid="afl-binary">{{ t('actionCodename.files.binary') }}</p>
-        <div v-else-if="slice" class="afl-text" data-testid="afl-text">
-          <MarkdownRenderer v-if="isMarkdown" :text="slice.text" />
-          <pre v-else>{{ slice.text }}</pre>
-          <p v-if="slice.truncated" class="afl-more-text">{{ t('actionCodename.files.more') }} <button type="button" class="afl-link" @click="more">{{ t('actionCodename.files.loadMore') }}</button></p>
-        </div>
+        <template v-else-if="slice">
+          <FilePreview
+            v-if="isFilePreview"
+            :key="`${sel}@${slice.version}`"
+            :action-file="{ taskId, path: sel, version: slice.version, size: slice.size }"
+            :name="baseName(sel)"
+            :embedded="true"
+            :download="download"
+          />
+          <div v-else class="afl-text" data-testid="afl-text">
+            <MarkdownRenderer v-if="isMarkdown" :text="slice.text" />
+            <pre v-else-if="isPlainText">{{ slice.text }}</pre>
+            <p v-if="slice.truncated" class="afl-more-text">{{ t('actionCodename.files.more') }} <button type="button" class="afl-link" @click="more">{{ t('actionCodename.files.loadMore') }}</button></p>
+          </div>
+        </template>
       </template>
     </section>
   </div>
@@ -527,6 +513,9 @@ async function restore(it: StorageFile) {
 .afl-purging { color: var(--gold-ink); font-weight: 600; }
 .afl-where { align-self: flex-start; padding: 2px 6px; font-size: 12px; }
 .afl-view { min-width: 0; min-height: 0; overflow-y: auto; padding: 14px 18px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
+.afl-view--preview { overflow: hidden; display: flex; flex-direction: column; padding: 0; }
+.afl-view--preview > .afl-vhead { margin: 0; padding: 12px 18px; }
+.afl-view--preview > :deep(.filepreview) { flex: 1 1 auto; min-height: 0; }
 .afl-vhead { position: sticky; top: -14px; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -14px -18px 12px; padding: 12px 18px; border-bottom: 1px solid var(--line-2); background: var(--paper); }
 .afl-vhead b { font-size: 14px; font-weight: 600; }
 .afl-size { font-size: 11.5px; }
@@ -554,5 +543,6 @@ async function restore(it: StorageFile) {
   .afl { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: auto; }
   .afl-side { max-height: 42vh; }
   .afl-view { overflow: visible; }
+  .afl-view--preview { overflow: hidden; }
 }
 </style>

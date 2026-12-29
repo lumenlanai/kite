@@ -4,6 +4,7 @@ import { pluginsApi, type PluginView } from '../api/plugins'
 import { toast, toastError } from '../composables/useToast'
 import { t } from '../i18n'
 import type { AppNavPrefs } from '../wire/apps'
+import type { PluginFileHandler } from '../wire/plugins'
 import { lt } from '../util/opsFormat'
 import { useUiModeStore } from './uiMode'
 
@@ -20,6 +21,17 @@ interface AppEntry {
   navDefault: 'shown' | 'hidden'
   needsMachine?: string
   plugin: PluginView
+}
+
+export interface AppFileHandlerEntry {
+  app: AppEntry
+  handler: PluginFileHandler
+}
+
+function normalizeHandlerExt(ext: string): string {
+  const clean = (ext ?? '').trim().toLowerCase()
+  if (!clean) return ''
+  return clean.startsWith('.') ? clean : `.${clean}`
 }
 
 function entryOf(p: PluginView): AppEntry | null {
@@ -42,6 +54,7 @@ export const useAppsStore = defineStore('apps', () => {
   const loaded = ref(false)
   /** 真正读到过列表：读失败时的空表不算。 */
   const known = ref(false)
+  const handlerPrefRevision = ref(0)
   let loading: Promise<void> | null = null
   let queuedForce = false
   /** 每次本地更新（setPlugins / replacePlugin）都推进代际：更早发出的 load 返回时不能盖掉它。 */
@@ -99,6 +112,48 @@ export const useAppsStore = defineStore('apps', () => {
   const byName = (name: string) => apps.value.find((a) => a.name === name)
   const byInstall = (installId: string) => apps.value.find((a) => a.installId === installId)
 
+  /** 所有活跃应用里能打开这个扩展名的处理器（按已装顺序）。 */
+  function handlersForExt(ext: string): AppFileHandlerEntry[] {
+    const wanted = normalizeHandlerExt(ext)
+    if (!wanted) return []
+    const out: AppFileHandlerEntry[] = []
+    for (const app of apps.value) {
+      if (app.state !== 'active') continue
+      for (const handler of app.plugin.app?.fileHandlers ?? []) {
+        if (handler.extensions.some((item) => item.toLowerCase() === wanted)) out.push({ app, handler })
+      }
+    }
+    return out
+  }
+
+  /** 用户为这个扩展名选过的处理器优先；否则用第一个可用处理器。 */
+  function handlerForExt(ext: string): AppFileHandlerEntry | undefined {
+    handlerPrefRevision.value
+    const list = handlersForExt(ext)
+    if (!list.length) return undefined
+    const wanted = normalizeHandlerExt(ext)
+    try {
+      const chosen = localStorage.getItem(`kite.preview.handler.${wanted}`)
+      const hit = chosen ? list.find((item) => item.app.installId === chosen) : undefined
+      if (hit) return hit
+    } catch {
+      /* 浏览器禁用存储时按默认顺序 */
+    }
+    return list[0]
+  }
+
+  /** 预览顶栏切换器：记住这个扩展名手动选的处理器。 */
+  function setHandlerForExt(ext: string, installId: string) {
+    const wanted = normalizeHandlerExt(ext)
+    if (!wanted || !installId) return
+    try {
+      localStorage.setItem(`kite.preview.handler.${wanted}`, installId)
+    } catch {
+      /* 存不了也继续用这一次的选择 */
+    }
+    handlerPrefRevision.value++
+  }
+
   const prefs = computed(() => useUiModeStore().appNav ?? { order: [], hidden: [], home: '' })
   /** 顶栏上按偏好排好的应用：停用的不显示；默认隐藏的要用户在偏好里点过显示（列进 order）才出现。 */
   const ordered = computed(() => {
@@ -135,5 +190,5 @@ export const useAppsStore = defineStore('apps', () => {
     return { ...p, home: name }
   }
 
-  return { plugins, loaded, known, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
+  return { plugins, loaded, known, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs, handlersForExt, handlerForExt, setHandlerForExt }
 })

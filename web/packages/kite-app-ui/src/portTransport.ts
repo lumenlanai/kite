@@ -13,20 +13,27 @@ export class PortTransport implements Transport {
   constructor(private readonly port: MessagePort) {}
 
   async start(): Promise<void> {
-    this.port.onmessage = (event: MessageEvent) => this.onmessage?.(event.data as JsonRpcMessage)
-    this.port.onmessageerror = () => this.onerror?.(new Error('port message error'))
+    if (this.closed) return
+    this.port.onmessage = (event: MessageEvent) => {
+      if (this.closed) return
+      this.onmessage?.(event.data as JsonRpcMessage)
+    }
+    this.port.onmessageerror = () => {
+      if (!this.closed) this.onerror?.(new Error('port message error'))
+    }
     this.port.start()
   }
 
-  async send(message: JsonRpcMessage): Promise<void> {
+  async send(message: JsonRpcMessage, options?: { transfer?: Transferable[] }): Promise<void> {
     if (this.closed) throw new Error('port closed')
-    this.port.postMessage(message)
+    this.port.postMessage(message, options?.transfer ?? [])
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
     this.port.onmessage = null
+    this.port.onmessageerror = null
     this.port.close()
     this.onclose?.()
   }

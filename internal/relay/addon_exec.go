@@ -188,7 +188,7 @@ func addonCallInterrupted(risk string) error {
 // addonInvokeDaemon sends a call to the plugin's computer. With invoke.Fetch
 // set, token is sealed into it for the computer to use.
 func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, binding mcpBinding, risk string, invoke wire.AddonInvoke,
-	credentials, token []byte) (json.RawMessage, bool, error) {
+	credentials, token []byte, onFileSize func(int64)) (json.RawMessage, bool, error) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
 	if !online || conn.addonHost == nil {
 		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
@@ -196,6 +196,10 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, bindi
 	// The ability is read from the connection the frame is about to go to.
 	if invoke.Fetch != nil && !conn.addonFetchCap {
 		return nil, false, addonProblem{Code: "connect_host_update_required"}
+	}
+	if invoke.File != nil && !conn.addonFileCap {
+		// compat: T-41 (scripts/guards/transitions.md)
+		return nil, false, addonProblem{Code: "host_outdated"}
 	}
 	seal := func(purpose string, plain []byte) (wire.AddonSealedCredentials, error) {
 		unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
@@ -252,6 +256,9 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, bindi
 	case result, received := <-reply:
 		if !received {
 			return nil, false, addonCallInterrupted(risk)
+		}
+		if onFileSize != nil && result.FileSize > 0 {
+			onFileSize(result.FileSize)
 		}
 		if result.Code == "package_missing" {
 			install.State, install.Code = "broken", mcpNullableString("package_missing")

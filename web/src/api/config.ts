@@ -329,7 +329,7 @@ function useMockFleet(): string {
   if (import.meta.env.PROD) return ''
   return new URLSearchParams(location.search).get('mockFleet') ?? ''
 }
-// ?ov=zero|two|eight|done|writers|office|office-tour（仅 dev，视觉门用）：行动「牵线」概览里的示例数据——没有 / 2 件事 + 10 条条件 / 8 件事 /
+// ?ov=zero|two|eight|done|writers|workspace|workspace-tour（仅 dev，视觉门用）：行动「牵线」概览里的示例数据——没有 / 2 件事 + 10 条条件 / 8 件事 /
 // 条件全部达成 / 条件由不同的人写过 / 办公室场景（十位成员、各种状态、交付与等你决定）/ 办公室场景的演示剧情（虚构名字，录屏用）。?ovConflict=1：第一次写入撞上「刚被改过」，看静默刷新和那一句提示。
 // ?cc=pending|applied|rejected|stale|unknown（仅 dev）：「等你决定」里放一张主持申请改条件的卡——
 // 点「同意修改」得到的结局分别是 已生效 / 没同意（点「不同意」）/ 条件已变；unknown 是页面不认得的新种类。

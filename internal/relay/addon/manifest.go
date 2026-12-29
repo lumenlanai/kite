@@ -212,6 +212,10 @@ type PluginDiff struct {
 	// PermissionsAdded and PermissionsRemoved are what an app asks to see.
 	PermissionsAdded   []string
 	PermissionsRemoved []string
+	// FileHandlersAdded and FileHandlersRemoved say what an app opens or
+	// extracts now that it did not before.
+	FileHandlersAdded   []wire.PluginFileHandler
+	FileHandlersRemoved []wire.PluginFileHandler
 	// forwardingChanged also covers a forwarding block no kept tool goes through.
 	forwardingChanged bool
 }
@@ -226,6 +230,7 @@ func Diff(old, next *Manifest) PluginDiff {
 	d.diffDependencies(old.Dependencies, next.Dependencies)
 	d.PermissionsAdded = missingFrom(old.AppPermissions(), next.AppPermissions())
 	d.PermissionsRemoved = missingFrom(next.AppPermissions(), old.AppPermissions())
+	d.diffFileHandlers(old, next)
 	for _, name := range slices.Sorted(maps.Keys(next.Tools)) {
 		t := next.Tools[name]
 		previous, ok := old.Tools[name]
@@ -314,6 +319,52 @@ func (d *PluginDiff) diffDependencies(old, next []Dependency) {
 	}
 }
 
+func fileHandlerView(h AppFileHandler) wire.PluginFileHandler {
+	return wire.PluginFileHandler{View: h.View, Extensions: slices.Clone(h.Extensions), MaxBytes: h.MaxBytes, ExtractTool: h.ExtractTool}
+}
+
+func fileHandlerKey(h wire.PluginFileHandler) string {
+	return h.View + "\x00" + strings.Join(h.Extensions, ",") + "\x00" + h.ExtractTool
+}
+
+func (d *PluginDiff) diffFileHandlers(old, next *Manifest) {
+	var oldList, nextList []AppFileHandler
+	if old != nil && old.App != nil {
+		oldList = old.App.FileHandlers
+	}
+	if next != nil && next.App != nil {
+		nextList = next.App.FileHandlers
+	}
+	oldMap := make(map[string]wire.PluginFileHandler, len(oldList))
+	for _, h := range oldList {
+		view := fileHandlerView(h)
+		oldMap[fileHandlerKey(view)] = view
+	}
+	nextMap := make(map[string]wire.PluginFileHandler, len(nextList))
+	for _, h := range nextList {
+		view := fileHandlerView(h)
+		nextMap[fileHandlerKey(view)] = view
+		if previous, exists := oldMap[fileHandlerKey(view)]; !exists || previous.MaxBytes != view.MaxBytes {
+			d.FileHandlersAdded = append(d.FileHandlersAdded, view)
+		}
+	}
+	for key, view := range oldMap {
+		if _, exists := nextMap[key]; !exists {
+			d.FileHandlersRemoved = append(d.FileHandlersRemoved, view)
+			continue
+		}
+		if nextView := nextMap[key]; nextView.MaxBytes != view.MaxBytes {
+			d.FileHandlersRemoved = append(d.FileHandlersRemoved, view)
+		}
+	}
+	slices.SortFunc(d.FileHandlersAdded, func(a, b wire.PluginFileHandler) int {
+		return strings.Compare(fileHandlerKey(a), fileHandlerKey(b))
+	})
+	slices.SortFunc(d.FileHandlersRemoved, func(a, b wire.PluginFileHandler) int {
+		return strings.Compare(fileHandlerKey(a), fileHandlerKey(b))
+	})
+}
+
 // missingFrom returns what values holds and known does not.
 func missingFrom(known, values []string) []string {
 	var out []string
@@ -365,7 +416,8 @@ func serverHost(raw string) string {
 func (d PluginDiff) Widens() bool {
 	renamesOnly := !slices.ContainsFunc(d.Changed, func(c wire.PluginRiskChange) bool { return c.Field != argumentNamesField })
 	if !renamesOnly || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged || d.ConnectChanged ||
-		d.forwardingChanged || len(d.ForwardsChanged) > 0 || len(d.CreatesChanged) > 0 || len(d.DependenciesAdded) > 0 {
+		d.forwardingChanged || len(d.ForwardsChanged) > 0 || len(d.CreatesChanged) > 0 || len(d.DependenciesAdded) > 0 ||
+		len(d.FileHandlersAdded) > 0 {
 		return true
 	}
 	return slices.ContainsFunc(d.Added, func(t wire.PluginTool) bool { return t.Risk != "read" })
@@ -381,6 +433,8 @@ func (d PluginDiff) Wire() wire.PluginDiff {
 		DependenciesRemoved: d.DependenciesRemoved,
 		PermissionsAdded:    permissionNames(d.PermissionsAdded),
 		PermissionsRemoved:  permissionNames(d.PermissionsRemoved),
+		FileHandlersAdded:   d.FileHandlersAdded,
+		FileHandlersRemoved: d.FileHandlersRemoved,
 	}
 }
 

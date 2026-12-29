@@ -535,3 +535,32 @@ func TestManifestProtocol15TieredRules(t *testing.T) {
 		})
 	}
 }
+
+func TestDiffFileHandlers(t *testing.T) {
+	mcp := []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"m":{"type":"stdio","command":"./bin/server"}}}`)
+	base := func(handlers string) *addon.Manifest {
+		t.Helper()
+		m, err := addon.Parse([]byte(`{"name":"viewer","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+			"protocol":"1.5","toolPrefix":"viewer","displayName":{"en":"Viewer","zh":"查看器"},"description":{"en":"Viewer","zh":"查看器"},"category":"other","hosts":[],
+			"tools":{"read":{"server":"m","risk":"read","label":{"en":"Read","zh":"读"}}},
+			"app":{"entry":"main","views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}}],"uses":[],"fileHandlers":`+handlers+`}}}}`), mcp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	from := base(`[{"view":"main","extensions":[".abc"],"maxBytes":100,"extractTool":"read"}]`)
+	to := base(`[{"view":"main","extensions":[".abc",".def"],"maxBytes":200}]`)
+	d := addon.Diff(from, to)
+	if len(d.FileHandlersAdded) == 0 || len(d.FileHandlersRemoved) == 0 || !d.Widens() {
+		t.Fatalf("file handler diff = %+v widens=%v", d, d.Widens())
+	}
+	w := d.Wire()
+	if len(w.FileHandlersAdded) == 0 || len(w.FileHandlersRemoved) == 0 || !w.Widens {
+		t.Fatalf("wire diff = %+v", w)
+	}
+	same := addon.Diff(from, base(`[{"view":"main","extensions":[".abc"],"maxBytes":100,"extractTool":"read"}]`))
+	if len(same.FileHandlersAdded) != 0 || len(same.FileHandlersRemoved) != 0 {
+		t.Fatalf("unchanged handlers diff = %+v", same)
+	}
+}

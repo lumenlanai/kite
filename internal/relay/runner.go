@@ -3,8 +3,10 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -71,6 +73,15 @@ type runnerPackage struct {
 // pluginRunner keeps prepared packages. mu guards only the two maps: downloads,
 // unpacking, process start and tools/list run outside it, and concurrent
 // preparations of one key share a single attempt.
+type runnerStagedFile struct {
+	installID string
+	callID    string
+	sha256    string
+	size      int64
+	path      string
+	expires   time.Time
+}
+
 type pluginRunner struct {
 	app       *App
 	token     string
@@ -78,6 +89,8 @@ type pluginRunner struct {
 	mu        sync.Mutex
 	packages  map[addonhost.Key]runnerPackage
 	preparing map[addonhost.Key]*runnerPreparation
+	stagedMu  sync.Mutex
+	staged    map[string]runnerStagedFile
 }
 
 type runnerPreparation struct {
@@ -98,17 +111,19 @@ func newPluginRunner(token, directory string) *pluginRunner {
 		return dialpolicy.AllowedUpstream(ip, false, nil)
 	}})
 	return &pluginRunner{app: app, token: token, host: host,
-		packages: make(map[addonhost.Key]runnerPackage), preparing: make(map[addonhost.Key]*runnerPreparation)}
+		packages: make(map[addonhost.Key]runnerPackage), preparing: make(map[addonhost.Key]*runnerPreparation),
+		staged: make(map[string]runnerStagedFile)}
 }
 
 func (r *pluginRunner) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
 		if r.authorized(w, req) {
-			w.Header().Set(wire.AddonRunnerCapsHeader, wire.AddonRunnerCapFetch)
+			w.Header().Set(wire.AddonRunnerCapsHeader, wire.AddonRunnerCapFetch+","+wire.AddonRunnerCapFile)
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
+	mux.HandleFunc("POST /v1/stage-file", r.stageFileHTTP)
 	mux.HandleFunc("POST /v1/prepare", r.prepareHTTP)
 	mux.HandleFunc("POST /v1/run", r.run)
 	mux.HandleFunc("POST /v1/stop", r.stop)
@@ -174,6 +189,203 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (r *pluginRunner) stageFileHTTP(w http.ResponseWriter, req *http.Request) {
+	if !r.authorized(w, req) {
+		return
+	}
+	query := req.URL.Query()
+	installID := strings.TrimSpace(firstNonEmpty(req.Header.Get("X-Kite-Install-Id"), firstNonEmpty(query.Get("installId"), query.Get("install_id"))))
+	callID := strings.TrimSpace(firstNonEmpty(req.Header.Get("X-Kite-Call-Id"), firstNonEmpty(query.Get("callId"), query.Get("call_id"))))
+	digest := strings.ToLower(strings.TrimSpace(firstNonEmpty(req.Header.Get("X-Kite-File-Sha256"), firstNonEmpty(req.Header.Get("X-Kite-Sha256"), firstNonEmpty(query.Get("sha256"), query.Get("digest"))))))
+	if !addonRunnerKeyPart(installID) || !addonRunnerKeyPart(callID) || !addonDigest(digest) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if req.ContentLength > addonFileMaxBytes {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	dir := filepath.Join(r.app.cfg.addonDir, "staged")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".stage-*")
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	hash := sha256.New()
+	body := http.MaxBytesReader(w, req.Body, addonFileMaxBytes+1)
+	size, err := io.Copy(io.MultiWriter(tmp, hash), body)
+	if err != nil || size > addonFileMaxBytes {
+		cleanup()
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) || size > addonFileMaxBytes {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		return
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != digest {
+		cleanup()
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if err := tmp.Chmod(0o400); err != nil {
+		cleanup()
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	id := uuid.NewString()
+	now := time.Now()
+	r.stagedMu.Lock()
+	for key, item := range r.staged {
+		if !now.Before(item.expires) {
+			_ = os.Remove(item.path)
+			delete(r.staged, key)
+		}
+	}
+	r.staged[id] = runnerStagedFile{installID: installID, callID: callID, sha256: digest, size: size, path: tmpName, expires: now.Add(time.Minute)}
+	r.stagedMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stagedFileId": id, "sha256": digest, "size": size})
+}
+
+func (r *pluginRunner) takeStagedFile(id string) (runnerStagedFile, bool) {
+	r.stagedMu.Lock()
+	defer r.stagedMu.Unlock()
+	item, ok := r.staged[id]
+	if !ok {
+		return runnerStagedFile{}, false
+	}
+	delete(r.staged, id)
+	if !time.Now().Before(item.expires) {
+		_ = os.Remove(item.path)
+		return runnerStagedFile{}, false
+	}
+	return item, true
+}
+
+func (r *pluginRunner) prepareInvokeFile(ctx context.Context, call wire.AddonInvoke) (json.RawMessage, int64, func(), error) {
+	noop := func() {}
+	f := call.File
+	if f == nil {
+		return nil, 0, noop, nil
+	}
+	if f.MaxBytes <= 0 || f.MaxBytes > addonFileMaxBytes {
+		return nil, 0, noop, errors.New("invalid file limit")
+	}
+	limit := min(f.MaxBytes, addonFileMaxBytes)
+	var filePath string
+	var size int64
+	cleanup := noop
+	switch {
+	case f.StagedFileID != "":
+		item, ok := r.takeStagedFile(f.StagedFileID)
+		if !ok || item.installID != call.InstallID || item.callID != call.ReqID ||
+			!strings.EqualFold(item.sha256, f.SHA256) || item.size > limit || f.Size > 0 && item.size != f.Size {
+			if ok {
+				_ = os.Remove(item.path)
+			}
+			return nil, 0, noop, errors.New("invalid staged file")
+		}
+		filePath, size = item.path, item.size
+		cleanup = func() { _ = os.Remove(filePath) }
+	case f.GetURL != "":
+		var err error
+		filePath, size, err = r.downloadInvokeFile(ctx, f, limit)
+		if err != nil {
+			return nil, 0, noop, err
+		}
+		cleanup = func() { _ = os.Remove(filePath) }
+	default:
+		return nil, 0, noop, errors.New("missing file source")
+	}
+	meta, err := json.Marshal(map[string]any{"path": filePath, "name": f.Name, "size": size})
+	if err != nil {
+		cleanup()
+		return nil, 0, noop, err
+	}
+	return meta, size, cleanup, nil
+}
+
+func (r *pluginRunner) downloadInvokeFile(ctx context.Context, f *wire.AddonFile, limit int64) (string, int64, error) {
+	if f.SHA256 != "" && !addonDigest(f.SHA256) {
+		return "", 0, errors.New("invalid file digest")
+	}
+	if f.Size < 0 || f.Size > limit {
+		return "", 0, errors.New("file too large")
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !dialpolicy.AllowedUpstream(ip, false, nil) {
+			return errors.New("file address rejected")
+		}
+		return nil
+	}}
+	transport := &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.GetURL, nil)
+	if err != nil || (req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+		return "", 0, errors.New("invalid file address")
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.ContentLength > limit {
+		return "", 0, errors.New("file download failed")
+	}
+	dir := filepath.Join(r.app.cfg.addonDir, "staged")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", 0, err
+	}
+	tmp, err := os.CreateTemp(dir, ".download-*")
+	if err != nil {
+		return "", 0, err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(res.Body, limit+1))
+	if err != nil || size > limit || f.Size > 0 && size != f.Size || f.SHA256 != "" && hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(f.SHA256) {
+		cleanup()
+		return "", 0, errors.New("file download invalid")
+	}
+	if err := tmp.Chmod(0o400); err != nil {
+		cleanup()
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", 0, err
+	}
+	return tmpName, size, nil
 }
 
 func addonRunnerPrepareStatus(source wire.PluginSource, prep wire.AddonPrepare) int {
@@ -369,6 +581,15 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 		result.Code = "mcp_input_invalid"
 		return result
 	}
+	fileMeta, fileSize, cleanupFile, fileErr := r.prepareInvokeFile(ctx, call)
+	if fileErr != nil {
+		result.Code = "mcp_input_invalid"
+		return result
+	}
+	defer cleanupFile()
+	if call.File != nil {
+		result.FileSize = fileSize
+	}
 	key.Server = call.Server
 	var meta map[string]json.RawMessage
 	if json.Unmarshal(call.Meta, &meta) != nil || meta == nil {
@@ -388,6 +609,9 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 	}
 	if merged != nil {
 		meta[addonCredentialsMeta] = merged
+	}
+	if fileMeta != nil {
+		meta[wire.AddonFileMetaKey] = fileMeta
 	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
@@ -703,13 +927,16 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 	}
 	// Asked before every such call. A runner replaced after answering does not
 	// know the field and gets no token it could read.
-	if fetch != nil {
+	if fetch != nil || invoke.File != nil {
 		header, reached := client.health(ctx)
 		switch {
 		case !reached:
 			return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		case !runnerFetches(header):
+		case fetch != nil && !runnerFetches(header):
 			return reply, addonProblem{Code: "connect_host_update_required"}
+		case invoke.File != nil && !runnerFiles(header):
+			// compat: T-41 (scripts/guards/transitions.md)
+			return reply, addonProblem{Code: "host_outdated"}
 		}
 	}
 	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials, FetchCredentials: fetch}

@@ -11,12 +11,10 @@ const MiB = 1024 * 1024
 const TEXT_MAX_BYTES = 50 * MiB
 /** 音视频走预签名地址边下边播，上限与 Go 侧 media_preview.go 一致。 */
 const MEDIA_MAX_BYTES = 512 * MiB
-/** docx / xlsx / CSV·TSV：整份解析进内存，20 MiB 覆盖绝大多数文字类文件。 */
-const OFFICE_DOC_MAX_BYTES = 20 * MiB
-/** pptx 体积主要是图片，按页懒解，放到 50 MiB。 */
-const PPTX_MAX_BYTES = 50 * MiB
+/** CSV / TSV：整份解析进内存，20 MiB 覆盖绝大多数文字类文件。 */
+const CSV_MAX_BYTES = 20 * MiB
 
-/** 表格视图（CSV / xlsx 每个工作表）最多显示的行列。 */
+/** 表格视图（CSV / TSV 每个工作表）最多显示的行列。 */
 export const SHEET_MAX_ROWS = 5000
 export const SHEET_MAX_COLS = 100
 
@@ -29,10 +27,6 @@ export const JSON_FORMAT_MAX_BYTES = 5 * MiB
 /** 加载中第二行提示「文件较大」的门槛。 */
 export const LARGE_FILE_HINT_BYTES = 5 * MiB
 
-/** 解压炸弹防护（docx / xlsx）：解压后总量与条目数上限，超了按打不开处理，不交给渲染库。 */
-export const ZIP_MAX_TOTAL_BYTES = 200 * MiB
-export const ZIP_MAX_ENTRIES = 5000
-
 /** 预览视图：daemon 回的 kind 之外，CSV / TSV 由扩展名认出走表格视图。 */
 export type PreviewView = FilePreviewKind | 'csv' | 'text'
 
@@ -42,12 +36,8 @@ export function maxBytesOf(view: PreviewView): number {
     case 'video':
     case 'audio':
       return MEDIA_MAX_BYTES
-    case 'docx':
-    case 'xlsx':
     case 'csv':
-      return OFFICE_DOC_MAX_BYTES
-    case 'pptx':
-      return PPTX_MAX_BYTES
+      return CSV_MAX_BYTES
     default:
       return TEXT_MAX_BYTES
   }
