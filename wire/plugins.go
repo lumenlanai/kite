@@ -204,6 +204,7 @@ type PluginView struct {
 	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 	App                  *PluginApp        `json:"app,omitempty"`
+	Notify               *PluginNotify     `json:"notify,omitempty"`
 	Connection           *PluginConnection `json:"connection,omitempty"`
 	// Dependencies and AppState appear on apps, UsedBy on plugins apps use.
 	Dependencies []PluginDependency  `json:"dependencies,omitempty"`
@@ -219,6 +220,50 @@ type PluginApp struct {
 	Opens        string          `json:"opens"`                  // "/apps/<name>"，网页直接用
 	CanOpen      []string        `json:"canOpen,omitempty"`      // 清单 app.opens：这个应用能打开的其它应用
 	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
+	// FileHandlers are the file types the app's views open.
+	FileHandlers []PluginFileHandler `json:"fileHandlers,omitempty"`
+}
+
+// PluginFileHandler names the view that opens files with these extensions.
+type PluginFileHandler struct {
+	View        string   `json:"view"`
+	Extensions  []string `json:"extensions"`
+	MaxBytes    int64    `json:"maxBytes"`
+	ExtractTool string   `json:"extractTool,omitempty"` // 清单里的局部名
+}
+
+// PluginNotify says a plugin can deliver notifications; tool names are the
+// manifest's own.
+type PluginNotify struct {
+	SendTool string   `json:"sendTool"`
+	TestTool string   `json:"testTool"`
+	Events   []string `json:"events"` // authz_pending|delegation_done|delegation_failed|machine_offline
+}
+
+// NotifyChannelView is one installed plugin that can deliver notifications,
+// and the member's subscription to it.
+type NotifyChannelView struct {
+	InstallID       string     `json:"installId"`
+	PluginName      string     `json:"pluginName"`
+	Title           LocalText  `json:"title"`
+	IconURL         string     `json:"iconUrl,omitempty"`
+	PluginState     string     `json:"pluginState"`
+	Connected       bool       `json:"connected"`
+	ConnectionLabel *LocalText `json:"connectionLabel,omitempty"`
+	SupportedEvents []string   `json:"supportedEvents"`
+	Enabled         bool       `json:"enabled"`
+	Events          []string   `json:"events"`
+	LastDeliveredAt string     `json:"lastDeliveredAt,omitempty"` // RFC 3339
+	LastErrorCode   string     `json:"lastErrorCode,omitempty"`
+	LastErrorAt     string     `json:"lastErrorAt,omitempty"` // RFC 3339
+}
+
+// NotifyChannelList answers GET /v1/notify/channels.
+type NotifyChannelList struct {
+	Channels []NotifyChannelView `json:"channels"`
+	// SkippedDuplicates counts the older channels that were not carried over.
+	SkippedDuplicates int  `json:"skippedDuplicates"`
+	CatalogHasNotify  bool `json:"catalogHasNotify"`
 }
 
 type PluginAppView struct {
@@ -265,6 +310,9 @@ type PluginListing struct {
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
 	App         bool         `json:"app,omitempty"`
+	// FileExtensions and NotifyEvents say what the plugin can open and report.
+	FileExtensions []string `json:"fileExtensions,omitempty"`
+	NotifyEvents   []string `json:"notifyEvents,omitempty"`
 
 	Dependencies []PluginDependencyRef `json:"dependencies,omitempty"`
 }
@@ -328,12 +376,15 @@ const (
 	// CapAddonFetch: the host sends a plugin's requests with the account token
 	// itself, so the plugin never sees it.
 	CapAddonFetch = "addon.fetch.v1"
+	// CapAddonFile: the host can hand a plugin a file to read.
+	CapAddonFile = "addon.file.v1"
 )
 
 // The cloud runner declares the same ability on its /healthz reply.
 const (
 	AddonRunnerCapsHeader = "X-Kite-Runner-Caps"
 	AddonRunnerCapFetch   = "fetch.v1"
+	AddonRunnerCapFile    = "file.v1"
 )
 
 const (
@@ -407,8 +458,10 @@ type AddonInvoke struct {
 	SealedCredentials *AddonSealedCredentials `json:"sealedCredentials,omitempty"`
 	// Fetch carries a token for the host to use. SealedCredentials is empty
 	// whenever it is set.
-	Fetch     *AddonFetch `json:"fetch,omitempty"`
-	TimeoutMs int         `json:"timeoutMs"`
+	Fetch *AddonFetch `json:"fetch,omitempty"`
+	// File is the one file this call may read.
+	File      *AddonFile `json:"file,omitempty"`
+	TimeoutMs int        `json:"timeoutMs"`
 	// BudgetMs is how long after receipt the host may still start the call
 	// and answer before the relay settles it (1..60000, relative).
 	BudgetMs int `json:"budgetMs"`
@@ -491,6 +544,18 @@ type AddonFetch struct {
 	Header string                 `json:"header"`
 	Prefix string                 `json:"prefix"`
 	Sealed AddonSealedCredentials `json:"sealed"`
+}
+
+// AddonFile says where a host gets the file of a call: a short-lived download
+// address, or a file already staged on the host.
+type AddonFile struct {
+	GetURL       string `json:"getUrl,omitempty"`
+	StagedFileID string `json:"stagedFileId,omitempty"`
+	Name         string `json:"name"`
+	Size         int64  `json:"size"`
+	MaxBytes     int64  `json:"maxBytes"`
+	SHA256       string `json:"sha256"`
+	Token        string `json:"token,omitempty"`
 }
 
 // PluginConnectMethod is one way to connect an account. Recipients say who

@@ -1,0 +1,125 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "feishu",
+  "version": "1.0.0",
+  "description": "Send Kite notifications and messages to a Feishu or Lark group bot webhook",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.5",
+      "toolPrefix": "feishu",
+      "displayName": {
+        "zh": "飞书群机器人",
+        "en": "Feishu Group Bot"
+      },
+      "description": {
+        "zh": "向飞书或 Lark 自定义群机器人发送事件提醒与消息",
+        "en": "Send event alerts and messages to a Feishu/Lark custom group bot"
+      },
+      "category": "other",
+      "hosts": [
+        "open.feishu.cn",
+        "open.larksuite.com"
+      ],
+      "tools": {
+        "send_message": {
+          "server": "feishu",
+          "risk": "write",
+          "confirmWrite": true,
+          "label": {
+            "zh": "发送飞书群消息",
+            "en": "Send Feishu group message"
+          }
+        },
+        "test_webhook": {
+          "server": "feishu",
+          "risk": "write",
+          "confirmWrite": true,
+          "label": {
+            "zh": "测试飞书机器人连接",
+            "en": "Test Feishu bot webhook"
+          }
+        }
+      },
+      "notify": {
+        "sendTool": "send_message",
+        "testTool": "test_webhook",
+        "events": [
+          "authz_pending",
+          "delegation_done",
+          "delegation_failed",
+          "machine_offline"
+        ]
+      },
+      "connect": {
+        "site": {
+          "id": "feishu",
+          "name": {
+            "zh": "飞书",
+            "en": "Feishu"
+          }
+        },
+        "methods": [
+          {
+            "id": "webhook_signed",
+            "type": "secret",
+            "label": {
+              "zh": "Webhook 地址 + 加签密钥",
+              "en": "Webhook URL + signing secret"
+            },
+            "credentialType": "webhook_signed",
+            "fields": [
+              {
+                "key": "webhook_url",
+                "vaultField": "webhook_url",
+                "label": {
+                  "zh": "Webhook 地址",
+                  "en": "Webhook URL"
+                },
+                "secret": true
+              },
+              {
+                "key": "secret",
+                "vaultField": "secret",
+                "label": {
+                  "zh": "加签密钥",
+                  "en": "Signing secret"
+                },
+                "secret": true
+              }
+            ],
+            "delivery": {
+              "mode": "handoff"
+            }
+          },
+          {
+            "id": "webhook_plain",
+            "type": "secret",
+            "label": {
+              "zh": "仅 Webhook 地址",
+              "en": "Webhook URL only"
+            },
+            "credentialType": "webhook_url",
+            "fields": [
+              {
+                "key": "webhook_url",
+                "vaultField": "webhook_url",
+                "label": {
+                  "zh": "Webhook 地址",
+                  "en": "Webhook URL"
+                },
+                "secret": true
+              }
+            ],
+            "delivery": {
+              "mode": "handoff"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

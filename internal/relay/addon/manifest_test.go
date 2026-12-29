@@ -2,6 +2,7 @@ package addon_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ func TestManifestContract(t *testing.T) {
 	}{
 		{name: "valid", extra: `,"risk":"read"`, risk: "read"},
 		{name: "major", protocol: "2.0", err: addon.ErrProtocolUnsupported},
-		{name: "minor", protocol: "1.5", err: addon.ErrProtocolUnsupported},
+		{name: "minor", protocol: "1.6", err: addon.ErrProtocolUnsupported},
 		// A version from the future is unsupported, never a field error.
 		{name: "future minor", protocol: "1.9", ext: `,"connect":{}`, err: addon.ErrProtocolUnsupported},
 		{name: "default risk", risk: "unrated"},
@@ -258,7 +259,7 @@ func checkComposedContract(t *testing.T) {
 			t.Errorf("%s -> %.60s: want invalid field %q, got %v", tc.old, tc.new, tc.field, err)
 		}
 	}
-	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.5"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
+	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.6"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
 		t.Fatalf("a newer protocol = %v", err)
 	}
 	// Older protocols never had these keys, whatever they hold.
@@ -415,5 +416,97 @@ func checkConnectContract(t *testing.T) {
 	_, sdk, _ = bytes.Cut(sdk, []byte("\n"))
 	if !bytes.Equal(core, sdk) {
 		t.Fatal("core and SDK manifest rules differ")
+	}
+}
+
+// P-01: each protocol reads only its own keys.
+func TestManifestProtocol15TieredRules(t *testing.T) {
+	const mcp = `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}}`
+	const handler = `{"view":"main","extensions":[".abc"],"extractTool":"read"}`
+	const notify = `{"sendTool":"read","events":["authz_pending"]}`
+	const all = `"conversations","action_files","ops_view","ops_act","flow_runs","action_insights"`
+	parse := func(protocol, uses, permissions, handlers, notify string) (*addon.Manifest, error) {
+		return addon.Parse(fmt.Appendf(nil, `{"name":"mosaic","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+			"protocol":%q,"toolPrefix":"mosaic","displayName":{"en":"Mosaic"},"description":{"zh":"拼图","en":"Mosaic"},
+			"category":"other","tools":{"read":{"risk":"read","label":{"en":"Read"}}},
+			"app":{"entry":"main","uses":[%s],"permissions":[%s],"fileHandlers":%s,
+				"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}]},
+			"notify":%s}}}`, protocol, uses, permissions, handlers, notify), []byte(mcp))
+	}
+	handlers := func(replace ...string) string {
+		return "[" + strings.NewReplacer(replace...).Replace(handler) + "]"
+	}
+	// Before 1.5 the new keys are unread, whatever they hold.
+	for _, protocol := range []string{"1.1", "1.2", "1.3", "1.4"} {
+		m, err := parse(protocol, `"read"`, ``, `7`, `"x"`)
+		if err != nil || m.Notify != nil || m.App.FileHandlers != nil {
+			t.Fatalf("%s read a 1.5 key: %v", protocol, err)
+		}
+	}
+	// Before 1.3 permissions are unread too.
+	if m, err := parse("1.2", `"read"`, `"action_insights"`, `[]`, `{}`); err != nil || m.App.Permissions != nil {
+		t.Fatalf("1.2 permissions: %v", err)
+	}
+	full, err := parse("1.5", ``, all, handlers(), notify)
+	if err != nil || len(full.App.Permissions) != 6 || full.Notify.TestTool != "read" ||
+		full.App.FileHandlers[0].MaxBytes != addon.MaxFileHandlerBytes {
+		t.Fatalf("1.5 manifest: %v %+v", err, full)
+	}
+	if _, err := parse("1.5", ``, ``, handlers(), `null`); err != nil {
+		t.Fatalf("a viewer needs no tool of its own: %v", err)
+	}
+	many := "[" + strings.Repeat(handler+",", 16) + handler + "]"
+	for _, tc := range []struct{ name, protocol, uses, permissions, handlers, notify, field string }{
+		{name: "new permission in 1.3", protocol: "1.3", permissions: `"action_insights"`, field: "app.permissions"},
+		{name: "new permission in 1.4", protocol: "1.4", permissions: `"action_insights"`, field: "app.permissions"},
+		{name: "viewer before 1.5", protocol: "1.4", uses: `none`, field: "app.uses"},
+		{name: "nothing to use", uses: `none`, handlers: `null`, field: "app.uses"},
+		{name: "repeated permission", permissions: `"action_files","action_files"`, field: "app.permissions"},
+		{name: "no handler", handlers: `[]`, field: "app.fileHandlers"},
+		{name: "too many handlers", handlers: many, field: "app.fileHandlers"},
+		{name: "unknown view", handlers: handlers(`"main"`, `"other"`), field: "app.fileHandlers.0.view"},
+		{name: "no extension", handlers: handlers(`".abc"`, ``), field: "app.fileHandlers.0.extensions"},
+		{name: "upper case extension", handlers: handlers(`.abc`, `.ABC`), field: "app.fileHandlers.0.extensions"},
+		{name: "extension without dot", handlers: handlers(`.abc`, `abc`), field: "app.fileHandlers.0.extensions"},
+		{name: "repeated extension", handlers: handlers(`".abc"`, `".abc",".abc"`), field: "app.fileHandlers.0.extensions"},
+		{name: "zero bytes", handlers: handlers(`"view"`, `"maxBytes":0,"view"`), field: "app.fileHandlers.0.maxBytes"},
+		{name: "over the limit", handlers: handlers(`"view"`, `"maxBytes":52428801,"view"`), field: "app.fileHandlers.0.maxBytes"},
+		{name: "unknown extract tool", handlers: handlers(`"read"`, `"other"`), field: "app.fileHandlers.0.extractTool"},
+		{name: "no send tool", notify: `{"events":["authz_pending"]}`, field: "notify.sendTool"},
+		{name: "unknown test tool", notify: `{"sendTool":"read","testTool":"other","events":["authz_pending"]}`, field: "notify.testTool"},
+		{name: "no event", notify: `{"sendTool":"read","events":[]}`, field: "notify.events"},
+		{name: "unknown event", notify: `{"sendTool":"read","events":["other"]}`, field: "notify.events"},
+		{name: "repeated event", notify: `{"sendTool":"read","events":["authz_pending","authz_pending"]}`, field: "notify.events"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			switch tc.uses {
+			case "":
+				tc.uses = `"read"`
+			case "none":
+				tc.uses = ""
+			}
+			_, err := parse(cmp.Or(tc.protocol, "1.5"), tc.uses, tc.permissions,
+				cmp.Or(tc.handlers, handlers()), cmp.Or(tc.notify, notify))
+			var invalid *addon.InputError
+			if !errors.As(err, &invalid) || invalid.Field != tc.field {
+				t.Fatalf("want invalid field %q, got %v", tc.field, err)
+			}
+		})
+	}
+	// The five packages this release ships, as designed.
+	for _, name := range []string{"office-preview", "action-insights", "feishu", "wecom", "dingtalk"} {
+		t.Run(name, func(t *testing.T) {
+			plugin, err := os.ReadFile("testdata/protocol-1.5/" + name + ".plugin.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			servers, err := os.ReadFile("testdata/protocol-1.5/" + name + ".mcp.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := addon.Parse(plugin, servers); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
