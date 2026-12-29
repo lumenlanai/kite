@@ -30,6 +30,11 @@ export const pluginsZh = {
   'plugins.err.localUnreadable': '读不到这个插件文件夹。请检查它是否还在那台电脑上、内容是否完整。',
   'plugins.err.unsupported': '这个插件的内容不符合要求，不能安装。请联系插件提供方。',
   'plugins.nav': '插件',
+  'settings.tab.plugins': '插件',
+  'plugins.usedBy.open': '打开应用',
+  'plugins.search.appsPlaceholder': '搜索应用',
+  'plugins.search.pluginsPlaceholder': '搜索插件',
+  'plugins.find.continue': '继续查找',
   'plugins.add': '添加插件',
 
   'plugins.source.official': '官方',
@@ -443,6 +448,11 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.err.localUnreadable': 'This plugin folder can’t be read. Check that it’s still on that computer and complete.',
   'plugins.err.unsupported': 'This plugin doesn’t meet the requirements, so it can’t be installed. Contact the plugin’s provider.',
   'plugins.nav': 'Plugins',
+  'settings.tab.plugins': 'Plugins',
+  'plugins.usedBy.open': 'Open app',
+  'plugins.search.appsPlaceholder': 'Search apps',
+  'plugins.search.pluginsPlaceholder': 'Search plugins',
+  'plugins.find.continue': 'Keep searching',
   'plugins.add': 'Add plugin',
 
   'plugins.source.official': 'Official',

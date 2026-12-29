@@ -60,11 +60,11 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 	}
 	switch method {
 	case sessiontools.SearchPlugins:
-		var in struct{ Query, Category, Cursor string }
+		var in addonCatalogQuery
 		if decodeActionArguments(raw, &in) != nil {
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
-		return a.addonCatalogPage(ctx, who.member, in.Query, in.Category, in.Cursor)
+		return a.addonCatalogPage(ctx, who.member, in)
 	case sessiontools.ListPlugins:
 		var in struct {
 			Scope      wire.MCPSource
@@ -75,22 +75,7 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		if decodeActionArguments(raw, &in) != nil {
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
-		kind := in.Kind
-		filterApp := kind == "app" || kind == "plugin"
-		if filterApp {
-			kind = "package"
-		}
-		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, kind, in.Manageable)
-		if err == nil && filterApp {
-			wantApp := in.Kind == "app"
-			filtered := make([]wire.PluginView, 0, len(items))
-			for _, item := range items {
-				if (item.App != nil) == wantApp {
-					filtered = append(filtered, item)
-				}
-			}
-			items = filtered
-		}
+		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, in.Kind, in.Manageable)
 		for i := range items {
 			items[i] = agentPluginView(items[i])
 		}

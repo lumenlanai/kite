@@ -46,7 +46,7 @@ export const useAppsStore = defineStore('apps', () => {
   function load(force = false): Promise<void> {
     if (loading) return loading
     if (loaded.value && !force) return Promise.resolve()
-    loading = pluginsApi.list().then(
+    loading = pluginsApi.list({ kind: 'app' }).then(
       (list) => { plugins.value = list },
       () => { plugins.value ??= [] },
     ).finally(() => { loaded.value = true; loading = null })

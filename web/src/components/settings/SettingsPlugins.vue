@@ -21,15 +21,25 @@ import PluginSignIn from '../plugins/PluginSignIn.vue'
 import PluginsOverview from '../plugins/PluginsOverview.vue'
 import { pname, pt } from '../plugins/pluginText'
 import { usePluginCatalog } from '../plugins/usePluginCatalog'
-import { usePluginsHub } from '../plugins/usePluginsHub'
+import { usePluginsHub, type HubMode } from '../plugins/usePluginsHub'
 
+const props = withDefaults(defineProps<{ mode?: HubMode; page?: boolean }>(), { mode: 'plugin', page: false })
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error']; vaultChanged: [] }>()
 const ui = useSettingsUiStore()
-const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close(), onVault: () => emit('vaultChanged') })
-const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const mode = props.mode
+const pre = computed(() => (mode === 'app' ? 'apps' : 'plugins'))
+const hub = usePluginsHub({
+  mode, initialTab: mode === 'app' ? 'all' : 'installed',
+  onSummary: (v) => emit('summary', v), beforeLeave: () => { if (!props.page) ui.close() }, onVault: () => emit('vaultChanged'),
+})
+const { list, complete, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
 const { keys, editing, replacing, opening } = key
 hub.mount()
-const catalog = usePluginCatalog(query, findCat, list)
+const catalog = usePluginCatalog(query, findCat, list, {
+  kind: mode,
+  active: computed(() => tab.value === 'all'),
+  installedComplete: complete,
+})
 
 /** 当前是不是流程视图（主操作在设置弹框底栏）。 */
 const inFlow = computed(() => view.value.v !== 'detail')
@@ -54,19 +64,19 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
 </script>
 
 <template>
-  <div class="sp" data-testid="settings-plugins" :data-view="overview ? 'overview' : view.v">
-    <!-- 列表读到（或读不到）后出现的就绪标记，只给自动化用，不可见。 -->
-    <span v-if="list || failed" hidden data-testid="plugins-ready"></span>
-    <!-- 读取中 / 读取失败：替换内容本身 -->
-    <div v-if="!list && !failed" class="sp-skel" aria-busy="true" :aria-label="pt('plugins.loading')"><span v-for="i in 5" :key="i" class="sp-skel-row" /></div>
-    <div v-else-if="failed" class="sp-center" role="alert" data-testid="plugins-load-failed">
+  <div class="sp" :data-testid="mode === 'app' ? (page ? 'apps-hub' : 'settings-apps') : 'settings-plugins'" :data-mode="mode" :data-view="overview ? 'overview' : view.v">
+    <!-- 读到（或读不到）后出现的就绪标记，只给自动化用，不可见。 -->
+    <span v-if="list || failed || (mode === 'app' && catalog.ready.value)" hidden :data-testid="`${pre}-ready`"></span>
+    <!-- 读取中 / 读取失败：替换内容本身（「全部」页签自己就绪，不等已下载列表） -->
+    <div v-if="!list && !failed && tab === 'installed'" class="sp-skel" aria-busy="true" :aria-label="pt('plugins.loading')"><span v-for="i in 5" :key="i" class="sp-skel-row" /></div>
+    <div v-else-if="failed && !list" class="sp-center" role="alert" :data-testid="`${pre}-load-failed`">
       <p>{{ pt('plugins.loadFailed') }}</p>
       <button type="button" class="wb-btn" @click="load">{{ pt('plugins.retry') }}</button>
     </div>
 
     <!-- 列表页：全部 | 已下载 -->
     <PluginsOverview
-      v-else-if="overview" v-model:tab="tab" v-model:query="query" v-model:category="findCat"
+      v-else-if="overview" v-model:tab="tab" v-model:query="query" v-model:category="findCat" :mode="mode" :page="page"
       :groups="groups" :placed="placedGroups" :need-count="needCount" :catalog="catalog" :focus-find="findFocus" :waiting="opening"
       @pick="pick" @install="installListing" @install-url="installUrl" @add-url="addUrl" @own="(w) => show({ v: w })" @act="(id, a) => act(a, id)"
     />
@@ -74,14 +84,14 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
     <!-- 某一项的详情，或某个流程 -->
     <template v-else>
       <div class="sp-top" :class="{ flow: inFlow }">
-        <nav class="sp-crumb" :aria-label="pt('plugins.crumb')" data-testid="plugins-crumb">
-          <button type="button" data-testid="plugins-crumb-root" @click="toList">{{ pt('plugins.nav') }}</button>
+        <nav class="sp-crumb" :aria-label="pt('plugins.crumb')" :data-testid="`${pre}-crumb`">
+          <button type="button" :data-testid="`${pre}-crumb-root`" @click="toList">{{ pt(mode === 'app' ? 'apps.hub.title' : 'plugins.nav') }}</button>
           <span class="sep" aria-hidden="true">/</span>
           <span class="cur" aria-current="page">{{ crumb }}</span>
         </nav>
       </div>
       <div class="sp-scroll" :class="{ flow: inFlow }">
-        <div class="pv-col" data-testid="plugins-column">
+        <div class="pv-col" :data-testid="`${pre}-column`">
           <PluginAddFlow
             v-if="view.v === 'add'" :key="`a${viewKey}`" :confirm="view.confirm" :listing="view.listing" :name="view.name" :url="view.url"
             @dep="onDep" @back="backFromAdd" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')"

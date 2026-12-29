@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { config } from '../api/config'
+import { installTestAuth } from '../test/auth.fixture'
+import { useAppsStore } from '../stores/apps'
+import AppPolicyDialog from './AppPolicyDialog.vue'
+import { useHostOpen } from './hostOpen'
+
+const L = (zh: string, en = zh) => ({ zh, en })
+const policy = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
+const opsPlugin = (installId: string, serviceId: string, name = '阿里云') => ({
+  installId, serviceId, kind: 'package', name: 'aliyun', displayName: L(name), description: L(''), category: 'ops',
+  version: '1.1.0', source: 'official', scope: 'user', state: 'active', runOn: { kind: 'remote' }, credentialState: 'ready',
+  permissions: { tools: [{ name: 'aliyun_start', label: L('开机'), risk: 'write' }], hosts: [], runOptions: [] },
+  cards: [], editable: true, policy,
+})
+const appPlugin = (installId = 'ad_host_app') => ({
+  installId, serviceId: `svc_${installId}`, kind: 'package', name: 'host', displayName: L('宿主应用'), description: L(''), category: 'other',
+  version: '1.0.0', source: 'builtin', scope: 'user', state: 'active', runOn: { kind: 'remote' }, credentialState: 'none',
+  permissions: { tools: [], hosts: [], runOptions: [], app: [{ id: 'ops_view', name: L('查看'), detail: L(''), state: 'allowed' }, { id: 'ops_act', name: L('操作'), detail: L(''), state: 'allowed' }] },
+  cards: [], editable: true, app: { views: [{ name: 'main', title: L('主界面') }], entry: 'main', navDefault: 'shown', uses: [], opens: `/apps/${installId}` },
+})
+
+const reply = (status: number, data: unknown = {}) => ({
+  ok: status < 400, status,
+  headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+  json: async () => data, text: async () => JSON.stringify(data), blob: async () => new Blob(['x']),
+}) as unknown as Response
+
+let wrapper: VueWrapper | undefined
+let reqs: string[]
+beforeEach(() => {
+  config.mock = false
+  installTestAuth('tok')
+  setActivePinia(createPinia())
+  reqs = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const path = url.replace(/^\/api/, '')
+    reqs.push(`${init?.method ?? 'GET'} ${path}`)
+    if (path === '/plugins/mcp_svc_nonapp_lookup') return reply(200, opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'))
+    if (path === '/plugins/ad_nonapp_policy_1') return reply(200, opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'))
+    if (path === '/plugins/ad_nonapp_policy_2' || path === '/plugins/mcp_svc_nonapp_lookup_2') return reply(200, opsPlugin('ad_nonapp_policy_2', 'mcp_svc_nonapp_lookup_2', '火山引擎'))
+    return reply(404, { code: 'not_found' })
+  }))
+})
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+it('运维权限弹框对非应用插件按 serviceId / installId 单条查询并独立轻缓存，不依赖 appsStore', async () => {
+  // appsStore 只有带界面的应用：非应用运维插件不在里面。
+  useAppsStore().setPlugins([appPlugin() as never])
+  wrapper = mount(AppPolicyDialog, { props: { installId: 'ad_nonapp_policy_1' }, attachTo: document.body })
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="app-policy-dialog"]')).not.toBeNull())
+  expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).toContain('「阿里云」允许做什么')
+  expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_1'])
+
+  // 重新打开同一项：命中独立轻缓存，不再查一次。
+  wrapper.unmount()
+  wrapper = mount(AppPolicyDialog, { props: { installId: 'ad_nonapp_policy_1' }, attachTo: document.body })
+  await flushPromises()
+  expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).toContain('「阿里云」允许做什么')
+  expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_1'])
+})
+
+it('host.open ops.policy 按 serviceId 单条查询并打开弹框', async () => {
+  const host = useAppsStore()
+  host.setPlugins([appPlugin() as never])
+  let api!: ReturnType<typeof useHostOpen>
+  const Harness = defineComponent({
+    setup() {
+      api = useHostOpen({ push: () => {}, here: () => ({ path: '/', query: {} }), app: () => ({ installId: 'ad_host_app', name: 'host', title: 'Host', canOpen: [] }) })
+      return () => null
+    },
+  })
+  wrapper = mount(Harness)
+  const opened = api.open('ops.policy', { serviceId: 'mcp_svc_nonapp_lookup_2' })!
+  expect(opened).not.toBeNull()
+  await vi.waitFor(() => expect(api.dialog.value).toMatchObject({ kind: 'policy', installId: 'ad_nonapp_policy_2' }))
+  expect(reqs).toEqual(['GET /plugins/mcp_svc_nonapp_lookup_2'])
+  api.close()
+  expect(await opened).toEqual({ changed: false })
+})

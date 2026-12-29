@@ -131,6 +131,7 @@ const langBtn = ref<HTMLElement | null>(null)
 const hiddenItems = computed(() => navItems.value.filter((it) => hiddenNav.value.includes(it.to)))
 const moreOn = computed(() => hiddenItems.value.some(isNavOn))
 const MORE_RESERVE = 76
+const ADJUST_RESERVE = 32
 
 function placeNavInd() {
   const on = navEl.value?.querySelector<HTMLElement>(':scope > a.on:not(.nav-hidden)')
@@ -147,7 +148,11 @@ async function fitNav() {
   const links = [...nav.querySelectorAll<HTMLElement>(':scope > a')]
   const widths = links.map((a) => a.offsetWidth + 2)
   const total = widths.reduce((x, y) => x + y, 0)
-  if (total > nav.clientWidth) {
+  // 未量到宽度（如 jsdom 首帧）：保持当前全部显示。
+  if (nav.clientWidth <= 0) { placeNavInd(); return }
+  // 宽屏无溢出时应用区末会渲染独立的「调整顶栏」按钮；只有这个按钮实际会渲染才预留它的宽度。
+  const reserve = appsStore.apps.length ? ADJUST_RESERVE : 0
+  if (total > nav.clientWidth - reserve) {
     const avail = nav.clientWidth - MORE_RESERVE
     let used = 0
     const hidden: string[] = []
@@ -170,7 +175,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => navResize?.disconnect())
 // 角标数字、语言会改格子宽度；换页要把选中块挪到新格子，并收起「更多」。
-watch([actionWaiting, locale, () => topNav?.key(), () => appItems.value.map((a) => `${a.to}:${a.label}`).join('|')], () => void fitNav())
+watch([actionWaiting, locale, () => topNav?.key(), () => appItems.value.map((a) => `${a.to}:${a.label}`).join('|'), () => appsStore.apps.length], () => void fitNav())
 watch(() => route.path, () => {
   moreOpen.value = false
   void nextTick(placeNavInd)
@@ -309,6 +314,17 @@ function toggleMore() {
         {{ it.label }}
         <span v-if="it.badge" class="nav-badge" :data-testid="it.badge.testid">{{ it.badge.text }}</span>
       </router-link>
+      <button
+        v-if="appsStore.apps.length && !hiddenNav.length"
+        type="button"
+        class="nav-apps-adjust"
+        :title="t('apps.nav.adjust')"
+        :aria-label="t('apps.nav.adjust')"
+        data-testid="nav-apps-adjust"
+        @click="navAdjustOpen = true"
+      >
+        <span class="wb-ico" style="--src: url(/icons/wb/edit.svg)" aria-hidden="true"></span>
+      </button>
       <div v-show="hiddenNav.length" class="nav-more" :class="{ on: moreOn }">
         <button ref="moreBtn" type="button" class="nav-more-btn" aria-haspopup="menu" :aria-expanded="moreOpen" data-testid="nav-more" @click="toggleMore">
           {{ t('topbar.tab.more') }}<span class="ca">▾</span>
@@ -487,6 +503,11 @@ function toggleMore() {
 /* 核心各页与应用之间一道细分隔线（挂在第一个应用的左缘，不另占格位） */
 .nav-tabs a.nav-app-first { margin-left: 9px; }
 .nav-tabs a.nav-app-first::before { content: ''; position: absolute; left: -6px; top: 25%; bottom: 25%; width: 1px; background: var(--line); }
+/* 宽屏无溢出时应用区末的独立「调整顶栏」触发按钮（紧凑，只占 28px + 边距，与 ADJUST_RESERVE=32 对齐）。 */
+.nav-apps-adjust { position: relative; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-left: 2px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--ink-faint); cursor: pointer; }
+.nav-apps-adjust:hover { background: var(--paper-3); color: var(--ink); }
+.nav-apps-adjust:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
+.nav-apps-adjust .wb-ico { width: 14px; height: 14px; }
 .nav-more-adjust { display: block; width: 100%; margin-top: 4px; padding: 7px 10px; border: 0; border-top: 1px solid var(--line-2); border-radius: 0 0 7px 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
 .nav-more-adjust:hover { background: var(--paper-3); color: var(--ink); }
 .nav-more-btn {

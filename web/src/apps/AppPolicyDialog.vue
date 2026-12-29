@@ -1,35 +1,39 @@
 <script setup lang="ts">
 // 改一个运维服务允许做什么（kite/host.open 的 ops.policy，以及「已关闭」提示上的「改权限」）。
 // 与插件详情里的是同一组选项；保存走云鸢自己的接口，应用只知道有没有改。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { t } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { opsErrorText } from '../api/ops'
-import { pluginsApi } from '../api/plugins'
-import { useAppsStore } from '../stores/apps'
+import { pluginsApi, type PluginView } from '../api/plugins'
 import { lt } from '../util/opsFormat'
 import type { OpsPolicy } from '../wire/events'
 import GuardedDialog from '../components/plugins/GuardedDialog.vue'
 import OpsTierPicker from '../components/ops/OpsTierPicker.vue'
 import { policyEdit, type PolicyEdit } from '../components/plugins/policyQueue'
+import { cachedOpsPlugin, lookupOpsPlugin, rememberOpsPlugin } from './hostOpen'
 
 const props = defineProps<{ installId: string }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
-const apps = useAppsStore()
-const plugin = computed(() => apps.plugins?.find((p) => p.installId === props.installId))
+const plugin = ref<PluginView | null>(cachedOpsPlugin(props.installId) ?? null)
 /** 只记改了的那几项：打开后才读到的最新设置不会被旧的盖掉。 */
 const picked = ref<PolicyEdit>({})
-const policy = computed<OpsPolicy>({ get: () => ({ ...plugin.value!.policy!, ...picked.value }), set: (v) => { picked.value = policyEdit(plugin.value?.policy, v) } })
+const policy = computed<OpsPolicy>({ get: () => ({ ...(plugin.value?.policy as OpsPolicy), ...picked.value }), set: (v) => { picked.value = policyEdit(plugin.value?.policy, v) } })
 const dirty = computed(() => !!plugin.value?.policy && Object.keys(policyEdit(plugin.value.policy, policy.value)).length > 0)
 const readonly = computed(() => !plugin.value?.editable || plugin.value.state === 'revoked')
 const busy = ref(false)
-onMounted(() => { pluginsApi.get(props.installId).then(apps.replacePlugin, () => undefined) })
+async function load() {
+  if (cachedOpsPlugin(props.installId)) { plugin.value = cachedOpsPlugin(props.installId) ?? null; return }
+  plugin.value = (await lookupOpsPlugin(props.installId)) ?? null
+}
+onMounted(() => { if (!plugin.value) void load() })
+watch(() => props.installId, () => { picked.value = {}; plugin.value = cachedOpsPlugin(props.installId) ?? null; if (!plugin.value) void load() })
 
 async function save() {
   if (busy.value || !dirty.value || !plugin.value) return
   busy.value = true
   try {
-    apps.replacePlugin(await pluginsApi.setPolicy(plugin.value, policy.value))
+    plugin.value = rememberOpsPlugin(await pluginsApi.setPolicy(plugin.value, policy.value))
     toast(t('plugins.toast.policy', { name: lt(plugin.value.displayName) }))
     emit('changed')
     emit('close')

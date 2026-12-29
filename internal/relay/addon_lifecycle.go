@@ -137,6 +137,24 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
 		App: manifest.App != nil,
 	}
+	if manifest.App != nil {
+		for _, handler := range manifest.App.FileHandlers {
+			listing.FileExtensions = append(listing.FileExtensions, handler.Extensions...)
+		}
+	}
+	// A directory that annotates a release can fill what an older manifest cannot say.
+	if len(listing.FileExtensions) == 0 {
+		listing.FileExtensions = append(listing.FileExtensions, c.Release.FileExtensions...)
+	}
+	if len(listing.FileExtensions) > 0 {
+		slices.Sort(listing.FileExtensions)
+		listing.FileExtensions = slices.Compact(listing.FileExtensions)
+	}
+	if manifest.Notify != nil {
+		listing.NotifyEvents = slices.Clone(manifest.Notify.Events)
+	} else if len(c.Release.NotifyEvents) > 0 {
+		listing.NotifyEvents = slices.Clone(c.Release.NotifyEvents)
+	}
 	if manifest.Icon != nil {
 		listing.IconSHA256 = manifest.Icon.SHA256
 	}
@@ -529,6 +547,11 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		for _, item := range manifest.App.Views {
 			app.Views = append(app.Views, wire.PluginAppView{Name: item.Name, Title: wire.LocalText(item.Title)})
 		}
+		for _, handler := range manifest.App.FileHandlers {
+			app.FileHandlers = append(app.FileHandlers, wire.PluginFileHandler{
+				View: handler.View, Extensions: slices.Clone(handler.Extensions), MaxBytes: handler.MaxBytes, ExtractTool: handler.ExtractTool,
+			})
+		}
 		if machine := addonLocalMachine(install.Origin); machine != "" {
 			app.NeedsMachine = a.machineDisplayName(machine)
 			if app.NeedsMachine == "" {
@@ -536,6 +559,11 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 			}
 		}
 		view.App = app
+	}
+	if manifest.Notify != nil {
+		view.Notify = &wire.PluginNotify{
+			SendTool: manifest.Notify.SendTool, TestTool: manifest.Notify.TestTool, Events: slices.Clone(manifest.Notify.Events),
+		}
 	}
 	a.addConnectView(ctx, actor, install, service, manifest, &view)
 	if service.AuthKind != "none" {

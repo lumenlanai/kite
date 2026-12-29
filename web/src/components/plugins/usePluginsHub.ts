@@ -1,5 +1,5 @@
-// 插件页的状态与操作：列表、两个页签、选中项、主区视图、深链与各项操作只写在这一处。
-// 设置弹框的「插件」页签（settings/SettingsPlugins.vue）用它。
+// 应用 / 插件管理视图的状态与操作：列表、两个页签、选中项、主区视图、深链与各项操作只写在这一处。
+// 设置弹框的「应用」「插件」两栏与独立路由 /apps 都用它，按 mode 隔离数据与缓存。
 //
 // 设置内容区就是一列（v4.3 去掉了插件页自己的左栏）：列表页（「全部 | 已下载」两个页签），或某一项的详情，或某个流程
 // （添加 / 安装确认 / 接入服务 / 写说明 / 登录 / 卸载与更新确认）。详情顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签；
@@ -18,6 +18,7 @@ import type { LocalText, OpsPolicy } from '../../wire/events'
 import type { PluginDependency } from '../../wire/plugins'
 import { isContentUpdate, upgradeOutcome, pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
 import { useAppsStore } from '../../stores/apps'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
@@ -39,38 +40,63 @@ export type HubView =
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
-export type HubGroup = 'need' | 'app' | 'package' | 'custom_tools' | 'custom_guide'
-const HUB_GROUPS: HubGroup[] = ['need', 'app', 'package', 'custom_tools', 'custom_guide']
+export type HubMode = 'app' | 'plugin'
+export type HubGroup = 'need' | 'package' | 'custom_tools' | 'custom_guide'
+const PLUGIN_GROUPS: HubGroup[] = ['need', 'package', 'custom_tools', 'custom_guide']
+const APP_GROUPS: HubGroup[] = ['need', 'package']
 function groupOf(x: PluginView): HubGroup {
   if (x.state !== 'disabled') {
     const s = pluginStatus(x)
     if (s.cls === 'bad' || s.cls === 'warn') return 'need'
   }
-  // 带界面的插件（应用）单列一节，排在插件包前面。
-  if (x.app && x.kind === 'package') return 'app'
-  return x.kind
+  return x.kind === 'package' ? 'package' : x.kind
 }
 /** 列表页的两个页签：全部（官方目录，已下载的也列在里面）/ 已下载（本人已有的插件包、自建服务、自建说明）。 */
 export type ListTab = 'all' | 'installed'
 
-export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void; /** 保险箱里的一份在这里换过了。 */ onVault?: () => void } = {}) {
+export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void; /** 保险箱里的一份在这里换过了。 */ onVault?: () => void }) {
+  const mode = opts.mode
+  const HUB_GROUPS = mode === 'app' ? APP_GROUPS : PLUGIN_GROUPS
   const route = useRoute()
   const router = useRouter()
 
   const list = ref<PluginView[] | null>(null)
+  /** 列表整份读过至少一次；只拣了一两项时仍是 false（不能拿它覆盖应用缓存）。 */
+  const complete = ref(false)
   const failed = ref(false)
+  let changes = 0
   /** 选中的编号；空串 = 列表页。 */
   const selId = ref('')
   const sel = computed(() => list.value?.find((x) => x.installId === selId.value) ?? null)
   const byId = (id?: string) => (id ? list.value?.find((x) => x.installId === id) : undefined)
 
   const view = ref<HubView>({ v: 'detail' })
-  /** 列表页当前页签；从详情或流程回来时回到它，搜索词也保留。 */
-  const tab = ref<ListTab>('all')
+  /** 列表页当前页签；从详情或流程回来时回到它，搜索词也保留。应用默认看目录，插件默认看已下载。 */
+  const initialTab = route.query.tab === 'installed' || route.query.tab === 'all'
+    ? route.query.tab : (opts.initialTab ?? (mode === 'app' ? 'all' : 'installed'))
+  const tab = ref<ListTab>(initialTab)
   const viewKey = ref(0)
   function show(v: HubView) { view.value = v; viewKey.value++ }
   function back() { show({ v: 'detail' }) }
-  function pick(id: string) { selId.value = id; show({ v: 'detail' }); void hydrate() }
+  async function pick(id: string) {
+    if (!byId(id)) {
+      if (mode === 'app') await load()
+      if (!byId(id) && id) {
+        try {
+          const p = await pluginsApi.get(id)
+          if (mode === 'app' ? p.app : !p.app) {
+            list.value = [...(list.value ?? []).filter((x) => x.installId !== p.installId), p]
+            changes++
+            placed.value = { ...placed.value, [p.installId]: groupOf(p) }
+          }
+        } catch { return }
+      }
+    }
+    if (!byId(id)) return
+    selId.value = id
+    show({ v: 'detail' })
+    void hydrate()
+  }
 
   // ── 搜索 + 分组 ──
   const query = ref('')
@@ -101,10 +127,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   const say = pluginSay
 
   const appsStore = useAppsStore()
+  const settingsUi = useSettingsUiStore()
   function report() {
     if (!list.value) return
-    // 顶栏上的应用跟着插件列表走：安装、停用、卸载、升级后立刻对上。
-    appsStore.setPlugins(list.value)
+    // 只有应用页签 / 应用全页能写应用缓存；插件页签绝不覆盖它。
+    if (mode === 'app' && complete.value) appsStore.setPlugins(list.value)
     opts.onSummary?.({ total: list.value.length, need: needCount.value })
   }
   /** 列表里说明只有摘要；选中一份说明时取回完整正文，只认最后一次选中的那份。 */
@@ -118,19 +145,49 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
       if (hydrating === p.installId && list.value) replace(full)
     } catch { /* 取不到就先显示摘要 */ }
   }
-  async function load() {
-    failed.value = false
+  let running: Promise<void> | null = null
+  let pending: 'load' | 'refresh' | null = null
+  async function fetchOnce(purpose: 'load' | 'refresh') {
+    const mine = ++changes
+    if (purpose === 'load' && !list.value) {
+      failed.value = false
+    }
     try {
-      list.value = await pluginsApi.list()
-      changes++
-      placed.value = Object.fromEntries(list.value.map((x) => [x.installId, groupOf(x)]))
+      const next = await pluginsApi.list({ kind: mode })
+      if (mine !== changes) return
+      list.value = next
+      complete.value = true
+      if (purpose === 'load') placed.value = Object.fromEntries(next.map((x) => [x.installId, groupOf(x)]))
+      else settlePlaces()
       report()
       void hydrate()
     } catch {
-      failed.value = true
-      opts.onSummary?.('error')
+      if (mine !== changes) return
+      if (purpose === 'load' && !list.value) {
+        failed.value = true
+        opts.onSummary?.('error')
+      }
     }
   }
+  /** 同一时刻只跑一次列表请求；在途时再来的强刷只挂起一次后续重取，不吞掉最新装卸。 */
+  function request(purpose: 'load' | 'refresh'): Promise<void> {
+    if (running) {
+      if (!pending || purpose === 'load') pending = purpose
+      return running
+    }
+    const run = (async () => {
+      let next: 'load' | 'refresh' | null = purpose
+      while (next) {
+        pending = null
+        await fetchOnce(next)
+        next = pending
+      }
+    })()
+    const owned = run.finally(() => { if (running === owned) running = null })
+    running = owned
+    return owned
+  }
+  function load() { return request('load') }
   function replace(p: PluginView) {
     if (!list.value) return
     changes++
@@ -144,18 +201,9 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     if (list.value?.some((x) => x.dependencies?.length)) await refresh()
   }
   /** 悄悄重读列表：别处（对话里、另一台设备上）装上或卸载的也对得上。读的时候这里又改过，这一份就作废。 */
-  let changes = 0
   async function refresh() {
     if (!list.value) return
-    const mine = ++changes
-    try {
-      const next = await pluginsApi.list()
-      if (mine !== changes) return
-      list.value = next
-      settlePlaces()
-      report()
-      void hydrate()
-    } catch { /* 这次没读到，下次再归位 */ }
+    await request('refresh')
   }
   // 流程开着时不在背后换掉它手里的那一项（等授权的那一步自己会看结果）。
   const onBack = () => { if (document.visibilityState === 'visible' && view.value.v === 'detail') void refresh() }
@@ -163,8 +211,8 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   onBeforeUnmount(() => { window.removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack) })
   /** 应用用到的插件那一行上的按钮：启用当场办，其余去那个插件自己的界面。 */
   function onDep(d: PluginDependency, a: DepAct) {
-    if (a === 'enable') return void act('enable', d.installId)
-    router.push(pluginsLink(depQuery(d, a), { path: route.path, query: route.query })).catch(() => {})
+    if (a === 'enable' && byId(d.installId)) return void act('enable', d.installId)
+    router.push(pluginsLink(depQuery(d, a as Exclude<DepAct, 'enable'>), { path: route.path, query: route.query })).catch(() => {})
   }
 
   const key = usePluginKey({ where: () => `${selId.value} ${viewKey.value}`, replace, changed: () => opts.onVault?.(), allowAgain: (id, again) => show({ v: 'signin', id, again }) })
@@ -319,22 +367,28 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
 
   // ── 深链 ──
-  const DEEP = PLUGIN_DEEP_KEYS
+  // 两个页签可能同时挂载（设置弹框用 v-show 切换）：各自只读并清理自己的深链键，
+  // 免得隐藏的插件页把应用页的 ?item= 当成自己的参数抹掉（反之亦然）。
+  const deepKeys = () => (mode === 'app' ? (route.path === '/apps' ? ['item', 'tab'] : ['item']) : PLUGIN_DEEP_KEYS.filter((k) => k !== 'item'))
   const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
-  function land() {
+  async function land() {
+    const DEEP = deepKeys()
+    // 设置类深链先由 App.vue 确认归属（旧插件深链可能指向应用），落定后再由页签读取。
+    if (settingsUi.intentPending) return
     if (!DEEP.some((k) => k in route.query)) return
-    // 运维页按服务号来（?plugin=<serviceId>），插件包的编号是 installId，两种都认。
-    const raw = q1('plugin') || q1('mcp')
-    const id = byId(raw)?.installId ?? list.value?.find((x) => x.serviceId === raw)?.installId ?? raw
-    if (id && byId(id)) pick(id)
     const add = q1('add')
     const own = q1('own')
+    // 运维页按服务号来（?plugin=<serviceId>），插件包的编号是 installId，两种都认；应用页签用 ?item=<installId>。
+    const raw = q1('plugin') || q1('mcp')
+    const id = byId(raw)?.installId ?? list.value?.find((x) => x.serviceId === raw)?.installId ?? raw
+    const explicit = q1('item') || (!add ? raw : '')
+    if (explicit) await pick(mode === 'app' ? explicit : id)
     const open = q1('open')
     if (q1('tab') === 'installed' || q1('tab') === 'all') tab.value = q1('tab') as ListTab
     if (q1('focus') === 'egress' && byId(id)?.kind === 'custom_tools') show({ v: 'service', id, focus: 'egress' })
     else if (own === 'service' || own === 'guide') show({ v: own })
     // 要装的已经装着就停在它的详情。
-    else if (add === 'install' && raw) { const had = list.value?.find((x) => x.name === raw && x.kind === 'package'); if (had) pick(had.installId); else show({ v: 'add', confirm: 'official', name: raw }) }
+    else if (add === 'install' && raw) { const had = list.value?.find((x) => x.name === raw && x.kind === 'package'); if (had) await pick(had.installId); else show({ v: 'add', confirm: 'official', name: raw }) }
     else if (add === 'find' || add === 'url' || add === 'own') {
       const c = q1('confirm')
       const cat = q1('category')
@@ -381,15 +435,18 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   onBeforeUnmount(() => clearInterval(timer))
   function mount(afterLoad?: () => void) {
     onMounted(async () => {
-      await load()
+      // 应用默认看目录：首屏只取目录一页，不拉已下载列表；插件默认看已下载：首屏只取列表。
+      if (tab.value === 'installed') await load()
       afterLoad?.()
-      land()
+      await land()
     })
-    watch(() => DEEP.map((k) => route.query[k]), () => { if (list.value) land() })
+    watch(() => deepKeys().map((k) => route.query[k]), () => { void land() })
+    watch(() => settingsUi.intentPending, (pending) => { if (!pending) void land() })
+    watch(tab, (t) => { if (t === 'installed' && !list.value && !failed.value) void load() })
   }
 
   return {
-    list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
+    list, complete, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
     query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }

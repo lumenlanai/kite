@@ -22,7 +22,8 @@ export type PluginState = PluginView['state']
 export type PluginCredentialState = PluginView['credentialState']
 export type PluginCategory = 'ops' | 'product' | 'other'
 
-export interface PluginCatalogQuery { q?: string; category?: 'all' | PluginCategory; cursor?: string }
+export interface PluginCatalogQuery { q?: string; category?: 'all' | PluginCategory; cursor?: string; kind?: 'app' | 'plugin'; ext?: string }
+export interface PluginListQuery { kind?: 'app' | 'plugin' | 'package' | 'custom_tools' | 'custom_guide' }
 /** 从目录里的一条（name / version）或从地址（url）读取安装前的预览。 */
 export type PluginInspectInput = { name: string; version?: string } | { url: string }
 export interface PluginInstallInput {
@@ -232,9 +233,12 @@ const sameOffer = (seen: PluginView, fresh: PluginView) => seen.availablePreview
 const UPGRADE_LOOKS = 45
 
 export const pluginsApi = {
-  async list(): Promise<PluginView[]> {
-    if (mocked()) return (await mock()).list()
-    return call('GET', '/plugins')
+  async list(q: PluginListQuery = {}): Promise<PluginView[]> {
+    if (mocked()) return (await mock()).list(q)
+    const p = new URLSearchParams()
+    if (q.kind) p.set('kind', q.kind)
+    const s = p.toString()
+    return call('GET', `/plugins${s ? `?${s}` : ''}`)
   },
   async get(id: string): Promise<PluginView> {
     if (mocked()) return (await mock()).get(id)
@@ -246,6 +250,8 @@ export const pluginsApi = {
     if (q.q) p.set('q', q.q)
     if (q.category && q.category !== 'all') p.set('category', q.category)
     if (q.cursor) p.set('cursor', q.cursor)
+    if (q.kind) p.set('kind', q.kind)
+    if (q.ext) p.set('ext', q.ext)
     const s = p.toString()
     return call('GET', `/plugins/catalog${s ? `?${s}` : ''}`)
   },

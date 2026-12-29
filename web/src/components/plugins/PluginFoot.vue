@@ -9,7 +9,7 @@ import { useSettingsUiStore } from '../../stores/settingsUi'
 const footSlot = inject(settingsFootSlot, null)
 const target = computed(() => footSlot?.value ?? null)
 const ui = useSettingsUiStore()
-const visible = computed(() => !target.value || ui.activeTab === 'plugins')
+const visible = computed(() => !target.value || ui.activeTab === 'plugins' || ui.activeTab === 'apps')
 </script>
 
 <template>

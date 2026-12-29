@@ -26,6 +26,7 @@ import { runPluginSetups, secretsHook, shellsHook, useUsageGate } from '@lumenla
 import { SURFACE, surfaceComponent } from '@lumenlanai/kite-web/surface'
 import ExternalLinkDialog from './components/ExternalLinkDialog.vue'
 import { config } from './api/config'
+import { pluginsApi } from './api/plugins'
 import { toast, toastError } from './composables/useToast'
 import { t } from './i18n'
 import { kite } from './api/ws'
@@ -124,23 +125,44 @@ const showSkeleton = computed(() => !config.mock && !auth.ready)
 // 不删、改由 router redirect 落到 ?settings=<tab>（老书签 / 邮件外链 / 移动端既有 router.push 都不断）。
 // 这里承接：开弹框 + 定位 tab，随后抹掉 query——它是一次性意图，留在 URL 上会让刷新/后退重复弹框。
 const settingsUi = useSettingsUiStore()
+let settingsIntent = 0
 watch(
   () => route.query[HOST_QUERY.settings],
-  (v) => {
+  async (v) => {
     if (!isSettingsTab(v)) return
-    const q = { ...route.query }
-    delete q[HOST_QUERY.settings]
-    // 窄屏的「智能体接入」走整页（钥匙列表与命令块在窄弹框里放不下）：带着其余参数跳过去。
-    if (v === 'agents' && narrow.value) {
-      router.replace({ path: '/settings/agents', query: q }).catch(() => {})
-      return
+    settingsUi.beginSettingsIntent()
+    const mine = ++settingsIntent
+    try {
+      const q = { ...route.query }
+      delete q[HOST_QUERY.settings]
+      // compat: T-40 旧深链 ?settings=plugins&plugin=<id>：先单条确认是不是应用，是就换到应用页签（保留 item 定位）。
+      if (v === 'plugins' && typeof q.plugin === 'string' && q.plugin) {
+        try {
+          const item = await pluginsApi.get(q.plugin)
+          if (mine !== settingsIntent) return
+          if (item.app) {
+            delete q.plugin
+            await router.replace({ path: route.path, query: { ...q, settings: 'apps', item: item.installId }, hash: route.hash }).catch(() => {})
+            return
+          }
+        } catch {
+          if (mine !== settingsIntent) return
+        }
+      }
+      if (mine !== settingsIntent) return
+      // 窄屏的「智能体接入」走整页（钥匙列表与命令块在窄弹框里放不下）：带着其余参数跳过去。
+      if (v === 'agents' && narrow.value) {
+        router.replace({ path: '/settings/agents', query: q }).catch(() => {})
+        return
+      }
+      // 带上 hash：只给 {path,query} 会把 /fleet?settings=x#anchor 的 #anchor 抹掉。
+      // 先抹掉一次性 query 再开弹框：面板里的深链读取不会与这次 replace 抢同一份旧 query。
+      await router.replace({ path: route.path, query: q, hash: route.hash }).catch(() => {})
+      if (mine !== settingsIntent) return
+      settingsUi.openAt(v)
+    } finally {
+      settingsUi.endSettingsIntent()
     }
-    settingsUi.openAt(v)
-    // 带上 hash：只给 {path,query} 会把 /fleet?settings=x#anchor 的 #anchor 抹掉。
-    // catch 吞导航异常：本 watch 由导航**完成**触发，紧接着再发一次 replace，撞上并发导航时
-    // vue-router 会 reject（Navigation aborted）——只用 void 会漏成 unhandled rejection。
-    // 抹 query 失败不影响弹框已开这个主诉求，静默即可。
-    router.replace({ path: route.path, query: q, hash: route.hash }).catch(() => {})
   },
   { immediate: true },
 )

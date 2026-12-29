@@ -51,9 +51,12 @@ func PluginTools() []Tool {
 		return Tool{Name: name, Description: agenttext.T(agenttext.ZH, textKey, nil), InputSchema: schema, Annotations: annotations}
 	}
 	return []Tool{
-		tool(SearchPlugins, "tool.search_plugins.desc", map[string]any{"query": str, "category": str, "cursor": str}),
+		tool(SearchPlugins, "tool.search_plugins.desc", map[string]any{"query": str, "category": str, "cursor": str,
+			"kind": map[string]any{"type": "string", "enum": []string{"app", "plugin"}},
+			"ext":  map[string]any{"type": "string", "pattern": `^\.[a-z0-9]{1,12}$`}}),
 		tool(ListPlugins, "tool.list_plugins.desc", map[string]any{
-			"scope": scope, "scopeId": str, "kind": str, "manageable": map[string]any{"type": "boolean"},
+			"scope": scope, "scopeId": str, "manageable": map[string]any{"type": "boolean"},
+			"kind": map[string]any{"type": "string", "enum": []string{"app", "plugin", "package", "custom_tools", "custom_guide"}},
 		}),
 		tool(GetPlugin, "tool.get_plugin.desc", map[string]any{"installId": str, "name": str, "version": str}),
 		tool(InstallPlugin, "tool.install_plugin.desc",

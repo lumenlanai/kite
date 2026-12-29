@@ -27,6 +27,7 @@ import SettingsApproval from './SettingsApproval.vue'
 import SettingsSayHi from './SettingsSayHi.vue'
 import SettingsNotify from './SettingsNotify.vue'
 import AgentAccessView from '../../views/AgentAccessView.vue'
+import SettingsApps from './SettingsApps.vue'
 import SettingsPlugins from './SettingsPlugins.vue'
 import { useWebCapsStore } from '../../stores/webCaps'
 import SettingsVault from './SettingsVault.vue'
@@ -102,7 +103,8 @@ const memoryContextOn = ref<boolean | 'error' | null>(null)
 const sayHiCount = ref<number | 'error' | null>(null)
 const dispatchTierCount = ref<number | 'error' | null>(null)
 const ruleCount = ref<number | 'error' | null>(null)
-// 插件：总数与需要你处理的个数。
+// 应用 / 插件：总数与需要你处理的个数。
+const appSum = ref<{ total: number; need: number } | 'error' | null>(null)
 const pluginSum = ref<{ total: number; need: number } | 'error' | null>(null)
 // 保险箱：同上。两页说的是同一批连接，一页改了另一页就重读。
 const vaultSum = ref<{ total: number; need: number } | 'error' | null>(null)
@@ -126,6 +128,7 @@ const failedSummary = computed<Partial<Record<SettingsTab, boolean>>>(() => ({
   sayHi: sayHiCount.value === 'error',
   dispatchPolicy: dispatchTierCount.value === 'error',
   rules: ruleCount.value === 'error',
+  apps: appSum.value === 'error',
   plugins: pluginSum.value === 'error',
   vault: vaultSum.value === 'error',
   notify: channelCount.value === 'error',
@@ -137,6 +140,7 @@ function clearSummary(tab: SettingsTab) {
   if (tab === 'sayHi') sayHiCount.value = null
   else if (tab === 'dispatchPolicy') dispatchTierCount.value = null
   else if (tab === 'rules') ruleCount.value = null
+  else if (tab === 'apps') appSum.value = null
   else if (tab === 'plugins') pluginSum.value = null
   else if (tab === 'vault') vaultSum.value = null
   else if (tab === 'notify') channelCount.value = null
@@ -163,11 +167,17 @@ function summarize<T>(tab: SettingsTab, idle: string, v: T | 'error' | null, ren
 }
 
 const allNavItems = computed<{ key: SettingsTab; label: string; summary: string }[]>(() => [
-  // 插件排第一：智能体能用什么（插件包、自建服务、自建说明）是最常来的一项，有要你处理的事时摘要里就写出来；
-  // 「智能体接入」紧随其后，管的是反方向——让你自己的编程智能体接入云鸢（钥匙、邀请句、生态入口），两件事不合并。
+  // 应用与插件排在前两项：应用是带界面的能力，插件是智能体用的能力与说明；有要你处理的事时摘要里就写出来。
+  {
+    key: 'apps',
+    label: t('settings.tab.apps'),
+    summary: summarize<{ total: number; need: number }>('apps', t('settings.tab.appsSum'), appSum.value, (v) =>
+      v.need ? t(v.total === 1 ? 'settings.tab.appsSumNeed.one' : 'settings.tab.appsSumNeed', { n: v.total, m: v.need }) : t(v.total === 1 ? 'settings.tab.appsSumOn.one' : 'settings.tab.appsSumOn', { n: v.total }),
+    ),
+  },
   {
     key: 'plugins',
-    label: t('plugins.nav'),
+    label: t('settings.tab.plugins'),
     summary: summarize<{ total: number; need: number }>('plugins', t('settings.tab.pluginsSum'), pluginSum.value, (v) =>
       v.need ? t(v.total === 1 ? 'settings.tab.pluginsSumNeed.only' : v.need === 1 ? 'settings.tab.pluginsSumNeed.one' : 'settings.tab.pluginsSumNeed', { n: v.total, m: v.need }) : t(v.total === 1 ? 'settings.tab.pluginsSumOn.one' : 'settings.tab.pluginsSumOn', { n: v.total }),
     ),
@@ -286,7 +296,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
         </nav>
         <!-- 右侧内容：首次点开才挂载（v-if），此后只切显隐（v-show）——编辑态跨 tab 保留，
              填半张 webhook 表单去看别的 tab 再回来不该白填；同时不为没打开过的面板打请求。 -->
-        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'plugins' || activeTab === 'vault' }">
+        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'apps' || activeTab === 'plugins' || activeTab === 'vault' }">
           <section v-if="mountedTabs.has('appearance')" v-show="activeTab === 'appearance'" class="sd-sec">
             <SettingsAppearance />
           </section>
@@ -306,7 +316,10 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
             <SettingsNotify :key="reloadKeys.notify ?? 0" @count="channelCount = $event" />
           </section>
           <section v-if="mountedTabs.has('agents')" v-show="activeTab === 'agents'" class="sd-sec"><component :is="pluginSettingsTab('agents') ?? AgentAccessView" /></section>
-          <!-- 插件页签自带固定区与一个滚动体：占满内容区高度（sd-fill），内容区本身不滚、不留内边距（.flush）。 -->
+          <!-- 应用 / 插件页签自带固定区与一个滚动体：占满内容区高度（sd-fill），内容区本身不滚、不留内边距（.flush）。 -->
+          <section v-if="mountedTabs.has('apps')" v-show="activeTab === 'apps'" class="sd-sec sd-fill">
+            <SettingsApps :key="reloadKeys.apps ?? 0" @summary="appSum = $event" @vault-changed="mountedTabs.has('vault') && bump('vault')" />
+          </section>
           <section v-if="mountedTabs.has('plugins')" v-show="activeTab === 'plugins'" class="sd-sec sd-fill">
             <SettingsPlugins :key="reloadKeys.plugins ?? 0" @summary="pluginSum = $event" @vault-changed="mountedTabs.has('vault') && bump('vault')" />
           </section>
