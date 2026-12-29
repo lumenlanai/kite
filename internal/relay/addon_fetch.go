@@ -37,6 +37,9 @@ func (a *App) addonFetchReady(ctx context.Context, install addonInstall) error {
 		}
 	case "cloud":
 		if client := a.addonRunner.Load(); client != nil {
+			if !addonRunnerURL(client.url) {
+				return addonProblem{Code: "runner_insecure"}
+			}
 			if header, reached := client.health(ctx); reached && !runnerFetches(header) {
 				return outdated
 			}

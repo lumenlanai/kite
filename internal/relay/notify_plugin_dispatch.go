@@ -33,12 +33,13 @@ const (
 // notifyDispatchJob is one trusted internal event waiting to be checked and
 // delivered. Deep links are generated inside the worker from the trusted base.
 type notifyDispatchJob struct {
-	owner   string
-	event   notify.OutboundEvent
-	title   string
-	body    string
-	target  notify.Target
-	hasLink bool
+	owner        string
+	event        notify.OutboundEvent
+	title        string
+	body         string
+	target       notify.Target
+	hasLink      bool
+	delegationID string
 }
 
 type notifyBackoffKey struct {
@@ -144,6 +145,13 @@ func (d *notifyPluginDispatcher) enqueue(job notifyDispatchJob) bool {
 }
 
 func (d *notifyPluginDispatcher) dispatchJob(job notifyDispatchJob) {
+	if job.delegationID != "" && job.target.ActionProjectID == "" && d.app != nil && d.app.actionRuntime != nil {
+		lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if p, ok, err := d.app.actionRuntime.GetProject(lookupCtx, job.owner, "ap_"+job.delegationID); err == nil && ok {
+			job.target.ActionProjectID = p.ID
+		}
+		lookupCancel()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), notifyDispatchTimeout+time.Second)
 	subs, err := d.subs.enabledForEvent(ctx, job.owner, job.event)
 	cancel()
@@ -268,15 +276,19 @@ func notifyToolFixed(manifest *addon.Manifest, tool string) bool {
 }
 
 func notifyDeliveryPermanent(err error) bool {
-	var problem addonProblem
-	if errors.As(err, &problem) {
-		switch problem.Code {
-		case "plugin_unavailable", "connect_outcome_unknown", "ops_outcome_unknown":
-			return false
-		}
+	if err == nil {
+		return false
+	}
+	switch mcpFailureCode(err) {
+	case "credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "webhook_invalid_host":
 		return true
 	}
-	return false
+	switch err.Error() {
+	case "credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "webhook_invalid_host":
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *notifyPluginDispatcher) channelInstall(ctx context.Context, owner, installID string) (addonInstall, *addon.Manifest, error) {
@@ -464,11 +476,63 @@ func (d *notifyPluginDispatcher) allowTest(owner, installID string) bool {
 	defer d.mu.Unlock()
 	key := owner + "\x00" + installID
 	now := d.now()
+	for id, at := range d.testLast {
+		if now.Sub(at) >= notifyTestRateWindow {
+			delete(d.testLast, id)
+		}
+	}
 	if last, ok := d.testLast[key]; ok && now.Sub(last) < notifyTestRateWindow {
 		return false
 	}
+	if len(d.testLast) >= 4096 {
+		var oldestID string
+		var oldest time.Time
+		for id, at := range d.testLast {
+			if oldestID == "" || at.Before(oldest) {
+				oldestID, oldest = id, at
+			}
+		}
+		if oldestID != "" {
+			delete(d.testLast, oldestID)
+		}
+	}
 	d.testLast[key] = now
 	return true
+}
+
+// ForgetInstall clears delivery backoff and test throttling for an uninstalled channel.
+func (d *notifyPluginDispatcher) ForgetInstall(owner, installID string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key := range d.backoff {
+		if key.owner == owner && key.installID == installID {
+			delete(d.backoff, key)
+		}
+	}
+	delete(d.testLast, owner+"\x00"+installID)
+}
+
+// ForgetOwner clears all per-channel state owned by a deleted account.
+func (d *notifyPluginDispatcher) ForgetOwner(owner string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key := range d.backoff {
+		if key.owner == owner {
+			delete(d.backoff, key)
+		}
+	}
+	prefix := owner + "\x00"
+	for key := range d.testLast {
+		if strings.HasPrefix(key, prefix) {
+			delete(d.testLast, key)
+		}
+	}
 }
 
 func (a *App) notifyMarkDelivered(ctx context.Context, owner, installID string) {
@@ -544,20 +608,13 @@ func delegationOutcomeMessage(t DelegatedTask, deepLink string) (title, body str
 
 // dispatching delegation outcome (kept for the two business triggers).
 func (a *App) dispatchDelegationOutcome(owner string, t DelegatedTask) {
-	target := notify.Target{Kind: "delegation"}
-	if a.actionRuntime != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if p, ok, err := a.actionRuntime.GetProject(ctx, owner, "ap_"+t.ID); err == nil && ok {
-			target.ActionProjectID = p.ID
-		}
-		cancel()
-	}
 	title, body, ev := delegationOutcomeMessage(t, "")
 	if ev == "" {
 		return
 	}
 	if a.notifyChannels != nil {
-		a.notifyChannels.enqueue(notifyDispatchJob{owner: owner, event: ev, title: title, body: body, target: target, hasLink: true})
+		a.notifyChannels.enqueue(notifyDispatchJob{owner: owner, event: ev, title: title, body: body,
+			target: notify.Target{Kind: "delegation"}, hasLink: true, delegationID: t.ID})
 	}
 }
 

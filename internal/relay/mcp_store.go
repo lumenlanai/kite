@@ -27,6 +27,7 @@ func init() {
 			Note:      "Stores each owner's subscription to one installed notification plugin, last delivery time and redacted error code.",
 			CrossCut: []dbpolicy.CrossRef{
 				{File: "addon_store.go", Kind: dbpolicy.CrossMigration, Note: "Remove subscriptions and mark legacy rows in the same transaction as uninstalling a plugin."},
+				{File: "mcp_store.go", Kind: dbpolicy.CrossPurge, Note: "Account deletion removes the owner's subscriptions in the same transaction."},
 			},
 		},
 		{
@@ -698,6 +699,8 @@ func lockOwnerRows(ctx context.Context, tx *sql.Tx, owner string, installs []add
 		{"SELECT id FROM oauth_client_apps WHERE audience IN (" + audiences + ") ORDER BY id FOR UPDATE", args},
 		{"SELECT id FROM vault_items WHERE scope='member' AND scope_id=? OR scope='install' AND scope_id IN (" + audiences + ") ORDER BY id FOR UPDATE",
 			append([]any{owner}, args...)},
+		{"SELECT install_id FROM addon_notify_subscriptions WHERE owner=? ORDER BY install_id FOR UPDATE", []any{owner}},
+		{"SELECT id FROM notify_outbound_channel WHERE owner=? ORDER BY id FOR UPDATE", []any{owner}},
 	} {
 		rows, err := tx.QueryContext(ctx, step.query, step.args...)
 		if _, err = mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
@@ -740,6 +743,8 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 			"DELETE FROM vault_items WHERE scope='member' AND scope_id=?",
 			"DELETE FROM mcp_services WHERE scope='user' AND scope_id=?",
 			"DELETE FROM skills WHERE scope='user' AND scope_id=?",
+			"DELETE FROM addon_notify_subscriptions WHERE owner=?",
+			"DELETE FROM notify_outbound_channel WHERE owner=?",
 		} {
 			if _, err := tx.ExecContext(ctx, query, owner); err != nil {
 				return err

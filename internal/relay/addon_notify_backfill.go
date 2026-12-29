@@ -23,6 +23,8 @@ import (
 var (
 	errNotifyBackfillDirectoryUnavailable = errors.New("notify backfill directory unavailable")
 	errNotifyBackfillNoHost               = errors.New("notify backfill has no available host")
+	errNotifyBackfillSecretUnsupported    = errors.New("notify backfill signing secret has no matching method")
+	errNotifyBackfillBindingExists        = errors.New("notify backfill binding already exists")
 )
 
 // notifyBackfillCounts reports one pass of the startup backfill.
@@ -46,8 +48,12 @@ type notifyBackfillRow struct {
 
 // backfillNotifyAddons runs the legacy channel backfill and the T-27 legacy
 // credential sweep under the single startup backfill gate.
+func (a *App) notifyBackfillEnabled() bool {
+	return a != nil && a.cfg != nil && !a.cfg.soloRelay() && a.opsEnabled()
+}
+
 func (a *App) backfillNotifyAddons(parent context.Context) {
-	if a.addons.db == nil {
+	if a.addons.db == nil || !a.notifyBackfillEnabled() {
 		return
 	}
 	if !a.addonBackfill.acquire(parent, true) {
@@ -66,7 +72,7 @@ func (a *App) backfillNotifyAddons(parent context.Context) {
 }
 
 func (a *App) retryNotifyAddonBackfill(ctx context.Context, now time.Time) {
-	if a.addons.db == nil {
+	if a.addons.db == nil || !a.notifyBackfillEnabled() {
 		return
 	}
 	state := &a.addonBackfill
@@ -169,6 +175,7 @@ func (a *App) runNotifyAddonBackfill(ctx context.Context, now time.Time) (notify
 		}
 		groups[key] = append(groups[key], row)
 	}
+	var deferredErr error
 	for _, key := range order {
 		group := groups[key]
 		primary := group[0]
@@ -186,14 +193,18 @@ func (a *App) runNotifyAddonBackfill(ctx context.Context, now time.Time) (notify
 			return counts, err
 		case errors.Is(err, errNotifyBackfillNoHost):
 			counts.NoHost++
-			a.scheduleNotifyBackfillRetry(now, err)
-			return counts, err
+			deferredErr = err
+			continue
 		case errors.Is(err, errNotifyBackfillDecrypt):
 			counts.DecryptFailed++
 			a.log.Warn("notification channel row could not be decrypted", zap.String("id", primary.id))
 		case err != nil:
 			a.log.Warn("notification channel row skipped", zap.String("id", primary.id), zap.Error(err))
 		}
+	}
+	if deferredErr != nil {
+		a.scheduleNotifyBackfillRetry(now, deferredErr)
+		return counts, deferredErr
 	}
 	a.addonBackfill.notifyNext = time.Time{}
 	a.addonBackfill.notifyAttempts = 0
@@ -352,14 +363,11 @@ func pickNotifyBackfillMethod(manifest *addon.Manifest, hasSecret bool) (addon.C
 			plain = append(plain, method)
 		}
 	}
-	if hasSecret && len(withSecret) > 0 {
-		return withSecret[0], true
-	}
-	if !hasSecret && len(plain) > 0 {
-		return plain[0], true
-	}
-	if len(withSecret) > 0 {
-		return withSecret[0], true
+	if hasSecret {
+		if len(withSecret) > 0 {
+			return withSecret[0], true
+		}
+		return addon.ConnectMethod{}, false
 	}
 	if len(plain) > 0 {
 		return plain[0], true
@@ -399,6 +407,21 @@ type notifyBackfillWrite struct {
 }
 
 func (a *App) applyNotifyBackfillWrite(ctx context.Context, w notifyBackfillWrite, tx *sql.Tx) error {
+	current, err := a.mcp.store.bindingForUpdate(ctx, tx, w.service.ID, w.row.owner)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if current.Stored == "revoked" || current.Stored != "" || current.State != "" {
+			return errNotifyBackfillBindingExists
+		}
+	}
+	if err := connectBinding(ctx, tx, vaultBinding{
+		ServiceID: w.service.ID, Member: w.row.owner, ItemID: w.staged.Ref,
+		MethodID: w.method.ID, Recipient: string(w.recipient),
+	}); err != nil {
+		return err
+	}
 	if err := w.staged.Commit(tx); err != nil {
 		return err
 	}
@@ -419,12 +442,6 @@ func (a *App) applyNotifyBackfillWrite(ctx context.Context, w notifyBackfillWrit
 		if string(opened.Fields[key]) != string(want) {
 			return errors.New("vault verify read mismatch")
 		}
-	}
-	if err := connectBinding(ctx, tx, vaultBinding{
-		ServiceID: w.service.ID, Member: w.row.owner, ItemID: w.staged.Ref,
-		MethodID: w.method.ID, Recipient: string(w.recipient),
-	}); err != nil {
-		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO addon_notify_subscriptions
 		(owner, install_id, enabled, events_json, last_delivered_at_ms, last_error_code, last_error_at_ms, updated_at_ms)
@@ -484,6 +501,32 @@ func (a *App) insertNotifyBackfillInstall(ctx context.Context, w notifyBackfillW
 	return nil
 }
 
+func (a *App) notifyBackfillInstalledManifest(ctx context.Context, existing addonInstall, row notifyBackfillRow, webhook string, hasSecret bool) (*addon.Manifest, addon.ConnectMethod, bool, error) {
+	if existing.Source != "official" || (existing.State != "active" && existing.State != "disabled" && existing.State != "installing") {
+		return nil, addon.ConnectMethod{}, false, nil
+	}
+	if binding, readErr := a.mcpReadBinding(ctx, mustAddonServiceID(ctx, a, existing.ID), row.owner); readErr == nil && binding.Stored != "" {
+		return nil, addon.ConnectMethod{}, false, nil
+	}
+	manifest, parseErr := existing.manifest()
+	if parseErr != nil || manifest.Notify == nil {
+		return nil, addon.ConnectMethod{}, false, nil
+	}
+	if err := validateNotifyWebhookURL(manifest, webhook); err != nil {
+		return nil, addon.ConnectMethod{}, false, err
+	}
+	method, ok := pickNotifyBackfillMethod(manifest, hasSecret)
+	if !ok {
+		if hasSecret {
+			a.log.Warn("notification channel row has a signing secret but the installed plugin has no signing method",
+				zap.String("id", row.id), zap.String("provider", row.provider))
+			return nil, addon.ConnectMethod{}, false, errNotifyBackfillSecretUnsupported
+		}
+		return nil, addon.ConnectMethod{}, false, errors.New("notify plugin has no webhook connect method")
+	}
+	return manifest, method, true, nil
+}
+
 func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRow, now time.Time) (bool, error) {
 	webhook, err := a.decryptNotifyBackfillValue(row.webhookPlain, row.webhookEnc)
 	if err != nil {
@@ -493,9 +536,11 @@ func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRo
 	if err != nil {
 		return false, errNotifyBackfillDecrypt
 	}
-	if strings.TrimSpace(webhook) == "" {
+	webhook = strings.TrimSpace(webhook)
+	if webhook == "" {
 		return false, nil
 	}
+	hasSecret := strings.TrimSpace(secret) != ""
 	pin, ok := a.notifyProviderPin(row.provider)
 	if !ok {
 		return false, nil
@@ -508,15 +553,14 @@ func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRo
 	if err := validateNotifyWebhookURL(manifest, webhook); err != nil {
 		return false, err
 	}
-	method, ok := pickNotifyBackfillMethod(manifest, strings.TrimSpace(secret) != "")
+	method, ok := pickNotifyBackfillMethod(manifest, hasSecret)
 	if !ok {
-		return false, errors.New("notify plugin has no webhook connect method")
-	}
-	if strings.TrimSpace(secret) != "" && len(notifyBackfillFields(method, webhook, secret)) < len(method.Fields) {
-		secret = ""
-		if method, ok = pickNotifyBackfillMethod(manifest, false); !ok {
-			return false, errors.New("notify plugin has no plain webhook method")
+		if hasSecret {
+			a.log.Warn("notification channel row has a signing secret but the plugin has no signing method",
+				zap.String("id", row.id), zap.String("provider", row.provider))
+			return false, errNotifyBackfillSecretUnsupported
 		}
+		return false, errors.New("notify plugin has no webhook connect method")
 	}
 	existing, err := a.addons.installedNamed(ctx, "user", row.owner, pin.Name)
 	hasInstall := err == nil
@@ -524,22 +568,13 @@ func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRo
 		return false, err
 	}
 	if hasInstall {
-		if existing.Source != "official" || (existing.State != "active" && existing.State != "disabled" && existing.State != "installing") {
-			return false, nil
-		}
-		if binding, readErr := a.mcpReadBinding(ctx, mustAddonServiceID(ctx, a, existing.ID), row.owner); readErr == nil && binding.Stored != "" {
-			return false, nil
-		}
-		installManifest, parseErr := existing.manifest()
-		if parseErr != nil || installManifest.Notify == nil {
-			return false, nil
-		}
-		manifest = installManifest
-		if err := validateNotifyWebhookURL(manifest, webhook); err != nil {
+		var usable bool
+		manifest, method, usable, err = a.notifyBackfillInstalledManifest(ctx, existing, row, webhook, hasSecret)
+		if err != nil {
 			return false, err
 		}
-		if method, ok = pickNotifyBackfillMethod(manifest, strings.TrimSpace(secret) != ""); !ok {
-			return false, errors.New("notify plugin has no webhook connect method")
+		if !usable {
+			return false, nil
 		}
 	}
 	runKind, machine := existing.RunKind, existing.RunMachineID.String
@@ -577,15 +612,19 @@ func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRo
 		if service, err = a.addonService(ctx, install.ID); err != nil {
 			return false, err
 		}
+		release, lockErr := a.mcp.bindingLocks.LockCtx(ctx, service.ID+"|"+row.owner)
+		if lockErr != nil {
+			return false, lockErr
+		}
+		defer release()
+		if binding, readErr := a.mcpReadBinding(ctx, service.ID, row.owner); readErr == nil && binding.Stored != "" {
+			return false, nil
+		}
 	}
 	install.ManifestJSON, _ = json.Marshal(manifest)
 	install.ArtifactsJSON, _ = json.Marshal(candidate.Release.Artifacts)
 	install.AppViewsJSON = candidate.appViewsJSON()
-	if hasInstall {
-		if binding, readErr := a.mcpReadBinding(ctx, service.ID, row.owner); readErr == nil && binding.Stored != "" {
-			return false, nil
-		}
-	} else {
+	if !hasInstall {
 		key := addonPrefixKey{scope: "user", scopeID: row.owner, prefix: install.ToolPrefix}
 		if err := a.addons.claim(key, addon.PrefixConflict{InstallID: install.ID, ServiceID: service.ID}); err != nil {
 			return false, err
@@ -599,6 +638,7 @@ func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRo
 	}
 	kind := vaultType(manifest, method)
 	fields := notifyBackfillFields(method, webhook, secret)
+	defer clearFields(fields)
 	labels := vaultLabels{Site: kind.Site, Type: kind.Type, Fields: kind.Fields}
 	name := mcpTrimRunes(firstLocalText(kind.Site, manifest.Name), vaultNameRunes)
 	staged, err := a.mcp.vault.Stage(ctx, vaultKey{Scope: "member", ScopeID: row.owner}, vaultMaterial{
@@ -614,12 +654,20 @@ func (a *App) migrateNotifyBackfillRow(ctx context.Context, row notifyBackfillRo
 	write := notifyBackfillWrite{row: row, install: install, service: service, method: method, events: events,
 		fields: fields, staged: staged, recipient: recipient, nowMS: nowMS}
 	if hasInstall {
-		if err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+			var locked string
+			if err := tx.QueryRowContext(ctx, "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", install.ID).Scan(&locked); err != nil {
+				return err
+			}
 			if err := lockAddonService(ctx, tx, service.ID, install.ID); err != nil {
 				return err
 			}
 			return a.applyNotifyBackfillWrite(ctx, write, tx)
-		}); err != nil {
+		})
+		if errors.Is(err, errNotifyBackfillBindingExists) {
+			return false, nil
+		}
+		if err != nil {
 			return false, err
 		}
 	} else if err := a.insertNotifyBackfillInstall(ctx, write, candidate, now); err != nil {

@@ -36,6 +36,9 @@ func (s notifyOutboundCompatStore) ListByOwner(ctx context.Context, owner string
 }
 
 func (s notifyOutboundCompatStore) config(ctx context.Context, sub notify.ChannelSubscription) (notify.OutboundChannelConfig, bool) {
+	if s.a == nil || s.a.addons.db == nil {
+		return notify.OutboundChannelConfig{}, false
+	}
 	install, err := s.a.addons.getInstall(ctx, sub.InstallID)
 	if err != nil {
 		return notify.OutboundChannelConfig{}, false

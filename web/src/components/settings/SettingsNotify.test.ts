@@ -178,3 +178,17 @@ it('空列表显示安装插件并跳到插件设置，重复渠道给出提示'
   await click('[data-testid="notify-install-plugin"]')
   expect(router.currentRoute.value.query.settings).toBe('plugins')
 })
+
+it('已连接但关闭的渠道优先显示关闭，测试成功后清本地投递错误', async () => {
+  const ch = channel({ enabled: false, lastErrorCode: 'notify.unavailable', lastErrorAt: '2026-01-01T00:00:00Z' })
+  await mountNotify(listing([ch]))
+  expect($('[data-testid="notify-channel-row"]')!.textContent).toContain(t('notify.channels.state.off'))
+  const failing = channel({ enabled: true, lastErrorCode: 'notify.unavailable', lastErrorAt: '2026-01-01T00:00:00Z' })
+  wrapper?.unmount()
+  await mountNotify(listing([failing]))
+  expect($('[data-testid="notify-channel-row"]')!.textContent).toContain(t('notify.channels.state.error'))
+  vi.mocked(testNotifyChannel).mockResolvedValueOnce({ ok: true })
+  await click('[data-testid="notify-test"]')
+  expect($('[data-testid="notify-channel-row"]')!.textContent).toContain(t('notify.channels.state.active'))
+  expect($('[data-testid="notify-channel-row"]')!.textContent).not.toContain(t('notify.channels.state.error'))
+})

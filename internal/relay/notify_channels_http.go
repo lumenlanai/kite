@@ -50,6 +50,10 @@ func (a *App) notifyPatchLookup(key, fingerprint string) (wire.NotifyChannelView
 	if !ok {
 		return wire.NotifyChannelView{}, false, false
 	}
+	if time.Since(entry.at) > 10*time.Minute {
+		delete(a.notifyPatchReplay, key)
+		return wire.NotifyChannelView{}, false, false
+	}
 	if entry.fingerprint != fingerprint {
 		return wire.NotifyChannelView{}, false, true
 	}
@@ -68,8 +72,17 @@ func (a *App) notifyPatchRemember(key, fingerprint string, view wire.NotifyChann
 			delete(a.notifyPatchReplay, id)
 		}
 	}
-	if len(a.notifyPatchReplay) >= 1024 {
-		return
+	if _, exists := a.notifyPatchReplay[key]; !exists && len(a.notifyPatchReplay) >= 1024 {
+		var oldestKey string
+		var oldest time.Time
+		for id, candidate := range a.notifyPatchReplay {
+			if oldestKey == "" || candidate.at.Before(oldest) {
+				oldestKey, oldest = id, candidate.at
+			}
+		}
+		if oldestKey != "" {
+			delete(a.notifyPatchReplay, oldestKey)
+		}
 	}
 	a.notifyPatchReplay[key] = notifyPatchReplayEntry{fingerprint: fingerprint, view: view, at: now}
 }
@@ -190,8 +203,11 @@ func notifySupportedEvents(manifest *addon.Manifest) []string {
 	return out
 }
 
-func (a *App) notifyChannelView(ctx context.Context, owner string, install addonInstall, manifest *addon.Manifest, service mcpService) wire.NotifyChannelView {
-	sub, found, _ := a.notifySubs.get(ctx, owner, install.ID)
+func (a *App) notifyChannelView(ctx context.Context, owner string, install addonInstall, manifest *addon.Manifest, service mcpService) (wire.NotifyChannelView, error) {
+	sub, found, err := a.notifySubs.get(ctx, owner, install.ID)
+	if err != nil {
+		return wire.NotifyChannelView{}, err
+	}
 	if !found {
 		sub = notify.ChannelSubscription{Owner: owner, InstallID: install.ID, Events: []notify.OutboundEvent{}}
 	}
@@ -227,7 +243,7 @@ func (a *App) notifyChannelView(ctx context.Context, owner string, install addon
 		view.LastErrorCode = sub.LastErrorCode
 		view.LastErrorAt = rfc3339Milli(sub.LastErrorMS)
 	}
-	return view
+	return view, nil
 }
 
 func (a *App) notifyChannelList(ctx context.Context, owner string) (wire.NotifyChannelList, error) {
@@ -249,7 +265,11 @@ func (a *App) notifyChannelList(ctx context.Context, owner string) (wire.NotifyC
 		if err != nil {
 			service = mcpService{}
 		}
-		list.Channels = append(list.Channels, a.notifyChannelView(ctx, owner, install, manifest, service))
+		view, err := a.notifyChannelView(ctx, owner, install, manifest, service)
+		if err != nil {
+			return list, err
+		}
+		list.Channels = append(list.Channels, view)
 	}
 	if list.SkippedDuplicates, err = a.notifySubs.skippedDuplicates(ctx, owner); err != nil {
 		return list, err
@@ -362,7 +382,7 @@ func (a *App) setNotifySubscription(ctx context.Context, owner, installID string
 	if a.audit != nil {
 		a.audit.Log(AuditEntry{Kind: AuditNotifySubscriptionSet, Actor: owner, Target: install.ID, Result: "ok", Detail: string(detail)})
 	}
-	return a.notifyChannelView(ctx, owner, install, manifest, service), nil
+	return a.notifyChannelView(ctx, owner, install, manifest, service)
 }
 
 type notifyChannelTestResult struct {

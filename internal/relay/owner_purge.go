@@ -145,14 +145,16 @@ func (a *App) DeleteOwnerRuntime(ctx context.Context, actor string) error {
 		if err := a.mcp.store.purgeOwner(ctx, actor); err != nil {
 			return err
 		}
-		if _, err := a.mcp.store.db.ExecContext(ctx, "DELETE FROM notify_outbound_channel WHERE owner=?", actor); err != nil {
-			return err
-		}
 		a.mcp.upstream.dropMemberSessions(actor)
 	}
+	if a.notifyChannels != nil {
+		a.notifyChannels.ForgetOwner(actor)
+	}
 	if a.notifySubs != nil {
-		if err := a.notifySubs.deleteOwner(ctx, actor); err != nil {
-			return err
+		if _, mysqlBacked := a.notifySubs.(*mysqlNotifySubscriptionStore); !mysqlBacked {
+			if err := a.notifySubs.deleteOwner(ctx, actor); err != nil {
+				return err
+			}
 		}
 	}
 	if repo := a.Agents().AgentSayHi(); repo != nil {

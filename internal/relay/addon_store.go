@@ -401,21 +401,30 @@ func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked f
 	if affected == 0 {
 		return sql.ErrNoRows
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE install_id=?", a.ID); err != nil {
-		return err
-	}
 	if linked != nil {
 		if err := linked(tx); err != nil {
 			return err
 		}
 	}
-	// Notify channel cascade follows the fixed transaction table order and keeps
-	// the legacy table from re-creating an uninstalled channel on next startup.
-	if _, err := tx.ExecContext(ctx, "DELETE FROM addon_notify_subscriptions WHERE install_id=?", a.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE install_id=?", a.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE notify_outbound_channel SET migrated_install_id='user:uninstalled' WHERE migrated_install_id=?", a.ID); err != nil {
-		return err
+	// Notify channel cascade follows the fixed transaction table order and keeps
+	// the legacy table from re-creating an uninstalled channel on next startup.
+	if a.Scope == "user" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM addon_notify_subscriptions WHERE owner=? AND install_id=?", a.ScopeID, a.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE notify_outbound_channel SET migrated_install_id='user:uninstalled' WHERE owner=? AND migrated_install_id=?", a.ScopeID, a.ID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM addon_notify_subscriptions WHERE install_id=?", a.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE notify_outbound_channel SET migrated_install_id='user:uninstalled' WHERE migrated_install_id=?", a.ID); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

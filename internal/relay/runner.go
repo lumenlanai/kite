@@ -684,7 +684,7 @@ func addonRunnerURL(raw string) bool {
 		return false
 	}
 	ip := net.ParseIP(u.Hostname())
-	return ip != nil && ip.IsLoopback() || u.Hostname() == "localhost" || u.Hostname() == "lumenlan-kite-plugins"
+	return ip != nil && ip.IsLoopback() || strings.EqualFold(u.Hostname(), "localhost")
 }
 
 func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invoke *wire.AddonInvoke, credentials json.RawMessage,
@@ -693,6 +693,9 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 	client := a.addonRunner.Load()
 	if client == nil || install.Source != "official" {
 		return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if !addonRunnerURL(client.url) {
+		return reply, addonProblem{Code: "runner_insecure"}
 	}
 	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {
@@ -711,11 +714,6 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 		case !runnerFetches(header):
 			return reply, addonProblem{Code: "connect_host_update_required"}
 		}
-	}
-	// Cloud handoff uses the runner bearer channel, not HPKE. Never send
-	// credentials or a fetch token to an uncontrolled plaintext HTTP address.
-	if (len(credentials) > 0 || fetch != nil) && !addonRunnerURL(client.url) {
-		return reply, addonProblem{Code: "runner_insecure"}
 	}
 	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials, FetchCredentials: fetch}
 	_, err = client.post(ctx, "/v1/run", req, &reply)
@@ -740,6 +738,9 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 	client := a.addonRunner.Load()
 	if client == nil || install.Source != "official" {
 		return nil, addonProblem{Code: "runner_unavailable"}
+	}
+	if !addonRunnerURL(client.url) {
+		return nil, addonProblem{Code: "runner_insecure"}
 	}
 	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {

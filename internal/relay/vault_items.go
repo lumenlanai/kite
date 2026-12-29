@@ -507,6 +507,13 @@ func (a *App) replaceVaultItem(ctx context.Context, actor, id string, in vaultIt
 		return item, err
 	}
 	using := holdersOf(holders, id)
+	for _, h := range using {
+		if h.target.manifest != nil && h.target.manifest.Notify != nil {
+			if err := validateNotifySecretFields(h.target.manifest, fields); err != nil {
+				return item, err
+			}
+		}
+	}
 	account := ""
 	if target := a.replacementChecker(ctx, using); target != nil {
 		credential, err := fieldCredential(fields, target.method.ID)

@@ -1524,8 +1524,8 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 			a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
 		}
 		a.mcp.upstream.dropService(service.ID)
-		if a.notifySubs != nil {
-			_ = a.notifySubs.deleteByInstall(context.WithoutCancel(ctx), install.ID)
+		if a.notifyChannels != nil {
+			a.notifyChannels.ForgetInstall(install.ScopeID, install.ID)
 		}
 		return nil
 	})
@@ -1956,7 +1956,9 @@ func (a *App) checkAddonRunner(ctx context.Context, now time.Time) bool {
 	if runner == nil {
 		a.startAddonRunner(a.backgroundParent())
 	} else {
-		healthy = runner.healthy(ctx)
+		if addonRunnerURL(runner.url) {
+			healthy = runner.healthy(ctx)
+		}
 	}
 	a.addons.mu.Lock()
 	recovered := healthy && !a.addons.runnerHealthy

@@ -1348,7 +1348,7 @@ func testCloudPlatformPackage(t *testing.T) {
 	preparing, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(release)
-	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+	app.addonRunner.Store(&addonRunnerClient{url: "http://127.0.0.1:8790", token: "fixture-runner-token",
 		http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/v1/prepare" && hold.CompareAndSwap(true, false) {
 				close(preparing)

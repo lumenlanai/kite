@@ -40,8 +40,15 @@ func validateNotifyWebhookURL(manifest *addon.Manifest, raw string) error {
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil ||
-		parsed.Port() != "" && parsed.Port() != "443" {
+		parsed.Port() != "" && parsed.Port() != "443" || parsed.Fragment != "" || parsed.RawFragment != "" ||
+		strings.Contains(trimmed, "#") {
 		return addonProblem{Code: "webhook_invalid_host", Field: notifyWebhookURLField}
+	}
+	for _, segment := range strings.Split(parsed.EscapedPath(), "/") {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || decoded == ".." || strings.Contains(decoded, "\\") {
+			return addonProblem{Code: "webhook_invalid_host", Field: notifyWebhookURLField}
+		}
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 	if !addonAllowsHost(manifest.Hosts, host) {

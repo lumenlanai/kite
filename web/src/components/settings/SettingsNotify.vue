@@ -48,8 +48,9 @@ onMounted(load)
 type ChannelState = 'needsConnect' | 'error' | 'active' | 'off'
 function stateOf(ch: NotifyChannel): ChannelState {
   if (!ch.connected) return 'needsConnect'
+  if (!ch.enabled) return 'off'
   if (ch.lastErrorCode) return 'error'
-  return ch.enabled ? 'active' : 'off'
+  return 'active'
 }
 function stateLabel(ch: NotifyChannel): string {
   return t(`notify.channels.state.${stateOf(ch)}` as MessageKey)
@@ -73,8 +74,14 @@ async function testChannel(ch: NotifyChannel) {
   testing.value = ch.installId
   try {
     const res = await testNotifyChannel(ch.installId)
-    if (res.ok) toastSuccess(t('notify.channels.testOk'))
-    else toastError(notifyChannelErrorText(res.errorCode, t('notify.channels.err.test')))
+    if (res.ok) {
+      const current = channels.value.find((item) => item.installId === ch.installId)
+      if (current) {
+        current.lastErrorCode = undefined
+        current.lastErrorAt = undefined
+      }
+      toastSuccess(t('notify.channels.testOk'))
+    } else toastError(notifyChannelErrorText(res.errorCode, t('notify.channels.err.test')))
   } catch (e) {
     toastError(notifyChannelErrorText(e, t('notify.channels.err.test')))
   } finally {

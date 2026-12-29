@@ -145,7 +145,7 @@ func (f l4RoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { re
 
 func TestL4CloudHandoffRefusesInsecureHTTP(t *testing.T) {
 	if !addonRunnerURL("https://runner.example") || !addonRunnerURL("http://127.0.0.1:9000") || !addonRunnerURL("http://localhost:9000") ||
-		addonRunnerURL("http://runner.example") || addonRunnerURL("https://user:pass@runner.example") {
+		addonRunnerURL("http://runner.example") || addonRunnerURL("http://lumenlan-kite-plugins") || addonRunnerURL("https://user:pass@runner.example") {
 		t.Fatal("runner URL policy mismatch")
 	}
 	app := NewApp(&Config{}, zap.NewNop())
@@ -183,6 +183,19 @@ func TestL4CloudHandoffRefusesInsecureHTTP(t *testing.T) {
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("https request count = %d", hits.Load())
+	}
+	// The URL policy runs before health() too: no bearer token reaches a bad runner.
+	client.url = "http://runner.example"
+	hits.Store(0)
+	client.http.Transport = l4RoundTripFunc(func(*http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+	})
+	if _, err := app.addonRunnerRequest(t.Context(), install, invoke, nil, &addonRunnerFetch{Hosts: []string{"example.com"}, Header: "Authorization", Prefix: "Bearer ", Value: json.RawMessage(`"tok"`)}); err == nil || mcpFailureCode(err) != "runner_insecure" {
+		t.Fatalf("insecure runner fetch not refused before health: %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("bad runner received %d requests", hits.Load())
 	}
 }
 
