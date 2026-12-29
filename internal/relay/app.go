@@ -934,7 +934,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	// 内存版档案存储在锁内核对写入前置条件（主持身份 / 行动没结束，复审 R1）时读任务库；MySQL 版直接在任务行锁里读。
 	if m, ok := actionDossier.(*memActionDossierStore); ok && m.section == nil {
 		m.section = taskSectionOf(agentTasks)
-		m.tasks, _ = agentTasks.(*memAgentTaskStore)
+		bindMemDossier(m, agentTasks)
 	}
 	notifyStore := deps.Notify
 	if notifyStore == nil {

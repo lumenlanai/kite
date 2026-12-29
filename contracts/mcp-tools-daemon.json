@@ -350,6 +350,9 @@
       "name": "kite_list_action_files"
     },
     {
+      "name": "kite_list_action_insights"
+    },
+    {
       "name": "kite_list_action_log"
     },
     {

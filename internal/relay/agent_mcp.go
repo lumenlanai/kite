@@ -193,6 +193,9 @@ func (a *App) agentToolPermitted(c agentCredential, name string) bool {
 
 // agentToolPermittedWith 是列工具与调用共用的判断；releaseOffered 由调用方先算好（列清单时只问一次）。
 func (a *App) agentToolPermittedWith(c agentCredential, name string, releaseOffered bool, access func(string) bool) bool {
+	if sessiontools.Canonical(name) == sessiontools.ListActionInsights {
+		return c.Source == "session" && callerSessionOf(c) != ""
+	}
 	if groupMethod(name) != "" && (len(c.Machines) != 0 || c.MachineMode == machineModeExhausted) {
 		return false
 	}
@@ -416,6 +419,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 	}
 	if a.pluginToolUnavailable(name) {
 		return nil, errors.New("unknown_tool")
+	}
+	if name == sessiontools.ListActionInsights && !(c.Source == "session" && callerSessionOf(c) != "") {
+		return nil, beforeToolEffect(errors.New("scope_denied"))
 	}
 	if name == "kite_confirm_storage_cleanup" {
 		return nil, storageErr("storage_confirm_requires_user")

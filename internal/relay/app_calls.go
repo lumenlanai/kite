@@ -440,19 +440,69 @@ func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view stri
 	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "app.call_undeclared", Actor: actor, Target: app.installID, Result: "denied", Detail: string(detail)})
 }
 
+// appCallPermission reads the manifest and live grants on every call and picks
+// the permission that opens name. When both action_files and action_insights
+// are declared, a tool opened by both prefers action_insights; with only
+// action_files allowed it stays on the linked-work path.
+func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, name string, permissions []string) (string, error) {
+	install, err := a.addons.getInstall(ctx, app.installID)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return "", err
+	}
+	asked := askedPermissions(manifest)
+	declared := make([]string, 0, len(permissions))
+	for _, permission := range permissions {
+		if slices.Contains(asked, permission) {
+			declared = append(declared, permission)
+		}
+	}
+	if len(declared) == 0 {
+		a.auditAppUndeclared(actor, app, name, app.view)
+		return "", addonProblem{Code: wire.AppErrToolUndeclared}
+	}
+	allowed := map[string]bool{}
+	for _, permission := range declared {
+		ok, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
+		if err != nil {
+			return "", err
+		}
+		allowed[permission] = ok
+	}
+	for _, preferred := range []string{"action_insights", "action_files"} {
+		if slices.Contains(declared, preferred) && allowed[preferred] {
+			return preferred, nil
+		}
+	}
+	for _, permission := range declared {
+		if allowed[permission] {
+			return permission, nil
+		}
+	}
+	chosen := declared[0]
+	if slices.Contains(declared, "action_files") {
+		chosen = "action_files"
+	}
+	return "", addonProblem{Code: wire.AppErrPermissionRequired, Permission: chosen}
+}
+
 func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
 	who := mcpCaller{member: actor, attended: true, via: "app", app: app, en: a.accountAgentLocale(actor) == agenttext.EN}
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	if permission, gated := appToolPermission(name); gated && app != nil {
+	if permissions := appToolPermissions(name); len(permissions) > 0 && app != nil {
+		permission, err := a.appCallPermission(ctx, actor, app, name, permissions)
+		if err != nil {
+			return nil, err
+		}
 		if !appOpsPermission(permission) {
 			return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
 		}
 		// Allowed, it is the same call anyone else makes.
-		if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
-			return nil, err
-		}
 	}
 	switch {
 	case sessiontools.IsFlow(name):
