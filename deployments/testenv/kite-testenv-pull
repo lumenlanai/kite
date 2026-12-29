@@ -649,6 +649,7 @@ run_pull() {
             manifest_sha=${manifest_sha%% *}
             asset_sha=$(sha256sum -- "$opt/releases/$tag/distribution/$asset")
             asset_sha=${asset_sha%% *}
+            if wait_daemon; then daemon_release=ready; fi
             finish installed none
         elif "$candidate_set"; then
             halt health_timeout

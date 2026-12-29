@@ -214,6 +214,13 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			receipts[name], err = app.opsCalls().get(ctx, call.ID)
 			mcpCheck.NoError(t, err)
 		}
+		primary, fallback := app.cfg.addonDir, t.TempDir()
+		app.cfg.addonDir, app.cfg.addonPreloadDir = fallback, preload
+		release, err := app.readBackfillRelease(app.addonPinsForTest[0])
+		mcpCheck.NoError(t, err)
+		data, found := app.readLocalAddonArtifact(release.Artifacts[0].SHA256)
+		mcpCheck.True(t, found && len(data) > 0)
+		app.cfg.addonDir, app.cfg.addonPreloadDir = primary, ""
 		app.backfillOpsAddons(ctx)
 		mcpCheck.Zero(t, downloads)
 		// 回填解析预置包时顺手存下包里的图标，图标地址能取到原图。

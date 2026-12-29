@@ -338,16 +338,28 @@ func readBackfillFile(path string, limit int64) ([]byte, error) {
 }
 
 func (a *App) readBackfillRelease(pin addonpins.Pin) (addon.Release, error) {
-	if a.cfg.addonDir == "" || !filepath.IsLocal(pin.Name) || filepath.Base(pin.Name) != pin.Name ||
+	if (a.cfg.addonDir == "" && a.cfg.addonPreloadDir == "") || !filepath.IsLocal(pin.Name) || filepath.Base(pin.Name) != pin.Name ||
 		!filepath.IsLocal(pin.Version) || filepath.Base(pin.Version) != pin.Version {
 		return addon.Release{}, errors.New("preloaded release directory unavailable")
 	}
-	dir := filepath.Join(a.cfg.addonDir, "preload", "releases", pin.Name, pin.Version)
-	body, err := readBackfillFile(filepath.Join(dir, "release.json"), 1<<20)
-	if err != nil {
-		return addon.Release{}, err
+	roots := make([]string, 0, 2)
+	if a.cfg.addonDir != "" {
+		roots = append(roots, filepath.Join(a.cfg.addonDir, "preload"))
 	}
-	signature, err := readBackfillFile(filepath.Join(dir, "release.json.sig"), 4096)
+	if a.cfg.addonPreloadDir != "" {
+		roots = append(roots, a.cfg.addonPreloadDir)
+	}
+	var body, signature []byte
+	var err error
+	for _, root := range roots {
+		dir := filepath.Join(root, "releases", pin.Name, pin.Version)
+		if body, err = readBackfillFile(filepath.Join(dir, "release.json"), 1<<20); err != nil {
+			continue
+		}
+		if signature, err = readBackfillFile(filepath.Join(dir, "release.json.sig"), 4096); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return addon.Release{}, err
 	}
