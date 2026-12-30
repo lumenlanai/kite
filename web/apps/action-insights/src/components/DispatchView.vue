@@ -310,7 +310,7 @@ defineExpose({ load })
   .dp-head { display: none; }
   .dp-row { grid-template-columns: 28px auto auto auto minmax(0, 1fr) 32px; gap: 3px 10px; }
   .dp-grip-cell { grid-area: 1 / 1; }
-  .dp-name { grid-area: 1 / 2 / 2 / 6; }
+  .dp-row > .dp-name { grid-area: 1 / 2 / 2 / 6; }
   .dp-act { grid-area: 1 / 6; }
   .dp-row > span:not(.dp-grip-cell, .dp-name, .dp-act) { grid-row: 2; font-size: 12.5px; }
   .dp-row > span:nth-child(3):not(.dp-act, .dp-unset) { grid-column: 2; }
