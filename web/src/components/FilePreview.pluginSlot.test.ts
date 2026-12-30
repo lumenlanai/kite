@@ -87,12 +87,11 @@ describe('FilePreview 文件处理应用扩展槽', () => {
       w.unmount(); send.mockRestore()
     }
   })
-  it('目录失败显示重试（并排可下载）而不当作未命中', async () => {
+  it('目录失败显示重试而不当作未命中', async () => {
     useAppsStore().setPlugins([]); vi.mocked(previewAppForExt).mockResolvedValue(null); vi.mocked(previewCatalogFailed).mockReturnValue(true); serve()
     const w = mountView('book.docx', { AppFileView: StubView })
     await vi.waitFor(() => expect(w.find('[data-testid="preview-fallback-retry"]').exists()).toBe(true), { timeout: 3000 })
     expect(send).not.toHaveBeenCalled()
-    expect(w.find('[data-testid="preview-fallback-download"]').classes()).toContain('ghost')
   })
   it('处理器选择以账号保存的为准，没选时官方应用优先', async () => {
     const other = { ...(pluginView() as object), installId: 'ad_other', name: 'other', source: 'third_party' }

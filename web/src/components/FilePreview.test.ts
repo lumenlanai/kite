@@ -153,7 +153,7 @@ describe('C3 打不开的落文件卡', () => {
 
   it.each([
     ['file_storage_not_configured', '这个站点还没配置文件存储，管理员配好后才能预览。', []],
-    ['file_transfer_unavailable', '暂时没取到这个文件，请稍后重试。', ['重试']],
+    ['file_transfer_unavailable', '暂时没取到这个文件，请稍后重试。', ['重试', '下载']],
   ])('%s', async (error, text, buttons) => {
     serve({ reqId: 'r', machineId: 'm1', status: 'error', error } as FileReadResponse)
     const w = mountPreview('说明.md', vi.fn())

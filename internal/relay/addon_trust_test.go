@@ -430,6 +430,9 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		webOpen := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/views/main:open", nil)
 		var ticket wire.AppViewTicket
 		mcpCheck.NoError(t, json.Unmarshal(webOpen.Body.Bytes(), &ticket))
+		if ticket.URL == "" {
+			t.Fatalf("open view: %d %s views=%s", webOpen.Code, webOpen.Body.String(), installed.Plugin.State)
+		}
 		doc := relaytestHTTP(router, "").Request(http.MethodGet, ticket.URL, nil)
 		mcpCheck.Equal(t, http.StatusOK, doc.Code)
 		mcpCheck.Equal(t, string(goodView), doc.Body.String())

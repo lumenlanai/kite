@@ -2,11 +2,13 @@ package relay
 
 import (
 	"encoding/json"
+	"net/http"
 	"runtime"
 	"slices"
 	"testing"
 	"time"
 
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -224,5 +226,106 @@ func TestAddonFileHandlerPreference(t *testing.T) {
 	mustNoErr(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
 	if got := listed(); len(got) != 0 {
 		t.Fatalf("uninstall kept the choice: %v", got)
+	}
+}
+
+// B-07, B-08, B-09: during an update a failing computer keeps the old version,
+// the first ready one takes the new one over and the rest follow from what the
+// installation row keeps.
+func TestAddonTargetsUpgradePerComputer(t *testing.T) {
+	app, first, second, id := twoReaders(t)
+	app.recordAddonPrepareReady("m-second", second, readerReady(bringOnline(t, app, "m-second", second), "extract_text"))
+	serveReader(t, app, "1.1.0", runtime.GOOS+"-"+runtime.GOARCH)
+	start := func() (one, two wire.AddonPrepare) {
+		t.Helper()
+		drain(first)
+		drain(second)
+		_, err := app.upgradeAddon(t.Context(), "user-alice", id, "1.1.0", "", true)
+		mustNoErr(t, err)
+		mustNoErr(t, groupAwaitFrame(t, first, wire.TypeAddonPrepare).Decode(&one))
+		mustNoErr(t, groupAwaitFrame(t, second, wire.TypeAddonPrepare).Decode(&two))
+		return one, two
+	}
+	version := func() (string, string) {
+		t.Helper()
+		install, err := app.addons.getInstall(t.Context(), id)
+		mustNoErr(t, err)
+		return install.Version, install.PendingVersion.String
+	}
+	one, two := start()
+	for machine, prepare := range map[string]wire.AddonPrepare{"m-mcp-fixture": one, "m-second": two} {
+		app.failAddonTarget(t.Context(), id, machine, prepare.PrepareID, "plugin_package_mismatch", 0)
+	}
+	if now, pending := version(); now != "1.0.0" || pending != "" {
+		t.Fatalf("failed update: %s pending %q", now, pending)
+	}
+	if got := targetStates(t, app, id); got["m-mcp-fixture"] != "active" || got["m-second"] != "active" {
+		t.Fatalf("failed update stopped a computer: %v", got)
+	}
+	one, _ = start()
+	app.recordAddonPrepareReady("m-mcp-fixture", first, readerReady(one, "extract_text"))
+	if now, _ := version(); now != "1.1.0" {
+		t.Fatalf("first ready did not take over: %s", now)
+	}
+	// The second computer is asked again after a reconnect and catches up.
+	app.reconcileMachineAddons("m-second", second, wire.AddonInventory{})
+	var again wire.AddonPrepare
+	mustNoErr(t, groupAwaitFrame(t, second, wire.TypeAddonPrepare).Decode(&again))
+	if again.Version != "1.1.0" {
+		t.Fatalf("second computer prepares %s", again.Version)
+	}
+	app.recordAddonPrepareReady("m-second", second, readerReady(again, "extract_text"))
+	install, err := app.addons.getInstall(t.Context(), id)
+	mustNoErr(t, err)
+	if machines, err := app.eligibleAddonMachines(t.Context(), install, true); err != nil || len(machines) != 2 {
+		t.Fatalf("both on the new version: %v %v", machines, err)
+	}
+}
+
+// C: an app may not extract file text; the refusal is answered and audited.
+func TestAddonExtractByAppIsRefused(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	id := installReader(t, app, daemon, wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"})
+	denied := func() (n int) {
+		t.Helper()
+		mustNoErr(t, app.addons.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_log WHERE kind='mcp.tool.call'
+			AND result='denied' AND actor='user-alice' AND detail LIKE '%forbidden%' AND detail LIKE '%Reader%'`).Scan(&n))
+		return n
+	}
+	before := denied()
+	for _, args := range []string{`{"source":"session_file","sessionId":"s-extract","path":"/w/a.xyz"}`, `{"source":"nonsense"}`} {
+		response := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/calls",
+			map[string]any{"view": "main", "name": "extract_text", "arguments": json.RawMessage(args), "idempotencyKey": ""})
+		var reply wire.AppCallReply
+		mustNoErr(t, json.Unmarshal(response.Body.Bytes(), &reply))
+		if response.Code != http.StatusOK || reply.Code != "forbidden" {
+			t.Fatalf("app extract %s: %d %s", args, response.Code, response.Body.String())
+		}
+	}
+	if got := denied() - before; got != 2 {
+		t.Fatalf("audit rows: %d", got)
+	}
+	if frames := collectDaemonFrames(daemon); len(frames) != 0 {
+		t.Fatalf("refused call reached the computer: %d", len(frames))
+	}
+}
+
+// D: an agent chooses a handler only through a confirmation by the person.
+func TestAddonFileHandlerChosenByAgent(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	id := installReader(t, app, daemon, wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"})
+	response := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.SetFileHandler,
+		map[string]any{"installId": id, "extension": ".xyz", "selected": true, "reason": "Open these files"})
+	var asked wire.PluginInstallResult
+	if response.ErrorCode != "" || json.Unmarshal(response.Data, &asked) != nil || asked.Status != "needs_confirmation" || asked.Preview == nil {
+		t.Fatalf("no confirmation: %s %s", response.ErrorCode, response.Data)
+	}
+	if choices, err := app.fileHandlerChoices(t.Context(), "user-alice"); err != nil || len(choices) != 0 {
+		t.Fatalf("chosen before confirmation: %v %v", choices, err)
+	}
+	confirmed := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+asked.CallID+"/confirm",
+		map[string]any{"previewHash": asked.Preview.PreviewHash})
+	if choices, err := app.fileHandlerChoices(t.Context(), "user-alice"); err != nil || choices[".xyz"] != id {
+		t.Fatalf("not chosen after confirmation: %v %v %s", choices, err, confirmed.Body.String())
 	}
 }

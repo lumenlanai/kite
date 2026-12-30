@@ -5,14 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"github.com/lumenlanai/kite/internal/convproj"
-	"github.com/lumenlanai/kite/wire"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/wire"
 )
 
 func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
@@ -326,11 +327,7 @@ func installReader(t *testing.T, app *App, daemon *wsConn, runOn wire.PluginRunO
 	t.Helper()
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	readerHost(daemon, platform)
-	tools := `{"extract_text":{"server":"reader","risk":"read","label":{"en":"Extract","zh":"提取"}}}`
-	servers := `{"reader":{"type":"stdio","command":"./bin/server"}}`
-	appDecl := `,"app":{"entry":"main","uses":["extract_text"],"permissions":["conversations","action_files"],"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}},{"name":"doc","file":"com.lumenlan.kite/ui/doc.html","title":{"en":"Doc","zh":"文档"}}],"fileHandlers":[{"view":"doc","extensions":[".xyz",".docx"],"maxBytes":64,"extractTool":"extract_text"}]}`
-	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>main</p>"), "com.lumenlan.kite/ui/doc.html": []byte("<!doctype html><p>doc</p>")}
-	origin := serveAddonFixture(t, app, "1.0.0", `,"description":{"en":"Reader","zh":"读取器"}`, nil, addonFixtureOptions{name: "reader", prefix: "reader", protocol: "1.5", tools: tools, servers: servers, platform: platform, native: "bin", app: appDecl, views: views, zhName: "读取器", enName: "Reader", assets: map[string][]byte{"skills/reader/SKILL.md": []byte("# Reader")}})
+	origin := serveReader(t, app, "1.0.0", platform)
 	preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin, RunOn: runOn, IdempotencyKey: "reader"})
 	mustNoErr(t, err)
 	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, RunOn: runOn, IdempotencyKey: "reader"})
@@ -345,4 +342,14 @@ func installReader(t *testing.T, app *App, daemon *wsConn, runOn wire.PluginRunO
 	awaitAddonActive(t, app, installID)
 	drain(daemon)
 	return installID
+}
+
+// serveReader publishes a release of the file handler fixture.
+func serveReader(t *testing.T, app *App, version, platform string) string {
+	t.Helper()
+	tools := `{"extract_text":{"server":"reader","risk":"read","label":{"en":"Extract","zh":"提取"}}}`
+	servers := `{"reader":{"type":"stdio","command":"./bin/server"}}`
+	appDecl := `,"app":{"entry":"main","uses":["extract_text"],"permissions":["conversations","action_files"],"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}},{"name":"doc","file":"com.lumenlan.kite/ui/doc.html","title":{"en":"Doc","zh":"文档"}}],"fileHandlers":[{"view":"doc","extensions":[".xyz",".docx"],"maxBytes":64,"extractTool":"extract_text"}]}`
+	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>main</p>"), "com.lumenlan.kite/ui/doc.html": []byte("<!doctype html><p>doc</p>")}
+	return serveAddonFixture(t, app, version, `,"description":{"en":"Reader","zh":"读取器"}`, nil, addonFixtureOptions{name: "reader", prefix: "reader", protocol: "1.5", tools: tools, servers: servers, platform: platform, native: "bin", app: appDecl, views: views, zhName: "读取器", enName: "Reader", assets: map[string][]byte{"skills/reader/SKILL.md": []byte("# Reader")}})
 }
