@@ -1675,7 +1675,7 @@ func TestNotifyPluginRunsOnlyInTheCloud(t *testing.T) {
 	}
 	official := preview(gin.H{"name": "feishu"})
 	l4Require(t, slices.Equal(official.Permissions.RunOptions, []string{"cloud"}), "official run options %v", official.Permissions.RunOptions)
-	refused(install(addonInstallInput{Name: "feishu", PreviewHash: official.PreviewHash, IdempotencyKey: "on-computer",
+	refused(install(addonInstallInput{InspectID: official.InspectID, PreviewHash: official.PreviewHash, IdempotencyKey: "on-computer",
 		RunOn: wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}}), "official on a computer")
 
 	// The same declaration from anywhere else runs nowhere, remote server or not.
