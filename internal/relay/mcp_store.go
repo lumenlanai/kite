@@ -688,8 +688,7 @@ func lockOwnerRows(ctx context.Context, tx *sql.Tx, owner string, installs []add
 		{"SELECT service_id FROM mcp_bindings WHERE member=? ORDER BY service_id FOR UPDATE", []any{owner}},
 		{"SELECT state FROM mcp_oauth_flows WHERE member=? ORDER BY state FOR UPDATE", []any{owner}},
 		{"SELECT id FROM oauth_client_apps WHERE audience IN (" + audiences + ") ORDER BY id FOR UPDATE", args},
-		{`SELECT t.machine_id FROM addon_install_targets t JOIN addon_installs i ON i.id=t.install_id
-			WHERE i.scope='user' AND i.scope_id=? ORDER BY t.install_id,t.machine_id FOR UPDATE`, []any{owner}},
+		{addonOwnerTargetsLock, []any{owner}},
 		{"SELECT ext FROM addon_file_handler_prefs WHERE owner=? ORDER BY ext FOR UPDATE", []any{owner}},
 		{"SELECT id FROM vault_items WHERE scope='member' AND scope_id=? OR scope='install' AND scope_id IN (" + audiences + ") ORDER BY id FOR UPDATE",
 			append([]any{owner}, args...)},

@@ -947,3 +947,35 @@ func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]
 	}
 	return out, nil
 }
+
+// chooseFileHandler records owner's handler for ext.
+func (s *addonStore) chooseFileHandler(ctx context.Context, owner, installID, ext string) error {
+	// The row is locked and judged again, so an uninstall, a pause or an update
+	// in between cannot leave a choice it no longer allows.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := scanAddonInstall(tx.QueryRowContext(ctx,
+		"SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=? FOR UPDATE", installID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return addonProblem{Code: "not_found"}
+	} else if err != nil {
+		return err
+	}
+	if !addonOpensExtension(current, ext) {
+		return addonProblem{Code: "mcp_input_invalid", Field: "extension"}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO addon_file_handler_prefs (owner, ext, install_id, updated_at_ms) VALUES (?,?,?,?)
+		ON DUPLICATE KEY UPDATE install_id=VALUES(install_id), updated_at_ms=VALUES(updated_at_ms)`,
+		owner, ext, installID, mcpNow()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// addonOwnerTargetsLock is the per-computer step of purging an account, taken in
+// that transaction's lock order.
+const addonOwnerTargetsLock = `SELECT t.machine_id FROM addon_install_targets t JOIN addon_installs i ON i.id=t.install_id
+	WHERE i.scope='user' AND i.scope_id=? ORDER BY t.install_id,t.machine_id FOR UPDATE`
