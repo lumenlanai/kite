@@ -286,16 +286,21 @@ func TestAddonTargetsUpgradePerComputer(t *testing.T) {
 func TestAddonExtractByAppIsRefused(t *testing.T) {
 	app, router, daemon := setupMCP(t)
 	id := installReader(t, app, daemon, wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"})
+	app.audit = NewMemAudit(64)
 	denied := func() (n int) {
-		t.Helper()
-		mustNoErr(t, app.addons.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_log WHERE kind='mcp.tool.call'
-			AND result='denied' AND actor='user-alice' AND detail LIKE '%forbidden%' AND detail LIKE '%Reader%'`).Scan(&n))
+		for _, event := range app.audit.Query(AuditQuery{Kind: "mcp.tool.call", Limit: 16}) {
+			var detail struct{ Code, App, Tool string }
+			if event.Result == "denied" && event.Actor == "user-alice" && json.Unmarshal([]byte(event.Detail), &detail) == nil &&
+				detail.Code == "forbidden" && detail.App != "" {
+				n++
+			}
+		}
 		return n
 	}
 	before := denied()
 	for _, args := range []string{`{"source":"session_file","sessionId":"s-extract","path":"/w/a.xyz"}`, `{"source":"nonsense"}`} {
 		response := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/apps/"+id+"/calls",
-			map[string]any{"view": "main", "name": "extract_text", "arguments": json.RawMessage(args), "idempotencyKey": ""})
+			map[string]any{"view": "main", "name": "reader_extract_text", "arguments": json.RawMessage(args), "idempotencyKey": ""})
 		var reply wire.AppCallReply
 		mustNoErr(t, json.Unmarshal(response.Body.Bytes(), &reply))
 		if response.Code != http.StatusOK || reply.Code != "forbidden" {
@@ -303,7 +308,7 @@ func TestAddonExtractByAppIsRefused(t *testing.T) {
 		}
 	}
 	if got := denied() - before; got != 2 {
-		t.Fatalf("audit rows: %d", got)
+		t.Fatalf("audit rows: %d %+v", got, app.audit.Query(AuditQuery{Limit: 4}))
 	}
 	if frames := collectDaemonFrames(daemon); len(frames) != 0 {
 		t.Fatalf("refused call reached the computer: %d", len(frames))
