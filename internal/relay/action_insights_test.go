@@ -336,7 +336,7 @@ func TestActionInsightsPermissionArbitrationAndBridge(t *testing.T) {
 	if usage.PriceVersion == "" {
 		t.Fatalf("usage report missing priceVersion: %+v", usage)
 	}
-	if bad := appInsightCall(t, alice, ins, "kite_get_usage_report", gin.H{"from": now.Add(-24 * time.Hour).Format(time.RFC3339), "to": now.Format(time.RFC3339), "groupBy": []string{"model"}, "limit": 50, "days": 30}); bad.Status != "failed" || bad.Code != "mcp_input_invalid" {
+	if bad := appInsightCall(t, alice, ins, "kite_get_usage_report", gin.H{"from": now.Add(-24 * time.Hour).Format(time.RFC3339), "to": now.Format(time.RFC3339), "groupBy": []string{"model"}, "limit": 50, "days": 30}); bad.Status != "failed" || bad.Code != "invalid_arguments" {
 		t.Fatalf("usage accepted days: %+v", bad)
 	}
 	doc := appInsightDone[docSlice](t, appInsightCall(t, alice, ins, "kite_read_action_doc", gin.H{"actionId": taskID, "path": actionRetroPath}), "read doc")
