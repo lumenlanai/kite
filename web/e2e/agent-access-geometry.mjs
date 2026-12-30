@@ -70,6 +70,7 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     await page.locator('.aa-step:first-child .copy-btn').click()
     check(await page.evaluate(() => window.copiedText) === 'example-for-layout-only', `${tag} 弹框里兜底复制没有复制到密钥`)
     await page.locator(T('toast')).filter({ hasText: lang === 'zh' ? '已复制' : 'Copied' }).waitFor()
+    await page.waitForTimeout(300) // 等浮层淡入完再截
     await shot('copied')
     await page.locator(T('agent-done')).click()
     await page.locator(T('agent-dialog')).waitFor({ state: 'detached' })
