@@ -2,6 +2,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { config } from '../api/config'
+import { installTestAuth } from '../test/auth.fixture'
 import { useAuthzStore } from '../stores/authz'
 import { useFleetStore } from '../stores/fleet'
 import type { Machine } from '../wire/view'
@@ -12,6 +14,8 @@ afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = '' })
 
 // 从页面点到请求发出：操作密码 5 分钟内免重输时服务端直接放行，所以这里的接口一律成功，只靠确认框拦误点。
 it('临时接入转常设：先确认谁控制谁、范围与期限；取消不提交，确认才提交一次', async () => {
+  config.mock = false
+  installTestAuth()
   const promoted: unknown[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (String(url).includes('/delegations/promote')) promoted.push(JSON.parse(String(init?.body)))

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { installTestAuth } from '../../test/auth.fixture'
 import ProjectPlansDocs from './ProjectPlansDocs.vue'
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
@@ -10,6 +11,7 @@ const PAGE = 30
 const all = Array.from({ length: 70 }, (_, i) => ({ planId: `p${i}`, project: `项目${i % 3}`, title: `文档${i}`, version: 1, savedAt: '2026-12-01T00:00:00Z', from: { kind: 'web' } }))
 
 it('项目文档超过一页：滚到底才取下一页，不重不漏，到底后不再请求；筛选能找到后面几页的', async () => {
+  installTestAuth()
   const asked: (string | null)[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const url = new URL(input, 'http://kite.test')

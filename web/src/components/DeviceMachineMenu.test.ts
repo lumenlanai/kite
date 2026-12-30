@@ -40,9 +40,9 @@ describe('设备页电脑菜单里的「更新云鸢」', () => {
   it('没开调试页的部署不出「调试」；确认框带上调用方给的后果', async () => {
     const labels = () => [...document.body.querySelectorAll('.ctx-item')].map((b) => b.textContent?.trim())
     const { w } = await open(machine())
-    expect(labels()).toContain('调试')
+    expect(labels()).toContain('调试页')
     await w.setProps({ debugEnabled: false, detachNote: '移除后无法自行重新接入' })
-    expect(labels()).not.toContain('调试')
+    expect(labels()).not.toContain('调试页')
     for (const label of ['轮换 token', '移除机器']) {
       ;[...document.body.querySelectorAll<HTMLElement>('.ctx-item')].find((b) => b.textContent?.includes(label))!.click()
       await flushPromises()
