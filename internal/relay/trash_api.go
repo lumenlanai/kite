@@ -84,19 +84,39 @@ func (a *App) agentStorageTool(ctx context.Context, c agentCredential, name stri
 	if jsonx.DecodeStrict(raw, &in) != nil {
 		return nil, errInvalidArguments
 	}
+	name = sessiontools.Canonical(name)
+	if err := a.appStoragePrecheck(ctx, c, name, in); err != nil {
+		return nil, err
+	}
 	kind := "credential"
 	actor := c.ID
 	if sid := callerSessionOf(c); sid != "" {
 		kind = "session"
 		actor = sid
 	}
-	out, err := a.storageOperation(ctx, c.Owner, kind, actor, sessiontools.Canonical(name), in)
+	out, err := a.storageOperation(ctx, c.Owner, kind, actor, name, in)
 	if err != nil {
 		var e *storageFileError
+		if c.App != nil {
+			if errors.As(err, &e) {
+				if e.Code == "storage_invalid_request" {
+					return nil, storageErr("invalid_arguments")
+				}
+				if name == "kite_get_storage_cleanup" && e.Code == "storage_item_not_found" {
+					return nil, storageErr("not_found")
+				}
+			}
+		}
 		if errors.As(err, &e) {
 			return nil, e
 		}
 		return nil, storageErr(storageFileCode(err))
+	}
+	if c.App != nil && name == "kite_get_storage_cleanup" {
+		t, ok := out.(storageCleanup)
+		if !ok || !a.appStorageCleanupAllowed(ctx, c.Owner, t) {
+			return nil, storageErr("not_found")
+		}
 	}
 	return out, nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
@@ -158,7 +159,7 @@ func (a *App) userResolveCriterion(ctx context.Context, owner string, taskID str
 		Guard: TaskGuard{Writable: true},
 	})
 	if err != nil {
-		a.auditOverview(owner, actor, t.ID, overviewOpCriteriaResolve, "denied", a.dossierErrorCode(err), "key="+in.Key)
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaResolve, "denied", a.dossierErrorCode(err), "key="+in.Key)
 		return criteriaChangeResult{}, err
 	}
 	out := criteriaChangeResult{CriteriaRev: res.CriteriaRev, Applied: len(res.Changes), Replayed: res.Replayed, Revision: t.DossierRev}
@@ -171,7 +172,7 @@ func (a *App) userResolveCriterion(ctx context.Context, owner string, taskID str
 		return out, nil
 	}
 	out.Revision = a.refreshOverviewRevision(ctx, t)
-	a.auditOverview(owner, actor, t.ID, overviewOpCriteriaResolve, "ok", "", "key="+in.Key+" "+criteriaChangesSummary(res.Changes))
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaResolve, "ok", "", "key="+in.Key+" "+criteriaChangesSummary(res.Changes))
 	for _, ch := range res.Changes {
 		if ch.After == nil {
 			continue
@@ -216,7 +217,7 @@ func (a *App) userRemoveCriterionRef(ctx context.Context, owner, taskID string, 
 	if _, _, err = a.setActionCriterionRefs(ctx, owner, codenameActor(true), t.ID, t.DossierRev, refs); err != nil {
 		return err
 	}
-	a.auditOverview(owner, codenameActor(true), t.ID, "criteria.ref-remove", "ok", "", "ref="+ref.ID())
+	a.auditOverview(ctx, owner, codenameActor(true), t.ID, "criteria.ref-remove", "ok", "", "ref="+ref.ID())
 	return nil
 }
 
@@ -324,10 +325,22 @@ func (a *App) requestActionCriterionDrop(ctx context.Context, c agentCredential,
 		return nil, errors.New("criterion_already_closed")
 	}
 	// 同一版条件已有一张还在等答复的卡就回它；用户答过「继续保留」、卡被撤下或到期之后允许再发一轮（有上限）。
+	prefix := "主持的理由："
+	if c.App != nil {
+		name := strings.TrimSpace(c.App.Title)
+		if name == "" {
+			name = "应用"
+		}
+		if a.accountAgentLocaleCtx(ctx, c.Owner) == agenttext.EN {
+			prefix = fmt.Sprintf("Your reason, written in %s:", name)
+		} else {
+			prefix = fmt.Sprintf("你在“%s”里写的理由：", name)
+		}
+	}
 	var card AgentDecision
 	for round := 1; round <= criterionDropReissueMax; round++ {
 		d := AgentDecision{ID: criterionDropDecisionID(t, crit.ID, crit.Version, round), Owner: t.Owner, TaskID: t.ID, SessionID: t.MainSessionID, AskerCredential: c.ID,
-			Question: fmt.Sprintf("要放弃「%s」这条达成条件吗？", textx.TruncRunes(crit.Title, 60)), Context: "主持的理由：" + reason + "\n选择「放弃这条」后，这条不再算这次会话的达成条件，结束会话时不再拦着；记录里会写明是你本人放弃的。",
+			Question: fmt.Sprintf("要放弃「%s」这条达成条件吗？", textx.TruncRunes(crit.Title, 60)), Context: prefix + reason + "\n选择「放弃这条」后，这条不再算这次会话的达成条件，结束会话时不再拦着；记录里会写明是你本人放弃的。",
 			Options: relayChoiceLabels("criterion_drop"), Persistent: true, CreatedAt: time.Now().UTC()}
 		if sess, ok := a.sessions.Get(t.MainSessionID); ok {
 			d.MachineID = sess.MachineID

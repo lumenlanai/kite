@@ -62,7 +62,7 @@ func (a *App) requireProposer(ctx context.Context, owner string, actor dossierAc
 	if err != nil {
 		return AgentTask{}, err
 	}
-	a.auditOverview(owner, actor, t.ID, overviewOpCriteriaPropose, "denied", "not_action_host", "")
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaPropose, "denied", "not_action_host", "")
 	return AgentTask{}, errNotActionHost
 }
 
@@ -114,13 +114,13 @@ func (a *App) proposeCriteriaChange(ctx context.Context, owner string, actor dos
 	}
 	res, err := a.dossier.CreateCriteriaProposal(ctx, create)
 	if err != nil {
-		a.auditOverview(owner, actor, t.ID, overviewOpCriteriaPropose, "denied", a.dossierErrorCode(err), "key="+key)
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaPropose, "denied", a.dossierErrorCode(err), "key="+key)
 		return CriteriaProposalCreateResult{}, err
 	}
 	if res.Replayed {
 		return res, nil
 	}
-	a.auditOverview(owner, actor, t.ID, overviewOpCriteriaPropose, "ok", "", fmt.Sprintf("proposal=%s changes=%d key=%s", res.Proposal.ID, len(res.Proposal.Changes), key))
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaPropose, "ok", "", fmt.Sprintf("proposal=%s changes=%d key=%s", res.Proposal.ID, len(res.Proposal.Changes), key))
 	_, _ = a.appendDossierLog(ctx, t, logKindState, fmt.Sprintf("%s申请修改达成条件（%d 处），等你在「等你决定」里确认：%s", proposerLabel(res.Proposal), len(res.Proposal.Changes), textx.TruncRunes(reason, 120)), actor.writer(), nil)
 	a.refreshOverviewRevision(ctx, t)
 	a.broadcastProposal(res.Proposal)

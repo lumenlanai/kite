@@ -323,7 +323,7 @@ func (a *App) createActionDraft(ctx context.Context, owner string, actor dossier
 			return actionHeadView{}, err
 		}
 	}
-	a.audit.Log(AuditEntry{Kind: AuditTaskCreate, Actor: owner, Result: "ok", Detail: "task=" + created.ID + " via=draft by=" + writer})
+	a.audit.Log(AuditEntry{Kind: AuditTaskCreate, Actor: owner, Result: "ok", Detail: appAuditDetail(ctx, "task="+created.ID+" via=draft by="+writer)})
 	_, _ = a.appendDossierLog(ctx, created, logKindState, "建立草稿", writer, nil)
 	current, err := a.loadCodenameTask(ctx, owner, created.ID)
 	if err != nil {
@@ -765,7 +765,7 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 					}
 				}
 				if previous.Role != lane.Role || previous.Coordinator != lane.Coordinator {
-					a.auditOverview(owner, actor, t.ID, "lane_coordinator", "ok", "", fmt.Sprintf("lane=%q role=%q->%q coordinator=%q->%q", lane.LaneKey, previous.Role, lane.Role, previous.Coordinator, lane.Coordinator))
+					a.auditOverview(ctx, owner, actor, t.ID, "lane_coordinator", "ok", "", fmt.Sprintf("lane=%q role=%q->%q coordinator=%q->%q", lane.LaneKey, previous.Role, lane.Role, previous.Coordinator, lane.Coordinator))
 				}
 			}
 		}

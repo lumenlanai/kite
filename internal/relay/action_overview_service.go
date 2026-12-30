@@ -68,7 +68,7 @@ type criteriaChangeResult struct {
 }
 
 // auditOverview 落一条概览写入的审计：成功与拒绝都记，写明谁（kind:id）、哪个会话、做了什么、幂等键。
-func (a *App) auditOverview(owner string, actor dossierActor, taskID, op, result, reason, detail string) {
+func (a *App) auditOverview(ctx context.Context, owner string, actor dossierActor, taskID, op, result, reason, detail string) {
 	d := fmt.Sprintf("op=%s task=%s by=%s", op, taskID, actor.writer())
 	if reason != "" {
 		d += " reason=" + reason
@@ -80,7 +80,7 @@ func (a *App) auditOverview(owner string, actor dossierActor, taskID, op, result
 	if actor.Kind == dossierActorSession {
 		sid = actor.ID
 	}
-	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: owner, SessionID: sid, Result: result, Detail: d})
+	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: owner, SessionID: sid, Result: result, Detail: appAuditDetail(ctx, d)})
 }
 
 // requireActionHost：只有本行动此刻的主持会话通过。其余（成员、别的行动的主持、旧主持、远程凭据、网页、没人主持）
@@ -91,7 +91,7 @@ func (a *App) requireActionHost(ctx context.Context, owner string, actor dossier
 		return AgentTask{}, err
 	}
 	deny := func(reason string) (AgentTask, error) {
-		a.auditOverview(owner, actor, t.ID, op, "denied", reason, "")
+		a.auditOverview(ctx, owner, actor, t.ID, op, "denied", reason, "")
 		return AgentTask{}, errNotActionHost
 	}
 	if actor.Kind != dossierActorSession {
@@ -202,7 +202,7 @@ func (a *App) updateCriteriaStatus(ctx context.Context, owner string, actor doss
 		Guard: TaskGuard{Host: actor.ID}, // 主持身份与行动状态在写入事务里（任务行锁内）再核对一次：交接 / 结束之后写不进去
 	})
 	if err != nil {
-		a.auditOverview(owner, actor, t.ID, overviewOpCriteriaStatus, "denied", a.dossierErrorCode(err), "key="+key)
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaStatus, "denied", a.dossierErrorCode(err), "key="+key)
 		return criteriaChangeResult{}, err
 	}
 	out := criteriaChangeResult{CriteriaRev: res.CriteriaRev, Applied: len(res.Changes), Replayed: res.Replayed, Revision: t.DossierRev}
@@ -218,7 +218,7 @@ func (a *App) updateCriteriaStatus(ctx context.Context, owner string, actor doss
 		return out, nil
 	}
 	out.Revision = a.refreshOverviewRevision(ctx, t)
-	a.auditOverview(owner, actor, t.ID, overviewOpCriteriaStatus, "ok", "", "key="+key+" "+criteriaChangesSummary(res.Changes))
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaStatus, "ok", "", "key="+key+" "+criteriaChangesSummary(res.Changes))
 	for _, ch := range res.Changes {
 		if line := statusLogLine(ch); line != "" {
 			_, _ = a.appendDossierLog(ctx, t, logKindState, line, actor.writer(), nil)
@@ -327,7 +327,7 @@ func (a *App) userEditCriteria(ctx context.Context, owner string, actor dossierA
 	}
 	// 只有用户本人（网页）能直接改条件本身；会话里的智能体和用户的远程智能体都只能申请（用户 10-12 拍板），由用户同意才生效。
 	if actor.Kind != dossierActorUser {
-		a.auditOverview(owner, actor, t.ID, overviewOpCriteriaEdit, "denied", "criteria_needs_approval", "")
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaEdit, "denied", "criteria_needs_approval", "")
 		return criteriaChangeResult{}, errCriteriaNeedsApproval
 	}
 	if len(ops) == 0 || len(ops) > actionCriteriaMax {
@@ -362,7 +362,7 @@ func (a *App) userEditCriteria(ctx context.Context, owner string, actor dossierA
 		Guard: TaskGuard{Writable: true},
 	})
 	if err != nil {
-		a.auditOverview(owner, actor, t.ID, overviewOpCriteriaEdit, "denied", a.dossierErrorCode(err), "key="+key)
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaEdit, "denied", a.dossierErrorCode(err), "key="+key)
 		return criteriaChangeResult{}, err
 	}
 	out := criteriaChangeResult{CriteriaRev: res.CriteriaRev, Applied: len(res.Changes), Replayed: res.Replayed, Revision: t.DossierRev}
@@ -375,7 +375,7 @@ func (a *App) userEditCriteria(ctx context.Context, owner string, actor dossierA
 		return out, nil
 	}
 	out.Revision = a.refreshOverviewRevision(ctx, t)
-	a.auditOverview(owner, actor, t.ID, overviewOpCriteriaEdit, "ok", "", "key="+key+" "+criteriaChangesSummary(res.Changes))
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpCriteriaEdit, "ok", "", "key="+key+" "+criteriaChangesSummary(res.Changes))
 	entries := criteriaUpdateEntries(res.Changes)
 	for _, ch := range res.Changes {
 		switch {
@@ -432,7 +432,7 @@ func (a *App) setTodoState(ctx context.Context, owner string, actor dossierActor
 	default:
 		t, err = a.loadCodenameTask(ctx, owner, taskID)
 		if err == nil {
-			a.auditOverview(owner, actor, t.ID, overviewOpTodoState, "denied", "not_allowed", "")
+			a.auditOverview(ctx, owner, actor, t.ID, overviewOpTodoState, "denied", "not_allowed", "")
 			err = errActionNotWritable
 		}
 	}
@@ -449,14 +449,14 @@ func (a *App) setTodoState(ctx context.Context, owner string, actor dossierActor
 		Idem: &WriteKeyClaim{Key: key, Op: overviewOpTodoState, ArgsSHA: kitdigest.JSON([]any{todoID, state, expectedVersion})},
 	})
 	if err != nil {
-		a.auditOverview(owner, actor, t.ID, overviewOpTodoState, "denied", a.dossierErrorCode(err), fmt.Sprintf("todo=%d key=%s", todoID, key))
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpTodoState, "denied", a.dossierErrorCode(err), fmt.Sprintf("todo=%d key=%s", todoID, key))
 		return TodoStateResult{}, err
 	}
 	if res.Replayed || !res.Changed {
 		return res, nil
 	}
 	a.refreshOverviewRevision(ctx, t)
-	a.auditOverview(owner, actor, t.ID, overviewOpTodoState, "ok", "", fmt.Sprintf("todo=%d state %s->%s key=%s", todoID, res.Before.State, res.Todo.State, key))
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpTodoState, "ok", "", fmt.Sprintf("todo=%d state %s->%s key=%s", todoID, res.Before.State, res.Todo.State, key))
 	who := "你"
 	if actor.Kind == dossierActorCredential {
 		who = "你的智能体替你"
@@ -485,7 +485,7 @@ func (a *App) replyTodo(ctx context.Context, owner string, actor dossierActor, t
 			if isHostWriter(t, actor) {
 				err = errNotForHost
 			} else {
-				a.auditOverview(owner, actor, t.ID, overviewOpTodoReply, "denied", "not_action_host", "")
+				a.auditOverview(ctx, owner, actor, t.ID, overviewOpTodoReply, "denied", "not_action_host", "")
 				err = errNotActionHost
 			}
 		}
@@ -511,14 +511,14 @@ func (a *App) replyTodo(ctx context.Context, owner string, actor dossierActor, t
 		Idem: &WriteKeyClaim{Key: key, Op: overviewOpTodoReply, ArgsSHA: kitdigest.JSON([]any{todoID, text})},
 	})
 	if err != nil {
-		a.auditOverview(owner, actor, t.ID, overviewOpTodoReply, "denied", a.dossierErrorCode(err), fmt.Sprintf("todo=%d key=%s", todoID, key))
+		a.auditOverview(ctx, owner, actor, t.ID, overviewOpTodoReply, "denied", a.dossierErrorCode(err), fmt.Sprintf("todo=%d key=%s", todoID, key))
 		return TodoReplyResult{}, err
 	}
 	if res.Replayed {
 		return res, nil
 	}
 	a.refreshOverviewRevision(ctx, t)
-	a.auditOverview(owner, actor, t.ID, overviewOpTodoReply, "ok", "", fmt.Sprintf("todo=%d reply=%d key=%s", todoID, res.Reply.ID, key))
+	a.auditOverview(ctx, owner, actor, t.ID, overviewOpTodoReply, "ok", "", fmt.Sprintf("todo=%d reply=%d key=%s", todoID, res.Reply.ID, key))
 	who := "你"
 	if actor.Kind == dossierActorCredential {
 		who = "你的智能体替你"
@@ -867,14 +867,14 @@ func (a *App) settleTodosForDecision(ctx context.Context, owner string, d AgentD
 			Owner: owner, TaskID: t.ID, TodoID: td.ID, ExpectedVersion: td.Version, State: state, RequireWho: "user", By: writer.writer(), Now: time.Now(),
 		})
 		if err != nil {
-			a.auditOverview(owner, writer, t.ID, overviewOpTodoState, "denied", a.dossierErrorCode(err), fmt.Sprintf("todo=%d decision=%s", td.ID, d.ID))
+			a.auditOverview(ctx, owner, writer, t.ID, overviewOpTodoState, "denied", a.dossierErrorCode(err), fmt.Sprintf("todo=%d decision=%s", td.ID, d.ID))
 			continue
 		}
 		if !res.Changed {
 			continue
 		}
 		changed = true
-		a.auditOverview(owner, writer, t.ID, overviewOpTodoState, "ok", "", fmt.Sprintf("todo=%d state %s->%s decision=%s status=%s", td.ID, res.Before.State, res.Todo.State, d.ID, d.Status))
+		a.auditOverview(ctx, owner, writer, t.ID, overviewOpTodoState, "ok", "", fmt.Sprintf("todo=%d state %s->%s decision=%s status=%s", td.ID, res.Before.State, res.Todo.State, d.ID, d.Status))
 		_, _ = a.appendDossierLog(ctx, t, logKindState, decisionTodoLogText(d.Status, res.Todo.Body), writer.writer(), nil)
 	}
 	if changed {
