@@ -31,6 +31,7 @@ import { readActionFileContent, type ActionFilePreview } from '../api/actionFile
 import { readConvBody } from '../api/chatData'
 import { toast } from '../composables/useToast'
 import { pluginsApi, previewAppForExt, previewCatalogFailed } from '../api/plugins'
+import KSelect from './ui/KSelect.vue'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
 import AppFileView from './preview/AppFileView.vue'
 import PreviewInstallDialog from './preview/PreviewInstallDialog.vue'
@@ -405,9 +406,8 @@ async function onInstalled() {
   if (activeHandlerEntry.value) void load()
   else failure.value = 'uninstalled'
 }
-function onHandlerSelect(e: Event) {
-  const value = (e.target as HTMLSelectElement).value
-  if (!value) return
+function onHandlerSelect(value: string | string[]) {
+  if (typeof value !== 'string' || !value) return
   apps.setHandlerForExt(extOf(props.name), value)
   catalogApp.value = null
   void load()
@@ -871,9 +871,8 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
     <div class="fp-head">
       <span class="fp-name" :title="relPath ?? groupFile?.path ?? actionFile?.path">{{ name }}</span>
       <span v-if="handlerChoices.length > 1" class="fp-handler" :title="t('preview.app.switchHandler')">
-        <select class="fp-btn" :value="activeHandlerEntry?.app.installId ?? ''" :aria-label="t('preview.app.switchHandler')" data-testid="preview-handler-switch" @change="onHandlerSelect">
-          <option v-for="choice in handlerChoices" :key="choice.app.installId" :value="choice.app.installId">{{ choice.app.title }}</option>
-        </select>
+        <KSelect variant="pill" testid="preview-handler-switch" :model-value="activeHandlerEntry?.app.installId ?? ''" :label="t('preview.app.switchHandler')"
+          :options="handlerChoices.map((c) => ({ value: c.app.installId, label: c.app.title }))" @change="onHandlerSelect" />
       </span>
       <span class="fp-spacer"></span>
       <!-- 宿主要在表头加自己的操作（比如对话页变更卡里的「下载」）就放进这个槽。 -->
@@ -1253,10 +1252,6 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
 .fp-body.app-mode > * {
   flex: 1 1 auto;
   min-height: 0;
-}
-.fp-handler select {
-  height: 26px;
-  padding: 0 6px;
 }
 .fp-loading {
   display: flex;

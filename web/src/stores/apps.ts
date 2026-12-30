@@ -59,6 +59,7 @@ export const useAppsStore = defineStore('apps', () => {
   /** 本机刚改过选择时，更早发出的读取不能盖掉它。 */
   let choiceGeneration = 0
   let loadingChoices: Promise<void> | null = null
+  let saving: Promise<void> = Promise.resolve()
   let loading: Promise<void> | null = null
   let queuedForce = false
   /** 每次本地更新（setPlugins / replacePlugin）都推进代际：更早发出的 load 返回时不能盖掉它。 */
@@ -100,7 +101,8 @@ export const useAppsStore = defineStore('apps', () => {
   function loadPreferences(): Promise<void> {
     if (loadingChoices) return loadingChoices
     const mine = choiceGeneration
-    const run = pluginsApi.fileHandlerPreferences().then(
+    // 刚选的还没存上时先等它，否则读回来的是旧选择。
+    const run = saving.then(() => pluginsApi.fileHandlerPreferences()).then(
       (list) => { if (mine === choiceGeneration) handlerChoices.value = Object.fromEntries(list.map((p) => [p.extension, p.installId])) },
       () => {},
     )
@@ -154,13 +156,14 @@ export const useAppsStore = defineStore('apps', () => {
   }
 
   /** 预览顶栏切换器：记住这个扩展名手动选的处理器；没存上就退回原来的选择。 */
-  function setHandlerForExt(ext: string, installId: string) {
+  function setHandlerForExt(ext: string, installId: string): Promise<void> {
     const wanted = normalizeHandlerExt(ext)
-    if (!wanted || !installId) return
+    if (!wanted || !installId) return saving
     const before = handlerChoices.value[wanted]
     choiceGeneration++
     handlerChoices.value = { ...handlerChoices.value, [wanted]: installId }
-    void pluginsApi.setFileHandlerPreference(installId, wanted, true).catch(() => {
+    loadingChoices = null
+    saving = saving.then(() => pluginsApi.setFileHandlerPreference(installId, wanted, true)).then(() => {}, () => {
       if (handlerChoices.value[wanted] === installId) {
         const next = { ...handlerChoices.value }
         if (before) next[wanted] = before
@@ -169,6 +172,7 @@ export const useAppsStore = defineStore('apps', () => {
       }
       toastError(t('apps.handler.failed'))
     })
+    return saving
   }
 
   const prefs = computed(() => useUiModeStore().appNav ?? { order: [], hidden: [], home: '' })

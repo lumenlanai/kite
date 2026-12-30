@@ -641,7 +641,7 @@ func (l *RelayLink) stageDaemonAddonFile(ctx context.Context, h *daemonAddonHost
 	limit := min(f.MaxBytes, addonFileMaxBytes)
 	var filePath string
 	var size int64
-	cleanup := noop
+	var cleanup func()
 	switch {
 	case f.Root != "" || f.RelPath != "":
 		abs, err := resolveInWorkspaceWithPolicy(f.Root, f.RelPath, f.WorkspacePolicy)

@@ -362,20 +362,6 @@ func (s *addonFileHandoffStore) takeFor(token, machineID, owner, installID, call
 	return f, true
 }
 
-func (s *addonFileHandoffStore) take(token string) (addonFileHandoff, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, ok := s.files[token]
-	if !ok {
-		return addonFileHandoff{}, false
-	}
-	delete(s.files, token)
-	if !time.Now().Before(f.expires) {
-		return addonFileHandoff{}, false
-	}
-	return f, true
-}
-
 func (a *App) storeAddonFileHandoff(owner string, install addonInstall, callID, name string, data []byte, digest string) (string, bool) {
 	token := uuid.NewString() + uuid.NewString()
 	token = strings.ReplaceAll(token, "-", "")
@@ -767,44 +753,6 @@ func parseAddonExtractOutput(raw json.RawMessage) (addonExtractOutput, error) {
 		out.NextOffset, out.HasNext = *structured.NextOffset, true
 	}
 	return out, nil
-}
-
-func redactAddonExtractJSON(raw json.RawMessage) json.RawMessage {
-	var value any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if dec.Decode(&value) != nil {
-		return redact.Bytes(raw)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return redact.Bytes(raw)
-	}
-	var walkValue func(any) any
-	walkValue = func(v any) any {
-		switch x := v.(type) {
-		case string:
-			return redact.String(x)
-		case []any:
-			for i := range x {
-				x[i] = walkValue(x[i])
-			}
-			return x
-		case map[string]any:
-			out := make(map[string]any, len(x))
-			for key, item := range x {
-				out[redact.String(key)] = walkValue(item)
-			}
-			return out
-		default:
-			return v
-		}
-	}
-	clean, err := json.Marshal(walkValue(value))
-	if err != nil {
-		return redact.Bytes(raw)
-	}
-	return clean
 }
 
 func utf8Prefix(text string, n int) string {

@@ -399,6 +399,61 @@ func bothReaders(t *testing.T) (*App, *gin.Engine, *wsConn, *wsConn, string) {
 	return app, router, first, second, id
 }
 
+// reportAcross holds the installation row, lets a report run into the lock and
+// commits change before the report goes on.
+func reportAcross(t *testing.T, app *App, id string, report func(), change string) {
+	t.Helper()
+	hold, err := app.addons.db.BeginTx(t.Context(), nil)
+	mustNoErr(t, err)
+	defer func() { _ = hold.Rollback() }()
+	var locked string
+	mustNoErr(t, hold.QueryRowContext(t.Context(), "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", id).Scan(&locked))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		report()
+	}()
+	for waiting, deadline := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(20 * time.Millisecond) { // poll-ok: a lock wait has no event
+		mustNoErr(t, hold.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM performance_schema.data_lock_waits").Scan(&waiting))
+		if time.Now().After(deadline) {
+			t.Fatal("the report never reached the row")
+		}
+	}
+	_, err = hold.ExecContext(t.Context(), change, id)
+	mustNoErr(t, err)
+	mustNoErr(t, hold.Commit())
+	<-done
+}
+
+// A computer taken off the list, or timed out, while its report is being read
+// does not activate anything.
+func TestAddonTargetsReportAfterRemoval(t *testing.T) {
+	const removed = "DELETE FROM addon_install_targets WHERE install_id=? AND machine_id="
+	t.Run("removed during an update", func(t *testing.T) {
+		app, _, first, _, id := bothReaders(t)
+		serveReader(t, app, "1.1.0", runtime.GOOS+"-"+runtime.GOARCH)
+		_, err := app.upgradeAddon(t.Context(), "user-alice", id, "1.1.0", "", true)
+		mustNoErr(t, err)
+		prepare := awaitPrepare(t, first)
+		reportAcross(t, app, id, func() {
+			app.recordAddonPrepareReady("m-mcp-fixture", first, readerReady(prepare, "extract_text"))
+		}, removed+"'m-mcp-fixture'")
+		if install := installRow(t, app, id); install.Version != "1.0.0" {
+			t.Fatalf("a removed computer took the update over: %s", install.Version)
+		}
+	})
+	t.Run("timed out while following", func(t *testing.T) {
+		app, _, second, id := twoReaders(t)
+		prepare := bringOnline(t, app, "m-second", second)
+		reportAcross(t, app, id, func() {
+			app.recordAddonPrepareReady("m-second", second, readerReady(prepare, "extract_text"))
+		}, "UPDATE addon_install_targets SET state='failed', prepare_id=NULL WHERE install_id=? AND machine_id='m-second'")
+		if got := targetStates(t, app, id); got["m-second"] != "failed" {
+			t.Fatalf("a timed out computer came back: %v", got)
+		}
+	})
+}
+
 // B-09 and review items 2, 3: a timed out update keeps the old version usable,
 // a restarted relay goes on from the stored candidate, and a row changed while a
 // computer reports does not lose the report.
@@ -431,27 +486,9 @@ func TestAddonTargetsUpgradeTimeoutRestartAndRace(t *testing.T) {
 	if prepare.Version != "1.1.0" {
 		t.Fatalf("restart prepares %s", prepare.Version)
 	}
-	// Hold the row, let the report run into the lock, then change the row.
-	hold, err := restarted.addons.db.BeginTx(t.Context(), nil)
-	mustNoErr(t, err)
-	defer func() { _ = hold.Rollback() }()
-	var locked string
-	mustNoErr(t, hold.QueryRowContext(t.Context(), "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", id).Scan(&locked))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	reportAcross(t, restarted, id, func() {
 		restarted.recordAddonPrepareReady("m-mcp-fixture", one, readerReady(prepare, "extract_text"))
-	}()
-	for waiting, deadline := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(20 * time.Millisecond) { // poll-ok: a lock wait has no event
-		mustNoErr(t, hold.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM performance_schema.data_lock_waits").Scan(&waiting))
-		if time.Now().After(deadline) {
-			t.Fatal("the report never reached the row")
-		}
-	}
-	_, err = hold.ExecContext(t.Context(), "UPDATE addon_installs SET updated_at_ms=updated_at_ms+1000 WHERE id=?", id)
-	mustNoErr(t, err)
-	mustNoErr(t, hold.Commit())
-	<-done
+	}, "UPDATE addon_installs SET updated_at_ms=updated_at_ms+1000 WHERE id=?")
 	if install := installRow(t, restarted, id); install.Version != "1.1.0" || install.PendingVersion.Valid {
 		t.Fatalf("report lost: %s pending=%v code=%v", install.Version, install.PendingVersion, install.Code)
 	}

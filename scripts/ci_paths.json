@@ -24,7 +24,6 @@
     "internal/gitremote",
     "internal/leadplan",
     "internal/namingtest",
-    "internal/officetext",
     "internal/selfupdate",
     "internal/singleton",
     "internal/stagedq",

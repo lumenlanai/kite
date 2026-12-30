@@ -8,6 +8,7 @@ import { pluginsApi, previewAppForExt, previewCatalogFailed } from '../api/plugi
 import { useAppsStore } from '../stores/apps'
 import { locale } from '../i18n'
 import FilePreview from './FilePreview.vue'
+import KSelect from './ui/KSelect.vue'
 import FileCard from './chat/FileCard.vue'
 vi.mock('../api/plugins', async (orig) => {
   const m = await orig<typeof import('../api/plugins')>()
@@ -104,6 +105,24 @@ describe('FilePreview 文件处理应用扩展槽', () => {
     expect(send).not.toHaveBeenCalled()
     release([{ extension: '.docx', installId: 'ad_other' }])
     await vi.waitFor(() => expect(w.find('[data-testid="app-file-stub"]').text()).toContain('main report.docx'), { timeout: 3000 })
+  })
+  it('切换处理器：没存上之前不去读旧选择，也不弹回原来的应用', async () => {
+    const other = { ...(pluginView([{ view: 'main', extensions: ['.docx'], maxBytes: 8, extractTool: 'extract' }]) as object), installId: 'ad_other', name: 'other', source: 'third_party' }
+    useAppsStore().setPlugins([other as never, pluginView()])
+    let saved = false
+    let release!: () => void
+    const prefs = vi.spyOn(pluginsApi, 'fileHandlerPreferences').mockImplementation(async () => [{ extension: '.docx', installId: saved ? 'ad_other' : 'ad_viewer' }])
+    vi.spyOn(pluginsApi, 'setFileHandlerPreference').mockReturnValue(new Promise((go) => { release = () => { saved = true; go(undefined as never) } }))
+    serve()
+    const w = mountView('report.docx')
+    const stub = () => w.find('[data-testid="app-file-stub"]').text()
+    await vi.waitFor(() => expect(stub()).toContain('doc report.docx'), { timeout: 3000 })
+    w.findComponent(KSelect).vm.$emit('change', 'ad_other'); await flushPromises()
+    expect(prefs).toHaveBeenCalledTimes(1)
+    expect(useAppsStore().handlerForExt('docx')?.app.installId).toBe('ad_other')
+    release()
+    await vi.waitFor(() => expect(stub()).toContain('main report.docx'), { timeout: 3000 })
+    expect(useAppsStore().handlerForExt('docx')?.app.installId).toBe('ad_other')
   })
   it('已安装但停用：引导启用而不是重复安装', async () => {
     const apps = useAppsStore(); apps.setPlugins([pluginView(undefined, 'disabled')])

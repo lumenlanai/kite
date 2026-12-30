@@ -429,10 +429,15 @@ func (a *App) stopAddonOn(machine string, stop wire.AddonStop) {
 	}
 }
 
-func activateAddonTarget(ctx context.Context, tx *sql.Tx, install addonInstall, machine, platform string) error {
+// activateAddonTarget refuses a report whose computer was taken off the list, or
+// whose preparation ended, while it was being read.
+func activateAddonTarget(ctx context.Context, tx *sql.Tx, install addonInstall, machine, platform, prepareID string) error {
 	targets, err := queryAddonTargets(ctx, tx, "WHERE install_id=? AND machine_id=? FOR UPDATE", install.ID, machine)
-	if err != nil || len(targets) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(targets) == 0 || targets[0].PrepareID.String != prepareID {
+		return errAddonInstallChanged
 	}
 	t := targets[0]
 	t.State, t.Code, t.PendingVersion = "active", sql.NullString{}, sql.NullString{}
@@ -513,7 +518,7 @@ func (a *App) settleAddonTarget(ctx context.Context, conn *wsConn, machine strin
 		return
 	}
 	activate := func(tx *sql.Tx, current addonInstall) error {
-		return activateAddonTarget(ctx, tx, current, machine, platform)
+		return activateAddonTarget(ctx, tx, current, machine, platform, ready.PrepareID)
 	}
 	// Judged again on the locked row: another computer may have taken over, or
 	// the person may have changed where the plugin runs.
@@ -563,8 +568,13 @@ func (a *App) settleAddonTarget(ctx context.Context, conn *wsConn, machine strin
 			return
 		}
 		if _, err := a.changeAddonTargets(ctx, install.ID, func(tx *sql.Tx, current *addonInstall, _ []addonTarget) error {
+			if current.RunKind != "machine" || current.State == "revoked" || current.Version != ready.Version {
+				return errAddonInstallChanged
+			}
 			return activate(tx, *current)
-		}); err != nil {
+		}); errors.Is(err, errAddonInstallChanged) {
+			return
+		} else if err != nil {
 			a.log.Warn("unable to commit plugin preparation", zap.String("install", install.ID), zap.Error(err))
 			return
 		}

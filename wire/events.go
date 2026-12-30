@@ -3107,20 +3107,20 @@ const (
 // 媒体（video/audio）**恒走旁路**，不论大小：网页要的是可拖进度条的边下边播，那需要一个浏览器能自己发
 // Range 请求的地址，而不是一坨内联 base64。所以这类响应的 ContentB64 恒空、GetURL 才是正主。
 type FileReadResponse struct {
-	ReqID         string `json:"reqId"`
-	MachineID     string `json:"machineId,omitempty"`
-	Status        string `json:"status"` // ok | error
-	Name          string `json:"name,omitempty"`
-	Size          int64  `json:"size,omitempty"`
-	Lang          string `json:"lang,omitempty"`
-	ContentB64    string `json:"contentB64,omitempty"`
-	Binary        bool   `json:"binary,omitempty"`   // 检测到二进制（非富预览类型）→ 拒读（web 提示「二进制不可预览」）
-	Kind          string `json:"kind,omitempty"`     // 富预览类型。空值表示按常规文本、代码或二进制路径处理。
-	MimeType      string `json:"mimeType,omitempty"` // 富预览 MIME（web 内联 data/blob 用）
-	Mode          string `json:"mode,omitempty"`     // 旁路模式（>1MB 富预览），presigned | relay
-	Ref           string `json:"ref,omitempty"`      // presigned: nonce；relay: blob dataRef
-	GetURL        string `json:"getUrl,omitempty"`   // relay→web: 预签名 GET（presigned 模式）
-	Error         string `json:"error,omitempty"`
+	ReqID      string `json:"reqId"`
+	MachineID  string `json:"machineId,omitempty"`
+	Status     string `json:"status"` // ok | error
+	Name       string `json:"name,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Lang       string `json:"lang,omitempty"`
+	ContentB64 string `json:"contentB64,omitempty"`
+	Binary     bool   `json:"binary,omitempty"`   // 检测到二进制（非富预览类型）→ 拒读（web 提示「二进制不可预览」）
+	Kind       string `json:"kind,omitempty"`     // 富预览类型。空值表示按常规文本、代码或二进制路径处理。
+	MimeType   string `json:"mimeType,omitempty"` // 富预览 MIME（web 内联 data/blob 用）
+	Mode       string `json:"mode,omitempty"`     // 旁路模式（>1MB 富预览），presigned | relay
+	Ref        string `json:"ref,omitempty"`      // presigned: nonce；relay: blob dataRef
+	GetURL     string `json:"getUrl,omitempty"`   // relay→web: 预签名 GET（presigned 模式）
+	Error      string `json:"error,omitempty"`
 	// Digest 旁路对象的内容 SHA-256（daemon 算）。CacheHit = 复用了上次传过的同内容对象，这一趟没有重传。
 	// RetryUpload = relay 拒收了回报的对象（过期 / 不在本请求范围 / 剩下的时间不够看），网页可带 ForceUpload 重试一次。
 	Digest      string `json:"digest,omitempty"`

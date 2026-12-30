@@ -449,7 +449,7 @@ func (r *pluginRunner) prepareInvokeFile(ctx context.Context, call wire.AddonInv
 	limit := min(f.MaxBytes, addonFileMaxBytes)
 	var filePath string
 	var size int64
-	cleanup := noop
+	var cleanup func()
 	switch {
 	case f.StagedFileID != "":
 		item, ok := r.takeStagedFile(f.StagedFileID)

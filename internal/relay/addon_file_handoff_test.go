@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -143,7 +144,7 @@ func TestAddonFileRunnerStageEndpoint(t *testing.T) {
 	r.stagedActiveFiles, r.stagedActiveBytes = 0, 0
 	r.stagedMu.Unlock()
 	res = stage(large, "ad_1", "call_2", digest)
-	json.NewDecoder(res.Body).Decode(&staged)
+	mustNoErr(t, json.NewDecoder(res.Body).Decode(&staged))
 	res.Body.Close()
 	bad := invoke
 	bad.ReqID, bad.File = "call_2", &wire.AddonFile{StagedFileID: staged.StagedFileID, Name: "a.xyz", Size: int64(len(large)), MaxBytes: 50 << 20, SHA256: strings.Repeat("0", 64)}
@@ -307,10 +308,6 @@ func TestAddonExtractResultBudgetAndRedaction(t *testing.T) {
 	trimmed := boundAddonExtractResult(huge, false, addonExtractResultMaxBytes, 0)
 	if len(trimmed) > addonExtractResultMaxBytes || bytes.Contains(trimmed, []byte(`"extra"`)) || bytes.Contains(trimmed, []byte("kite/truncated")) {
 		t.Fatalf("huge extra field leaked: %s", trimmed)
-	}
-	secret := "sk-proj-" + strings.Repeat("b2", 12)
-	if got := redactAddonExtractJSON(json.RawMessage(`{"text":"` + secret + `"`)); bytes.Contains(got, []byte(secret)) || !bytes.Contains(got, []byte("[REDACTED")) {
-		t.Fatalf("invalid JSON not redacted: %s", got)
 	}
 	o, err := parseAddonExtractOutput(json.RawMessage(`{"content":[{"type":"text","text":"source"}],"structuredContent":{"content":"正文","format":"text","truncated":true,"textTruncated":true,"nextOffset":65535,"size":100000}}`))
 	if err != nil || o.Content != "正文" || !o.Truncated || !o.TextTruncated || o.NextOffset != 65535 || !o.HasNext || o.Size != 100000 {
