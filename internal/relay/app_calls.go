@@ -440,11 +440,16 @@ func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view stri
 	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "app.call_undeclared", Actor: actor, Target: app.installID, Result: "denied", Detail: string(detail)})
 }
 
-// appCallPermission reads the manifest and live grants on every call and picks
-// the permission that opens name. When both action_files and action_insights
-// are declared, a tool opened by both prefers action_insights; with only
-// action_files allowed it stays on the linked-work path.
-func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, name string, permissions []string) (string, error) {
+// appCallPermission picks which permission a call is judged by. It refuses
+// nothing: the caller's permission check runs after the arguments are checked.
+// A tool opened by one permission needs no lookup. A tool opened by several
+// (kite_list_action_files) is arbitrated from the manifest and the live grants,
+// preferring action_insights; with only action_files allowed it stays on the
+// linked-work path.
+func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, permissions []string) (string, error) {
+	if len(permissions) == 1 {
+		return permissions[0], nil
+	}
 	install, err := a.addons.getInstall(ctx, app.installID)
 	if err != nil {
 		return "", err
@@ -454,39 +459,26 @@ func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdent
 		return "", err
 	}
 	asked := askedPermissions(manifest)
-	declared := make([]string, 0, len(permissions))
-	for _, permission := range permissions {
-		if slices.Contains(asked, permission) {
-			declared = append(declared, permission)
-		}
-	}
+	declared := slices.DeleteFunc(slices.Clone(permissions), func(permission string) bool {
+		return !slices.Contains(asked, permission)
+	})
 	if len(declared) == 0 {
-		a.auditAppUndeclared(actor, app, name, app.view)
-		return "", addonProblem{Code: wire.AppErrToolUndeclared}
+		return permissions[0], nil
 	}
-	allowed := map[string]bool{}
-	for _, permission := range declared {
-		ok, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
+	for _, preferred := range []string{"action_insights", "action_files"} {
+		if !slices.Contains(declared, preferred) {
+			continue
+		}
+		allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, preferred)
 		if err != nil {
 			return "", err
 		}
-		allowed[permission] = ok
-	}
-	for _, preferred := range []string{"action_insights", "action_files"} {
-		if slices.Contains(declared, preferred) && allowed[preferred] {
+		if allowed {
 			return preferred, nil
 		}
 	}
-	for _, permission := range declared {
-		if allowed[permission] {
-			return permission, nil
-		}
-	}
-	chosen := declared[0]
-	if slices.Contains(declared, "action_files") {
-		chosen = "action_files"
-	}
-	return "", addonProblem{Code: wire.AppErrPermissionRequired, Permission: chosen}
+	// Nothing is allowed yet: ask for the first declared one, in table order.
+	return declared[0], nil
 }
 
 func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
@@ -495,7 +487,7 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 		raw = json.RawMessage(`{}`)
 	}
 	if permissions := appToolPermissions(name); len(permissions) > 0 && app != nil {
-		permission, err := a.appCallPermission(ctx, actor, app, name, permissions)
+		permission, err := a.appCallPermission(ctx, actor, app, permissions)
 		if err != nil {
 			return nil, err
 		}
@@ -503,6 +495,9 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 			return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
 		}
 		// Allowed, it is the same call anyone else makes.
+		if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
+			return nil, err
+		}
 	}
 	switch {
 	case sessiontools.IsFlow(name):

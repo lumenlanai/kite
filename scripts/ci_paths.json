@@ -190,14 +190,15 @@
       ]
     },
     {
-      "why": "智能体走查用例读「产品交付」的清单、Skill 与步骤表；应用权限用例读「运维」的清单与 Skill",
+      "why": "智能体走查用例读「产品交付」的清单、Skill 与步骤表；应用权限用例读「运维」的清单与 Skill；行动洞察用例读它的清单、Skill 与构建产物",
       "jobs": [
         "go-tests"
       ],
       "paths": [
         "^web/apps/delivery/",
         "^web/apps/ops/plugin/",
-        "^web/apps/release/plugin/"
+        "^web/apps/release/plugin/",
+        "^web/apps/action-insights/(plugin|dist)/"
       ]
     },
     {
