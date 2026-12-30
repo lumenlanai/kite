@@ -90,6 +90,8 @@ func (a *App) broadcastView(owner string, v AgentView) {
 	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool {
 		return c.decisionKinds && (c.actor == owner || isDevEscapeActor(owner))
 	})
+	a.announceAppEvent(owner, "debug", v.ID)
+	a.announceAppEvent(owner, "decision", v.ID)
 }
 
 // ── 创建 / 合并（ask_to_show）──────────────────────────────────────────
@@ -120,6 +122,7 @@ func (a *App) mergeIntoLiveTunnel(owner, machineID, agent string, payload debugA
 	if !ok {
 		return wire.DebugTunnelRequestResult{}, false
 	}
+	a.announceAppEvent(owner, "debug", fresh.ID)
 	a.audit.Log(AuditEntry{
 		Kind: AuditDebugTunnelAsk, MachineID: machineID, Actor: owner,
 		SessionID: payload.SessionID, Result: "ok", Target: target,
@@ -492,6 +495,7 @@ func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, b
 		})
 		ticket, ticketOK := a.tunnelStore.IssueTicket(existing.ID)
 		if ok && ticketOK {
+			a.announceAppEvent(owner, "debug", fresh.ID)
 			return fresh, ticket, true, nil
 		}
 		// 恰好在这一刻到期了：照常开一条新的。
@@ -502,6 +506,7 @@ func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, b
 	if err != nil {
 		return nil, "", false, err
 	}
+	a.announceAppEvent(owner, "debug", rec.ID)
 	a.tunnelStreams.Register(rec.ID, v.MachineID, rec.Port)
 	return rec, ticket, false, nil
 }

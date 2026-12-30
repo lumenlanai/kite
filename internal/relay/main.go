@@ -294,6 +294,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	if closePG != nil {
 		r.onClose(closePG)
 	}
+	r.onClose(func() { app.appNews.wg.Wait() })
 	// Closers run last first: the child runner stops after deliveries drain.
 	runnerLife, stopRunner := context.WithCancel(context.WithoutCancel(ctx))
 	app.runnerLife = runnerLife
@@ -631,6 +632,7 @@ func (a *App) sweepStaleAndReap() {
 			})
 		}
 		a.log.Info("机器心跳超时标离线", zap.String("machine", id))
+		a.announceFleetChange("", id)
 	}
 	changed := false
 	// ① 离线超 grace → 在跑会话先标「挂起·可重连」而非立刻 Done（[修 #13]）：web 显「离线·重连中」而非

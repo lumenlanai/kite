@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"sync"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -166,43 +166,10 @@ func (a *App) flowRunEvent(ctx context.Context, runID string) (wire.FlowRunEvent
 // of this application, by the same rule reading it follows. An application that
 // is not available to the member is left out; a read that fails is an error.
 func (a *App) flowRunInstalls(ctx context.Context, owner, app string) ([]string, error) {
-	if a.addons.db == nil || a.mcp == nil {
-		return nil, nil
-	}
-	policy, err := a.mcpScopeFor(ctx, owner)
-	if err != nil {
-		return nil, err
-	}
-	scopes := [][2]string{{"user", owner}}
-	if policy.Active {
-		scopes = append(scopes, [2]string{"team", policy.TeamID}, [2]string{"org", "org"})
-	}
-	var out []string
-	for _, scope := range scopes {
-		installs, err := a.addons.listScope(ctx, wire.MCPSource(scope[0]), scope[1])
-		if err != nil {
-			return nil, err
+	return a.appInstallsMatching(ctx, owner, func(install addonInstall, _ *addon.Manifest) (bool, error) {
+		if install.Name == app {
+			return true, nil
 		}
-		for _, install := range installs {
-			manifest, err := install.manifest()
-			if err != nil || manifest.App == nil {
-				continue
-			}
-			service, err := a.mcp.store.serviceForAddon(ctx, install.ID)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && !mcpServiceVisible(service, owner, policy) {
-				continue
-			}
-			sees := install.Name == app
-			if err == nil && !sees {
-				sees, err = a.appPermissionAllowed(ctx, owner, install.ID, "flow_runs")
-			}
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-			if sees {
-				out = append(out, install.ID)
-			}
-		}
-	}
-	return out, nil
+		return a.appPermissionAllowed(ctx, owner, install.ID, "flow_runs")
+	})
 }

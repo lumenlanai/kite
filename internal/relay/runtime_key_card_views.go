@@ -89,6 +89,7 @@ func (a *App) broadcastAgentKeyDecision(ctx context.Context, owner string, view 
 		}
 		a.hub.BroadcastFilteredConn(slim, func(c *wsConn) bool { return c.decisionKinds && !c.userWeb && c.decisionApp && c.actor == owner })
 	}
+	a.announceAppEvent(owner, "decision", view.ID)
 	return true
 }
 func (a *App) getAgentKeyDecisionHTTP(c *gin.Context, owner, id string) {

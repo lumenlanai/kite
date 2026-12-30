@@ -11,7 +11,6 @@ import { splitTail } from '../../util/cjkText'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import DispatchTierDialog from './DispatchTierDialog.vue'
 import { useDispatchPolicyStore } from '../../stores/dispatchPolicy'
-import { SURFACE, surfaceComponent } from '@lumenlanai/kite-web/surface'
 import {
   DispatchPolicyError,
   isRecommendedTierKey,
@@ -27,8 +26,6 @@ import {
 const emit = defineEmits<{ summary: [count: number | 'error'] }>()
 
 const store = useDispatchPolicyStore()
-// 运营开关（容器平台）由版本给，没有就不出现。
-const SettingsOpsSwitch = surfaceComponent(SURFACE.opsSwitch)
 const { labelsForAgent } = useModelLabels()
 /** 正在编辑的档：saved 表示已在账号里；新的自定义档 key 为空串。 */
 const editing = ref<{ key: TierKey; saved: boolean } | null>(null)
@@ -430,8 +427,6 @@ const bannerParts = computed(() => splitTail(banner.value))
       <p v-if="notice" class="sdp-notice" :class="{ bad: noticeBad }" :role="noticeBad ? 'alert' : 'status'" data-testid="sdp-notice">{{ notice }}</p>
       <p class="sr-only" aria-live="polite" data-testid="sdp-announce">{{ announce }}</p>
     </template>
-
-    <component :is="SettingsOpsSwitch" v-if="SettingsOpsSwitch" />
 
     <DispatchTierDialog
       v-if="editing && store.state"

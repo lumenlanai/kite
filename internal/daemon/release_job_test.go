@@ -184,6 +184,40 @@ func TestReleaseJobStartVerifiesCheckout(t *testing.T) {
 		})
 	}
 	t.Run("finished_entry_released_before_poll", testReleaseJobReleasesFinishedEntryBeforePoll)
+	t.Run("rollback_tag_fetched_when_head_matches", func(t *testing.T) {
+		const oldBody = "#!/bin/sh\n# 旧提交\nexit 0\n"
+		checkout, work, entry, head, git := releaseJobTestRepo(t, oldBody)
+		git(work, "tag", "v1.2.2", head)
+		git(work, "push", "origin", "main", "refs/tags/v1.2.2")
+		git(work, "tag", "-d", "v1.2.2")
+		launcher := &recordingReleaseJobLauncher{}
+		manager := newReleaseJobManager(filepath.Join(checkout, "jobs"), map[string]string{"kite": entry}, work, nil, launcher, nil)
+		t.Cleanup(manager.Close)
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(oldBody)))
+		req := wire.JobStart{JobID: "rj_rollback_tag", Entry: "kite", Mode: wire.JobModeRollback,
+			Version: "v1.2.3", To: "v1.2.2", SourceCommit: head, ScriptSHA256: digest}
+		status := manager.Start(req)
+		if status.State != wire.JobStateRunning || len(launcher.calls) != 1 {
+			t.Fatalf("expected the rollback job to start at the current commit, status=%+v launches=%+v", status, launcher.calls)
+		}
+		if got := strings.TrimSpace(git(work, "rev-parse", "--verify", "refs/tags/v1.2.2^{commit}")); got != head {
+			t.Fatalf("rollback tag = %q, want %s", got, head)
+		}
+	})
+	t.Run("rollback_tag_missing_on_origin", func(t *testing.T) {
+		const oldBody = "#!/bin/sh\n# 旧提交\nexit 0\n"
+		checkout, work, entry, head, _ := releaseJobTestRepo(t, oldBody)
+		launcher := &recordingReleaseJobLauncher{}
+		manager := newReleaseJobManager(filepath.Join(checkout, "jobs"), map[string]string{"kite": entry}, work, nil, launcher, nil)
+		t.Cleanup(manager.Close)
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(oldBody)))
+		req := wire.JobStart{JobID: "rj_rollback_missing", Entry: "kite", Mode: wire.JobModeRollback,
+			Version: "v1.2.3", To: "v1.2.2", SourceCommit: head, ScriptSHA256: digest}
+		status := manager.Start(req)
+		if status.State != wire.JobStateRejected || status.RejectCode != wire.JobRejectRollbackTagNotFound || len(launcher.calls) != 0 {
+			t.Fatalf("expected %q and no launch, status=%+v launches=%+v", wire.JobRejectRollbackTagNotFound, status, launcher.calls)
+		}
+	})
 }
 
 func releaseJobTestRepo(t *testing.T, body string) (checkout, work, entry, head string, git func(string, ...string) string) {

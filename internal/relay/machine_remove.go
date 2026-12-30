@@ -506,6 +506,7 @@ func (a *App) publishMachineRemoved(owner, id string, req machineRemovalRequest,
 		}
 	}
 	a.closeMachineDebugTunnels(id, "machine_removed")
+	a.announceFleetChange(owner, id)
 	a.queueMachineOfflineRecovery(owner, id, true)
 	a.observeJourney("machine_removed", owner, id, "", "", "completed", "user_removed")
 	a.audit.Log(AuditEntry{Kind: AuditSecurityPurge, MachineID: id, Actor: owner, Target: id, Result: "ok",

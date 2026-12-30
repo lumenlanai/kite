@@ -92,6 +92,7 @@ func TestConnectAppRegistration(t *testing.T) {
 	required(1)
 
 	s.connect(0)
+	awaitAddonActive(t, app, official.InstallID)
 	mcpCheck.Contains(t, put(0, "app-next", false, http.StatusConflict), `"affected":1`)
 	mcpCheck.Equal(t, "connected", s.connection(0).Status)
 	pending := s.start(0)
@@ -144,6 +145,70 @@ func TestConnectAppRegistration(t *testing.T) {
 		plugin.ServiceID).Scan(&items))
 	mcpCheck.Equal(t, 1, items)
 	testConnectionCredential(t)
+}
+
+// A plugin finishing its preparation while the sign-in app registration changes
+// must not deadlock on the service row.
+func TestConnectAppWhilePluginPrepares(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	forgetSignIns(t, app)
+	serveSignedAddonFixture(t, app, "official", "1.0.0", signInPostPlugin, signInFixture("appofficial"))
+	official := installOfficialFixture(t, router, "appofficial")
+	app.cfg.SystemAdmins = []string{"user-alice"}
+	provider := &signInProvider{account: "ann", scope: "read write", ttl: 3600}
+	app.mcp.upstream.outbound.client.Transport = provider
+	s := &signInCase{t: t, app: app, router: router, provider: provider, plugins: []wire.PluginView{official}}
+	putApp := func(client string, confirm bool) (int, string) {
+		reply := relaytestHTTP(router, "alice").Request(http.MethodPut, s.path(0, "/connection/app"),
+			gin.H{"methodId": "signin", "clientId": client, "clientSecret": appSecretMark, "confirm": confirm})
+		return reply.Code, reply.Body.String()
+	}
+	if code, body := putApp("app-client", false); code != http.StatusOK {
+		t.Fatalf("initial app registration = %d %s", code, body)
+	}
+
+	written, release := make(chan struct{}), make(chan struct{})
+	released := false
+	unblock := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	testHookAddonCatalogWritten = func() {
+		close(written)
+		<-release
+	}
+	t.Cleanup(func() {
+		unblock()
+		testHookAddonCatalogWritten = nil
+	})
+
+	s.connect(0)
+	select {
+	case <-written:
+	case <-time.After(10 * time.Second):
+		t.Fatal("plugin preparation never reached the catalog write")
+	}
+
+	done := make(chan struct{}, 1)
+	var regCode int
+	var regBody string
+	go func() {
+		regCode, regBody = putApp("app-next", true)
+		done <- struct{}{}
+	}()
+	for waiting, deadline := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(20 * time.Millisecond) { // poll-ok: a lock wait has no event
+		mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM performance_schema.data_lock_waits").Scan(&waiting))
+		if time.Now().After(deadline) {
+			t.Fatal("the app registration never waited on the service row")
+		}
+	}
+	unblock()
+	<-done
+	mcpCheck.Equal(t, http.StatusOK, regCode, regBody)
+	awaitAddonActive(t, app, official.InstallID)
 }
 
 // Which custody key a connection uses, still answered after it was refused.

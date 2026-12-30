@@ -1428,6 +1428,7 @@ func (a *App) deleteMachine(c *gin.Context) {
 	a.hub.CloseDaemon(id)
 	// 剩余信息清除：级联删该机**活会话**（含事件）。token 已 Remove 吊销；
 	a.closeMachineDebugTunnels(id, "machine_removed")
+	a.announceFleetChange(actor, id)
 	// 审计流水不删（append-only ≥180 天，与清残留正交）。**归档默认保留**（用户资产）——仅当显式
 	// ?purgeArchives=true（前端确认框勾选「同时清除历史归档」）才连带删归档。
 	// 4) 推机群视图（web 实时感知机器消失）。

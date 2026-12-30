@@ -75,9 +75,8 @@ const (
 	JobRejectNotRC         = "not_rc"             // 没给 RC 标签名，或标签名与版本不符：只允许切到 RC 指向的提交
 	JobRejectRCNotFound    = "rc_not_found"       // origin 上没有这个 RC 标签
 	JobRejectRCMismatch    = "rc_mismatch"        // RC 标签指向的提交与期望提交不符
-	JobRejectUnreachable   = "commit_unreachable" // 期望提交不在 origin 的 main 或任何 release/* 上
-	// JobRejectRollbackTagNotFound: the previous version to roll back to has no tag on origin.
-	JobRejectRollbackTagNotFound = "rollback_tag_not_found"
+	JobRejectUnreachable         = "commit_unreachable" // 期望提交不在 origin 的 main 或任何 release/* 上
+	JobRejectRollbackTagNotFound = "rollback_tag_not_found" // origin 上没有回退用的上一版标签
 )
 
 // 任务号 / 入口名 / 版本等的封闭格式。校验同时在 relay 与 daemon 两侧做（daemon 终判）。

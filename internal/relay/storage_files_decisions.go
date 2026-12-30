@@ -106,6 +106,7 @@ func (a *App) broadcastStorageDecision(t storageCleanup) {
 	}
 	if a.hub != nil {
 		a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool { return c.decisionKinds && c.actor == t.Owner })
+		a.announceAppEvent(t.Owner, "decision", v.ID)
 	}
 }
 func (a *App) listStorageDecisions(ctx context.Context, owner string, pending bool, limit int) ([]decisionView, error) {
