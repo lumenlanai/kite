@@ -3,7 +3,7 @@
 //   · 成员页头放上额度与上下文前后，页头高度与名字左边界不变，两者不压到名字；
 //   · 对话输入框旁的权限：各状态、浮层、确认与结果出现前后，输入框、发送按钮、对话流不动；
 //   · 对话与新建两处输入框（含「@」提及）选中的字看得清，选中前后输入框不变；
-//   · 自动、安全、调试、知识四页：有数据、长名称、空列表三种，手机宽度先列表、点进去看详情、能返回，按钮不出屏、不互相遮挡；桌面宽度两栏都在；
+//   · 自动、安全、知识三页：有数据、长名称、空列表三种，手机宽度先列表、点进去看详情、能返回，按钮不出屏、不互相遮挡；桌面宽度两栏都在；
 //   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC），权限几页开 permission 场景。
 // 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -291,7 +291,7 @@ await run('timezone-effect-full', { width: 390, lang: 'en-US' }, scene('form-man
   console.log(`${label}: ${JSON.stringify(got)}`)
   await shot(page, label)
 })
-// 自动、安全、调试、知识：1440 两栏都在；390 一次一栏。每一步都量按钮、页标题与状态标签。
+// 自动、安全、知识：1440 两栏都在；390 一次一栏。每一步都量按钮、页标题与状态标签。
 const LONG = '每天早上把所有发布分支上失败的持续集成记录整理成一份说明 nightly-release-branch-continuous-integration-digest'
 const store = (page, id, fn, arg) => page.evaluate(([i, f, a]) => new Function('s', 'a', `return (${f})(s, a)`)(document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get(i), a), [id, fn.toString(), arg])
 const go = (page, to) => page.evaluate((p) => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(p), to)
@@ -382,35 +382,6 @@ await Promise.all(VIEWS.map(async (view) => { // 四组同时量，一组内逐�
     check(heads.length > 1 && Math.max(...heads) - Math.min(...heads) <= 2, `${label}-audit: 表头分成了两行 ${heads}`)
     await fits(page, `${label}-audit`, '[data-testid="security-view"]')
     await back(page, `${label}-audit`)
-  })
-
-  await run('debug', view, '/debug?mock=1', async (page, label) => {
-    const item = page.getByTestId('dbg-item-open').first()
-    await pickMode(page, item)
-    await panes(page, 'list', label)
-    const tunnels = (list) => page.evaluate((v) => sessionStorage.setItem('kite.validation.debugTunnels', JSON.stringify(v)), list)
-    for (const name of ['data', 'long']) {
-      if (name === 'long') {
-        const at = Date.now()
-        await tunnels([{ id: 'long', machineId: 'pc', machineLabel: LONG, agent: 'claude', port: 3000, title: LONG, path: `/${LONG}`, url: 'https://debug.example.test', createdAt: new Date(at - 6e5).toISOString(), expiresAt: new Date(at + 6e6).toISOString() }])
-        await page.reload()
-        await item.waitFor()
-      }
-      await fits(page, `${label}-${name}-list`, '[data-testid="debug-hub"]')
-      await item.click()
-      await panes(page, 'detail', `${label}-${name}-detail`)
-      await fits(page, `${label}-${name}-detail`, '[data-testid="debug-hub"]')
-      await back(page, `${label}-${name}-detail`)
-    }
-    await tunnels([])
-    await page.evaluate(() => import('/src/api/mockFeed.ts').then((m) => { m.mockDecisionsApi.listEnded = async () => [] }))
-    await store(page, 'decisions', (s) => { s.load = async () => {}; s.applyUpdate = () => {}; s.reset() })
-    await go(page, '/automations?mock=1')
-    await page.getByTestId('bots-hub').waitFor()
-    await go(page, '/debug?mock=1')
-    await page.getByTestId('dbg-empty').waitFor()
-    await panes(page, 'detail', `${label}-empty`)
-    await fits(page, `${label}-empty`, '[data-testid="debug-hub"]')
   })
 
   await run('knowledge', view, '/knowledge?mock=1', async (page, label) => {

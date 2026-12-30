@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "debug-pages",
+  "version": "1.0.0",
+  "description": "See, open, extend and close debug pages on your computers",
+  "author": { "name": "Lumenlan" },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.6",
+      "toolPrefix": "debugpages",
+      "displayName": { "zh": "调试页", "en": "Debug pages" },
+      "description": { "zh": "查看、打开、延长和关闭你电脑上的调试页", "en": "See, open, extend and close debug pages on your computers" },
+      "category": "other",
+      "hosts": [],
+      "tools": {},
+      "app": {
+        "entry": "main",
+        "nav": { "default": "shown" },
+        "uses": [],
+        "permissions": ["debug_manage"],
+        "views": [
+          {
+            "name": "main",
+            "file": "com.lumenlan.kite/ui/main.html",
+            "title": { "zh": "调试页", "en": "Debug pages" }
+          }
+        ]
+      }
+    }
+  }
+}
