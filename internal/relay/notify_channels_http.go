@@ -481,6 +481,7 @@ func (a *App) setNotifySubscription(ctx context.Context, owner, installID string
 		sub := notify.ChannelSubscription{Owner: owner, InstallID: install.ID, Enabled: enabled, Events: events, UpdatedAtMS: now}
 		if existed {
 			sub.LastDeliveredAtMS, sub.LastErrorCode, sub.LastErrorMS = existing.LastDeliveredAtMS, existing.LastErrorCode, existing.LastErrorMS
+			sub.SkippedCount, sub.LastSkippedAtMS = existing.SkippedCount, existing.LastSkippedAtMS
 			if existing.UpdatedAtMS >= sub.UpdatedAtMS {
 				sub.UpdatedAtMS = existing.UpdatedAtMS + 1
 			}

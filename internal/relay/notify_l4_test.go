@@ -261,8 +261,10 @@ func l4Wait(t *testing.T, cond func() bool) {
 }
 func l4Sub(t *testing.T, app *App, owner, installID string, events ...notify.OutboundEvent) {
 	t.Helper()
-	if err := app.notifySubs.upsert(t.Context(), notify.ChannelSubscription{Owner: owner, InstallID: installID, Enabled: true,
-		Events: events, UpdatedAtMS: time.Now().UnixMilli()}); err != nil {
+	if _, err := app.mcp.store.db.ExecContext(dbpolicytest.FixtureContext(t.Context()),
+		`INSERT INTO addon_notify_subscriptions (owner, install_id, enabled, events_json, updated_at_ms) VALUES (?,?,1,?,?)
+		ON DUPLICATE KEY UPDATE enabled=1, events_json=VALUES(events_json)`,
+		owner, installID, notify.MarshalOutboundEvents(events), time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -37,12 +37,6 @@ func (s ChannelSubscription) SubscribedTo(ev OutboundEvent) bool {
 	return false
 }
 
-// ValidEvent parses raw and reports whether it names one of the four core events.
-func ValidEvent(raw string) (OutboundEvent, bool) {
-	ev := OutboundEvent(strings.TrimSpace(raw))
-	return ev, ev.Valid()
-}
-
 // ParseOutboundEvents parses a comma-separated legacy event list, ignoring
 // unknown or empty values and preserving a stable order.
 func ParseOutboundEvents(raw string) []OutboundEvent {
@@ -56,16 +50,6 @@ func ParseOutboundEvents(raw string) []OutboundEvent {
 		}
 	}
 	return out
-}
-
-// JoinOutboundEvents renders events as the legacy comma-separated form.
-func JoinOutboundEvents(events []OutboundEvent) string {
-	keys := normalizeEvents(events)
-	out := make([]string, len(keys))
-	for i, ev := range keys {
-		out[i] = string(ev)
-	}
-	return strings.Join(out, ",")
 }
 
 // MarshalOutboundEvents renders events as a JSON array. It returns "[]" for an

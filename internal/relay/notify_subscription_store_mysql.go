@@ -66,17 +66,6 @@ func (s *mysqlNotifySubscriptionStore) get(ctx context.Context, owner, installID
 	return sub, true, nil
 }
 
-func (s *mysqlNotifySubscriptionStore) upsert(ctx context.Context, sub notify.ChannelSubscription) error {
-	qctx, cancel := s.queryCtx(ctx)
-	defer cancel()
-	_, err := s.pg.db.ExecContext(qctx,
-		`INSERT INTO addon_notify_subscriptions (`+notifySubscriptionColumns+`) VALUES (?,?,?,?,0,'',0,?,0,0)
-		 ON DUPLICATE KEY UPDATE enabled=VALUES(enabled), events_json=VALUES(events_json),
-		   updated_at_ms=GREATEST(updated_at_ms+1, VALUES(updated_at_ms))`,
-		sub.Owner, sub.InstallID, sub.Enabled, notify.MarshalOutboundEvents(sub.Events), sub.UpdatedAtMS)
-	return err
-}
-
 func (s *mysqlNotifySubscriptionStore) recordDelivery(ctx context.Context, owner, installID string, atMS int64, errorCode string) error {
 	qctx, cancel := s.queryCtx(ctx)
 	defer cancel()
@@ -99,20 +88,6 @@ func (s *mysqlNotifySubscriptionStore) recordSkipped(ctx context.Context, owner,
 	defer cancel()
 	_, err := s.pg.db.ExecContext(qctx, `UPDATE addon_notify_subscriptions SET skipped_count=skipped_count+1, last_skipped_at_ms=?
 		WHERE owner=? AND install_id=?`, atMS, owner, installID)
-	return err
-}
-
-func (s *mysqlNotifySubscriptionStore) delete(ctx context.Context, owner, installID string) error {
-	qctx, cancel := s.queryCtx(ctx)
-	defer cancel()
-	_, err := s.pg.db.ExecContext(qctx, "DELETE FROM addon_notify_subscriptions WHERE owner=? AND install_id=?", owner, installID)
-	return err
-}
-
-func (s *mysqlNotifySubscriptionStore) deleteByInstall(ctx context.Context, installID string) error {
-	qctx, cancel := s.queryCtx(ctx)
-	defer cancel()
-	_, err := s.pg.db.ExecContext(qctx, "DELETE FROM addon_notify_subscriptions WHERE install_id=?", installID)
 	return err
 }
 
