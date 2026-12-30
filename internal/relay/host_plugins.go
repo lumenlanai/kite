@@ -117,7 +117,6 @@ func (cfg *Config) registerPluginConfigKeys(plugin ext.RelayPlugin) {
 
 // startRelayPlugins binds the selected instances before starting them in installation order.
 func (a *App) startRelayPlugins(installed []ext.RelayPlugin) {
-	a.catalog.disableBots = a.caps.DisableBots
 	for _, p := range installed {
 		if provider, ok := p.(ext.EditionServicePreparer); ok {
 			provider.PrepareEditionServices(a)

@@ -243,6 +243,38 @@ func insertWake(ctx context.Context, q watchQuerier, w wakeRow) error {
 	return err
 }
 
+// timerCursor 是到期定时器扫描的位置：按 (next_at_ms, id) 往后翻页，翻到头再回到开头。
+type timerCursor struct {
+	NextAt int64
+	ID     string
+}
+
+type dueTimerRef struct {
+	ID     string
+	NextAt int64
+}
+
+// dueTimers 列出游标之后到期的 active 定时器；停用成员留在前面的行不会挡住后面的。
+func (s *watchStore) dueTimers(ctx context.Context, now int64, limit int, after timerCursor) ([]dueTimerRef, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, next_at_ms FROM session_timers
+		WHERE state='active' AND next_at_ms<=?
+		  AND (next_at_ms>? OR (next_at_ms=? AND id>?))
+		ORDER BY next_at_ms, id LIMIT ?`, now, after.NextAt, after.NextAt, after.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]dueTimerRef, 0)
+	for rows.Next() {
+		var item dueTimerRef
+		if err := rows.Scan(&item.ID, &item.NextAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // wakeCursor 是补投扫描的位置：按 (created_at_ms, delivery_id) 往后翻页，翻到头再回到开头。
 type wakeCursor struct {
 	At int64

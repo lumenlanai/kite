@@ -58,7 +58,16 @@ func (h hostMachines) SendHeadlessFrame(owner, machineID string, frame wire.Fram
 }
 
 func (h hostMachines) DisconnectDaemon(machineID string) bool {
-	return h.a.hub.CloseDaemon(machineID)
+	// 与 ws_daemon 在 identityMu 内的准入检查、publishDaemonAdmissionLocked 严格串行：
+	// 停用落库后的断开一定能看到并关闭已通过的旧/新连接。取到连接后释放锁再做关闭 IO。
+	h.a.identityMu.Lock()
+	conn := h.a.hub.currentDaemon(machineID)
+	h.a.identityMu.Unlock()
+	if conn == nil {
+		return false
+	}
+	conn.close()
+	return true
 }
 
 func (h hostMachines) IsRestartTool(name string) bool {

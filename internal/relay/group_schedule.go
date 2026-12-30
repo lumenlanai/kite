@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
@@ -382,7 +384,11 @@ func (a *App) groupDispatchAsk(ctx context.Context, owner, id string, candidate 
 	origin := &wire.DeliveryOrigin{Kind: wire.OriginGroup}
 	staged := false
 	if a.hasTeamPolicy() && !a.teamPolicy().TeamMemberActive(ctx, owner) {
-		// 归属人停用期间不派问，按现有失败路径结束这一问。
+		// 归属人停用期间不派问；先清掉可能半提交残留的同编号 waiting 暂存项，失败则保持 created 等下一轮重试。
+		if err := a.removeGroupStagedAsk(ctx, ask); err != nil {
+			a.log.Warn("group: 清理停用成员旧暂存项失败，稍后重试", zap.String("ask", ask.ID), zap.Error(err))
+			return
+		}
 		state, reason = "failed", "member_disabled"
 	} else if text, derr := a.groupDigestText(ctx, g, ask); derr != nil {
 		return

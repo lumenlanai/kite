@@ -152,13 +152,24 @@ func (w *watchService) sweep(ctx context.Context) (schedule.Outcome, error) {
 			worked++
 		}
 	}
-	// 定时器到点。
-	timers, err := w.idsOf(ctx, `SELECT id FROM session_timers WHERE state='active' AND next_at_ms<=? ORDER BY next_at_ms LIMIT ?`, now, watchSweepBatch)
+	// 定时器到点：按 (next_at_ms, id) 游标翻页；停用成员留在队首的到期行不会饿死后面的活跃成员。
+	w.mu.Lock()
+	timerAfter := w.timerCur
+	w.mu.Unlock()
+	timers, err := w.st.dueTimers(ctx, now, watchSweepBatch, timerAfter)
 	if err != nil {
 		return schedule.Failed, err
 	}
-	for _, id := range timers {
-		if w.fireTimer(ctx, id) {
+	timerNext := timerCursor{}
+	if len(timers) >= watchSweepBatch {
+		last := timers[len(timers)-1]
+		timerNext = timerCursor{NextAt: last.NextAt, ID: last.ID}
+	}
+	w.mu.Lock()
+	w.timerCur = timerNext
+	w.mu.Unlock()
+	for _, timer := range timers {
+		if w.fireTimer(ctx, timer.ID) {
 			worked++
 		}
 	}
