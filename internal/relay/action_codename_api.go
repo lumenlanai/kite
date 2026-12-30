@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -374,7 +375,84 @@ func (a *App) getActionDoc(c *gin.Context) {
 	c.JSON(http.StatusOK, slice)
 }
 
-// getActionDocVersions：一个文件的全部版本（不带正文）。
+// actionDocVersionView 是文件历史版本的一行：只给类别，不带写入者编号，也不带正文。
+type actionDocVersionView struct {
+	Version    int       `json:"version"`
+	Size       int       `json:"size"`
+	SHA256     string    `json:"sha256"`
+	Kind       string    `json:"kind"`
+	WriterKind string    `json:"writerKind"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// actionDocVersionsPage 是一个文件的新到旧版本分页。
+type actionDocVersionsPage struct {
+	Path       string                 `json:"path"`
+	Versions   []actionDocVersionView `json:"versions"`
+	NextBefore int                    `json:"nextBefore,omitempty"`
+}
+
+// actionDocVersions 是智能体、应用与网页共用的版本历史服务：新到旧、before 为更早版本的上界、不含写入者编号。
+func (a *App) actionDocVersions(ctx context.Context, owner string, t AgentTask, path string, before, limit int) (actionDocVersionsPage, error) {
+	out := actionDocVersionsPage{Path: path, Versions: []actionDocVersionView{}}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	view := func(d ActionDoc) actionDocVersionView {
+		return actionDocVersionView{Version: d.Version, Size: d.Size, SHA256: d.SHA256, Kind: d.Kind, WriterKind: d.WriterKind, CreatedAt: d.CreatedAt}
+	}
+	if path == generatedActionPlanPath {
+		if before > 0 && 1 >= before {
+			return out, nil
+		}
+		doc, err := a.generatedActionPlan(ctx, t)
+		if err != nil {
+			doc = generatedPlanDoc(t.Owner, t.ID)
+			doc.Kind, doc.WriterKind = docKindOther, "generated"
+		}
+		v := view(doc)
+		v.Version, v.WriterKind = 1, "generated"
+		if v.CreatedAt.IsZero() {
+			v.CreatedAt = t.UpdatedAt
+		}
+		out.Versions = append(out.Versions, v)
+		return out, nil
+	}
+	storedPath := path
+	if path == legacyActionPlanPath {
+		storedPath = generatedActionPlanPath
+	}
+	if a.dossier == nil {
+		return out, errors.New("request_unavailable")
+	}
+	docs, err := a.dossier.ListDocVersions(ctx, owner, t.ID, storedPath)
+	if err != nil {
+		return out, errors.New("request_unavailable")
+	}
+	if len(docs) == 0 {
+		return out, errDocNotFound
+	}
+	sort.Slice(docs, func(i, j int) bool { return docs[i].Version > docs[j].Version })
+	filtered := docs[:0]
+	for _, d := range docs {
+		if before <= 0 || d.Version < before {
+			filtered = append(filtered, d)
+		}
+	}
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+		out.NextBefore = filtered[len(filtered)-1].Version
+	}
+	for _, d := range filtered {
+		out.Versions = append(out.Versions, view(d))
+	}
+	return out, nil
+}
+
+// getActionDocVersions：一个文件的全部版本（不带正文，也不带写入者编号）。
 func (a *App) getActionDocVersions(c *gin.Context) {
 	owner, err := a.resolveWebActor(c)
 	if err != nil {
@@ -386,36 +464,18 @@ func (a *App) getActionDocVersions(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "doc_path_invalid"})
 		return
 	}
-	if _, err := a.loadCodenameTask(c.Request.Context(), owner, c.Param("id")); err != nil {
+	t, err := a.loadCodenameTask(c.Request.Context(), owner, c.Param("id"))
+	if err != nil {
 		a.writeDossierError(c, err)
 		return
 	}
-	if a.dossier == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "request_unavailable"})
-		return
-	}
-	storedPath := path
-	if path == legacyActionPlanPath {
-		storedPath = generatedActionPlanPath
-	}
-	versions, err := a.dossier.ListDocVersions(c.Request.Context(), owner, c.Param("id"), storedPath)
-	if path == legacyActionPlanPath {
-		for i := range versions {
-			versions[i].Path = legacyActionPlanPath
-		}
-	}
-	if path == generatedActionPlanPath {
-		versions = []ActionDoc{{Path: generatedActionPlanPath, Version: 1, WriterKind: "generated"}}
-	}
+	page, err := a.actionDocVersions(c.Request.Context(), owner, t, path, 0, 500)
 	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "request_unavailable"})
+		a.writeDossierError(c, err)
 		return
-	}
-	if versions == nil {
-		versions = []ActionDoc{}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"versions": versions})
+	c.JSON(http.StatusOK, gin.H{"versions": page.Versions})
 }
 
 // deleteActionDraftHandler：删除一条还没启动的草稿（软删除，代号保留 30 天）。点了弹框里的确认才会到这里。

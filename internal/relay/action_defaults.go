@@ -428,6 +428,9 @@ func (a *App) agentSetActionDefaults(ctx context.Context, c agentCredential, raw
 		return map[string]any{"status": "updated", "replayed": true, "defaults": cur}, nil
 	}
 	if !defaultsWidens(cur, ch) {
+		if c.App != nil && c.App.AskFirst {
+			return nil, errAppMustAsk
+		}
 		d, err := a.writeActionDefaults(ctx, c.Owner, "agent:"+c.ID, false, *p.ExpectedRevision, ch, writeKey)
 		if err != nil {
 			return nil, err

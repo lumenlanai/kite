@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -441,6 +442,8 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 		return a.listActionLogTool(ctx, c, raw)
 	case sessiontools.ReadActionDoc:
 		return a.agentReadActionDoc(ctx, c, raw)
+	case sessiontools.ListActionDocVersions:
+		return a.listActionDocVersionsTool(ctx, c, raw)
 	case sessiontools.CreateActionDraft:
 		var p struct {
 			Codename string            `json:"codename"`
@@ -612,6 +615,30 @@ func reasonsOf(err error) []string {
 	return nil
 }
 
+func (a *App) listActionDocVersionsTool(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
+	var p struct {
+		dossierTarget
+		Path   string `json:"path"`
+		Before int    `json:"before"`
+		Limit  int    `json:"limit"`
+	}
+	if jsonx.DecodeStrict(raw, &p) != nil {
+		return nil, errInvalidArguments
+	}
+	p.Path = strings.TrimSpace(p.Path)
+	if p.Path == "" || !validDocPath(p.Path) || p.Before < 0 || p.Limit < 0 || p.Limit > 100 {
+		return nil, errInvalidArguments
+	}
+	if p.Limit == 0 {
+		p.Limit = 20
+	}
+	t, err := a.resolveDossierTask(ctx, c.Owner, p.dossierTarget)
+	if err != nil {
+		return nil, err
+	}
+	return a.actionDocVersions(ctx, c.Owner, t, p.Path, p.Before, p.Limit)
+}
+
 // ── 改档案 ──────────────────────────────────────────────────────────────────
 
 type updateDossierArgs struct {
@@ -652,8 +679,28 @@ func (a *App) updateResultWithLaneWarnings(ctx context.Context, t AgentTask, arg
 
 func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p updateDossierArgs
-	if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
-		return nil, errInvalidArguments
+	var input consentInput
+	var consentID string
+	if c.App != nil {
+		// Application bridge: the bridge's key is the card key; a confirmation
+		// ticket is never accepted from an application and nothing is written.
+		var err error
+		input, err = a.consentToolInput(ctx, c, sessiontools.UpdateActionDossier, raw)
+		if err != nil {
+			return nil, err
+		}
+		var replay map[string]any
+		consentID, replay, err = a.lookupConsent(ctx, c, approvalDossierChange, input)
+		if err != nil || replay != nil {
+			return replay, err
+		}
+		if jsonx.DecodeStrictMax(input.Raw, &p, dossierArgMaxBytes) != nil {
+			return nil, errInvalidArguments
+		}
+	} else {
+		if jsonx.DecodeStrictMax(raw, &p, dossierArgMaxBytes) != nil {
+			return nil, errInvalidArguments
+		}
 	}
 	if p.ConfirmationToken != "" {
 		if p.ActionID != "" || p.Codename != "" || p.ExpectedRevision != nil || len(p.Ops) > 0 {
@@ -682,6 +729,15 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 	if err != nil {
 		return nil, err
 	}
+	if c.App != nil && c.App.AskFirst {
+		needs, err := a.dossierUpdateNeedsOwnCard(ctx, t, p.Ops)
+		if err != nil {
+			return nil, err
+		}
+		if !needs {
+			return nil, errAppMustAsk
+		}
+	}
 	res, err := a.updateActionDossier(ctx, c.Owner, a.dossierActorOf(c), t.ID, *p.ExpectedRevision, p.Ops)
 	if err == nil {
 		return a.updateResultWithLaneWarnings(ctx, t, p, res), nil
@@ -690,17 +746,75 @@ func (a *App) agentUpdateDossier(ctx context.Context, c agentCredential, raw jso
 	if !errors.Is(err, errNeedsConfirm) || len(reasons) == 0 {
 		return nil, dossierUpdateExample(err, p)
 	}
-	// 重放用的参数里把行动固定成编号（预览之后代号可能被改）。
+	// 重放用的参数里把行动固定成编号（预览之后代号可能被改）；要定稿的文件不存在时直接报。
 	willLock, lockErr := a.finalizeTargets(ctx, c.Owner, t.ID, p.Ops)
 	if lockErr != nil {
-		return nil, lockErr // 要定稿的文件不存在：预览阶段就报，不让用户去确认一个注定失败的定稿
+		return nil, lockErr
 	}
 	p.dossierTarget = dossierTarget{ActionID: t.ID}
+	if c.App != nil {
+		p.ConfirmationToken = ""
+		frozen := frozenDossierChange{Tool: sessiontools.UpdateActionDossier, TaskID: t.ID, Revision: *p.ExpectedRevision, Update: &p}
+		return a.requestDossierChangeApproval(ctx, c, t, consentID, input, frozen, map[string]any{
+			"codename": t.Codename, "reasons": reasons, "willLock": willLock,
+		})
+	}
 	stored, _ := json.Marshal(p)
 	return a.dossierPreview(ctx, c, sessiontools.UpdateActionDossier, actionDossierPreview{TaskID: t.ID, Args: stored}, map[string]any{
 		"codename": t.Codename, "reasons": reasons, "willLock": willLock,
 		"next": "这些改动要用户确认。用人话告诉用户：要把哪些文件定稿（willLock 里有文件和当前版本；定稿后就锁住那一刻的版本，之后要改还得再确认），或要改哪份已定稿的内容。不要把 reasons 之类的字段名原样念给用户。用户明确同意后只带 confirmationToken 再调一次。",
 	})
+}
+
+// dossierUpdateNeedsOwnCard predicts whether an update makes the tool's own
+// confirmation card. It is used only for third-party applications that must
+// stop before a direct write and let the bridge send an application card.
+func (a *App) dossierUpdateNeedsOwnCard(ctx context.Context, t AgentTask, ops []dossierOp) (bool, error) {
+	for _, op := range ops {
+		switch op.Op {
+		case dossierOpFinalize:
+			targets, err := a.finalizeTargets(ctx, t.Owner, t.ID, []dossierOp{op})
+			if err != nil {
+				return false, err
+			}
+			for _, target := range targets {
+				doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, target.Path, 0)
+				if err != nil {
+					return false, errors.New("request_unavailable")
+				}
+				if !found {
+					return false, errDocNotFound
+				}
+				if doc.FinalizedAt == nil {
+					return true, nil
+				}
+			}
+		case dossierOpSetGoal:
+			if t.GoalDocPath == "" {
+				continue
+			}
+			doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, t.GoalDocPath, 0)
+			if err != nil {
+				return false, errors.New("request_unavailable")
+			}
+			if found && doc.FinalizedAt != nil && doc.SHA256 != digest.Bytes([]byte(op.Text)) {
+				return true, nil
+			}
+		case "set_policy":
+			return true, nil
+		case "set_binding", "set_criteria_refs":
+			docs, err := a.dossier.ListDocs(ctx, t.Owner, t.ID)
+			if err != nil {
+				return false, errors.New("request_unavailable")
+			}
+			for _, doc := range docs {
+				if doc.Kind == docKindGoal && doc.FinalizedAt != nil {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 // ── 写文件 ──────────────────────────────────────────────────────────────────
@@ -724,6 +838,7 @@ type frozenDossierChange struct {
 	TaskID   string                `json:"taskId"`
 	Revision uint64                `json:"revision"`
 	Doc      *putDocArgs           `json:"doc,omitempty"`
+	Update   *updateDossierArgs    `json:"update,omitempty"`
 	Binding  *ActionBinding        `json:"binding,omitempty"`
 	Removal  *ActionCriterionRef   `json:"removal,omitempty"`
 	Refs     []ActionCriterionRef  `json:"refs"`
@@ -734,6 +849,20 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 	input, err := a.consentToolInput(ctx, c, sessiontools.PutActionDoc, raw)
 	if err != nil {
 		return nil, err
+	}
+	if c.App != nil {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(input.Raw, &fields) == nil {
+			if _, found := fields["localPath"]; found {
+				return nil, errInvalidArguments
+			}
+			if _, found := fields["machineId"]; found {
+				return nil, errInvalidArguments
+			}
+			if _, found := fields["uploadId"]; found {
+				return nil, errInvalidArguments
+			}
+		}
 	}
 	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
 	if err != nil || replay != nil {
@@ -755,6 +884,15 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 	t, err := a.resolveDossierTask(ctx, c.Owner, p.dossierTarget)
 	if err != nil {
 		return nil, err
+	}
+	if c.App != nil && c.App.AskFirst {
+		needs, err := a.putDocNeedsOwnCard(ctx, t, p)
+		if err != nil {
+			return nil, err
+		}
+		if !needs {
+			return nil, errAppMustAsk
+		}
 	}
 	out, err := a.writeMCPActionDoc(ctx, c, t.ID, p, a.dossierActorOf(c))
 	if err == nil {
@@ -782,6 +920,24 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 	frozen := frozenDossierChange{Tool: sessiontools.PutActionDoc, TaskID: t.ID, Revision: *p.ExpectedRevision, Doc: &p}
 	return a.requestDossierChangeApproval(ctx, c, t, id, input, frozen,
 		map[string]any{"codename": t.Codename, "path": p.Path, "reasons": reasons, "version": version})
+}
+
+func (a *App) putDocNeedsOwnCard(ctx context.Context, t AgentTask, p putDocArgs) (bool, error) {
+	if p.Content == nil {
+		return true, nil
+	}
+	doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, p.Path, 0)
+	if err != nil {
+		return false, errors.New("request_unavailable")
+	}
+	if !found || doc.FinalizedAt == nil {
+		return false, nil
+	}
+	kind := p.Kind
+	if kind == "" {
+		kind = docKindOf(p.Path)
+	}
+	return doc.Kind != kind || !bytes.Equal(doc.Content, []byte(*p.Content)), nil
 }
 
 func (a *App) writeMCPActionDoc(ctx context.Context, c agentCredential, taskID string, args putDocArgs, actor dossierActor) (any, error) {
@@ -856,16 +1012,134 @@ func (a *App) mcpActionDocContent(c agentCredential, args putDocArgs) ([]byte, e
 	return nil, errInvalidArguments
 }
 
+func uniqueDossierPaths(paths []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	return out
+}
+
+func dossierFileListFacts(paths []string) []ext.DecisionApprovalFact {
+	paths = uniqueDossierPaths(paths)
+	if len(paths) == 0 {
+		return nil
+	}
+	if len(paths) > 5 {
+		return []ext.DecisionApprovalFact{{Code: approvalFactFileListMore, Params: map[string]string{
+			"paths": strings.Join(paths[:5], "、"), "n": strconv.Itoa(len(paths)),
+		}}}
+	}
+	return []ext.DecisionApprovalFact{{Code: approvalFactFileList, Params: map[string]string{"paths": strings.Join(paths, "、")}}}
+}
+
+func dossierOverwritesFinalFact(path string) ext.DecisionApprovalFact {
+	return ext.DecisionApprovalFact{Code: "overwritesFinal", Params: map[string]string{"path": path}}
+}
+
+func (a *App) dossierChangeApprovalFace(ctx context.Context, t AgentTask, frozen frozenDossierChange) (string, agenttext.P, []ext.DecisionApprovalFact, error) {
+	variant := "binding"
+	params := agenttext.P{"action": trimLine(t.Title)}
+	var facts []ext.DecisionApprovalFact
+	if frozen.Update != nil {
+		var finalizeOps []dossierOp
+		var overwritePaths []string
+		governanceChange := false
+		for _, op := range frozen.Update.Ops {
+			switch op.Op {
+			case dossierOpFinalize:
+				finalizeOps = append(finalizeOps, op)
+			case dossierOpSetGoal:
+				if t.GoalDocPath != "" {
+					doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, t.GoalDocPath, 0)
+					if err != nil {
+						return "", nil, nil, errors.New("request_unavailable")
+					}
+					if found && doc.FinalizedAt != nil && doc.SHA256 != digest.Bytes([]byte(op.Text)) {
+						overwritePaths = append(overwritePaths, t.GoalDocPath)
+					}
+				}
+			case "set_binding", "set_policy":
+				governanceChange = true
+			}
+		}
+		pendingFinalize := []string{}
+		if len(finalizeOps) > 0 {
+			targets, err := a.finalizeTargets(ctx, t.Owner, t.ID, finalizeOps)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			for _, target := range targets {
+				doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, target.Path, 0)
+				if err != nil {
+					return "", nil, nil, errors.New("request_unavailable")
+				}
+				if !found {
+					return "", nil, nil, errDocNotFound
+				}
+				if doc.FinalizedAt == nil {
+					pendingFinalize = append(pendingFinalize, target.Path)
+				}
+			}
+			pendingFinalize = uniqueDossierPaths(pendingFinalize)
+		}
+		overwritePaths = uniqueDossierPaths(overwritePaths)
+		if len(pendingFinalize) > 0 {
+			variant = "finalize"
+			facts = append(facts, ext.DecisionApprovalFact{Code: "locksFiles", Params: map[string]string{"n": strconv.Itoa(len(pendingFinalize))}, Tone: "warn"})
+			facts = append(facts, dossierFileListFacts(pendingFinalize)...)
+			for _, path := range overwritePaths {
+				facts = append(facts, dossierOverwritesFinalFact(path))
+			}
+		} else if len(overwritePaths) > 0 {
+			variant = "doc"
+			params["path"] = overwritePaths[0]
+			for _, path := range overwritePaths {
+				facts = append(facts, dossierOverwritesFinalFact(path))
+			}
+		} else if governanceChange {
+			variant = "binding"
+		} else {
+			variant = "criterion_refs"
+		}
+	} else if frozen.Doc != nil {
+		variant = "doc"
+		params["path"] = frozen.Doc.Path
+		doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, frozen.Doc.Path, 0)
+		if err != nil {
+			return "", nil, nil, errors.New("request_unavailable")
+		}
+		overwrites := frozen.Doc.Content == nil
+		if found && doc.FinalizedAt != nil && frozen.Doc.Content != nil {
+			kind := frozen.Doc.Kind
+			if kind == "" {
+				kind = docKindOf(frozen.Doc.Path)
+			}
+			overwrites = doc.Kind != kind || !bytes.Equal(doc.Content, []byte(*frozen.Doc.Content))
+		}
+		if found && doc.FinalizedAt != nil && overwrites {
+			facts = append(facts, dossierOverwritesFinalFact(frozen.Doc.Path))
+		}
+	} else if frozen.Binding == nil {
+		variant = "criterion_refs"
+	}
+	return variant, params, facts, nil
+}
+
 func (a *App) requestDossierChangeApproval(ctx context.Context, c agentCredential, t AgentTask, id string, input consentInput,
 	frozen frozenDossierChange, preview map[string]any) (any, error) {
-	payload := actionApprovalPayload{Kind: approvalDossierChange, Subject: t.Title, Variant: "binding"}
-	params := agenttext.P{"action": trimLine(t.Title)}
+	variant, params, facts, err := a.dossierChangeApprovalFace(ctx, t, frozen)
+	if err != nil {
+		return nil, err
+	}
+	payload := actionApprovalPayload{Kind: approvalDossierChange, Subject: t.Title, Variant: variant, Facts: facts}
 	if frozen.Doc != nil {
-		payload.Variant = "doc"
 		payload.UploadID = frozen.Doc.UploadID
-		params["path"] = frozen.Doc.Path
-	} else if frozen.Binding == nil {
-		payload.Variant = "criterion_refs"
 	}
 	question := approvalAsk(approvalDossierChange, payload.Variant, params)
 	ap := actionApproval{Kind: approvalDossierChange, TaskID: t.ID, Payload: payload}
@@ -911,6 +1185,12 @@ func (a *App) executeDossierChangeApproval(ctx context.Context, d AgentDecision,
 			return approvalFailure(attributionErr)
 		}
 		_, _, err = a.putActionDoc(ctx, d.Owner, actor, task.ID, frozen.Doc.Path, kind, content, frozen.Doc.ExpectedRevision, &attribution, frozen.Doc.ExpectedVersion)
+	case frozen.Update != nil:
+		expected := frozen.Revision
+		if frozen.Update.ExpectedRevision != nil {
+			expected = *frozen.Update.ExpectedRevision
+		}
+		_, err = a.updateActionDossier(ctx, d.Owner, actor, task.ID, expected, frozen.Update.Ops)
 	case frozen.Binding != nil:
 		_, _, err = a.changeActionBindingWithCriteria(ctx, d.Owner, actor, task.ID, frozen.Revision, *frozen.Binding, false, &frozen.Refs)
 	case frozen.Removal != nil:
@@ -935,6 +1215,46 @@ func (a *App) reconcileDossierChangeApproval(ctx context.Context, d AgentDecisio
 	t, err := a.loadCodenameTask(ctx, d.Owner, frozen.TaskID)
 	if err != nil {
 		return actionApprovalOutcome{}, false
+	}
+	if frozen.Update != nil {
+		if t.DossierRev <= frozen.Revision {
+			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+		}
+		var paths []string
+		verifiedWrite := false
+		for _, op := range frozen.Update.Ops {
+			verifiedWrite = true
+			switch op.Op {
+			case dossierOpFinalize:
+				paths = append(paths, op.Paths...)
+			case dossierOpSetGoal:
+				if t.GoalDocPath == "" {
+					return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+				}
+				doc, found, err := a.dossier.GetDoc(ctx, d.Owner, t.ID, t.GoalDocPath, 0)
+				if err != nil {
+					return actionApprovalOutcome{}, false
+				}
+				if !found || doc.SHA256 != digest.Bytes([]byte(op.Text)) {
+					return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+				}
+			default:
+				return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+			}
+		}
+		if !verifiedWrite {
+			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+		}
+		for _, path := range uniqueDossierPaths(paths) {
+			doc, found, err := a.dossier.GetDoc(ctx, d.Owner, t.ID, path, 0)
+			if err != nil {
+				return actionApprovalOutcome{}, false
+			}
+			if !found || doc.FinalizedAt == nil {
+				return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+			}
+		}
+		return actionApprovalOutcome{Status: "applied", Receipt: map[string]string{"taskId": t.ID}}, true
 	}
 	var equal bool
 	if frozen.Doc != nil {

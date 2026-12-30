@@ -347,6 +347,9 @@
       "name": "kite_list_action_devices"
     },
     {
+      "name": "kite_list_action_doc_versions"
+    },
+    {
       "name": "kite_list_action_files"
     },
     {

@@ -1604,5 +1604,10 @@
   "notify.event.offline.body": "机器 {machine} 已离线（接入程序掉线 / 心跳超时）。若非预期，请检查该机接入程序与网络连通。",
   "tool.list_notify_channels.desc": "列出已安装、能投递通知的插件渠道，以及每个渠道的启用状态、订阅事件和最近投递结果。",
   "tool.set_notify_subscription.desc": "修改一个通知渠道的启用状态与订阅事件。未连接的渠道不能启用；事件只能是渠道支持的几种。",
-  "release.ev.reject_rollback_tag_not_found": "没有找到用来回退的上一版，线上没有变化"
+  "release.ev.reject_rollback_tag_not_found": "没有找到用来回退的上一版，线上没有变化",
+  "action.criterion_drop.reason_prefix": "你在“{app}”里写的理由：",
+  "action.criterion_drop.unnamed_app": "应用",
+  "tool.list_action_doc_versions.desc": "会话（工具里叫 action）：列出会话档案里一个文件的历史版本，按版本号从新到旧，只给版本号、大小、摘要、类别、写入者类别和创建时间，不含正文，也不返回写入者编号。before 填上一页返回的 nextBefore 翻更早的版本；limit 默认 20、最多 100。按名册即时生成的「计划.md」只有一个版本。读某个版本用 read_action_doc，恢复旧版本就是读出后以新版本写入。只读。",
+  "tool.list_action_doc_versions.path": "档案内路径。",
+  "tool.list_action_doc_versions.before": "只取版本号小于它的更早版本；用上页返回的 nextBefore。"
 }

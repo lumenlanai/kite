@@ -481,6 +481,9 @@ func (a *App) agentSetActionConcurrency(ctx context.Context, c agentCredential, 
 		testHookAfterLimitRead()
 	}
 	if p.MaxConcurrent < current {
+		if c.App != nil && c.App.AskFirst {
+			return nil, errAppMustAsk
+		}
 		prev, applied, err := a.lowerActionConcurrency(ctx, t, p.MaxConcurrent, "agent:"+c.ID)
 		if err != nil {
 			return nil, err
