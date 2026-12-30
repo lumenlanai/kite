@@ -13,7 +13,8 @@ from pathlib import Path
 from scripts.guards.core import Gate, Violation, code_lines, dedupe_keys, tracked_files
 
 NAMES = (r"robin|flicker|deerlight|keytail|beemail|lumi|xunzhi|zhigeng"
-         r"|github|aliyun|cloudflare|volcengine|postmark")
+         r"|github|aliyun|cloudflare|volcengine|postmark"
+         r"|office|docx|pptx|xlsx")
 QUOTE = r"""["'`]"""
 # A name alone, or as the prefix of a tool or item id. "delivery" is also an
 # everyday word in error codes, so only the bare name counts.
@@ -23,6 +24,10 @@ BRANCH = re.compile("|".join((
     rf"{LITERAL}\s*[=!]==?",
     rf"\bcase\s+(?:{QUOTE}[^\"'`]*{QUOTE}\s*,\s*)*{LITERAL}",
     rf"\b(?:EqualFold|HasPrefix|startsWith)\s*\([^)\n]*{LITERAL}",
+    # Set/array literal membership is a product branch too, even without an
+    # explicit equality operator: new Set(['docx', ...]) or ['docx'].includes(x).
+    rf"\b(?:new\s+)?Set\s*\(\s*\[[^\]\n]*{LITERAL}[^\]\n]*\]",
+    rf"\[[^\]\n]*{LITERAL}[^\]\n]*\]\s*\.\s*(?:includes|has|indexOf)\s*\(",
 )), re.IGNORECASE)
 
 

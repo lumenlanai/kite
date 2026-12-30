@@ -1,7 +1,7 @@
 // 文件控制帧经 relay 鉴权路由；协商成功的 ≤1 MiB 会话附件直接经 relay，其他文件经 OSS。
 // 上传：申请槽 → PUT OSS → commit；下载/预览：daemon PUT OSS → 浏览器 GET。
 
-import { t } from '../i18n'
+import { t, type MessageKey } from '../i18n'
 import { kite } from './ws'
 import { humanizeError } from './errors'
 import { sha256HexOfFile } from '../util/sha256'
@@ -67,7 +67,7 @@ export function fileStat(machineId: string, root: string, paths: string[], sessi
  * unsupported 只给下载的类型；failed 网页里没能打开（损坏、加密、组件没加载上）；tooLarge 超上限；
  * missing 文件已不在那台电脑上；noStorage 站点没配文件存储，重试没用；offline 电脑不在线；retry 暂时没取到（超时、中转过期、其它一切）。
  */
-export type PreviewFailure = 'unsupported' | 'failed' | 'tooLarge' | 'missing' | 'offline' | 'noStorage' | 'retry'
+export type PreviewFailure = 'unsupported' | 'failed' | 'tooLarge' | 'missing' | 'offline' | 'noStorage' | 'retry' | 'uninstalled' | 'unsafe' | 'encrypted' | 'timeout' | 'hostOutdated'
 
 // 在线预览失败时回的码 → 文件卡。表外的任何字符串（包括服务端原文）一律按「暂时没取到」，绝不原样上屏。
 const PREVIEW_FAILURES: Record<string, PreviewFailure> = {
@@ -85,13 +85,26 @@ function previewFailureOf(code: string | undefined): PreviewFailure {
   return PREVIEW_FAILURES[code ?? ''] ?? 'retry'
 }
 
+function previewFailureKey(failure: PreviewFailure): MessageKey {
+  switch (failure) {
+    case 'uninstalled': return 'preview.state.unsupported'
+    case 'unsafe': return 'preview.err.unsafeArchive'
+    case 'encrypted': return 'preview.err.encrypted'
+    case 'timeout': return 'preview.err.timeout'
+    case 'hostOutdated': return 'preview.err.hostOutdated'
+    case 'offline': return 'preview.state.offlineNoName'
+    default: return `preview.state.${failure}`
+  }
+}
+
 /**
  * 在线预览：读 workspace 内某文件内容（统一 OSS）。
- * maxBytes：这种类型能接受的最大字节数，新版电脑端超限直接不上传；officeKinds：网页认得 docx / xlsx / pptx。
+ * maxBytes：这种类型能接受的最大字节数，新版电脑端超限直接不上传；
+ * rawMaxBytes：文件处理应用取原始字节的上限（不含内置富类型短路）。
  */
 export async function readFileContent(
   machineId: string, root: string, relPath: string,
-  opts: { maxBytes?: number; officeKinds?: boolean; sessionId?: string } = {},
+  opts: { maxBytes?: number; rawMaxBytes?: number; sessionId?: string } = {},
 ): Promise<FileReadResult> {
   // 媒体（视频/音频）这一趟包含「远程机器把整份字节推上对象存储」，按上行带宽算是分钟级的事，
   // 默认 30s 会在机器还在传的时候就报超时（见 ws.ts sendFileRequest 注释）。
@@ -99,7 +112,7 @@ export async function readFileContent(
   const extra = {
     ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
     ...(opts.maxBytes ? { maxBytes: opts.maxBytes } : {}),
-    ...(opts.officeKinds ? { officeKinds: true } : {}),
+    ...(opts.rawMaxBytes ? { rawMaxBytes: opts.rawMaxBytes } : {}),
   }
   let resp = await kite.sendFileRequest<FileReadResponse>(
     'file.read.request',
@@ -114,7 +127,7 @@ export async function readFileContent(
   }
   if (resp.status === 'ok') return resp
   const failure = previewFailureOf(resp.error)
-  return { ...resp, failure, error: t(`preview.state.${failure === 'offline' ? 'offlineNoName' : failure}`) }
+  return { ...resp, failure, error: t(previewFailureKey(failure)) }
 }
 
 /** 在线编辑保存：把新内容原子写回 workspace 内某文件（≤50MB，经 OSS）。 */

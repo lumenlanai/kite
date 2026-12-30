@@ -34,7 +34,7 @@ export async function readActionFileContent(f: ActionFilePreview, name: string):
   const bytes = new Uint8Array(await blob.arrayBuffer())
   const ext = extOf(name)
   if (kind) return { ...base, kind, contentB64: base64Of(bytes), ...(kind === 'image' ? { mimeType: IMAGE_MIME[ext] ?? `image/${ext}` } : {}) }
-  if (bytes.subarray(0, 8192).includes(0)) return { ...base, binary: true }
+  if (bytes.subarray(0, 8192).includes(0)) return { ...base, binary: true, contentB64: base64Of(bytes), lang: ext === 'md' ? 'markdown' : ext }
   return { ...base, contentB64: base64Of(bytes), lang: ext === 'md' ? 'markdown' : ext }
 }
 

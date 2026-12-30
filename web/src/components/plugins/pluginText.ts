@@ -1,6 +1,7 @@
 // 插件页的文案拼装：状态、来源、运行位置一律在这里按界面语言查表，组件不写死。
 // 一概念一叫法：插件、官方 / 云端自带 / 第三方 / 自建 · 服务 / 自建 · 说明、运行在、会访问、它能做什么。
 // wire 字段 → 界面状态的规则只写在这一处（pluginStatus / railMeta）与 pluginMenu.ts（pluginTodo）。
+import type { PluginRunTarget } from '../../wire/plugins'
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
@@ -124,12 +125,16 @@ function brokenWord(p: PluginView): string {
   return pt('plugins.need.broken')
 }
 
+/** 选定的电脑都不在线（或还没有电脑）：没在装，是在等。 */
+export const waitingForMachine = (p: PluginView) => p.state === 'installing' && p.code === 'waiting_machine'
+
 export function pluginStatus(p: PluginView): PluginStatus {
   if (p.state === 'revoked') return { text: pt('plugins.state.revoked'), cls: 'bad', dot: 'failed', need: pt('plugins.need.revoked') }
   if (p.state === 'broken') return { text: pt('plugins.state.broken'), cls: 'bad', dot: 'failed', need: brokenWord(p) }
   if (p.state === 'failed') return { text: pt('plugins.state.failed'), cls: 'bad', dot: 'failed', need: pt('plugins.need.failed') }
   // 有的插件要先连上账号才装得完：这时说的是「要你连接」，不是「正在安装」。
   const conn = connectTodo(p)
+  if (waitingForMachine(p)) return { text: pt('plugins.state.waitingMachine'), cls: '', dot: 'off' }
   if (p.state === 'installing' && !conn) return { text: pt('plugins.state.installing'), cls: 'az', dot: 'running' }
   if (p.state === 'disabled') return { text: pt('plugins.state.disabled'), cls: '', dot: 'off' }
   if (p.kind === 'custom_guide' && (p.code === 'shadowed' || p.code === 'team_off')) {
@@ -151,9 +156,24 @@ export function sourceText(p: Pick<PluginView, 'kind' | 'source'>): string {
   return pt(`plugins.source.${p.source}`)
 }
 
+/** 某台电脑上的状态。 */
+export function targetText(x: PluginRunTarget): string {
+  if (x.code === 'machine_outdated') return pt('plugins.target.outdated')
+  if (x.state === 'failed' || x.state === 'broken') {
+    const code = x.code ?? ''
+    const why = code === 'prepare_timeout' ? pt('plugins.target.why.timeout') : code === 'plugin_start_failed' ? pt('plugins.target.why.start') : pluginErrorText(code)
+    return why ? pt('plugins.target.failedWhy', { why }) : pt('plugins.target.failed')
+  }
+  if (x.pendingVersion && x.state !== 'disabled') return pt(x.state === 'waiting' ? 'plugins.target.updateLater' : 'plugins.target.updating', { v: x.pendingVersion })
+  if (x.state === 'active' && x.code) return pt('plugins.target.updateFailed')
+  return pt(`plugins.target.${x.state}`)
+}
+
 export function runOnText(p: PluginView): string {
   if (p.kind === 'custom_guide') return ''
   if (p.kind === 'custom_tools') return p.runOn.kind === 'machine' ? pt('plugins.egress.machine', { name: p.runOn.machineName ?? '' }) : pt('plugins.egress.cloud')
+  if (p.runOn.allMachines) return pt('plugins.runOn.all')
+  if (p.runOn.targets?.length) return p.runOn.targets.map((x) => x.machineName).filter(Boolean).join(pt('plugins.runOn.sep'))
   if (p.runOn.kind === 'machine') return pt('plugins.runOn.machine', { name: p.runOn.machineName ?? '' })
   return pt('plugins.runOn.cloud')
 }

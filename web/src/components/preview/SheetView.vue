@@ -1,13 +1,13 @@
 <script setup lang="ts">
-// 表格视图：CSV / TSV 与 xlsx 共用。行号 + 列号、列号行吸顶、横向滚动、
+// 表格视图：CSV / TSV。行号 + 列号、列号行吸顶、横向滚动、
 // 合并单元格、多工作表页签、截断提示。单元格一律文本插值（不用 v-html，不用库自带的转 HTML）。
-// 只在打开表格类文件时由 FilePreview 动态加载；xlsx 的解析库再按需加载，CSV 不会拉它。
+// 只在打开表格类文件时由 FilePreview 动态加载。
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { locale, t } from '../../i18n'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from '../../util/previewLimits'
 import type { SheetData } from './adapters/table'
 
-type Source = { kind: 'csv'; text: string; name: string; tsv: boolean } | { kind: 'xlsx'; bytes: Uint8Array }
+type Source = { kind: 'csv'; text: string; name: string; tsv: boolean }
 
 const props = defineProps<{ source: Source }>()
 const emit = defineEmits<{ ready: []; failed: [unknown] }>()
@@ -56,16 +56,8 @@ const truncatedText = computed(() => t('preview.sheet.truncated', { rows: fmt(SH
 onMounted(async () => {
   try {
     const src = props.source
-    if (src.kind === 'csv') {
-      const { parseDelimited } = await import('./adapters/csv')
-      sheets.value = [await parseDelimited(src.text, { name: src.name, tsv: src.tsv })]
-    } else {
-      const [{ prepareOoxml }, { parseWorkbook }] = await Promise.all([
-        import('../../util/ooxmlSanitize'),
-        import('./adapters/xlsx'),
-      ])
-      sheets.value = await parseWorkbook(await prepareOoxml(src.bytes, { checkZipLimits: true }))
-    }
+    const { parseDelimited } = await import('./adapters/csv')
+    sheets.value = [await parseDelimited(src.text, { name: src.name, tsv: src.tsv })]
     emit('ready')
   } catch (e) {
     emit('failed', e)

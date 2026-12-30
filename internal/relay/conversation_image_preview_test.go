@@ -113,3 +113,23 @@ func TestFileStatSessionRootNeedsOwnSession(t *testing.T) {
 		})
 	}
 }
+
+func TestFileReadRawMaxBytesForwarding(t *testing.T) {
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "owner", "m-raw", "")
+	a.archiveStore = &conversationFileStore{&localArchiveStore{base: t.TempDir()}}
+	a.onFileReadRequest("owner", wire.FileReadRequest{ReqID: "raw", MachineID: "m-raw", Root: "/w", RelPath: "a.bin", RawMaxBytes: 1234})
+	frames := collectDaemonFrames(dc)
+	if len(frames) != 1 || frames[0].Type != wire.TypeFileReadRequest {
+		t.Fatalf("raw request not routed: %+v", frames)
+	}
+	var got wire.FileReadRequest
+	if frames[0].Decode(&got) != nil || got.RawMaxBytes != 1234 || got.MaxBytes != 1234 {
+		t.Fatalf("raw request fields: %+v", got)
+	}
+	a.onFileReadRequest("owner", wire.FileReadRequest{ReqID: "raw2", MachineID: "m-raw", Root: "/w", RelPath: "a.bin", RawMaxBytes: 60 << 20})
+	frames = collectDaemonFrames(dc)
+	if len(frames) != 1 || frames[0].Decode(&got) != nil || got.RawMaxBytes != wire.MaxAttachmentBytes || got.MaxBytes != wire.MaxAttachmentBytes {
+		t.Fatalf("raw hard limit clamp: %+v", got)
+	}
+}

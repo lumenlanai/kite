@@ -912,6 +912,42 @@
   },
   {
     "owner": "core",
+    "Name": "addon_file_handler_prefs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "The installation a person chose to open one file extension.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_targets.go",
+        "Kind": "merge",
+        "Note": "Startup removes choices whose installation is gone."
+      },
+      {
+        "File": "addon_file_handoff.go",
+        "Kind": "merge",
+        "Note": "The person choosing an app reads, sets and clears their own choices."
+      },
+      {
+        "File": "addon_upgrade.go",
+        "Kind": "merge",
+        "Note": "An update drops choices for extensions it no longer opens."
+      },
+      {
+        "File": "mcp_store.go",
+        "Kind": "merge",
+        "Note": "Account purge locks the choices with the other member rows."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Delete on uninstall, when an update drops the extension and on account purge.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_icons",
     "Class": "direct",
     "Freshness": "",
@@ -948,6 +984,42 @@
   },
   {
     "owner": "core",
+    "Name": "addon_install_targets",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "One row per computer an installation runs on, with that computer's preparation state.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_targets.go",
+        "Kind": "merge",
+        "Note": "Merging or removing a computer moves or deletes its targets."
+      },
+      {
+        "File": "addon_targets.go",
+        "Kind": "read",
+        "Note": "Sweeps find stale, failed and waiting computers across installations."
+      },
+      {
+        "File": "addon_exec.go",
+        "Kind": "merge",
+        "Note": "A computer that lost its package is marked for that installation."
+      },
+      {
+        "File": "addon_lifecycle.go",
+        "Kind": "merge",
+        "Note": "Revocation and location changes update targets with the installation."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Delete with the installation, the computer and on account purge.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_installs",
     "Class": "direct",
     "Freshness": "",
@@ -965,6 +1037,11 @@
         "File": "addon_backfill.go",
         "Kind": "migration",
         "Note": "Insert migrated installations and remove orphaned installations during link repair."
+      },
+      {
+        "File": "addon_targets.go",
+        "Kind": "merge",
+        "Note": "Installations follow their computers when targets change, merge or are removed."
       }
     ],
     "RuntimeColumns": null,

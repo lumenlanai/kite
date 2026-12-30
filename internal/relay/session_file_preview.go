@@ -70,9 +70,6 @@ func (a *App) getSessionFilePreview(c *gin.Context) {
 	// 否则会长出「机器文件里能预览、临时文件里说不支持」这种两处不一致（正是这次要修的）。
 	name := strings.TrimSpace(c.Query("name"))
 	kind, mime := wire.PreviewKindOf(name)
-	if wire.IsOfficePreviewKind(kind) && c.Query("office") != "1" {
-		kind, mime = "", ""
-	}
 	c.JSON(http.StatusOK, gin.H{
 		"url": url, "kind": kind, "mimeType": mime, "lang": wire.GuessLang(name),
 	})

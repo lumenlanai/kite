@@ -457,6 +457,9 @@ func (a *App) removeMachineTx(ctx context.Context, tx *sql.Tx, req machineRemova
 	if err = purgeTerminalInboxMachine(ctx, tx, id); err != nil {
 		return err
 	}
+	if err = removeAddonTargetsForMachineTx(ctx, tx, id); err != nil {
+		return err
+	}
 	for _, stmt := range []struct {
 		query string
 		args  []any

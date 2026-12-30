@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -38,6 +39,7 @@ func init() {
 		CrossCut: []dbpolicy.CrossRef{
 			{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."},
 			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Insert migrated installations and remove orphaned installations during link repair."},
+			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Installations follow their computers when targets change, merge or are removed."},
 		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
@@ -55,6 +57,28 @@ func init() {
 		Retention: "Keep views referenced by an installation; sweep unreferenced views after 24 hours.",
 		CrossCut: []dbpolicy.CrossRef{
 			{File: "addon_store.go", Kind: dbpolicy.CrossMerge, Note: "Application view files are added or refreshed in the installation transaction."},
+		},
+	})
+	dbpolicy.Register(dbpolicy.Table{
+		Name: "addon_install_targets", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+		Note:      "One row per computer an installation runs on, with that computer's preparation state.",
+		Retention: "Delete with the installation, the computer and on account purge.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Merging or removing a computer moves or deletes its targets."},
+			{File: "addon_targets.go", Kind: dbpolicy.CrossRead, Note: "Sweeps find stale, failed and waiting computers across installations."},
+			{File: "addon_exec.go", Kind: dbpolicy.CrossMerge, Note: "A computer that lost its package is marked for that installation."},
+			{File: "addon_lifecycle.go", Kind: dbpolicy.CrossMerge, Note: "Revocation and location changes update targets with the installation."},
+		},
+	})
+	dbpolicy.Register(dbpolicy.Table{
+		Name: "addon_file_handler_prefs", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+		Note:      "The installation a person chose to open one file extension.",
+		Retention: "Delete on uninstall, when an update drops the extension and on account purge.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Startup removes choices whose installation is gone."},
+			{File: "addon_file_handoff.go", Kind: dbpolicy.CrossMerge, Note: "The person choosing an app reads, sets and clears their own choices."},
+			{File: "addon_upgrade.go", Kind: dbpolicy.CrossMerge, Note: "An update drops choices for extensions it no longer opens."},
+			{File: "mcp_store.go", Kind: dbpolicy.CrossMerge, Note: "Account purge locks the choices with the other member rows."},
 		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
@@ -78,6 +102,8 @@ type addonInstall struct {
 	MissingTools, IgnoredTools, AvailableDiff                      json.RawMessage
 	AppViewsJSON                                                   json.RawMessage
 	PendingSinceMS                                                 sql.NullInt64
+	RunAllMachines                                                 bool
+	PendingCandidateJSON                                           []byte
 	CreatedAtMS, UpdatedAtMS                                       int64
 }
 
@@ -101,17 +127,22 @@ type addonPrefixKey struct {
 }
 
 type addonStore struct {
-	db              *sql.DB
-	loadErr         error
-	mu              sync.RWMutex
-	claims          map[addonPrefixKey]addon.PrefixConflict
-	prefixes        map[string]int
-	catalog         addonCatalog
-	download        *http.Client
-	directory       addonDirectoryCheck
-	cards           map[addonCardCacheKey]addonCardCacheEntry
-	pendingUpgrades cache.Pending[string, addonCandidate]
-	defaultLoads    cache.Pending[string, struct{}]
+	db           *sql.DB
+	loadErr      error
+	mu           sync.RWMutex
+	claims       map[addonPrefixKey]addon.PrefixConflict
+	prefixes     map[string]int
+	catalog      addonCatalog
+	download     *http.Client
+	directory    addonDirectoryCheck
+	cards        map[addonCardCacheKey]addonCardCacheEntry
+	defaultLoads cache.Pending[string, struct{}]
+	// cloudPreparing marks update requests to the runner that are under way.
+	cloudPreparing cache.Pending[string, struct{}]
+	// targetsStarted is set once the startup reconciliation of targets succeeded.
+	targetsStarted atomic.Bool
+	targetsMu      sync.Mutex
+	installLocks   cache.Pending[string, *sync.Mutex] // by install id
 
 	// retries holds the automatic retry backoff per install. It lives only in
 	// memory: after a restart every recoverable install is due at once.
@@ -304,7 +335,7 @@ func (s *addonStore) release(key addonPrefixKey, installID string) {
 const addonInstallColumns = `id, scope, scope_id, name, tool_prefix, version, source, origin, manifest_sha256,
 	manifest_json, artifacts_json, run_kind, run_machine_id, state, code, missing_tools, ignored_tools,
 	pending_version, pending_since_ms, prepare_id, available_version, available_diff, installed_by,
-	created_at_ms, updated_at_ms, app_views_json`
+	created_at_ms, updated_at_ms, app_views_json, run_all_machines, pending_candidate_json`
 
 func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, error) {
 	return scanAddonInstall(s.db.QueryRowContext(ctx, "SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=?", id))
@@ -316,7 +347,8 @@ func scanAddonInstall(row interface{ Scan(...any) error }) (addonInstall, error)
 	err := row.Scan(&a.ID, &a.Scope, &a.ScopeID, &a.Name, &a.ToolPrefix, &a.Version, &a.Source,
 		&a.Origin, &a.ManifestSHA256, &a.ManifestJSON, &a.ArtifactsJSON, &a.RunKind, &a.RunMachineID,
 		&a.State, &a.Code, &missingTools, &ignoredTools, &a.PendingVersion, &a.PendingSinceMS,
-		&a.PrepareID, &a.AvailableVersion, &availableDiff, &a.InstalledBy, &a.CreatedAtMS, &a.UpdatedAtMS, &appViews)
+		&a.PrepareID, &a.AvailableVersion, &availableDiff, &a.InstalledBy, &a.CreatedAtMS, &a.UpdatedAtMS, &appViews,
+		&a.RunAllMachines, &a.PendingCandidateJSON)
 	a.MissingTools, a.IgnoredTools, a.AvailableDiff, a.AppViewsJSON = missingTools, ignoredTools, availableDiff, appViews
 	return a, err
 }
@@ -333,11 +365,11 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 	}
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
-		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
 		a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID, a.State, a.Code, a.MissingTools, a.IgnoredTools,
 		a.PendingVersion, a.PendingSinceMS, a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.InstalledBy,
-		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON)
+		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON, a.RunAllMachines, nullableJSON(a.PendingCandidateJSON))
 	if err != nil {
 		return err
 	}
@@ -350,7 +382,10 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 	return tx.Commit()
 }
 
-var errAddonInstallChanged = errors.New("plugin installation changed")
+var (
+	errAddonInstallChanged = errors.New("plugin installation changed")
+	errAddonInstallFlipped = errors.New("plugin version already took over")
+)
 
 // updateInstall updates mutable lifecycle fields and any linked rows atomically.
 func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdatedAtMS int64, linked func(*sql.Tx) error) error {
@@ -359,14 +394,51 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := writeAddonInstall(ctx, tx, a, ifUpdatedAtMS, linked); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// updateLockedInstall writes next over the row as it is once locked. merge sees
+// that row, refuses a write it no longer wants and carries over what others
+// changed.
+func (s *addonStore) updateLockedInstall(ctx context.Context, next addonInstall,
+	merge func(current addonInstall, next *addonInstall) error, linked func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := scanAddonInstall(tx.QueryRowContext(ctx,
+		"SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=? FOR UPDATE", next.ID))
+	if err != nil {
+		return err
+	}
+	if err := merge(current, &next); err != nil {
+		return err
+	}
+	if err := writeAddonInstall(ctx, tx, next, current.UpdatedAtMS, linked); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeAddonInstall(ctx context.Context, tx *sql.Tx, a addonInstall, ifUpdatedAtMS int64, linked func(*sql.Tx) error) error {
 	a.UpdatedAtMS = max(a.UpdatedAtMS, ifUpdatedAtMS+1)
+	if !a.PendingVersion.Valid {
+		// A candidate and its clock live only while their update does.
+		a.PendingCandidateJSON, a.PendingSinceMS = nil, sql.NullInt64{}
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE addon_installs SET
 		tool_prefix=?, version=?, manifest_sha256=?, manifest_json=?, artifacts_json=?, run_kind=?, run_machine_id=?,
 		state=?, code=?, missing_tools=?, ignored_tools=?, pending_version=?, pending_since_ms=?,
-		prepare_id=?, available_version=?, available_diff=?, updated_at_ms=?, app_views_json=? WHERE id=? AND updated_at_ms=?`,
+		prepare_id=?, available_version=?, available_diff=?, updated_at_ms=?, app_views_json=?,
+		run_all_machines=?, pending_candidate_json=? WHERE id=? AND updated_at_ms=?`,
 		a.ToolPrefix, a.Version, a.ManifestSHA256, a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID,
 		a.State, a.Code, a.MissingTools, a.IgnoredTools, a.PendingVersion, a.PendingSinceMS,
-		a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.UpdatedAtMS, a.AppViewsJSON, a.ID, ifUpdatedAtMS)
+		a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.UpdatedAtMS, a.AppViewsJSON,
+		a.RunAllMachines, nullableJSON(a.PendingCandidateJSON), a.ID, ifUpdatedAtMS)
 	if err != nil {
 		return err
 	}
@@ -376,44 +448,53 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 		return errAddonInstallChanged
 	}
 	if linked != nil {
-		if err := linked(tx); err != nil {
-			return err
-		}
+		return linked(tx)
 	}
-	return tx.Commit()
+	return nil
 }
 
-func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked func(*sql.Tx) error) error {
+// deleteInstall also removes the installation's targets and file choices and
+// returns the computers that held one.
+func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked func(*sql.Tx) error) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `DELETE FROM addon_installs WHERE id=? AND scope=? AND scope_id=? AND tool_prefix=?`,
 		a.ID, a.Scope, a.ScopeID, a.ToolPrefix)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if affected == 0 {
-		return sql.ErrNoRows
+		return nil, sql.ErrNoRows
+	}
+	machines, err := targetMachinesTx(ctx, tx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, query := range []string{"DELETE FROM addon_install_targets WHERE install_id=?", "DELETE FROM addon_file_handler_prefs WHERE install_id=?"} {
+		if _, err := tx.ExecContext(ctx, query, a.ID); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE install_id=?", a.ID); err != nil {
-		return err
+		return nil, err
 	}
 	if linked != nil {
 		if err := linked(tx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
 	s.release(addonPrefixKey{scope: a.Scope, scopeID: a.ScopeID, prefix: a.ToolPrefix}, a.ID)
-	return nil
+	return machines, nil
 }
 
 func (s *addonStore) getRevocation(ctx context.Context, name, version string) (addonRevocation, error) {
@@ -476,13 +557,19 @@ func (s *addonStore) sweepIcons(ctx context.Context, now time.Time) error {
 
 func deleteOwnerAddonInstalls(ctx context.Context, tx *sql.Tx, owner string) ([]addonInstall, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT "+addonInstallColumns+
-		" FROM addon_installs WHERE scope='user' AND scope_id=? FOR UPDATE", owner)
+		" FROM addon_installs WHERE scope='user' AND scope_id=? ORDER BY id FOR UPDATE", owner)
 	installs, err := mcpRows(rows, err, scanAddonInstall)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE owner=?", owner); err != nil {
-		return nil, err
+	for _, query := range []string{
+		"DELETE t FROM addon_install_targets t JOIN addon_installs i ON i.id=t.install_id WHERE i.scope='user' AND i.scope_id=?",
+		"DELETE FROM addon_file_handler_prefs WHERE owner=?",
+		"DELETE FROM addon_app_state WHERE owner=?",
+	} {
+		if _, err = tx.ExecContext(ctx, query, owner); err != nil {
+			return nil, err
+		}
 	}
 	_, err = tx.ExecContext(ctx, "DELETE FROM addon_installs WHERE scope='user' AND scope_id=?", owner)
 	return installs, err
@@ -496,6 +583,15 @@ func (s *addonStore) installedNamed(ctx context.Context, scope wire.MCPSource, s
 func (s *addonStore) listScope(ctx context.Context, scope wire.MCPSource, scopeID string) ([]addonInstall, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
 		" FROM addon_installs WHERE scope=? AND scope_id=? ORDER BY name,id", scope, scopeID)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+// listActiveFileHandlers returns active installations a member may use as file
+// processors: official packages and packages the member explicitly installed.
+func (s *addonStore) listActiveFileHandlers(ctx context.Context, owner string) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
+		" FROM addon_installs WHERE state='active' AND scope='user' AND scope_id=?"+
+		" ORDER BY created_at_ms DESC, id ASC", owner)
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
@@ -541,8 +637,9 @@ func (s *addonStore) listRevoked(ctx context.Context) ([]addonInstall, error) {
 
 func (s *addonStore) listTimedOut(ctx context.Context, cutoff int64) ([]addonInstall, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
-		WHERE (state='installing' AND (prepare_id IS NOT NULL OR COALESCE(code,'')<>'mcp_binding_required')
-			AND updated_at_ms<=?) OR pending_since_ms<=?
+		WHERE ((state='installing' AND (prepare_id IS NOT NULL OR COALESCE(code,'') NOT IN ('mcp_binding_required','waiting_machine'))
+			AND updated_at_ms<=?) OR pending_since_ms<=?)
+			AND NOT EXISTS (SELECT 1 FROM addon_install_targets t WHERE t.install_id=addon_installs.id)
 		ORDER BY updated_at_ms,id LIMIT 100`, cutoff, cutoff)
 	return mcpRows(rows, err, scanAddonInstall)
 }
@@ -593,8 +690,11 @@ func (s *addonStore) listHeldInstalls(ctx context.Context, machine string) ([]ad
 			" FROM addon_installs WHERE run_kind='cloud' ORDER BY updated_at_ms,id")
 		return mcpRows(rows, err, scanAddonInstall)
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
-		" FROM addon_installs WHERE run_kind='machine' AND run_machine_id=? ORDER BY updated_at_ms,id", machine)
+	// Installs with targets are held where a target says; the rest where their row says.
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i WHERE i.run_kind='machine' AND
+		(EXISTS (SELECT 1 FROM addon_install_targets t WHERE t.install_id=i.id AND t.machine_id=?)
+		 OR i.run_machine_id=? AND NOT EXISTS (SELECT 1 FROM addon_install_targets t WHERE t.install_id=i.id))
+		ORDER BY i.updated_at_ms,i.id`, machine, machine)
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
@@ -626,6 +726,14 @@ func (s *addonStore) acceptIndexFloor(ctx context.Context, generatedAtMS int64, 
 	}
 	affected, err := res.RowsAffected()
 	return affected == 1, err
+}
+
+// nullableJSON stores an absent document as NULL, not as an empty one.
+func nullableJSON(raw []byte) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return raw
 }
 
 func (install addonInstall) appViews() []appViewRecord {
@@ -839,3 +947,35 @@ func (s *addonStore) localAddonPackages(ctx context.Context, machine string) ([]
 	}
 	return out, nil
 }
+
+// chooseFileHandler records owner's handler for ext.
+func (s *addonStore) chooseFileHandler(ctx context.Context, owner, installID, ext string) error {
+	// The row is locked and judged again, so an uninstall, a pause or an update
+	// in between cannot leave a choice it no longer allows.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := scanAddonInstall(tx.QueryRowContext(ctx,
+		"SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=? FOR UPDATE", installID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return addonProblem{Code: "not_found"}
+	} else if err != nil {
+		return err
+	}
+	if !addonOpensExtension(current, ext) {
+		return addonProblem{Code: "mcp_input_invalid", Field: "extension"}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO addon_file_handler_prefs (owner, ext, install_id, updated_at_ms) VALUES (?,?,?,?)
+		ON DUPLICATE KEY UPDATE install_id=VALUES(install_id), updated_at_ms=VALUES(updated_at_ms)`,
+		owner, ext, installID, mcpNow()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// addonOwnerTargetsLock is the per-computer step of purging an account, taken in
+// that transaction's lock order.
+const addonOwnerTargetsLock = `SELECT t.machine_id FROM addon_install_targets t JOIN addon_installs i ON i.id=t.install_id
+	WHERE i.scope='user' AND i.scope_id=? ORDER BY t.install_id,t.machine_id FOR UPDATE`

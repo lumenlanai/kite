@@ -1,4 +1,4 @@
-// 表格视图的数据形状：CSV 与 xlsx 两个适配层都产出它，SheetView 只认这一种。
+// 表格视图的数据形状：CSV 适配层产出它，SheetView 只认这一种。
 export interface SheetMerge {
   /** 左上角（0 起的行、列）与跨度。 */
   r: number

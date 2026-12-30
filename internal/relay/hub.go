@@ -947,11 +947,3 @@ func (h *Hub) DaemonSupportsAgentRuntime(machineID string) bool {
 	c, ok := h.daemons[machineID]
 	return ok && c.agentRuntimeCap
 }
-
-// DaemonSupportsFileReadExtract is scoped to the currently authenticated connection.
-func (h *Hub) DaemonSupportsFileReadExtract(machineID string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	c, ok := h.daemons[machineID]
-	return ok && c.fileReadExtractCap
-}

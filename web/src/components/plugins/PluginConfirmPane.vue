@@ -9,7 +9,7 @@ import { isContentUpdate, pluginsApi, PluginUpdateChangedError, upgradeDiffLines
 import { effectText } from './dependency'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
-import PluginRunPicker from './PluginRunPicker.vue'
+import PluginRunPicker, { type RunChoice } from './PluginRunPicker.vue'
 import { failureText, pname, pt } from './pluginText'
 import { pluginSay } from './pluginToast'
 
@@ -23,12 +23,20 @@ const diff = computed(() => upgradeDiffLines(p.value))
 const hasDiff = computed(() => diff.value.length > 0 || !!p.value.availableDiff?.connectChanged)
 /** 办了以后会缺能力的应用。 */
 const affected = computed(() => (props.kind === 'upgrade' ? p.value.availableDiff?.affectedApps : props.kind === 'runOn' ? [] : p.value.usedBy) ?? [])
+/** 处理文件的应用可以装在多台电脑上。 */
+const multi = computed(() => !!p.value.permissions.multiMachine && !p.value.fromMachineId)
 /** 这个插件能选的运行位置（云端 / 电脑）；接口没给时两种都列。从文件夹装的只能回原来那台电脑。 */
-const options = computed<('cloud' | 'machine')[]>(() => { if (p.value.fromMachineId) return ['machine']; const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'); return o.length ? o : ['cloud', 'machine'] })
+const options = computed<RunChoice[]>(() => {
+  if (p.value.fromMachineId) return ['machine']
+  const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine')
+  if (multi.value && o.includes('machine')) return [...(p.value.source === 'official' && p.value.scope === 'user' ? ['all' as const] : []), 'machine', ...o.filter((k) => k === 'cloud')]
+  return o.length ? o : ['cloud', 'machine']
+})
 const machines = ref<PluginMachine[]>([])
-const runKind = ref<'cloud' | 'machine'>(p.value.fromMachineId || p.value.runOn.kind === 'machine' ? 'machine' : 'cloud')
+const runKind = ref<RunChoice>(p.value.runOn.allMachines ? 'all' : p.value.fromMachineId || p.value.runOn.kind === 'machine' ? 'machine' : 'cloud')
 /** 选中的电脑编号。 */
 const machine = ref(p.value.fromMachineId ? '' : p.value.runOn.machineId ?? '')
+const picked = ref<string[]>([...(p.value.runOn.machineIds ?? [])])
 const busy = ref(false)
 const failed = ref('')
 
@@ -48,7 +56,17 @@ const title = computed(() => {
   if (props.kind === 'disable') return pt('plugins.confirm.disableTitle', { name: name.value })
   return pt(`plugins.confirm.${verb.value}Title`, { name: name.value })
 })
-const unchanged = computed(() => props.kind === 'runOn' && runKind.value === p.value.runOn.kind && (runKind.value === 'cloud' || machine.value === p.value.runOn.machineId))
+const unchanged = computed(() => {
+  if (props.kind !== 'runOn') return false
+  const on = p.value.runOn
+  if (runKind.value === 'all') return !!on.allMachines
+  if (runKind.value !== on.kind || on.allMachines) return false
+  if (runKind.value === 'cloud') return true
+  if (!multi.value) return machine.value === on.machineId
+  const now = on.machineIds ?? []
+  return picked.value.length === now.length && picked.value.every((id) => now.includes(id))
+})
+const noMachine = computed(() => (runKind.value === 'all' && !machines.value.length) || (runKind.value === 'machine' && (multi.value ? !picked.value.length : !machine.value)))
 
 async function confirm() {
   if (busy.value) return
@@ -59,7 +77,10 @@ async function confirm() {
     else if (props.kind === 'disable') emit('done', 'disable', await pluginsApi.setState(p.value.installId, 'disabled'))
     else if (props.kind === 'upgrade') emit('done', 'upgrade', await pluginsApi.upgrade(p.value))
     else {
-      const to: PluginRunOn = runKind.value === 'machine' ? { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name } : { kind: 'cloud' }
+      const to: PluginRunOn = runKind.value === 'cloud' ? { kind: 'cloud' }
+        : runKind.value === 'all' ? { kind: 'machine', allMachines: true }
+          : multi.value ? { kind: 'machine', machineIds: picked.value }
+            : { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name }
       emit('done', 'runOn', await pluginsApi.setState(p.value.installId, 'active', to))
     }
   } catch (e) {
@@ -95,7 +116,7 @@ async function confirm() {
       </ul>
     </template>
     <template v-else>
-      <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="options" :machines="machines" />
+      <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" v-model:picked="picked" :multi="multi" :options="options" :machines="machines" />
       <p class="pcp-p pcp-faint">{{ pt('plugins.confirm.runOnBody') }}</p>
     </template>
     <section v-if="affected.length" data-testid="plugin-affected">
@@ -108,7 +129,7 @@ async function confirm() {
   <PluginFoot>
     <span v-if="failed" class="pf-msg bad" role="alert">{{ failed }}</span>
     <button
-      type="button" :class="kind === 'uninstall' ? 'danger' : 'primary'" :disabled="busy || unchanged || (kind === 'runOn' && runKind === 'machine' && !machine)" data-testid="plugin-confirm-go"
+      type="button" :class="kind === 'uninstall' ? 'danger' : 'primary'" :disabled="busy || unchanged || (kind === 'runOn' && noMachine)" data-testid="plugin-confirm-go"
       @click="confirm"
     >{{ kind === 'uninstall' ? pt(`plugins.act.${verb}`) : kind === 'upgrade' ? pt('plugins.act.upgrade') : kind === 'disable' ? pt('plugins.act.disable') : pt('plugins.form.save') }}</button>
   </PluginFoot>

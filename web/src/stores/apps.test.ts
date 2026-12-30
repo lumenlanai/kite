@@ -54,3 +54,35 @@ it('旧 load 返回时不覆盖更新的 setPlugins(fresh)', async () => {
   expect(list).toHaveBeenCalledTimes(1)
   expect(store.apps.map((a) => a.name)).toEqual(['fresh'])
 })
+
+const viewer = (installId: string, createdAtMs: number, source = 'third_party'): PluginView => {
+  const p = app(installId)
+  return { ...p, installId, source: source as never, createdAtMs, app: { ...p.app!, fileHandlers: [{ view: 'main', extensions: ['.docx'], maxBytes: 8, extractTool: 'x' }] } }
+}
+
+it('处理器：最新安装的优先、再按安装号；插件页刷新列表后仍按账号保存的选择', async () => {
+  const prefs = vi.spyOn(pluginsApi, 'fileHandlerPreferences').mockResolvedValue([{ extension: '.docx', installId: 'ad_a' }])
+  const store = useAppsStore()
+  store.setPlugins([viewer('ad_a', 1), viewer('ad_c', 5), viewer('ad_b', 5)])
+  expect(store.handlersForExt('docx').map((h) => h.app.installId)).toEqual(['ad_b', 'ad_c', 'ad_a'])
+  expect(prefs).not.toHaveBeenCalled()
+  await store.loadPreferences()
+  expect(store.handlerForExt('docx')?.app.installId).toBe('ad_a')
+})
+
+it('选定没存上就退回原来的；存之前发出的读取不盖掉新选择', async () => {
+  let release!: (v: { extension: string; installId: string }[]) => void
+  vi.spyOn(pluginsApi, 'fileHandlerPreferences').mockReturnValueOnce(new Promise((go) => { release = go }))
+  const set = vi.spyOn(pluginsApi, 'setFileHandlerPreference').mockResolvedValueOnce(undefined as never).mockRejectedValueOnce(new Error('offline'))
+  const store = useAppsStore()
+  store.setPlugins([viewer('ad_a', 1), viewer('ad_b', 2)])
+  const stale = store.loadPreferences()
+  store.setHandlerForExt('docx', 'ad_a')
+  release([{ extension: '.docx', installId: 'ad_b' }])
+  await stale
+  expect(store.handlerForExt('docx')?.app.installId).toBe('ad_a')
+  store.setHandlerForExt('docx', 'ad_b')
+  await flushPromises()
+  expect(set).toHaveBeenCalledTimes(2)
+  expect(store.handlerForExt('docx')?.app.installId).toBe('ad_a')
+})

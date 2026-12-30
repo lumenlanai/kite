@@ -16,6 +16,7 @@ import { appsLink, pluginsLink } from '../components/plugins/pluginsLink'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
+import AppFileView from '../components/preview/AppFileView.vue'
 import AppNotReady from '../apps/AppNotReady.vue'
 import PhoneOpsConnect from '../apps/PhoneOpsConnect.vue'
 import { consoleOpensHere, isMobileKept } from '../util/mobileHandoff'
@@ -52,6 +53,10 @@ const opened = ref(false)
 const asking = ref(false)
 const src = ref('')
 const frameKey = ref(0)
+const localFile = ref<{ view: string; name: string; bytes: Uint8Array; maxBytes: number; mimeType?: string } | null>(null)
+const localFileError = ref('')
+const localFilePermanent = ref(false)
+const localRetry = ref(0)
 const frameEl = ref<HTMLIFrameElement | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
 const ready = ref(false)
@@ -84,11 +89,36 @@ const hostOpen = useHostOpen({
   app: () => app.value && { installId: app.value.installId, name: app.value.plugin.name, title: app.value.title, canOpen: app.value.plugin.app?.canOpen ?? [] },
 })
 
+function localFailureText(code: string): string {
+  if (code === 'host_outdated') return t('preview.err.hostOutdated')
+  if (code === 'timeout') return t('preview.err.timeout')
+  if (code === 'ooxml_encrypted' || code === 'encrypted' || code === 'encrypted_file') return t('preview.err.encrypted')
+  if (code === 'ooxml_unsafe_archive' || code === 'ooxml_external_link_or_macro' || code === 'unsafe_archive' || code === 'external_link_or_macro') return t('preview.err.unsafeArchive')
+  return t('preview.state.failed')
+}
+function onLocalFailed(code: string) {
+  localFileError.value = localFailureText(code)
+  localFilePermanent.value = ['ooxml_encrypted', 'encrypted', 'encrypted_file', 'ooxml_unsafe_archive', 'ooxml_external_link_or_macro', 'unsafe_archive', 'external_link_or_macro', 'corrupt_file'].includes(code)
+}
+function retryLocal() {
+  localFileError.value = ''
+  localFilePermanent.value = false
+  localRetry.value++
+}
+function closeLocal() {
+  localFile.value = null
+  localFileError.value = ''
+  localFilePermanent.value = false
+}
+
 function teardown() {
   bridge?.dispose()
   bridge = null
   ready.value = false
   src.value = ''
+  localFile.value = null
+  localFileError.value = ''
+  localFilePermanent.value = false
   card.value = null
   stopCardPolls()
   runs.clear()
@@ -241,6 +271,21 @@ function attach(el: HTMLIFrameElement | null) {
     policyOff: hostOpen.policyOff,
     errorText,
     onStatus,
+    fileHandlers: a.plugin.app?.fileHandlers ?? [],
+    onOpenLocal: (file) => {
+      const dot = file.name.lastIndexOf('.')
+      const ext = dot > 0 ? file.name.slice(dot).toLowerCase() : ''
+      const handler = (a.plugin.app?.fileHandlers ?? []).find((item) => item.view === file.view && ext !== '' && item.extensions.some((e) => e.toLowerCase() === ext))
+      if (!handler) return
+      localFileError.value = ''
+      localFilePermanent.value = false
+      localRetry.value = 0
+      localFile.value = {
+        view: file.view, name: file.name, bytes: new Uint8Array(file.buffer),
+        maxBytes: Math.min(handler.maxBytes, 50 << 20),
+        ...(file.mimeType ? { mimeType: file.mimeType } : {}),
+      }
+    },
   })
 }
 watch(frameEl, (el) => attach(el), { flush: 'post' })
@@ -381,6 +426,30 @@ const notice = computed(() => {
           sandbox="allow-scripts" referrerpolicy="no-referrer" :inert="card && !card.answered ? true : undefined" data-testid="app-frame"
         ></iframe>
         <div v-if="!ready" class="ah-loading" role="status">{{ t('apps.loading') }}</div>
+        <div v-if="localFile" class="ah-local" data-testid="app-local-file">
+          <div class="ah-local-head">
+            <b>{{ localFile.name }}</b>
+            <button type="button" class="wb-btn" data-testid="app-local-close" @click="closeLocal">{{ t('preview.close') }}</button>
+          </div>
+          <template v-if="localFileError">
+            <div class="ah-local-fallback" role="alert" data-testid="app-local-error">
+              <p>{{ localFileError }}</p>
+              <button v-if="!localFilePermanent" type="button" class="wb-btn" data-testid="app-local-retry" @click="retryLocal">{{ t('preview.retry') }}</button>
+            </div>
+          </template>
+          <AppFileView
+            v-else
+            :key="`${localFile.view}:${localFile.name}:${localRetry}`"
+            :install-id="app?.installId ?? ''"
+            :view="localFile.view"
+            :name="localFile.name"
+            :bytes="localFile.bytes"
+            :max-bytes="localFile.maxBytes"
+            :mime-type="localFile.mimeType"
+            :file-handlers="app?.plugin.app?.fileHandlers ?? []"
+            @failed="onLocalFailed"
+          />
+        </div>
         <AppConfirmLayer v-if="card && !card.answered" :key="card.decision.callId" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
       </div>
     </template>
@@ -398,6 +467,10 @@ const notice = computed(() => {
 .ah-third { flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; padding: 0 16px; border-bottom: 1px solid var(--line-2); background: var(--paper-3); color: var(--ink-2); font-size: 12px; }
 .ah-third .wb-ico { width: 12px; height: 12px; }
 .ah-stage { position: relative; flex: 1 1 auto; min-height: 0; }
+.ah-local { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; min-height: 0; background: var(--paper); }
+.ah-local-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line-2); font-size: 13px; }
+.ah-local > :last-child { flex: 1 1 auto; min-height: 0; }
+.ah-local-fallback { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--ink-2); font-size: 13px; text-align: center; }
 .ah-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--paper); }
 .ah-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink-faint); font-size: 13px; background: var(--paper); pointer-events: none; }
 .ah-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; height: 100%; color: var(--ink-2); text-align: center; }

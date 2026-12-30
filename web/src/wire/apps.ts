@@ -215,5 +215,9 @@ export const APP_RPC_METHODS = {
   navigate: 'kite/navigate',
   back: 'kite/back',
   hostOpen: 'kite/host.open',
+  fileLoad: 'kite/file.load',
+  fileReady: 'kite/file.ready',
+  fileFailed: 'kite/file.failed',
+  fileOpenLocal: 'kite/file.openLocal',
   port: 'kite/port',
 } as const

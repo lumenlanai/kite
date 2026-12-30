@@ -2561,7 +2561,6 @@ export interface FileOpResult {
 /** 在线预览读请求。 */
 export interface FileReadRequest {
   sessionId?: string
-  extract?: boolean
   reqId: string
   machineId: string
   root: string
@@ -2575,8 +2574,8 @@ export interface FileReadRequest {
   forceUpload?: boolean
   /** 这次预览能接受的最大字节数：文件更大时新版 daemon 直接回 file_transfer_too_large、不上传。 */
   maxBytes?: number
-  /** 网页认得 docx / xlsx / pptx：带上它 daemon 才把这三种当富预览类型回 kind，否则照旧回 binary。 */
-  officeKinds?: boolean
+  /** 按文件处理应用的上限取原始字节（≤ 50 MiB）：不按内置类型短路成 binary。 */
+  rawMaxBytes?: number
 }
 
 /**
@@ -2585,7 +2584,7 @@ export interface FileReadRequest {
  * video/audio 是媒体在线播放：与前三类不同，它们不把字节取回网页再渲染，而是把对象存储的预签名地址
  * 直接交给 <video>/<audio> 边下边播（可拖进度条）。这类响应恒走旁路、contentB64 恒空，见 mediaPreviewUrl。
  */
-export type FilePreviewKind = 'image' | 'pdf' | 'html' | 'video' | 'audio' | 'docx' | 'xlsx' | 'pptx'
+export type FilePreviewKind = 'image' | 'pdf' | 'html' | 'video' | 'audio'
 
 /**
  * 在线预览读响应：contentB64 是文件原始字节 base64（文本 / 富预览小文件 ≤1MB 内联）；binary=true 表示
@@ -2595,9 +2594,6 @@ export type FilePreviewKind = 'image' | 'pdf' | 'html' | 'video' | 'audio' | 'do
  * mode/ref/getUrl 非空（镜像 FileGetResponse），凭 getUrl/ref 直取字节，不占 JSON 帧。
  */
 export interface FileReadResponse {
-  extracted?: boolean
-  textSize?: number
-  textTruncated?: boolean
   reqId: string
   machineId?: string
   status: 'ok' | 'error'

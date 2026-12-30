@@ -250,7 +250,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.mcpServicesCap = wire.HasCap(hello.Caps, wire.CapMCPServicesV1)
 	conn.conversationToolsCap = wire.HasCap(hello.Caps, wire.CapConversationToolsV1)
 	conn.mcpEgressCap = wire.HasCap(hello.Caps, wire.CapMCPEgress)
-	conn.fileReadExtractCap = wire.HasCap(hello.Caps, wire.CapFileReadExtract)
 	conn.recordAddonHost(hello)
 	conn.cachePutTaggingCap = wire.HasCap(hello.Caps, wire.CapCachePutTagging)
 	conn.termComposeCap = wire.HasCap(hello.Caps, wire.CapTermCompose)

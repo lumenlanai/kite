@@ -103,6 +103,16 @@ type addonDispatch struct {
 	meta       map[string]any
 	timeout    int
 	en         bool
+	// file carries the single input file of an extractTool call.
+	file            *wire.AddonFile
+	fileHandler     bool
+	fileSize        *int64
+	fileOffset      int64
+	fileResultLimit int
+	invokeReqID     string
+	// targetMachineID is the computer this call goes to when the plugin runs
+	// on several; the row's run_machine_id only names the primary one.
+	targetMachineID string
 }
 
 // addonAttempt is how one sending went. refused means the service did not
@@ -114,8 +124,33 @@ type addonAttempt struct {
 }
 
 func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential mcpCredential, binding mcpBinding) addonAttempt {
+	if d.invokeReqID == "" {
+		d.invokeReqID = uuid.NewString()
+	}
 	if err := a.admitRecipient(ctx, d.install, d.manifest, binding); err != nil {
 		return addonAttempt{err: err}
+	}
+	if d.file == nil {
+		file, matched, err := a.prepareAddonToolFile(ctx, &d)
+		if err != nil {
+			return addonAttempt{err: err}
+		}
+		if matched {
+			d.file, d.fileHandler = file, true
+			if in, err := parseAddonExtractArgs(d.args); err == nil {
+				d.fileOffset = in.Offset
+			}
+		}
+	}
+	if d.install.multiTarget() {
+		if d.targetMachineID == "" {
+			target, err := a.resolveAddonTarget(ctx, d.install, "", d.file != nil)
+			if err != nil {
+				return addonAttempt{err: err}
+			}
+			d.targetMachineID = target
+		}
+		d.install.RunMachineID = mcpNullableString(d.targetMachineID) // this copy only
 	}
 	var out addonAttempt
 	var content json.RawMessage
@@ -157,6 +192,18 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 		}
 	}
 	out.safe, out.err = formatAddonResult(content, addOnLabelFor(d.manifest.DisplayName, groupLocale(d.en)), d.definition.Risk, d.en, cut, credential)
+	if d.fileHandler && len(out.safe) > 0 {
+		limit := addonExtractResultMaxBytes
+		if d.fileResultLimit > 0 && d.fileResultLimit < limit {
+			limit = d.fileResultLimit
+		}
+		out.safe = boundAddonExtractResult(out.safe, d.en, limit, d.fileOffset)
+		var problem addonProblem
+		if errors.As(out.err, &problem) && problem.said != "" {
+			problem.said = string(out.safe)
+			out.err = problem
+		}
+	}
 	out.err = relayForwarded(d, out.err)
 	var problem addonProblem
 	out.definite = errors.As(out.err, &problem) && problem.Code == "credential_rejected"
@@ -219,13 +266,26 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 		}
 		defer clear(secrets)
 	}
+	reqID := d.invokeReqID
+	if reqID == "" {
+		if d.file != nil && d.call.ID != "" {
+			reqID = d.call.ID
+		} else {
+			reqID = uuid.NewString()
+		}
+	}
 	invoke := wire.AddonInvoke{
-		ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, PackageSha256: installPackageSHA(install, a.addonPlatform(install)),
-		Server: d.definition.Server, Tool: d.tool, Arguments: d.args, Meta: metaJSON, TimeoutMs: d.timeout * 1000,
+		ReqID: reqID, InstallID: install.ID, Version: install.Version, PackageSha256: installPackageSHA(install, a.addonPlatform(install)),
+		Server: d.definition.Server, Tool: d.tool, Arguments: d.args, Meta: metaJSON, TimeoutMs: d.timeout * 1000, File: d.file,
 	}
 	if install.RunKind == "machine" {
 		invoke.Fetch = grant
-		return a.addonInvokeDaemon(localCtx, install, binding, d.definition.Risk, invoke, secrets, token)
+		onFileSize := func(size int64) {
+			if d.fileSize != nil && size > 0 {
+				*d.fileSize = size
+			}
+		}
+		return a.addonInvokeDaemon(localCtx, install, binding, d.definition.Risk, invoke, secrets, token, onFileSize)
 	}
 	var fetch *addonRunnerFetch
 	start := time.Now()
@@ -264,6 +324,9 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 			return nil, false, callErr
 		}
 		return nil, false, addonCallInterrupted(d.definition.Risk)
+	}
+	if d.fileSize != nil && reply.Result.FileSize > 0 {
+		*d.fileSize = reply.Result.FileSize
 	}
 	content, err := addonResult(reply.Result, d.definition.Risk)
 	return content, fetch != nil && reply.Result.CredentialRejected, err

@@ -37,7 +37,7 @@
       "desktop": {
         "path": "/actions",
         "viewport": [1344, 780],
-        "query": "ov=office-readme&mockCap=5",
+        "query": "ov=workspace-readme&mockCap=5",
         "steps": [
           {
             "click": {

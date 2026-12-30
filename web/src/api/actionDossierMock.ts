@@ -85,8 +85,8 @@ const REPORT_DIR = T('报告', 'Reports')
 // 概览示例（?ov=）：只换「牵线」的待办与达成条件；不带 ?ov= 时和原来一样。
 const ov = config.overviewMock.scene ? overviewSeed(config.overviewMock.scene, ovLang()) : null
 // ?ov=office：办公室场景示例——牵线里有十位在岗成员（各种状态）、已下班的人、交付与等你决定。
-const README_OFFICE = config.overviewMock.scene === 'office-readme'
-const OFFICE = !README_OFFICE && config.overviewMock.scene.startsWith('office')
+const README_OFFICE = config.overviewMock.scene === 'workspace-readme'
+const OFFICE = !README_OFFICE && config.overviewMock.scene.startsWith('workspace')
 const readmeOfficeName = T('工作台新版上线', 'Workspace release')
 const readmeOfficeMembers = [
   { name: T('林岚', 'Maya'), title: T('更新新手引导', 'Update onboarding'), agent: 'codex', status: 'running', session: { phase: 'turn_running' } },

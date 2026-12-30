@@ -1,6 +1,6 @@
 {
   "name": "@lumenlanai/kite-app-ui",
-  "version": "0.51.0",
+  "version": "0.55.0",
   "private": true,
   "type": "module",
   "description": "云鸢官方应用界面样式库：令牌、组件与客户端。作为核心发布的附件分发，不上 npm。",
