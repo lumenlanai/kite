@@ -6,6 +6,7 @@ import { t } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { opsErrorText } from '../api/ops'
 import { pluginsApi, type PluginView } from '../api/plugins'
+import { useAppsStore } from '../stores/apps'
 import { lt } from '../util/opsFormat'
 import type { OpsPolicy } from '../wire/events'
 import GuardedDialog from '../components/plugins/GuardedDialog.vue'
@@ -22,23 +23,28 @@ const policy = computed<OpsPolicy>({ get: () => ({ ...(plugin.value?.policy as O
 const dirty = computed(() => !!plugin.value?.policy && Object.keys(policyEdit(plugin.value.policy, policy.value)).length > 0)
 const readonly = computed(() => !plugin.value?.editable || plugin.value.state === 'revoked')
 const busy = ref(false)
-async function load(id = props.installId) {
-  const hit = cachedOpsPlugin(id)
-  if (hit) { if (props.installId === id) plugin.value = hit; return }
+/** 缓存只垫首帧：每次打开、换目标都重读，别处收紧过的权限不能被旧值写回去。
+ *  读到之前不让改；读不到只提示，留着旧内容看。 */
+const fresh = ref(false)
+async function load(id: string) {
+  fresh.value = false
   const found = await lookupOpsPlugin(id)
   // 换了目标以后，更早发出的查询回来不能盖掉现在这一项。
   if (props.installId !== id) return
-  plugin.value = found ?? null
+  if (found) { plugin.value = found; fresh.value = true }
+  else if (!plugin.value) toast(t('apps.open.missing'))
 }
-onMounted(() => { if (!plugin.value) void load(props.installId) })
-watch(() => props.installId, (id) => { picked.value = {}; plugin.value = cachedOpsPlugin(id) ?? null; if (!plugin.value) void load(id) })
+onMounted(() => void load(props.installId))
+watch(() => props.installId, (id) => { picked.value = {}; plugin.value = cachedOpsPlugin(id) ?? null; void load(id) })
 
 async function save() {
-  if (busy.value || !dirty.value || !plugin.value) return
+  if (busy.value || !fresh.value || !dirty.value || !plugin.value) return
   busy.value = true
   try {
     plugin.value = await pluginsApi.setPolicy(plugin.value, policy.value)
     clearOpsPluginCache()
+    // 应用自己带运维权限时，下次首帧从这里取。
+    useAppsStore().replacePlugin(plugin.value)
     toast(t('plugins.toast.policy', { name: lt(plugin.value.displayName) }))
     emit('changed')
     emit('close')
@@ -52,7 +58,7 @@ async function save() {
 
 <template>
   <GuardedDialog v-if="plugin?.policy" :title="t('apps.policy.title', { name: lt(plugin.displayName) })" data-testid="app-policy-dialog" @close="!busy && emit('close')">
-    <OpsTierPicker v-model="policy" :tools="plugin.permissions.tools" :readonly="readonly || busy" />
+    <OpsTierPicker v-model="policy" :tools="plugin.permissions.tools" :readonly="readonly || busy || !fresh" />
     <template #acts>
       <template v-if="readonly">
         <span class="apd-note">{{ t('ops.err.policyForbidden') }}</span>
@@ -60,7 +66,7 @@ async function save() {
       </template>
       <template v-else>
         <button type="button" class="wb-btn" :disabled="busy" data-testid="app-policy-close" @click="emit('close')">{{ t('common.cancel') }}</button>
-        <button type="button" class="wb-btn primary" :disabled="busy || !dirty" data-testid="app-policy-save" @click="save">{{ t('common.save') }}</button>
+        <button type="button" class="wb-btn primary" :disabled="busy || !fresh || !dirty" data-testid="app-policy-save" @click="save">{{ t('common.save') }}</button>
       </template>
     </template>
   </GuardedDialog>

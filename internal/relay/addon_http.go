@@ -465,8 +465,16 @@ func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCa
 		// nothing about apps leaves that to the package.
 		if filter.Kind != "" || filter.Ext != "" {
 			release, found := latestAddonRelease(index, name, "", revoked)
-			if found && !*revocationUnknown && release.App != nil && !filter.matches(*release.App, release.FileExtensions) {
-				continue
+			if found && !*revocationUnknown && release.App != nil {
+				known := filter
+				// An app whose directory entry lists no extensions at all may
+				// still open this one: only its package can tell.
+				if *release.App && release.FileExtensions == nil {
+					known.Ext = ""
+				}
+				if !known.matches(*release.App, release.FileExtensions) {
+					continue
+				}
 			}
 		}
 		read++

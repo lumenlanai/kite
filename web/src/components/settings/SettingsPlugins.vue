@@ -34,7 +34,7 @@ const hub = usePluginsHub({
   mode, initialTab: mode === 'app' ? 'all' : 'installed',
   onSummary: (v) => emit('summary', v), beforeLeave: () => { if (!props.page) ui.close() }, onVault: () => emit('vaultChanged'),
 })
-const { list, complete, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
+const { list, complete, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, needCount, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn } = hub
 const { keys, editing, replacing, opening } = key
 hub.mount()
 const catalog = usePluginCatalog(query, findCat, list, {
@@ -79,7 +79,7 @@ function backFromAdd() { if (!selId.value) toList(); else back() }
     <!-- 列表页：全部 | 已下载 -->
     <PluginsOverview
       v-else-if="overview" v-model:tab="tab" v-model:query="query" v-model:category="findCat" :mode="mode" :page="page"
-      :groups="groups" :placed="placedGroups" :need-count="needCount" :catalog="catalog" :focus-find="findFocus" :waiting="opening"
+      :groups="groups" :placed="placedGroups" :need-count="needCount" :catalog="catalog" :waiting="opening"
       @pick="pick" @install="installListing" @install-url="installUrl" @add-url="addUrl" @own="(w) => show({ v: w })" @act="(id, a) => act(a, id)"
     />
 

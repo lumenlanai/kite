@@ -15,18 +15,19 @@ const usable = computed(() => apps.ordered.filter((a) => a.state !== 'disabled' 
 const order = ref<string[]>([])
 const shown = ref<string[]>([])
 const home = ref('')
-let initialized = false
+const initialized = ref(false)
 const rows = computed(() => order.value.map((n) => usable.value.find((a) => a.name === n)).filter((a): a is NonNullable<typeof a> => !!a))
 const byAgent = computed(() => ui.setBy === 'agent' && !!ui.appNav)
 const busy = ref(false)
 
-/** 首屏直接点「调整顶栏」时 appsStore 可能还没读过：等它读完再按当前应用初始化一次草稿。 */
+/** 首屏直接点「调整顶栏」时 appsStore 可能还没读过：读到了再按当前应用初始化一次草稿；
+ *  没读到不初始化也不让保存，免得拿空表把首页设置清掉。 */
 function init() {
-  if (initialized || !apps.loaded) return
+  if (initialized.value || !apps.known) return
   order.value = usable.value.map((a) => a.name)
   shown.value = usable.value.filter((a) => apps.isShown(a)).map((a) => a.name)
   home.value = apps.homeApp?.name ?? ''
-  initialized = true
+  initialized.value = true
 }
 
 function move(i: number, d: -1 | 1) {
@@ -41,7 +42,7 @@ function toggleShow(name: string) {
   if (!shown.value.includes(name) && home.value === name) home.value = ''
 }
 async function save() {
-  if (busy.value) return
+  if (busy.value || !initialized.value) return
   busy.value = true
   // 停用的应用保持原有的偏好项，不被这次保存清掉。
   const keep = (list: string[]) => list.filter((n) => !usable.value.some((a) => a.name === n))
@@ -56,10 +57,10 @@ async function save() {
 }
 const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') emit('close') }
 watch(usable, init)
-watch(() => apps.loaded, init)
+watch(() => apps.known, init)
 onMounted(() => {
   window.addEventListener('keydown', onKey)
-  if (!apps.loaded) void apps.load().then(init)
+  if (!apps.known) void apps.load(true).then(init)
   else init()
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
@@ -72,7 +73,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <h2 class="and-title">{{ t('apps.nav.title') }}</h2>
         <p class="and-lead">{{ t('apps.nav.lead') }}</p>
         <p v-if="byAgent" class="and-agent" data-testid="app-nav-by-agent">{{ t('apps.nav.byAgent') }}</p>
-        <p v-if="!rows.length" class="and-empty">{{ t('apps.nav.empty') }}</p>
+        <p v-if="!rows.length" class="and-empty">{{ t(apps.loaded && !initialized ? 'apps.nav.loadFailed' : 'apps.nav.empty') }}</p>
         <ul v-else class="and-list">
           <li v-for="(a, i) in rows" :key="a.name" class="and-row" :data-testid="`app-nav-row-${a.name}`">
             <span class="and-move">
@@ -88,7 +89,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <label class="and-default"><input v-model="home" type="radio" name="and-home" value="" />{{ t('apps.nav.homeDefault') }}</label>
         <div class="and-acts">
           <button type="button" class="wb-btn" @click="emit('close')">{{ t('common.cancel') }}</button>
-          <button type="button" class="wb-btn primary" :disabled="busy" data-testid="app-nav-save" @click="save">{{ t('common.save') }}</button>
+          <button type="button" class="wb-btn primary" :disabled="busy || !initialized" data-testid="app-nav-save" @click="save">{{ t('common.save') }}</button>
         </div>
       </div>
     </div>

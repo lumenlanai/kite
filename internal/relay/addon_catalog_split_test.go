@@ -203,6 +203,18 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		mcpCheck.Len(t, asPlugin.Items, 0)
 	})
 
+	t.Run("app entry without listed extensions is checked against its package", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		yes := true
+		publishCatalogApp(t, app, "docs", "1.0.0", true)
+		setCatalogRelease(t, app, "docs", "1.0.0", &yes, nil, nil)
+		for ext, want := range map[string][]string{".docx": {"docs"}, ".pdf": {}} {
+			page, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Ext: ext})
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, want, pageNames(page), ext)
+		}
+	})
+
 	t.Run("timeout keeps cursor on the last completed item", func(t *testing.T) {
 		app, _, _ := setupMCP(t)
 		yes := true

@@ -138,7 +138,8 @@ export function usePluginCatalog(query: Ref<string>, category: Ref<AddCategory>,
   watch(query, () => {
     if (!active()) { dirty = true; return }
     clearTimeout(timer)
-    timer = setTimeout(() => { if (active()) reload() }, 250)
+    // 到点时已经切走：reload 只记下「要重取」，切回来按新词拉。
+    timer = setTimeout(reload, 250)
   })
   watch(category, () => {
     if (!active()) { dirty = true; return }

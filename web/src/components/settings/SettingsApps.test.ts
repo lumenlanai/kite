@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import type { ComponentInternalInstance, VNode } from 'vue'
+import PluginAddFlow from '../plugins/PluginAddFlow.vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { config } from '../../api/config'
@@ -278,3 +280,45 @@ it('T-40 深链：离开页面后慢请求不凭空弹窗；add=install 不误�
   expect(document.querySelector('[data-testid="settings-apps"] [data-testid="plugin-pane-title"]')!.textContent).toContain('看板')
   closeFullApp()
 }, 40_000)
+
+it('跨页签安装：插件页装到应用即进应用缓存；应用页装到要连接账号的插件进「连接账号」', async () => {
+  apps = [app('ops', 'ad_ops', '运维')]
+  plugins = []
+  const router = await openFullApp('/actions?settings=plugins')
+  await vi.waitFor(() => expect($(tid('plugins-ready'))).not.toBeNull(), { timeout: 15000 })
+  // 装完这一步由添加流程发出，这里直接接它的 installed 事件。
+  const installed = async (pane: 'settings-apps' | 'settings-plugins', id: string) => {
+    await click(`${tid(pane)} ${tid(pane === 'settings-apps' ? 'apps-add-url' : 'plugins-add')}`)
+    if (pane === 'settings-plugins') await click(tid('plugins-add-url'))
+    const root = fullApp!._instance!
+    const found = findAll(root.subTree).filter((c) => c.type === PluginAddFlow)
+    expect(found.length).toBe(1)
+    found[0]!.emit('installed', id, id)
+  }
+
+  apps.push(app('fresh', 'ad_fresh', '新应用'))
+  await installed('settings-plugins', 'ad_fresh')
+  await vi.waitFor(() => expect(useAppsStore().apps.map((a) => a.name)).toContain('fresh'))
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="settings-apps"] [data-testid="plugin-detail"]')?.textContent).toContain('新应用'), { timeout: 15000 })
+  expect(useSettingsUiStore().activeTab).toBe('apps')
+
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({}))
+  await click(tid('apps-crumb-root'))
+  plugins.push(plug('mail', 'ad_mail', '邮箱', {
+    permissions: { tools: [], hosts: [], runOptions: [], connect: [{ id: 'oauth', kind: 'oauth', label: L('授权') }] },
+    connection: { status: 'not_connected' },
+  }) as never)
+  await installed('settings-apps', 'ad_mail')
+  await vi.waitFor(() => expect(document.querySelector(`${tid('settings-plugins')}[data-view="signin"]`)).not.toBeNull(), { timeout: 15000 })
+  expect(useSettingsUiStore().activeTab).toBe('plugins')
+  closeFullApp()
+}, 40_000)
+
+/** 渲染树里挂着的全部组件实例。 */
+function findAll(node: VNode | undefined, out: ComponentInternalInstance[] = []): ComponentInternalInstance[] {
+  if (!node) return out
+  if (node.component) { out.push(node.component); findAll(node.component.subTree, out) }
+  if (node.suspense) findAll(node.suspense.activeBranch ?? undefined, out)
+  if (Array.isArray(node.children)) for (const c of node.children) if (c && typeof c === 'object') findAll(c as VNode, out)
+  return out
+}

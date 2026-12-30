@@ -40,6 +40,8 @@ function entryOf(p: PluginView): AppEntry | null {
 export const useAppsStore = defineStore('apps', () => {
   const plugins = ref<PluginView[] | null>(null)
   const loaded = ref(false)
+  /** 真正读到过列表：读失败时的空表不算。 */
+  const known = ref(false)
   let loading: Promise<void> | null = null
   let queuedForce = false
   /** 每次本地更新（setPlugins / replacePlugin）都推进代际：更早发出的 load 返回时不能盖掉它。 */
@@ -49,7 +51,7 @@ export const useAppsStore = defineStore('apps', () => {
     const mine = generation
     try {
       const list = await pluginsApi.list({ kind: 'app' })
-      if (mine === generation) plugins.value = list
+      if (mine === generation) { plugins.value = list; known.value = true }
     } catch {
       if (mine === generation) plugins.value ??= []
     } finally {
@@ -82,6 +84,7 @@ export const useAppsStore = defineStore('apps', () => {
     generation++
     plugins.value = list
     loaded.value = true
+    known.value = true
   }
 
   /** 只换其中一项（刚改过权限的应用）。 */
@@ -132,5 +135,5 @@ export const useAppsStore = defineStore('apps', () => {
     return { ...p, home: name }
   }
 
-  return { plugins, loaded, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
+  return { plugins, loaded, known, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
 })

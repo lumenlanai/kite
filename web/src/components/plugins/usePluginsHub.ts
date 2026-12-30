@@ -26,7 +26,7 @@ import type { PluginAct } from './PluginDetail.vue'
 import { pluginSay } from './pluginToast'
 import { PLUGIN_DEEP_KEYS } from '../../router/hostQuery'
 import { depQuery, type DepAct } from './dependency'
-import { pluginsLink } from './pluginsLink'
+import { appsLink, pluginsLink } from './pluginsLink'
 import { policyEdit, queuePolicy } from './policyQueue'
 import { dropConnectWindow } from './connectWindow'
 import { usePluginKey } from './usePluginKey'
@@ -124,9 +124,8 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   const groups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: matched.value.filter((x) => placeOf(x) === g).sort((a, b) => off(a) - off(b)) })).filter((g) => g.items.length))
   /** 每一节全部的项（不受搜索影响），用来定节的计数与空节。停用的排在节末。 */
   const placedGroups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: (list.value ?? []).filter((x) => placeOf(x) === g) })))
-  /** 「全部」页签的分类与「滚到那一类」的信号（深链 ?add=find 与运维页「添加服务」用）。 */
+  /** 「全部」页签的分类（深链 ?add=find 与运维页「添加服务」用）。 */
   const findCat = ref<AddCategory>('all')
-  const findFocus = ref(0)
   const needCount = computed(() => (list.value ?? []).filter((x) => groupOf(x) === 'need').length)
 
   // ── 浮层提示：一次只留一条 ──
@@ -330,12 +329,28 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
 
   // ── 各视图完成后：回到详情 + 浮层 ──
   async function onSaved(id: string, name: string, toastKey: 'plugins.toast.installed' | 'plugins.toast.saved' | 'plugins.toast.added') {
+    const from = `${route.fullPath} ${viewKey.value}`
     await load()
     selId.value = id
     query.value = ''
     // 要连接账号的插件：装好接着到「连接账号」，授权登录的把等着的窗口换成授权页。
+    const needsConnect = (x: PluginView) => toastKey === 'plugins.toast.installed' && !!x.permissions.connect?.length && x.connection?.status === 'not_connected'
     const p = byId(id)
-    if (toastKey === 'plugins.toast.installed' && p?.permissions.connect?.length && p.connection?.status === 'not_connected') { show({ v: 'signin', id, auto: true }); return }
+    // 装到了另一类（插件页装了应用，或反过来）：本页列表里没有它，单条读回类型后带去那一边。
+    const other = p ? undefined : await pluginsApi.get(id).catch(() => undefined)
+    if (other && !!other.app !== (mode === 'app')) {
+      await appsStore.load(true)
+      dropConnectWindow()
+      say(pt(toastKey, { name }))
+      // 等的这会儿用户已经走开，就只提示，不把人拽走。
+      if (`${route.fullPath} ${viewKey.value}` !== from) return
+      toList()
+      const q = needsConnect(other) ? { open: 'connect' } : {}
+      const here = { path: route.path, query: route.query }
+      void router.push(other.app ? appsLink({ item: id, ...q }, here) : pluginsLink({ plugin: id, ...q }, here))
+      return
+    }
+    if (p && needsConnect(p)) { show({ v: 'signin', id, auto: true }); return }
     dropConnectWindow()
     show({ v: 'detail' })
     say(pt(toastKey, { name }))
@@ -392,7 +407,7 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   // 两个页签可能同时挂载（设置弹框用 v-show 切换）：各自只读并清理自己的深链键，
   // 免得隐藏的插件页把应用页的 ?item= 当成自己的参数抹掉（反之亦然）。
   const deepKeys = () => (mode === 'app'
-    ? (route.path === '/apps' ? ['item', 'tab', 'open'] : ['item', 'open'])
+    ? ['item', 'open', 'cred', 'method', ...(route.path === '/apps' ? ['tab'] : [])]
     : PLUGIN_DEEP_KEYS.filter((k) => k !== 'item'))
   /** 设置弹框里两个页签都常驻挂载：只有当前可见的页签才读深链，隐藏页签不碰不属于自己的 open/tab。 */
   function paneActive(): boolean {
@@ -440,7 +455,7 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
       else {
         selId.value = ''
         show({ v: 'detail' })
-        if (add === 'find') { tab.value = 'all'; findFocus.value++ }
+        if (add === 'find') tab.value = 'all'
       }
     } else if (sel.value && open === 'connect') {
       // 连接卡带过来的：点名了一把就在「连接账号」里预选它；要换一把新的就原地开更换框。
@@ -493,6 +508,6 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
 
   return {
     list, complete, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
-    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
+    query, matched, groups, placedGroups, findCat, needCount, say, load, refresh, act, onDep, setPolicy, replace, key, onSaved, onConfirmed, onUpdateChanged, onSignedIn, mount,
   }
 }

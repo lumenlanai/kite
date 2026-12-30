@@ -6,6 +6,7 @@
 // 读取中、读不到、没有结果都替换那一节自己的内容；提示一律浮层，不往文档流里插条幅；节头不吸顶。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAppsStore } from '../../stores/apps'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing, PluginView } from '../../api/plugins'
@@ -30,8 +31,6 @@ const props = defineProps<{
   placed: { key: HubGroup; items: PluginView[] }[]
   needCount: number
   catalog: PluginCatalogState
-  /** 每次加一就滚到选中的那一类（深链 ?add=find、运维页「添加服务」）。 */
-  focusFind: number
   /** 正在找哪一项用的密钥：它的「更多」原地转圈。 */
   waiting: string
 }>()
@@ -94,6 +93,12 @@ const isUrl = computed(() => looksLikeInstallUrl(query.value))
 const c = props.catalog
 const cats: AddCategory[] = ['all', ...CATALOG_CATEGORIES]
 const failedOf = (x: PluginListing) => c.installedOf(x)?.state === 'failed'
+/** 已知停用了的应用（已下载列表或顶栏那份应用缓存里看到的）：不给「打开」。 */
+const appsStore = useAppsStore()
+function offOf(x: PluginListing) {
+  const state = c.installedOf(x)?.state ?? appsStore.byName(x.name)?.state
+  return state === 'disabled' || state === 'revoked'
+}
 function openListing(x: PluginListing) { const id = c.installedId(x); if (id) emit('pick', id); else emit('install', x) }
 
 // ── 一个滚动体：记住离开时的位置；结果滚到底取下一页 ──
@@ -105,19 +110,10 @@ onMounted(async () => {
   if (scrollEl.value) scrollEl.value.scrollTop = c.scrollTop.value
   io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) c.more() }, { root: scrollEl.value, rootMargin: '0px 0px 240px 0px' })
   if (sentinel.value) io.observe(sentinel.value)
-  if (props.focusFind) toFind()
 })
 onBeforeUnmount(() => { io?.disconnect(); c.scrollTop.value = scrollEl.value?.scrollTop ?? 0 })
 watch(sentinel, (el, old) => { if (old) io?.unobserve(old); if (el) io?.observe(el) })
-watch(() => props.focusFind, () => toFind())
 watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scrollTop = 0 })
-function toFind() {
-  void nextTick(() => {
-    const box = scrollEl.value
-    const sec = box?.querySelector<HTMLElement>(`[data-cat="${category.value}"]`)
-    if (box && sec) box.scrollTop += sec.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
-  })
-}
 </script>
 
 <template>
@@ -188,6 +184,7 @@ function toFind() {
                   <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
                   <template v-if="c.installedId(x)">
                     <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
+                    <span v-else-if="app && x.app && offOf(x)" class="pvo-mark">{{ pt('plugins.state.disabled') }}</span>
                     <template v-else-if="app && x.app">
                       <button type="button" class="wb-btn" :data-testid="`${pre}-find-open-${x.name}`" @click.stop="openAppName(x)">{{ pt('apps.open') }}</button>
                     </template>
@@ -272,9 +269,6 @@ function toFind() {
 .pvo-chip[aria-pressed='true'] { border-color: var(--azure); background: var(--azure-wash); color: var(--azure-ink); }
 
 .pvo-sec { margin-top: 22px; }
-.pvo-cat { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
-.pvo-catline { margin: 4px 0 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.6; line-break: strict; text-wrap: pretty; }
-
 /* 两列等宽网格（设置弹框 1280 宽时每格约 500）；内容区窄于 620 时一列 */
 .pvo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
 .pvo-grid.one { grid-template-columns: minmax(0, 1fr); }

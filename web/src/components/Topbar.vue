@@ -131,7 +131,7 @@ const langBtn = ref<HTMLElement | null>(null)
 const hiddenItems = computed(() => navItems.value.filter((it) => hiddenNav.value.includes(it.to)))
 const moreOn = computed(() => hiddenItems.value.some(isNavOn))
 const MORE_RESERVE = 76
-const ADJUST_RESERVE = 32
+const ADJUST_RESERVE = 40
 
 function placeNavInd() {
   const on = navEl.value?.querySelector<HTMLElement>(':scope > a.on:not(.nav-hidden)')
