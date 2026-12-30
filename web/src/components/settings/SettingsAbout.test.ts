@@ -8,7 +8,6 @@ import type { KitePlugin } from '@lumenlanai/kite-web'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import SettingsAbout from './SettingsAbout.vue'
-import SettingsDispatchPolicy from './SettingsDispatchPolicy.vue'
 
 afterEach(() => { installPluginSurfaces([]); vi.unstubAllGlobals(); locale.value = 'zh' })
 function about(product: string, core: string) {
@@ -35,23 +34,18 @@ it('写明产品版本与所基于的开源核心版本，核心版本链到它�
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('版本给了运营开关：只在关于页末尾出现一次，派活分档里没有；没给就不多出任何元素', async () => {
+it('版本给了运营开关：只在关于页末尾出现一次；没给就不多出任何元素', async () => {
   vi.stubGlobal('__APP_VERSION__', 'v0.56.0')
   vi.stubGlobal('__KITE_CORE_VERSION__', 'v0.56.0')
-  const policy = { revision: 1, tiers: [], defaultTier: '', machines: [] }
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => policy }) as Response))
   const children = (w: ReturnType<typeof mount>) => Array.from((w.element as Element).children).map((el) => el.getAttribute('data-testid') ?? el.className)
-  const open = async (page: typeof SettingsAbout | typeof SettingsDispatchPolicy) => {
-    const w = mount(page, { global: { plugins: [createPinia()] } })
+  const open = async () => {
+    const w = mount(SettingsAbout, { global: { plugins: [createPinia()] } })
     await flushPromises()
     return w
   }
 
-  expect(children(await open(SettingsAbout))).toEqual(['sab-row', 'sab-acts'])
+  expect(children(await open())).toEqual(['sab-row', 'sab-acts'])
 
   installPluginSurfaces([{ surfaces: { [SURFACE.opsSwitch]: { component: { template: '<section data-testid="ops-switch-slot" />' } } } } as unknown as KitePlugin])
-  expect(children(await open(SettingsAbout))).toEqual(['sab-row', 'sab-acts', 'ops-switch-slot'])
-  const dispatch = await open(SettingsDispatchPolicy)
-  expect(dispatch.find('[data-testid="settings-dispatch-policy"]').exists()).toBe(true)
-  expect(dispatch.findAll('[data-testid="ops-switch-slot"]')).toHaveLength(0)
+  expect(children(await open())).toEqual(['sab-row', 'sab-acts', 'ops-switch-slot'])
 })

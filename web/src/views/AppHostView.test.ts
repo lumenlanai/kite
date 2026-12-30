@@ -280,9 +280,10 @@ describe('应用宿主', () => {
     app.call(7)
     expect((await app.reply(7)).error).toMatchObject({ code: -32008, data: { toolCode: 'invalid_params', detail } })
     const references = [{ kind: 'action', id: 'tk_1', name: '登录改版' }]
-    api.call.mockResolvedValue({ status: 'failed', code: 'tier_in_use', result: { isError: true, structuredContent: { code: 'tier_in_use', references, current: { revision: 2 } } } })
+    const candidates = [{ id: 'r1', seq: 1, oneLine: '一条' }]
+    api.call.mockResolvedValue({ status: 'failed', code: 'tier_in_use', result: { isError: true, structuredContent: { code: 'tier_in_use', references, candidates, current: { revision: 2 } } } })
     app.call(8)
-    expect((await app.reply(8)).error).toMatchObject({ data: { toolCode: 'tier_in_use', references, current: { revision: 2 } } })
+    expect((await app.reply(8)).error).toMatchObject({ data: { toolCode: 'tier_in_use', references, candidates, current: { revision: 2 } } })
     const nav = async (id: number, params: Record<string, unknown>) => { app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/navigate', params }); return (await app.reply(id)).error?.code }
     const refused: Record<string, unknown>[] = [
       { path: '/', query: { settings: 'storage' } },

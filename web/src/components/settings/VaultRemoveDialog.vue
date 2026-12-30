@@ -2,7 +2,7 @@
 // 删除一份密钥 / 断开一个账号 / 停用智能体的密钥：先写清会影响谁，再由本人点。
 import { computed, ref } from 'vue'
 import { fetchKeySupport, stopAgentKey } from '../../api/agentKey'
-import RuleDialogShell from './RuleDialogShell.vue'
+import SettingsDialogShell from './SettingsDialogShell.vue'
 import PhraseText from '../PhraseText.vue'
 import { pluginsApi } from '../../api/plugins'
 import { VaultError, vaultApi } from '../../api/vault'
@@ -62,7 +62,7 @@ async function stopKey() {
 </script>
 
 <template>
-  <RuleDialogShell :title="words.title" :busy="busy" testid="vault-remove-dialog" @close="busy || emit('close')">
+  <SettingsDialogShell :title="words.title" :busy="busy" testid="vault-remove-dialog" @close="busy || emit('close')">
     <p class="rds-note"><PhraseText :text="words.text" /></p>
     <ul v-if="listed && uses.length" class="vrd-uses" data-testid="vault-remove-uses"><li v-for="(u, i) in uses" :key="i">{{ u.name }}</li></ul>
     <p v-if="listed" class="rds-note"><PhraseText :text="t('vault.del.note')" /></p>
@@ -70,7 +70,7 @@ async function stopKey() {
       <button type="button" class="wb-btn" :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button type="button" class="wb-btn vrd-go" :disabled="busy" data-testid="vault-remove-go" @click="go">{{ words.go }}</button>
     </template>
-  </RuleDialogShell>
+  </SettingsDialogShell>
 </template>
 
 <style scoped>

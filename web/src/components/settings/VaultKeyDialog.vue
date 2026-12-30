@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 存一份密钥 / 更换密钥：外框与录入和连接账号页是同一套（VaultBlock + VaultFields），这里只管选哪一种、存到哪一份。
 import { computed, ref } from 'vue'
-import RuleDialogShell from './RuleDialogShell.vue'
+import SettingsDialogShell from './SettingsDialogShell.vue'
 import VaultBlock from '../vault/VaultBlock.vue'
 import VaultFields from '../vault/VaultFields.vue'
 import KSelect from '../ui/KSelect.vue'
@@ -54,7 +54,7 @@ async function save() {
 </script>
 
 <template>
-  <RuleDialogShell :title="item ? t('vault.replace.title', { name: item.name }) : t('vault.new.title')" :busy="busy" testid="vault-key-dialog" @close="busy || emit('close')">
+  <SettingsDialogShell :title="item ? t('vault.replace.title', { name: item.name }) : t('vault.new.title')" :busy="busy" testid="vault-key-dialog" @close="busy || emit('close')">
     <p class="rds-note"><PhraseText :text="note" /></p>
     <div v-if="!item" class="rds-f"><span>{{ t('vault.new.which') }}</span>
       <KSelect :model-value="typeKey" :options="types.map((x) => ({ value: x.key, label: `${lt(x.site)} · ${lt(x.type)}` }))" :label="t('vault.new.which')" testid="vault-type" @update:model-value="typeKey = $event as string" />
@@ -66,5 +66,5 @@ async function save() {
       <button type="button" class="wb-btn" :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button type="button" class="wb-btn primary" :disabled="busy || !entry?.ready" data-testid="vault-save" @click="save">{{ t('vault.save') }}</button>
     </template>
-  </RuleDialogShell>
+  </SettingsDialogShell>
 </template>
