@@ -549,8 +549,10 @@ func (a *App) httpTestNotifyChannel(c *gin.Context) {
 		case errors.As(err, &problem) && problem.Code == "not_found":
 			writeNotifyChannelError(c, err)
 			return
-		case errors.As(err, &failure) && (failure.code == "channel_not_connected" || failure.code == "mcp_binding_required" || failure.code == "notify_paused"):
-			writeNotifyChannelError(c, err)
+		}
+		// A channel that is not connected, or paused sending, is not a failed delivery.
+		if status, body := notifyChannelErrorStatus(err); status == http.StatusConflict || status == http.StatusServiceUnavailable {
+			c.JSON(status, body)
 			return
 		}
 		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "errorCode": resultCode, "code": notifyDeliveryFailed})
