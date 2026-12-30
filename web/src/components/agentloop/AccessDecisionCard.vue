@@ -73,6 +73,7 @@ const QUESTIONS: Record<string, AccessMessageKey> = {
   remote_agent: 'q.remote_agent',
   remote_file_put: 'q.remote_file_put',
   remote_file_read: 'q.remote_file_read',
+  remote_debug_page: 'q.remote_debug_page',
 }
 const question = computed(() => (isEnroll.value ? w('enroll.title') : w(isAttach.value ? 'q.attach' : QUESTIONS[acc.value.action ?? ''] ?? 'q.other', { target: target.value })))
 
@@ -678,7 +679,9 @@ onBeforeUnmount(() => {
 @media (max-width: 560px) {
   .dc { padding: 14px 14px 14px; }
   .ac-btn { padding: 7px 10px; }
-  /* 三个按钮放不下时在按钮里折行，不伸出卡片。 */
-  .ac-foot:not(.am-foot) .ac-btn { white-space: normal; }
+  /* 按钮放不下时整个换到下一行；单个按钮比整行还宽才在按钮里折字。 */
+  .ac-foot:not(.am-foot) { flex-wrap: wrap; }
+  .ac-foot:not(.am-foot) .ac-gap { display: none; }
+  .ac-foot:not(.am-foot) .ac-btn { flex: 1 1 max-content; max-width: 100%; white-space: normal; }
 }
 </style>

@@ -1,4 +1,5 @@
 // 运行更新从实时连接到应用页的一小段：连接收到就叫一声，应用页挑出自己这个应用看得到的交给应用。
+import type { AppEvent } from '../wire/apps'
 import type { FlowRunEvent } from '../wire/flows'
 
 /** null 表示连接断过又接上，期间的更新可能漏了。 */
@@ -13,6 +14,19 @@ export function announceFlowRun(e: FlowRunEvent | null): void {
 export function onFlowRun(listener: Listener): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
+}
+
+// 应用实时事件（哪一类里哪几个变了）走同样的一小段；和上面放在一起，首屏不为它多取一个文件。
+type AppListener = (e: AppEvent | null) => void
+const appListeners = new Set<AppListener>()
+
+export function announceAppEvent(e: AppEvent | null): void {
+  for (const listener of appListeners) listener(e)
+}
+
+export function onAppEvent(listener: AppListener): () => void {
+  appListeners.add(listener)
+  return () => { appListeners.delete(listener) }
 }
 
 /** 一个应用页要交给应用的那一份。看不看得到由服务端定（installs），网页不自己判断。 */

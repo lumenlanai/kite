@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { answerDecision, answerAcceptancePlanDecision, coreStorageCleanupApi, answerCreateConfirmDecision, answerMediaQuoteDecision, retryDecision, answerWorkflowDecision, DecisionApiError, dismissDecision, listActionAskDecisions, ACTION_ASK_LIST_LIMIT, listDecisions, listInbox, listWorkflowDecisions, openDecision, WORKFLOW_LIST_LIMIT } from '../api/decisions'
-import { debugTunnelMessage, type DebugAsk } from '../api/debugTunnels'
+import { debugTunnelMessage, type DebugAsk, type DebugTunnel } from '../api/debugTunnels'
 import { config } from '../api/config'
 import { toastError, toastSuccess } from '../composables/useToast'
 import { watchResultCodes } from '../composables/useResultToast'
@@ -1226,11 +1226,12 @@ export const useDecisionsStore = defineStore('decisions', () => {
    */
   const viewConnecting = ref<Record<string, boolean>>({})
   const isViewConnecting = (id: string) => !!viewConnecting.value[id]
-  async function openView(v: DebugAsk, path?: string): Promise<boolean> {
+  /** land：窗口由调用方在用户点击时开好，页面地址拿到后也由它核对并带过去（应用页的「打开调试页」）。 */
+  async function openView(v: DebugAsk, path?: string, land?: (tunnel: DebugTunnel) => void): Promise<boolean> {
     if (viewsUnsupported.value || viewBusy.value[v.id]) return false
     setViewBusy(v.id, true)
     viewConnecting.value = { ...viewConnecting.value, [v.id]: false }
-    const win = typeof window !== 'undefined' ? window.open('', '_blank') : null
+    const win = !land && typeof window !== 'undefined' ? window.open('', '_blank') : null
     const idempotencyKey = `open-${v.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
     try {
       let tries = 0
@@ -1238,7 +1239,9 @@ export const useDecisionsStore = defineStore('decisions', () => {
         try {
           const res = path ? await openDecision(v.id, idempotencyKey, path) : await openDecision(v.id, idempotencyKey)
           const url = res.tunnel?.enterUrl
-          if (url) {
+          if (land) {
+            if (res.tunnel) land(res.tunnel)
+          } else if (url) {
             if (win && !win.closed) {
               win.opener = null
               win.location.href = url

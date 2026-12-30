@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "action-insights",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Read-only action retrospectives, structured facts, and usage cost statistics",
   "author": { "name": "Lumenlan" },
   "license": "Apache-2.0",

@@ -29,8 +29,15 @@ export interface HostContext {
   runs?: RunUpdate[]
   /** 变了就说明和云鸢的连接断过：开着的内容都重取一次。 */
   runsSync?: number
+  /** 各类内容变过几次；ids 是上次以来变过的编号，空的表示全部重读。用 onChange 收。 */
+  changes?: Partial<Record<AppTopic, { n: number; ids: string[] }>>
+  /** 行动应用里可见的页签。 */
+  pages?: string[]
   [key: string]: unknown
 }
+
+/** 会变的几类内容：调试页、云电脑、会话、等你决定的事、电脑与对话。 */
+export type AppTopic = 'debug' | 'container' | 'action' | 'decision' | 'fleet'
 
 export interface RunUpdate {
   runId: string
@@ -77,9 +84,11 @@ export interface AppFileLocal {
   mimeType?: string
 }
 
-/** 能请云鸢打开的界面。flow.card（runId）是自己名下这次运行正在等用户的那张卡，flow.grant（runId）是允许智能体自己开始的弹框，flow.settle（runId）是这次运行停下后只能由用户处理的弹框，运行的 needsUser 为真时才有要处理的；都只负责打开，同意、授权与处理由用户在云鸢里做。 */
+/** 能请云鸢打开的界面。flow.card（runId）是自己名下这次运行正在等用户的那张卡，flow.grant（runId）是允许智能体自己开始的弹框，flow.settle（runId）是这次运行停下后只能由用户处理的弹框，运行的 needsUser 为真时才有要处理的；都只负责打开，同意、授权与处理由用户在云鸢里做。
+ * debug.open（id、path?）、debug.new（machineId?、port?）、debug.copy（id）是调试页的打开、新开与复制地址；container.new、container.start（id）是云电脑的新建对话与开机，费用由用户在云鸢里确认；action.new 是新建会话，action.upload（actionId、dir?）是往会话里传文件。 */
 export type HostTarget = 'plugin' | 'plugin.add' | 'ops.connect' | 'ops.policy' | 'device' | 'server.terminal' | 'server.join' | 'server.release'
   | 'session' | 'action' | 'decision' | 'action.file' | 'session.new' | 'link.pick' | 'flow.card' | 'flow.grant' | 'flow.settle' | 'app.permissions' | 'app.open'
+  | 'debug.open' | 'debug.new' | 'debug.copy' | 'container.new' | 'container.start' | 'action.new' | 'action.upload'
 
 /** 为什么没收，已隐去像密钥的内容。只当纯文本显示，并写明是谁说的：plugin 是被调用的插件，kite 是云鸢。 */
 export interface RefusalDetail {
@@ -221,6 +230,8 @@ export interface KiteApp {
   onHostContext(handler: (ctx: HostContext) => void): () => void
   /** 运行有更新时叫一声：runs 是版本变新了的那些；resync 为真时连接断过，开着的内容都重取。 */
   onRuns(handler: (runs: RunUpdate[], resync: boolean) => void): () => void
+  /** 这一类内容变了时叫一声：ids 是变过的编号，空的表示全部重读。页面在后台时只记下，回到前台再叫一次。 */
+  onChange(topic: AppTopic, handler: (ids: string[]) => void): () => void
   /** 打开宿主的界面；宿主弹框关上后返回，changed 为真表示里面改动了数据（应用据此重读）。 */
   hostOpen(target: HostTarget, params?: Record<string, unknown>): Promise<{ changed: boolean }>
   saveState(state: unknown): Promise<void>
@@ -263,6 +274,27 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     synced = ctx.runsSync ?? synced
     if (newer.length || resync) for (const handler of runHandlers) handler(newer, resync)
   }
+  const changeHandlers = new Map<AppTopic, Set<(ids: string[]) => void>>()
+  const counts = new Map<AppTopic, number>()
+  /** 还没叫到的变化；null 表示全部重读。 */
+  const owed = new Map<AppTopic, Set<string> | null>()
+  function takeChanges() {
+    for (const [topic, change] of Object.entries(ctx.changes ?? {}) as [AppTopic, { n: number; ids: string[] }][]) {
+      if (change.n === counts.get(topic)) continue
+      counts.set(topic, change.n)
+      const had = owed.get(topic)
+      owed.set(topic, had === null || !change.ids.length ? null : new Set([...(had ?? []), ...change.ids]))
+    }
+    tellChanges()
+  }
+  function tellChanges() {
+    if (document.hidden) return
+    for (const [topic, ids] of [...owed]) {
+      owed.delete(topic)
+      for (const handler of changeHandlers.get(topic) ?? []) handler([...(ids ?? [])])
+    }
+  }
+  document.addEventListener('visibilitychange', tellChanges)
   host.onNotification((method, params) => {
     if (method === METHODS.fileLoad) {
       if (!params || typeof params !== 'object') return
@@ -283,6 +315,7 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     applyHostContext(ctx)
     for (const handler of ctxHandlers) handler(ctx)
     takeRuns()
+    if (patch.changes) takeChanges()
     if (patch[ROUTE_KEY]) setRoute(patch[ROUTE_KEY] as KiteRoute)
   })
 
@@ -293,6 +326,8 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       ctx = init.hostContext ?? {}
       applyHostContext(ctx)
       takeRuns()
+      // 应用这时还没读过内容：只记下数到几了。
+      for (const [topic, change] of Object.entries(ctx.changes ?? {})) counts.set(topic as AppTopic, change.n)
       host.notify(METHODS.initialized)
       setRoute(ctx[ROUTE_KEY] as KiteRoute | undefined)
       return { ...init, hostContext: ctx, viewState: ctx.viewState ?? null } as HostInit
@@ -338,6 +373,11 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       runHandlers.add(handler)
       return () => runHandlers.delete(handler)
     },
+    onChange(topic, handler) {
+      const handlers = changeHandlers.get(topic) ?? new Set<(ids: string[]) => void>()
+      changeHandlers.set(topic, handlers.add(handler))
+      return () => handlers.delete(handler)
+    },
     async hostOpen(target, params) {
       const reply = (await host.request(METHODS.hostOpen, { target, ...params })) as { changed?: unknown } | undefined
       return { changed: reply?.changed === true }
@@ -361,6 +401,9 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     async openLocal(file) {
       await host.request(METHODS.fileOpenLocal, { view: file.view, name: file.name, mimeType: file.mimeType, buffer: file.buffer }, { transfer: [file.buffer] })
     },
-    close: () => host.close(),
+    close() {
+      document.removeEventListener('visibilitychange', tellChanges)
+      host.close()
+    },
   }
 }

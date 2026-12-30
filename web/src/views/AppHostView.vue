@@ -26,11 +26,16 @@ import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome
 import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
-import { appRuns, onFlowRun } from '../apps/flowRuns'
+import { appChanges } from '../apps/appEvents'
+import { pageNeedsUpdate, visibleAppPages } from '../apps/appPages'
+import { appRuns, onAppEvent, onFlowRun } from '../apps/flowRuns'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
+import { approvalAsk } from '../util/approvalCard'
+import { pluginsApi } from '../api/plugins'
+import { useWebCapsStore } from '../stores/webCaps'
 
-type Block = 'notReady' | 'ask' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited'
+type Block = 'notReady' | 'ask' | 'disabled' | 'missing' | 'broken' | 'offline' | 'oldMachine' | 'packageMissing' | 'noResponse' | 'left' | 'unlimited' | 'outdated' | 'catalogDown' | 'appsOff'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,6 +43,7 @@ const apps = useAppsStore()
 const theme = useThemeStore()
 const decisions = useDecisionsStore()
 const dock = useTerminalDockStore()
+const caps = useWebCapsStore()
 
 const name = computed(() => String(route.params.name ?? ''))
 const rest = computed(() => {
@@ -46,7 +52,7 @@ const rest = computed(() => {
 })
 const app = computed(() => apps.byName(name.value))
 // 手机上带着「去连接」卡过来：办的是云鸢自己的连接弹框，不装应用界面。进页面时定一次（参数随后抹掉）。
-const phoneConnect = !consoleOpensHere() && isMobileKept(route)
+const phoneConnect = name.value === 'ops' && !consoleOpensHere() && isMobileKept(route)
 const block = ref<Block | null>(null)
 const opened = ref(false)
 /** 第一次打开时问权限的弹框开着。 */
@@ -63,6 +69,7 @@ const ready = ref(false)
 const openedVersion = ref('')
 let bridge: AppBridge | null = null
 const runs = appRuns()
+const changes = appChanges()
 let retriedTicket = false
 let openSeq = 0
 
@@ -122,7 +129,13 @@ function teardown() {
   card.value = null
   stopCardPolls()
   runs.clear()
+  changes.clear()
 }
+
+/** 装着的这一版还没有地址里这一页。 */
+const outdated = computed(() => !!app.value && pageNeedsUpdate(app.value.name, `/${rest.value}`, app.value.plugin.version ?? ''))
+/** 应用目录读不读得到；没有设置目录不算读不到。refresh：先重新读一次目录。 */
+const catalogReadable = (refresh = false) => pluginsApi.catalog({ kind: 'app', q: name.value, ...(refresh ? { refresh } : {}) }).then(() => true, () => false)
 
 async function open() {
   const mine = ++openSeq
@@ -132,8 +145,14 @@ async function open() {
   await apps.load()
   if (mine !== openSeq) return
   const a = app.value
-  if (!a) { block.value = 'missing'; return }
+  if (!a) {
+    if (caps.answered && !caps.ops) { block.value = 'appsOff'; return }
+    const found = await catalogReadable()
+    if (mine === openSeq && !app.value) block.value = found ? 'missing' : 'catalogDown'
+    return
+  }
   if (a.state === 'disabled' || a.state === 'revoked') { block.value = 'disabled'; return }
+  if (outdated.value) { block.value = 'outdated'; return }
   if (a.plugin.appState === 'blocked') { block.value = 'notReady'; return }
   // 权限一项都没选过：先由云鸢来问，选完才加载应用的内容
   if (neverAsked(a.plugin)) { block.value = 'ask'; asking.value = true; return }
@@ -169,6 +188,14 @@ watch(() => block.value === 'notReady', (on) => {
   if (on) { look(); lookTimer = setInterval(look, 4000) }
 })
 watch(() => block.value === 'notReady' && app.value?.plugin.appState !== 'blocked', (ok) => { if (ok) reopen() })
+// 没装的装上了：打开应用。地址走到旧版没有的那一页先请用户更新，更新好或走开了再打开。
+watch(() => (block.value === 'missing' || block.value === 'catalogDown') && !!app.value, (ok) => { if (ok) reopen() })
+// 站点有没有开应用问到得晚：问到了再改说法。
+watch(() => (block.value === 'missing' || block.value === 'catalogDown') && caps.answered && !caps.ops, (off) => { if (off) block.value = 'appsOff' })
+watch(outdated, (on) => {
+  if (on && opened.value) { openSeq++; teardown(); opened.value = false; block.value = 'outdated' }
+  else if (!on && block.value === 'outdated') reopen()
+})
 // 在弹框里选好了，或在别处（插件详情、「等你决定」）选过了：打开应用。
 watch(() => block.value === 'ask' && !!app.value && !neverAsked(app.value.plugin), (ok) => { if (ok) reopen() })
 onBeforeUnmount(() => clearInterval(lookTimer))
@@ -189,6 +216,7 @@ const ERR_KEYS: Record<string, MessageKey> = {
   app_busy: 'apps.err.app_busy',
   ops_call_expired: 'apps.err.ops_call_expired',
   app_call_in_progress: 'apps.err.app_call_in_progress',
+  app_call_unknown: 'apps.err.app_call_unknown',
   app_rate_limited: 'apps.err.app_rate_limited',
   app_state_too_large: 'apps.err.app_state_too_large',
   app_state_rate_limited: 'apps.err.app_state_rate_limited',
@@ -209,6 +237,7 @@ function terminalCounts() {
 
 // 运行有更新：服务端给出哪些应用看得到，这里只转给名单里的当前应用。
 onBeforeUnmount(onFlowRun((e) => { if (runs.take(e, app.value?.installId)) pushSoon() }))
+onBeforeUnmount(onAppEvent((e) => { if (changes.take(e, app.value?.installId)) pushSoon() }))
 
 function context() {
   const query: Record<string, string> = {}
@@ -223,6 +252,8 @@ function context() {
     size: { width: f?.clientWidth ?? 0, height: f?.clientHeight ?? 0 },
     ...(seesOps() ? { terminals: terminalCounts() } : {}),
     ...runs.context(),
+    ...changes.context(),
+    ...visibleAppPages(app.value?.name ?? ''),
   }
 }
 
@@ -234,7 +265,8 @@ let goingBack: (() => void) | undefined
 onBeforeUnmount(() => goingBack?.())
 
 function onStatus(status: BridgeStatus) {
-  if (status === 'ready') { ready.value = true; return }
+  // 握手还没完时变过的，这时补发。
+  if (status === 'ready') { ready.value = true; if (changes.pending()) pushSoon(); return }
   card.value = null
   stopCardPolls()
   // 取到的界面没握手（多半是票刚好失效）：自动重换一次票；再失败才说没有响应。
@@ -367,8 +399,16 @@ watch(cardView, (v) => {
     cardRestored()
   } else if (cardSeen && card.value) cardAnswered()
 })
-const cardAction = computed(() => lt(cardView.value?.opsCall?.preview?.summary) || cardView.value?.opsCall?.toolLabel || '')
-const cardPlugin = computed(() => cardView.value?.opsCall?.serviceName ?? '')
+// 标题与来源按卡的种类写：同意才执行的卡，问法本身就是一整句；运维卡写「谁想要做什么、由哪个插件执行」；决定还没取到就不写标题。
+const cardTexts = computed(() => {
+  const d = cardView.value
+  const name = app.value?.title ?? ''
+  if (!d?.approval && d?.opsCall) {
+    const action = lt(d.opsCall.preview?.summary) || d.opsCall.toolLabel || ''
+    return { title: t('apps.confirm.title', { app: name, action }), from: t('apps.confirm.from', { app: name, plugin: d.opsCall.serviceName ?? '' }), irreversible: d.opsCall.risk === 'delete' }
+  }
+  return { title: d ? (d.approval && approvalAsk(d.approval)) || d.question : '', from: t('apps.confirm.fromApp', { app: name }), irreversible: d?.approval?.irreversible === true }
+})
 onBeforeUnmount(stopCardPolls)
 
 // ── 外链：宿主自己的浮层确认，点了「打开」才开新窗口 ──
@@ -386,14 +426,29 @@ function reopen() {
   retriedTicket = false
   void open()
 }
-const notice = computed(() => {
+const retrying = ref(false)
+/** 真的重新读一次目录，再看应用装上没有；还是读不到就留在原地。 */
+async function retryCatalog() {
+  if (retrying.value) return
+  retrying.value = true
+  const mine = openSeq
+  const found = await catalogReadable(true)
+  if (found) await apps.load(true)
+  retrying.value = false
+  if (mine !== openSeq || app.value) return
+  block.value = found ? 'missing' : 'catalogDown'
+}
+const notice = computed<{ text: string; go?: string; run?: () => void } | null>(() => {
   const a = app.value
   const id = a?.installId ?? ''
   const plugin = () => void router.push(pluginsLink({ plugin: id }, here()))
   switch (block.value) {
     case 'disabled': return { text: t('apps.state.disabled'), go: t('apps.state.disabled.go'), run: plugin }
     case 'ask': return { text: t('apps.state.ask', { app: a?.title ?? '' }), go: t('apps.state.ask.go'), run: () => { asking.value = true } }
-    case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(appsLink({}, here())) }
+    case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(appsLink({ add: 'install', plugin: name.value }, here())) }
+    case 'outdated': return { text: t('apps.state.outdated'), go: t('apps.state.outdated.go'), run: () => void router.push(pluginsLink({ plugin: id, open: 'upgrade' }, here())) }
+    case 'catalogDown': return { text: t('apps.state.catalogDown'), go: t('apps.state.catalogDown.go'), run: () => void retryCatalog() }
+    case 'appsOff': return { text: t('apps.state.appsOff') }
     case 'broken': return { text: t('apps.state.broken'), go: t('apps.state.broken.go'), run: plugin }
     case 'offline': return { text: t('apps.state.offline', { machine: machine.value }), go: t('apps.reopen'), run: reopen }
     case 'oldMachine': return { text: t('apps.state.oldMachine', { machine: machine.value }), go: t('apps.state.oldMachine.go'), run: () => void router.push('/devices') }
@@ -412,14 +467,14 @@ const notice = computed(() => {
     <AppNotReady v-if="block === 'notReady' && app" :app="app.title" :plugin="app.plugin" :here="here" @look="look" />
     <div v-else-if="notice" class="ah-empty" data-testid="app-notice" :data-block="block">
       <p>{{ notice.text }}</p>
-      <button type="button" class="wb-btn" data-testid="app-notice-go" @click="notice.run()">{{ notice.go }}</button>
+      <button v-if="notice.go" type="button" class="wb-btn" :disabled="retrying" data-testid="app-notice-go" @click="notice.run?.()">{{ notice.go }}</button>
     </div>
     <template v-else>
       <!-- 第三方应用：宿主画的一道常驻细条（随应用一起出现，不是临时提示） -->
       <div v-if="third" class="ah-third" data-testid="app-third-strip">
         <span class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>{{ t('apps.third.strip') }}
       </div>
-      <div ref="stageEl" class="ah-stage">
+      <div ref="stageEl" class="ah-stage" :data-layout="app?.plugin.app?.layout === 'workspace' ? 'workspace' : undefined">
         <!-- sandbox 只给 allow-scripts：不透明源，读不到云鸢的登录与页面数据；不许导航顶层、不许弹窗、不许表单 -->
         <iframe
           v-if="opened && src" :key="frameKey" ref="frameEl" class="ah-frame" :src="src" :title="app?.title ?? ''"
@@ -450,7 +505,7 @@ const notice = computed(() => {
             @failed="onLocalFailed"
           />
         </div>
-        <AppConfirmLayer v-if="card && !card.answered" :key="card.decision.callId" :decision="cardView" :app="app?.title ?? ''" :plugin="cardPlugin" :action="cardAction" :irreversible="cardView?.opsCall?.risk === 'delete'" @later="settleCard('deferred')" />
+        <AppConfirmLayer v-if="card && !card.answered" :key="card.decision.callId" :decision="cardView" :title="cardTexts.title" :from="cardTexts.from" :irreversible="cardTexts.irreversible" @later="settleCard('deferred')" />
       </div>
     </template>
     <AppPermissionDialog v-if="block === 'ask' && asking && app" :install-id="app.installId" first @close="asking = false" />
@@ -467,6 +522,7 @@ const notice = computed(() => {
 .ah-third { flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; padding: 0 16px; border-bottom: 1px solid var(--line-2); background: var(--paper-3); color: var(--ink-2); font-size: 12px; }
 .ah-third .wb-ico { width: 12px; height: 12px; }
 .ah-stage { position: relative; flex: 1 1 auto; min-height: 0; }
+.ah-stage[data-layout='workspace'] { padding: 0; }
 .ah-local { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; min-height: 0; background: var(--paper); }
 .ah-local-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line-2); font-size: 13px; }
 .ah-local > :last-child { flex: 1 1 auto; min-height: 0; }

@@ -1806,7 +1806,7 @@ export interface DecisionAccess {
   scope?: string
   origin: DecisionAccessParty
   target: DecisionAccessParty
-  /** 只在 sub=command 时有：remote_exec / remote_agent / remote_file_put / remote_file_read。 */
+  /** 只在 sub=command 时有：remote_exec / remote_agent / remote_file_put / remote_file_read / remote_debug_page。 */
   action?: string
   /** 只在仍在等的 sub=command 卡上有：daemon / mcp。 */
   source?: string
