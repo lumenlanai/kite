@@ -160,6 +160,9 @@ func containerFact(code string, params map[string]string, tone string) ext.Decis
 }
 
 func containerAppCardFace(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
+	if a.containerProduct.CallTool == nil {
+		return appCardFace{}, mcpFailure("mcp_tool_unknown", "")
+	}
 	fields, err := containerBridgeArgs(call.args)
 	if err != nil {
 		return appCardFace{}, err

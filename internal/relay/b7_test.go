@@ -1,8 +1,12 @@
 package relay
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +25,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/addonpins"
+	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -261,6 +266,58 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		release, found := latestAddonRelease(directory, "action-insights", "", func(string, string) bool { return false })
 		mcpCheck.True(t, found)
 		mcpCheck.Equal(t, "1.2.0", release.Version)
+	})
+
+	t.Run("catalog refresh rereads the directory once per shared window", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") })
+		public, private, err := ed25519.GenerateKey(rand.Reader)
+		mcpCheck.NoError(t, err)
+		body, err := json.Marshal(addon.Index{GeneratedAt: time.Now().UTC()})
+		mcpCheck.NoError(t, err)
+		signature, err := json.Marshal(map[string]string{
+			"keyId": "fixture", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body)),
+		})
+		mcpCheck.NoError(t, err)
+		app.cfg.addonIndexURL = "https://directory.invalid/index.json"
+		app.addons.mu.Lock()
+		app.addons.catalog.keys = addonsig.KeySet{{ID: "fixture", Public: public}}
+		app.addons.mu.Unlock()
+		var readsMu sync.Mutex
+		reads := 0
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			reply := body
+			if strings.HasSuffix(req.URL.Path, ".sig") {
+				reply = signature
+			} else {
+				readsMu.Lock()
+				reads++
+				readsMu.Unlock()
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(reply))}, nil
+		})}
+		_, err = app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Refresh: true})
+		mcpCheck.NoError(t, err)
+		readsMu.Lock()
+		mcpCheck.Equal(t, 1, reads)
+		readsMu.Unlock()
+		_, err = app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Refresh: true})
+		mcpCheck.NoError(t, err)
+		search, err := app.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.SearchPlugins, json.RawMessage(`{"refresh":true}`))
+		mcpCheck.NoError(t, err)
+		_, ok := search.(wire.PluginCatalogPage)
+		mcpCheck.True(t, ok)
+		readsMu.Lock()
+		mcpCheck.Equal(t, 1, reads, "refresh within the shared window reread the directory")
+		readsMu.Unlock()
+		app.addons.directory.mu.Lock()
+		app.addons.directory.at = time.Now().Add(-addonDirectoryEvery - time.Second)
+		app.addons.directory.mu.Unlock()
+		_, err = app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Refresh: true})
+		mcpCheck.NoError(t, err)
+		readsMu.Lock()
+		mcpCheck.Equal(t, 2, reads)
+		readsMu.Unlock()
 	})
 
 	t.Run("KITE_OPS=off installs nothing even with a local preload", func(t *testing.T) {
@@ -599,6 +656,13 @@ func TestCloudComputersAppBridge(t *testing.T) {
 	mcpCheck.Equal(t, "stopped", states["arch-1"].State)
 	mu.Unlock()
 
+	// A container reported missing by the pre-card read stops the card; no
+	// decision is created and the start tool is never called.
+	missingStart := postAppWrite(t, web, signed, containerToolStart, "start-missing", gin.H{"containerId": "missing"})
+	mcpCheck.Equal(t, "failed", missingStart.Status, missingStart.Code)
+	mcpCheck.Equal(t, "not_found", missingStart.Code)
+	mcpCheck.Equal(t, "", missingStart.CallID)
+
 	// Signed start still gets a card and the downstream start tool is not called
 	// before approval; the card facts carry the fee warning.
 	startBegan := countTool(containerToolStart)
@@ -625,8 +689,15 @@ func TestCloudComputersAppBridge(t *testing.T) {
 	mcpCheck.Equal(t, "done", startDone.Status, startDone.Code)
 
 	// Remove never reaches the downstream before approval; the app bridge rejects
-	// createIdempotencyKey and the ticket never appears in any response.
+	// createIdempotencyKey and any ticket the application tries to supply, and
+	// the server ticket never appears in any response.
 	beforeRemove := countTool(containerToolRemove)
+	tokenRemove := postAppWrite(t, web, signed, containerToolRemove, "remove-token",
+		gin.H{"containerId": "box-1", "confirmationToken": "application-supplied"})
+	mcpCheck.Equal(t, "failed", tokenRemove.Status, tokenRemove.Code)
+	mcpCheck.Equal(t, "confirmation_moved", tokenRemove.Code)
+	mcpCheck.Equal(t, "", tokenRemove.CallID)
+	mcpCheck.Equal(t, beforeRemove, countTool(containerToolRemove))
 	badRemove := postAppWrite(t, web, signed, containerToolRemove, "remove-bad",
 		gin.H{"containerId": "box-1", "createIdempotencyKey": "create-1"})
 	mcpCheck.Equal(t, "failed", badRemove.Status, badRemove.Code)
@@ -682,4 +753,28 @@ func TestCloudComputersAppBridge(t *testing.T) {
 		}
 	}
 	mcpCheck.True(t, foundRemoveOK, "%+v", audits)
+
+	// With no container service (personal edition), app write tools fail
+	// directly without creating a doomed card, and read tools return
+	// mcp_tool_unknown while the ordinary agent channel keeps unknown_tool.
+	withService := app.containerProduct.CallTool
+	app.containerProduct.CallTool = nil
+	createOff := postAppWrite(t, web, signed, containerToolCreate, "no-service-create",
+		gin.H{"agent": "claude", "channel": "byok", "name": "无服务"})
+	mcpCheck.Equal(t, "failed", createOff.Status, createOff.Code)
+	mcpCheck.Equal(t, "mcp_tool_unknown", createOff.Code)
+	mcpCheck.Equal(t, "", createOff.CallID)
+	startOff := postAppWrite(t, web, signed, containerToolStart, "no-service-start", gin.H{"containerId": "box-2"})
+	mcpCheck.Equal(t, "failed", startOff.Status, startOff.Code)
+	mcpCheck.Equal(t, "mcp_tool_unknown", startOff.Code)
+	mcpCheck.Equal(t, "", startOff.CallID)
+	listOff := postAppWrite(t, web, signed, containerToolList, "no-service-list", gin.H{})
+	mcpCheck.Equal(t, "failed", listOff.Status, listOff.Code)
+	mcpCheck.Equal(t, "mcp_tool_unknown", listOff.Code)
+	getOff := postAppWrite(t, web, signed, containerToolGet, "no-service-get", gin.H{"containerId": "box-2"})
+	mcpCheck.Equal(t, "failed", getOff.Status, getOff.Code)
+	mcpCheck.Equal(t, "mcp_tool_unknown", getOff.Code)
+	_, agentErr := app.agentToolCall(t.Context(), agentCredential{ID: "user:" + actor, Owner: actor, Scopes: agentScopes}, containerToolList, json.RawMessage(`{}`))
+	mcpCheck.True(t, agentErr != nil && agentErr.Error() == "unknown_tool", "%v", agentErr)
+	app.containerProduct.CallTool = withService
 }

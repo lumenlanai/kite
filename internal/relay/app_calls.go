@@ -900,6 +900,9 @@ func (a *App) callAppBoundTool(ctx context.Context, actor string, app *appIdenti
 }
 
 func (a *App) callAppUserRead(ctx context.Context, actor string, app *appIdentity, permission, name string, raw json.RawMessage) (any, error) {
+	if a.containerProduct.CallTool == nil && sessiontools.IsContainer(name) && sessiontools.IsContainerRead(name) {
+		return nil, mcpFailure("mcp_tool_unknown", "")
+	}
 	title := a.appBridgeTitle(ctx, actor, app)
 	cred, ctx := a.appWriteCaller(ctx, actor, app, permission, title, appIsThirdParty(app.source), false)
 	return a.agentToolCall(ctx, cred, name, raw)
