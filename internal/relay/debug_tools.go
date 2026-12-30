@@ -527,7 +527,7 @@ func (a *App) debugClosePageTool(ctx context.Context, owner string, raw json.Raw
 	rec, ok := a.tunnelStore.Get(pageID)
 	if !ok || rec.Owner != owner || !machineInCredentialScope(ctx, rec.MachineID) {
 		if appBridge && formatOK {
-			// §4.3 目标状态幂等：格式合法的编号对不存在 / 非本人统一成功、零副作用，不泄露跨租户存在性。
+			// 目标状态幂等：格式合法的编号对不存在 / 非本人统一成功、零副作用，不泄露跨租户存在性。
 			return map[string]any{"status": "closed"}, nil
 		}
 		return nil, errors.New("not_found")

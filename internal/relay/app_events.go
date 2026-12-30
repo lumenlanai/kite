@@ -118,22 +118,6 @@ func (a *App) announceAppEvent(owner, topic, id string) {
 	}
 }
 
-// startAppNewsSender makes sure another sender goroutine is running when
-// fewer than the limit exist. The queue itself stays untouched.
-func (a *App) startAppNewsSender() {
-	if a == nil || a.hub == nil {
-		return
-	}
-	n := &a.appNews
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.senders >= appNewsSenders {
-		return
-	}
-	n.senders++
-	n.wg.Go(func() { a.sendAppNews(a.backgroundParent()) })
-}
-
 func noteAppNewsMissedLocked(n *appNews, owner, topic string) {
 	if n.missed == nil {
 		n.missed = map[string]string{}

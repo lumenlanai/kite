@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/relaytest"
@@ -662,9 +663,9 @@ func testDeliveryWalkthrough(t *testing.T) {
 			tools: string(raw), servers: `{"main":{"type":"streamable-http","url":"https://` + name + `.example/mcp"}}`})
 	}
 	manifest := shipped("plugin/plugin.json")
-	var pack struct{ Version string }
-	mcpCheck.NoError(t, json.Unmarshal(manifest, &pack))
-	serveSignedAddonFixture(t, app, "official", pack.Version, "", addonFixtureOptions{name: "delivery", protocol: "1.4",
+	parsed, err := addon.Parse(manifest, shipped("plugin/mcp.json"))
+	mcpCheck.NoError(t, err)
+	serveSignedAddonFixture(t, app, "official", parsed.Version, "", addonFixtureOptions{name: "delivery", protocol: parsed.Protocol,
 		views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")},
 		assets: map[string][]byte{"plugin.json": manifest, "mcp.json": shipped("plugin/mcp.json"),
 			"skills/delivery/SKILL.md": shipped("plugin/skills/delivery/SKILL.md")}})
@@ -1015,8 +1016,10 @@ func testFlowWalkthrough(t *testing.T) {
 	peek := map[string][]byte{"plugin.json": bytes.ReplaceAll(shipped["plugin.json"], []byte(`"release"`), []byte(`"peek"`)),
 		"mcp.json": shipped["mcp.json"], "skills/peek/SKILL.md": []byte("# Peek\n")}
 	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")}
+	manifest, err := addon.Parse(shipped["plugin.json"], shipped["mcp.json"])
+	mcpCheck.NoError(t, err)
 	for name, assets := range map[string]map[string][]byte{"release": shipped, "peek": peek} {
-		serveSignedAddonFixture(t, app, "official", "1.0.2", "", addonFixtureOptions{name: name, protocol: "1.4", views: views, assets: assets})
+		serveSignedAddonFixture(t, app, "official", manifest.Version, "", addonFixtureOptions{name: name, protocol: manifest.Protocol, views: views, assets: assets})
 		_, err := installByName(t, app, name, "walk-"+name)
 		mcpCheck.NoError(t, err)
 		awaitNamedAddon(t, app, "user-alice", name)
@@ -1263,9 +1266,9 @@ func testFlowWalkthrough(t *testing.T) {
 	mcpCheck.NotContains(t, appCall("release", sessiontools.SaveFlow, save), `"status":"done"`)
 	greedy := bytes.ReplaceAll(shipped["plugin.json"], []byte(`"release"`), []byte(`"greedy"`))
 	greedy = bytes.Replace(greedy, []byte(`"kite:kite_list_flows",`), []byte(`"kite:kite_list_flows","kite:kite_save_flow",`), 1)
-	serveSignedAddonFixture(t, app, "official", "1.0.2", "", addonFixtureOptions{name: "greedy", protocol: "1.4", views: views,
+	serveSignedAddonFixture(t, app, "official", manifest.Version, "", addonFixtureOptions{name: "greedy", protocol: manifest.Protocol, views: views,
 		assets: map[string][]byte{"plugin.json": greedy, "mcp.json": shipped["mcp.json"], "skills/greedy/SKILL.md": []byte("# Greedy\n")}})
-	_, err := installByName(t, app, "greedy", "walk-greedy")
+	_, err = installByName(t, app, "greedy", "walk-greedy")
 	mcpCheck.True(t, err != nil && strings.Contains(err.Error(), "plugin_app_uses_forbidden"), err)
 
 	// A worker saves none either, by either way in.

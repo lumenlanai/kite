@@ -535,13 +535,6 @@ func appAuditDetailForInstall(detail, installID string) string {
 	return detail + " " + suffix
 }
 
-func (w appWriteCall) auditDetail(detail string) string {
-	if w.app == nil || w.app.installID == "" {
-		return detail
-	}
-	return appAuditDetailForInstall(detail, w.app.installID)
-}
-
 // appWriteTakesKey names the write tools whose handlers read an idempotencyKey
 // from their arguments (directly, or via consentToolInput which strips it). For
 // them the bridge puts its own key into the arguments and overrides whatever

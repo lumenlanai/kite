@@ -184,7 +184,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	if closed["status"] != "closed" {
 		t.Fatalf("close page = %#v", closed)
 	}
-	debugAgentCallCode(t, app, cSession, wbEnterDebugPage, map[string]any{"pageId": pageID}, "not_found")
+	_ = debugAgentCallCode(t, app, cSession, wbEnterDebugPage, map[string]any{"pageId": pageID}, "not_found")
 	openAfterClose := debugAgentCallOK(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"open"}})
 	if got := debugMapList(t, openAfterClose["open"], "open"); len(got) != 0 {
 		t.Fatalf("open pages after close = %#v", got)
@@ -224,7 +224,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	if len(listPending) != 1 || listPending[0].OriginMachine != "m-a" {
 		t.Fatalf("list ports pending = %#v", listPending)
 	}
-	debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 5174}, "op_password_required")
+	_ = debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 5174}, "op_password_required")
 	if got := len(app.crossAuthz.ListPending(owner)); got != pendingBefore+2 {
 		t.Fatalf("pending after open = %d, want %d", got, pendingBefore+2)
 	}
@@ -248,7 +248,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 
 	// 特权端口在授权之前就拒绝，不出一张无效待授权卡。
 	pendingBeforePriv := len(app.crossAuthz.ListPending(owner))
-	debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 22}, "tunnel.port_privileged")
+	_ = debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 22}, "tunnel.port_privileged")
 	if got := len(app.crossAuthz.ListPending(owner)); got != pendingBeforePriv {
 		t.Fatalf("privileged port created pending: %d -> %d", pendingBeforePriv, got)
 	}
@@ -293,7 +293,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed user-opened tunnel: %v", err)
 	}
-	debugAgentCallCode(t, app, cSession, wbEnterDebugPage, map[string]any{"pageId": userOpened.ID}, "op_password_required")
+	_ = debugAgentCallCode(t, app, cSession, wbEnterDebugPage, map[string]any{"pageId": userOpened.ID}, "op_password_required")
 	userOpenedPending := debugPendingOf(t, app, owner, "m-b", "port 5179")
 	if len(userOpenedPending) != 1 {
 		t.Fatalf("user-opened page pending = %#v", userOpenedPending)
@@ -305,14 +305,14 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 
 	// ── 3. 凭据范围外的电脑、别人的电脑：统一 not_found，且不出申请 ──
 	before := len(app.crossAuthz.ListPending(owner))
-	debugAgentCallCode(t, app, cScoped, wbListListeningPorts, map[string]any{"machineId": "m-b"}, "not_found")
-	debugAgentCallCode(t, app, cScoped, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 5175}, "not_found")
-	debugAgentCallCode(t, app, cScoped, wbCheckDebugPage, map[string]any{"pageId": pageBID}, "not_found")
-	debugAgentCallCode(t, app, cScoped, wbRenewDebugPage, map[string]any{"pageId": pageBID}, "not_found")
-	debugAgentCallCode(t, app, cScoped, wbEnterDebugPage, map[string]any{"pageId": pageBID}, "not_found")
-	debugAgentCallCode(t, app, cScoped, wbCloseDebugPage, map[string]any{"pageId": pageBID}, "not_found")
-	debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-other", "port": 5174}, "not_found")
-	debugAgentCallCode(t, app, cSession, wbListListeningPorts, map[string]any{"machineId": "m-other"}, "not_found")
+	_ = debugAgentCallCode(t, app, cScoped, wbListListeningPorts, map[string]any{"machineId": "m-b"}, "not_found")
+	_ = debugAgentCallCode(t, app, cScoped, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 5175}, "not_found")
+	_ = debugAgentCallCode(t, app, cScoped, wbCheckDebugPage, map[string]any{"pageId": pageBID}, "not_found")
+	_ = debugAgentCallCode(t, app, cScoped, wbRenewDebugPage, map[string]any{"pageId": pageBID}, "not_found")
+	_ = debugAgentCallCode(t, app, cScoped, wbEnterDebugPage, map[string]any{"pageId": pageBID}, "not_found")
+	_ = debugAgentCallCode(t, app, cScoped, wbCloseDebugPage, map[string]any{"pageId": pageBID}, "not_found")
+	_ = debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-other", "port": 5174}, "not_found")
+	_ = debugAgentCallCode(t, app, cSession, wbListListeningPorts, map[string]any{"machineId": "m-other"}, "not_found")
 	if got := len(app.crossAuthz.ListPending(owner)); got != before {
 		t.Fatalf("scope/other machine created pending: %d -> %d", before, got)
 	}
@@ -322,7 +322,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	}
 
 	// ── 4. 没有会话身份的凭据：对任何电脑都要申请 ──
-	debugAgentCallCode(t, app, cRemote, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5177}, "op_password_required")
+	_ = debugAgentCallCode(t, app, cRemote, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5177}, "op_password_required")
 	remotePending := debugPendingOf(t, app, owner, "m-a", "port 5177")
 	if len(remotePending) != 1 || remotePending[0].OriginMachine != "ac_remote_debug" {
 		t.Fatalf("remote pending = %#v", remotePending)
@@ -331,7 +331,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	// ── 5. 演示账号：写操作打开直接 demo_denied ──
 	priorDemo := app.cfg.DemoActors
 	app.cfg.DemoActors = []string{owner}
-	debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5178}, "demo_denied")
+	_ = debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5178}, "demo_denied")
 	app.cfg.DemoActors = priorDemo
 
 	// ── 6. 列表字段与已结束翻页：51 条只给最近 50 条，不重不漏，同刻次序固定 ──
@@ -427,9 +427,9 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	if len(seen) != 50 || seen["vw_ended_00"] {
 		t.Fatalf("ended total = %d, oldest included = %t", len(seen), seen["vw_ended_00"])
 	}
-	debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "after": "not-a-cursor"}, "invalid_arguments")
-	debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "limit": 51}, "invalid_arguments")
-	debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"bogus"}}, "invalid_arguments")
+	_ = debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "after": "not-a-cursor"}, "invalid_arguments")
+	_ = debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "limit": 51}, "invalid_arguments")
+	_ = debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"bogus"}}, "invalid_arguments")
 
 	// 智能体「不用看了」：忽略并幂等，列表里不再等你看。
 	dismissView, err := app.views.CreateOrMerge(t.Context(), ViewCreate{
@@ -462,7 +462,7 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 
 	// 游标缺 HandledAt 归零 / 缺时间拒绝。
 	zeroCursor := base64.RawURLEncoding.EncodeToString([]byte(`{"id":"vw_ended_01"}`))
-	debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "after": zeroCursor}, "invalid_arguments")
+	_ = debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "after": zeroCursor}, "invalid_arguments")
 
 	// openedFor 免检的 TOCTOU：指定隧道失效时不得静默新建，必须回来补授权。
 	raceOpen := debugAgentCallOK(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5180})

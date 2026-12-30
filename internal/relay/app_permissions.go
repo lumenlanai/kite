@@ -291,20 +291,6 @@ func appToolWriteClassOf(tool string) (appWriteClass, bool) {
 	return "", false
 }
 
-func appToolIsWrite(tool string) bool {
-	_, ok := appToolWriteClassOf(tool)
-	return ok
-}
-
-func appToolHasManagePermission(tool string) bool {
-	for _, permission := range appToolPermissions(tool) {
-		if appManagePermission(permission) {
-			return true
-		}
-	}
-	return false
-}
-
 type appGrant struct {
 	State string `json:"state"`
 	At    int64  `json:"at"`

@@ -514,12 +514,8 @@ func viewTunnelOpenFailure(err error) *viewOpenErr {
 	return &viewOpenErr{Status: status, Code: code}
 }
 
-// tunnelForView 按冻结快照找到或创建隧道并签一张一次性进入票：这个端口已经开着一条就复用它
+// tunnelForViewRequired 按冻结快照找到或创建隧道并签一张一次性进入票：这个端口已经开着一条就复用它
 // （名称 / 页面换成快照里的、有效期顺延），不为同一个端口再开第二条、各自计时。
-func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, bool, error) {
-	return a.tunnelForViewRequired(owner, v, "")
-}
-
 func (a *App) tunnelForViewRequired(owner string, v AgentView, requiredID string) (*tunnelRecord, string, bool, error) {
 	if requiredID != "" {
 		rec, ok := a.tunnelStore.Get(requiredID)

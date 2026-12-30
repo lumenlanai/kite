@@ -71,11 +71,11 @@ const (
 
 	// 发布 checkout 同步（汇流 RL-1）：HEAD 不是本次提交时，daemon 在专用发布 checkout 里自己 fetch、
 	// 按 RC 标签解析并核对后才切过去。下面这些拒绝都发生在切换之前，工作树原样未动。
-	JobRejectCheckoutDirty = "checkout_dirty"     // 工作树不干净，不做 stash / reset / clean
-	JobRejectNotRC         = "not_rc"             // 没给 RC 标签名，或标签名与版本不符：只允许切到 RC 指向的提交
-	JobRejectRCNotFound    = "rc_not_found"       // origin 上没有这个 RC 标签
-	JobRejectRCMismatch    = "rc_mismatch"        // RC 标签指向的提交与期望提交不符
-	JobRejectUnreachable         = "commit_unreachable" // 期望提交不在 origin 的 main 或任何 release/* 上
+	JobRejectCheckoutDirty       = "checkout_dirty"         // 工作树不干净，不做 stash / reset / clean
+	JobRejectNotRC               = "not_rc"                 // 没给 RC 标签名，或标签名与版本不符：只允许切到 RC 指向的提交
+	JobRejectRCNotFound          = "rc_not_found"           // origin 上没有这个 RC 标签
+	JobRejectRCMismatch          = "rc_mismatch"            // RC 标签指向的提交与期望提交不符
+	JobRejectUnreachable         = "commit_unreachable"     // 期望提交不在 origin 的 main 或任何 release/* 上
 	JobRejectRollbackTagNotFound = "rollback_tag_not_found" // origin 上没有回退用的上一版标签
 )
 
