@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
@@ -99,47 +98,10 @@ func (a *App) getListeningPorts(c *gin.Context) {
 	if !a.guardMachineOwner(c, machineID, actor) {
 		return
 	}
-	if !a.hub.DaemonOnline(machineID) {
-		c.JSON(http.StatusConflict, gin.H{"code": "machine.offline"})
+	status, ports, fail := a.listeningPortsFor(c.Request.Context(), actor, machineID)
+	if fail != nil {
+		c.JSON(fail.Status, gin.H{"code": fail.Code})
 		return
 	}
-	if !a.hub.DaemonSupportsDebugPorts(machineID) {
-		c.JSON(http.StatusConflict, gin.H{"code": "machine.upgrade_required"})
-		return
-	}
-
-	reqID := uuid.NewString()
-	ch := a.debugPorts.awaitMachine(reqID, machineID)
-	defer a.debugPorts.cancel(reqID)
-
-	f, err := wire.NewFrame(wire.TypeDebugPortsRequest, wire.DebugPortsRequest{ReqID: reqID})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": "ports.request_failed"})
-		return
-	}
-	f.MachineID = machineID
-	if !a.hub.SendToDaemon(machineID, f) {
-		c.JSON(http.StatusConflict, gin.H{"code": "machine.offline"})
-		return
-	}
-
-	select {
-	case resp := <-ch:
-		if resp.Status != wire.DebugPortsStatusOK {
-			// 探不了就说探不了，不回一个空列表冒充「没有端口在跑」。
-			c.JSON(http.StatusOK, gin.H{"status": "unavailable", "ports": []listeningPortsView{}})
-			return
-		}
-		out := make([]listeningPortsView, 0, len(resp.Ports))
-		for _, p := range resp.Ports {
-			reason, ok := portAllowedForTunnel(p.Port, a.cfg.TunnelBlockedPorts)
-			out = append(out, listeningPortsView{
-				Port: p.Port, PID: p.PID, Command: p.Command,
-				Openable: ok, Reason: reason,
-			})
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "ports": out})
-	case <-time.After(debugPortsWait):
-		c.JSON(http.StatusGatewayTimeout, gin.H{"code": "ports.timeout"})
-	}
+	c.JSON(http.StatusOK, gin.H{"status": status, "ports": ports})
 }

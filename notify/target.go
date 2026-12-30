@@ -172,7 +172,7 @@ func (t Target) Route(webRoot string) string {
 			route = "/?settings=" + esc(t.Tab)
 		}
 	case "debug", "debugAsk":
-		route = "/debug"
+		route = "/apps/debug-pages"
 		if t.AskID != "" {
 			route += "?ask=" + esc(t.AskID)
 		}
