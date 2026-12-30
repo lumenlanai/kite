@@ -52,7 +52,7 @@ const rest = computed(() => {
 })
 const app = computed(() => apps.byName(name.value))
 // 手机上带着「去连接」卡过来：办的是云鸢自己的连接弹框，不装应用界面。进页面时定一次（参数随后抹掉）。
-const phoneConnect = !consoleOpensHere() && isMobileKept(route)
+const phoneConnect = name.value === 'ops' && !consoleOpensHere() && isMobileKept(route)
 const block = ref<Block | null>(null)
 const opened = ref(false)
 /** 第一次打开时问权限的弹框开着。 */
