@@ -161,6 +161,17 @@ func TestAppSavesDispatchPolicyDirectly(t *testing.T) {
 	mcpCheck.Equal(t, uint64(1), rec.Revision)
 	mcpCheck.Equal(t, decisionsBefore, decisionCount())
 
+	// An explicit non-empty key that is not the stored key is not a content replay.
+	keyMismatch := postAppWrite(t, web, installed, sessiontools.UpdateDispatchPolicy, "save-key-mismatch", gin.H{
+		"policy": gin.H{
+			"tiers":       []any{gin.H{"key": "implement", "label": "设计", "description": "设计档", "agent": "claude", "model": "claude-sonnet-4-5", "effort": "high"}},
+			"defaultTier": "设计",
+		},
+		"expectedRevision": 0,
+	})
+	mcpCheck.Equal(t, "failed", keyMismatch.Status)
+	mcpCheck.Equal(t, "conflict", keyMismatch.Code)
+
 	// Different content with the old revision conflicts and returns the current view.
 	policyB := gin.H{
 		"tiers":       []any{gin.H{"key": key, "label": "设计", "description": "设计档", "agent": "claude", "model": "claude-sonnet-4-5", "effort": "medium"}},
@@ -265,6 +276,30 @@ func TestAppSavesDispatchPolicyDirectly(t *testing.T) {
 		}
 	}
 	mcpCheck.True(t, foundPersonalLabel, "personal modelLabels missing: %+v", withOptions.Machines)
+
+	// P0-1: a machine-scoped credential must not enumerate machines outside its range.
+	allowedMachine := "m-b4disp-" + suffix
+	seedOwnedMachine(app, actor, "m-b4disp-other-"+suffix, "")
+	limitedCred := agentCredential{ID: "b4disp-limited-" + suffix, Owner: actor, Scopes: agentScopes, Machines: []string{allowedMachine}}
+	limitedRaw, _ := json.Marshal(gin.H{"includeOptions": true})
+	limitedOut, err := app.agentToolCall(ctx, limitedCred, sessiontools.GetDispatchPolicy, limitedRaw)
+	mcpCheck.NoError(t, err)
+	limitedBody, _ := json.Marshal(limitedOut)
+	var limitedView ext.DispatchPolicyView
+	mcpCheck.NoError(t, json.Unmarshal(limitedBody, &limitedView))
+	mcpCheck.Len(t, limitedView.Machines, 1)
+	mcpCheck.Equal(t, allowedMachine, limitedView.Machines[0].MachineID)
+	foundLimitedLabel := false
+	for _, machine := range limitedView.Machines {
+		for _, agent := range machine.Agents {
+			for _, model := range agent.Models {
+				if agent.ModelLabels[model] == "Sonnet 4.5" {
+					foundLimitedLabel = true
+				}
+			}
+		}
+	}
+	mcpCheck.True(t, foundLimitedLabel, "limited modelLabels missing: %+v", limitedView.Machines)
 
 	// Team part: writes go to the team policy, never the personal one; both
 	// success and conflict return the team view (keeping ignored) and team
@@ -379,6 +414,10 @@ func TestAppManagesRules(t *testing.T) {
 	seedTask(deletedID, actor, "已删除行动"+suffix, actionStateActive, now.Add(-30*time.Minute), nil)
 	mcpCheck.NoError(t, app.tasks.DeleteTask(ctx, actor, deletedID))
 	seedTask(foreignID, foreignOwner, "别人的行动"+suffix, actionStateActive, now, nil)
+	sourceMachine := "m-b4r-source-" + suffix
+	seedOwnedMachine(app, actor, sourceMachine, "")
+	sourceSession := "s-b4r-source-" + suffix
+	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: sourceSession, MachineID: sourceMachine, Agent: "claude", StartedBy: actor}))
 
 	findRecent := func(key string, args gin.H) wire.AppCallReply {
 		return postAppWrite(t, web, installed, sessiontools.FindAction, key, args)
@@ -430,6 +469,20 @@ func TestAppManagesRules(t *testing.T) {
 	badLimitZero := findRecent("find-limit-0", gin.H{"limit": 0})
 	mcpCheck.Equal(t, "failed", badLimitZero.Status)
 	mcpCheck.Equal(t, "invalid_arguments", badLimitZero.Code)
+	whitespace := findRecent("find-whitespace", gin.H{"query": "   "})
+	var wsRows struct {
+		Actions []recentRow `json:"actions"`
+	}
+	b4AppSuccess(t, whitespace, &wsRows)
+	mcpCheck.Len(t, wsRows.Actions, 2)
+	for _, kind := range []string{"light", "all"} {
+		badKind := findRecent("find-kind-"+kind, gin.H{"kind": kind})
+		mcpCheck.Equal(t, "failed", badKind.Status, kind)
+		mcpCheck.Equal(t, "invalid_arguments", badKind.Code, kind)
+	}
+	badQueryLimit := findRecent("find-query-limit-31", gin.H{"query": "进行中", "limit": 31})
+	mcpCheck.Equal(t, "failed", badQueryLimit.Status)
+	mcpCheck.Equal(t, "invalid_arguments", badQueryLimit.Code)
 
 	var queried struct {
 		Actions []actionHeadView `json:"actions"`
@@ -455,6 +508,7 @@ func TestAppManagesRules(t *testing.T) {
 	type ruleReceipt struct {
 		Rule struct {
 			ID      string `json:"id"`
+			Seq     int    `json:"seq"`
 			Version uint64 `json:"version"`
 			Status  string `json:"status"`
 			OneLine string `json:"oneLine"`
@@ -472,7 +526,8 @@ func TestAppManagesRules(t *testing.T) {
 	var created ruleReceipt
 	b4AppSuccess(t, postRule("create-1", sessiontools.WriteRule, createArgs), &created)
 	rule1 := created.Rule.ID
-	mcpCheck.True(t, rule1 != "")
+	rule1Seq := created.Rule.Seq
+	mcpCheck.True(t, rule1 != "" && rule1Seq > 0)
 	mcpCheck.Equal(t, uint64(1), created.Rule.Version)
 	mcpCheck.Equal(t, "in_use", created.Rule.Status)
 	mcpCheck.Equal(t, 1, memoryAudits())
@@ -494,7 +549,8 @@ func TestAppManagesRules(t *testing.T) {
 		"oneLine": "发布当天回看错误率", "detail": "发布规则", "scenes": []string{"release"}, "sources": sources,
 	}), &second)
 	rule2 := second.Rule.ID
-	mcpCheck.True(t, rule2 != "" && rule2 != rule1)
+	rule2Seq := second.Rule.Seq
+	mcpCheck.True(t, rule2 != "" && rule2 != rule1 && rule2Seq > rule1Seq)
 	mcpCheck.Equal(t, 3, memoryAudits())
 
 	var merged ruleReceipt
@@ -503,7 +559,8 @@ func TestAppManagesRules(t *testing.T) {
 		"oneLine": "提交和发布都先看清单", "detail": "合并后的说明",
 	}), &merged)
 	rule3 := merged.Rule.ID
-	mcpCheck.True(t, rule3 != "")
+	rule3Seq := merged.Rule.Seq
+	mcpCheck.True(t, rule3 != "" && rule3Seq > rule2Seq)
 	mcpCheck.Len(t, merged.Retired, 2)
 	mcpCheck.Equal(t, 4, memoryAudits())
 
@@ -539,5 +596,191 @@ func TestAppManagesRules(t *testing.T) {
 	})
 	mcpCheck.Equal(t, "failed", sessionSource.Status)
 	mcpCheck.Equal(t, "rule_source_invalid", sessionSource.Code)
+	upperSource := postRule("create-upper-source", sessiontools.WriteRule, gin.H{
+		"oneLine": "大小写出处", "scenes": []string{"member"},
+		"Sources": []any{gin.H{"kind": "session", "id": sourceSession}},
+	})
+	mcpCheck.Equal(t, "failed", upperSource.Status)
+	mcpCheck.Equal(t, "rule_source_invalid", upperSource.Code)
+	mixedSource := postRule("create-mixed-source", sessiontools.WriteRule, gin.H{
+		"oneLine": "双份出处", "scenes": []string{"member"},
+		"sources": []any{gin.H{"kind": "action", "id": activeID, "label": "进行中行动"}},
+		"Sources": []any{gin.H{"kind": "action", "id": activeID, "label": "进行中行动"}},
+	})
+	mcpCheck.Equal(t, "failed", mixedSource.Status)
+	mcpCheck.Equal(t, "invalid_arguments", mixedSource.Code)
+	nullSource := postRule("create-null-source", sessiontools.WriteRule, gin.H{
+		"oneLine": "空出处", "scenes": []string{"member"}, "sources": nil,
+	})
+	mcpCheck.Equal(t, "failed", nullSource.Status)
+	mcpCheck.Equal(t, "rule_source_invalid", nullSource.Code)
+	badSourceShape := postRule("create-bad-source", sessiontools.WriteRule, gin.H{
+		"oneLine": "怪出处", "scenes": []string{"member"}, "sources": "not-an-array",
+	})
+	mcpCheck.Equal(t, "failed", badSourceShape.Status)
+	mcpCheck.Equal(t, "rule_source_invalid", badSourceShape.Code)
 	mcpCheck.Equal(t, 6, memoryAudits(), "rejected writes must not add a rule audit")
+
+	// P1-2: restricted credentials filter recent actions by machine without
+	// backfilling past limit; unrestricted credentials keep shared-machine actions.
+	allowedMachine := "m-b4r-allow-" + suffix
+	blockedMachine := "m-b4r-block-" + suffix
+	sharedMachine := "m-b4r-shared-" + suffix
+	seedOwnedMachine(app, actor, allowedMachine, "")
+	seedOwnedMachine(app, actor, blockedMachine, "")
+	seedOwnedMachine(app, foreignOwner, sharedMachine, "")
+	allowedSession := "s-b4r-allow-" + suffix
+	blockedSession := "s-b4r-block-" + suffix
+	sharedSession := "s-b4r-shared-" + suffix
+	for _, session := range []struct{ id, machine string }{{allowedSession, allowedMachine}, {blockedSession, blockedMachine}, {sharedSession, sharedMachine}} {
+		mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: session.id, MachineID: session.machine, Agent: "claude", StartedBy: actor}))
+	}
+	blockedAction := "tk_b4r_block_" + suffix
+	allowedAction := "tk_b4r_allow_" + suffix
+	sharedAction := "tk_b4r_shared_" + suffix
+	for _, task := range []AgentTask{
+		{ID: blockedAction, Owner: actor, Codename: "受限外机" + suffix, CodenameKey: "受限外机" + suffix, Title: "受限外机" + suffix, State: actionStateActive, MainSessionID: blockedSession, CreatedAt: now.Add(2 * time.Minute), UpdatedAt: now.Add(2 * time.Minute)},
+		{ID: allowedAction, Owner: actor, Codename: "受限内机" + suffix, CodenameKey: "受限内机" + suffix, Title: "受限内机" + suffix, State: actionStateActive, MainSessionID: allowedSession, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)},
+		{ID: sharedAction, Owner: actor, Codename: "共享机行动" + suffix, CodenameKey: "共享机行动" + suffix, Title: "共享机行动" + suffix, State: actionStateActive, MainSessionID: sharedSession, CreatedAt: now.Add(-4 * time.Hour), UpdatedAt: now.Add(-4 * time.Hour)},
+	} {
+		mcpCheck.NoError(t, app.tasks.CreateTask(ctx, task))
+	}
+	type recentPage struct {
+		Actions []recentRow `json:"actions"`
+	}
+	findViaAgent := func(cred agentCredential, args gin.H) recentPage {
+		raw, _ := json.Marshal(args)
+		out, err := app.agentToolCall(ctx, cred, sessiontools.FindAction, raw)
+		mcpCheck.NoError(t, err)
+		body, _ := json.Marshal(out)
+		var got recentPage
+		mcpCheck.NoError(t, json.Unmarshal(body, &got))
+		return got
+	}
+	limitedCred := agentCredential{ID: "b4r-limited-" + suffix, Owner: actor, Scopes: agentScopes, Machines: []string{allowedMachine}}
+	limitOne := findViaAgent(limitedCred, gin.H{"limit": 1})
+	mcpCheck.Equal(t, 0, len(limitOne.Actions), "filtering must not backfill past limit")
+	limitTwo := findViaAgent(limitedCred, gin.H{"limit": 2})
+	mcpCheck.Len(t, limitTwo.Actions, 1)
+	mcpCheck.Equal(t, allowedAction, limitTwo.Actions[0].ID)
+	unrestrictedCred := agentCredential{ID: "b4r-unrestricted-" + suffix, Owner: actor, Scopes: agentScopes}
+	unrestrictedOut := findViaAgent(unrestrictedCred, gin.H{"limit": 10})
+	foundShared := false
+	for _, row := range unrestrictedOut.Actions {
+		if row.ID == sharedAction {
+			foundShared = true
+		}
+	}
+	mcpCheck.True(t, foundShared, "unrestricted credential must keep its shared-machine action: %+v", unrestrictedOut.Actions)
+
+	// P0-3: third-party rule cards use only readable #seq facts and rule text,
+	// validate parameters/states/sources before issuing a card, and never leak rule UUIDs.
+	decisionCount := func() int {
+		list, err := app.decisions.ListDecisions(ctx, actor, false, 500)
+		mcpCheck.NoError(t, err)
+		return len(list)
+	}
+	third := installWriteTestApp(t, app, router, token, "b4rc", "third_party", "rules_manage")
+	chooseWritePermission(t, router, token, third, gin.H{"rules_manage": "allow"})
+	cardFor := func(reply wire.AppCallReply, variant string) actionApproval {
+		t.Helper()
+		mcpCheck.Equal(t, "needs_confirmation", reply.Status, reply.Code, string(reply.Result))
+		ap := appCardFaceOfVariant(t, app, reply.CallID)
+		mcpCheck.Equal(t, approvalAppAction, ap.Kind)
+		mcpCheck.Equal(t, variant, ap.Payload.Variant)
+		factsJSON, err := json.Marshal(ap.Payload.Facts)
+		mcpCheck.NoError(t, err)
+		mcpCheck.NotContains(t, string(factsJSON), "rule_")
+		return ap
+	}
+	factParams := func(ap actionApproval, code string) []map[string]string {
+		t.Helper()
+		var out []map[string]string
+		for _, fact := range ap.Payload.Facts {
+			if fact.Code == code {
+				out = append(out, fact.Params)
+			}
+		}
+		return out
+	}
+	thirdWrite := postAppWrite(t, web, third, sessiontools.WriteRule, "tw-1", gin.H{
+		"oneLine": "第三方写守则", "scenes": []string{"member"}, "sources": sources,
+	})
+	writeAP := cardFor(thirdWrite, appActionRuleWrite)
+	writeLines := factParams(writeAP, "ruleLine")
+	mcpCheck.Len(t, writeLines, 1)
+	mcpCheck.Equal(t, "第三方写守则", writeLines[0]["line"])
+
+	thirdUpdate := postAppWrite(t, web, third, sessiontools.UpdateRule, "tu-1", gin.H{
+		"ruleId": rule3, "expectedVersion": 3, "oneLine": "第三方改后一句话",
+	})
+	updateAP := cardFor(thirdUpdate, appActionRuleUpdate)
+	updateSeq := factParams(updateAP, "ruleSeq")
+	mcpCheck.Len(t, updateSeq, 1)
+	mcpCheck.Equal(t, fmt.Sprintf("%d", rule3Seq), updateSeq[0]["seq"])
+	updateLine := factParams(updateAP, "ruleLine")
+	mcpCheck.Len(t, updateLine, 1)
+	mcpCheck.Equal(t, "第三方改后一句话", updateLine[0]["line"])
+
+	var fourth ruleReceipt
+	b4AppSuccess(t, postRule("create-4", sessiontools.WriteRule, gin.H{
+		"oneLine": "发布前核对版本", "detail": "发布规则二", "scenes": []string{"release"}, "sources": sources,
+	}), &fourth)
+	rule4 := fourth.Rule.ID
+	rule4Seq := fourth.Rule.Seq
+	thirdMerge := postAppWrite(t, web, third, sessiontools.MergeRules, "tm-1", gin.H{
+		"ruleIds": []string{rule3, rule4}, "expectedVersions": map[string]uint64{rule3: 3, rule4: 1},
+		"oneLine": "第三方合并后一句话",
+	})
+	mergeAP := cardFor(thirdMerge, appActionRuleMerge)
+	mergeSeqs := factParams(mergeAP, "ruleMerged")
+	mcpCheck.Len(t, mergeSeqs, 1)
+	mcpCheck.Equal(t, fmt.Sprintf("#%d, #%d", rule3Seq, rule4Seq), mergeSeqs[0]["seqs"])
+	mergeLine := factParams(mergeAP, "ruleLine")
+	mcpCheck.Len(t, mergeLine, 1)
+	mcpCheck.Equal(t, "第三方合并后一句话", mergeLine[0]["line"])
+
+	thirdRetire := postAppWrite(t, web, third, sessiontools.RetireRule, "tr-1", gin.H{
+		"ruleId": rule4, "expectedVersion": 1, "reason": "第三方退役",
+	})
+	retireAP := cardFor(thirdRetire, appActionRuleRetire)
+	retireSeq := factParams(retireAP, "ruleSeq")
+	mcpCheck.Len(t, retireSeq, 1)
+	mcpCheck.Equal(t, fmt.Sprintf("%d", rule4Seq), retireSeq[0]["seq"])
+	retireLine := factParams(retireAP, "ruleLine")
+	mcpCheck.Len(t, retireLine, 1)
+	mcpCheck.Equal(t, "发布前核对版本", retireLine[0]["line"])
+
+	thirdRestore := postAppWrite(t, web, third, sessiontools.RestoreRule, "to-1", gin.H{
+		"ruleId": rule1, "expectedVersion": 2,
+	})
+	restoreAP := cardFor(thirdRestore, appActionRuleRestore)
+	restoreSeq := factParams(restoreAP, "ruleSeq")
+	mcpCheck.Len(t, restoreSeq, 1)
+	mcpCheck.Equal(t, fmt.Sprintf("%d", rule1Seq), restoreSeq[0]["seq"])
+	restoreLine := factParams(restoreAP, "ruleLine")
+	mcpCheck.Len(t, restoreLine, 1)
+	mcpCheck.Equal(t, "提交前先读任务单", restoreLine[0]["line"])
+
+	beforeMissing := decisionCount()
+	missingRule := postAppWrite(t, web, third, sessiontools.UpdateRule, "tu-missing", gin.H{
+		"ruleId": "rule_missing_" + suffix, "expectedVersion": 1, "oneLine": "不会出卡",
+	})
+	mcpCheck.Equal(t, "failed", missingRule.Status)
+	mcpCheck.Equal(t, "rule_not_found", missingRule.Code)
+	mcpCheck.Equal(t, beforeMissing, decisionCount(), "missing rule must not create a card")
+	badParams := postAppWrite(t, web, third, sessiontools.UpdateRule, "tu-bad", gin.H{
+		"ruleId": rule3, "expectedVersion": 0, "oneLine": "参数不对",
+	})
+	mcpCheck.Equal(t, "failed", badParams.Status)
+	mcpCheck.Equal(t, "invalid_arguments", badParams.Code)
+	mcpCheck.Equal(t, beforeMissing, decisionCount())
+	beforeSourceCard := decisionCount()
+	cardSource := postAppWrite(t, web, third, sessiontools.WriteRule, "tw-src", gin.H{
+		"oneLine": "大小写绕过", "scenes": []string{"member"},
+		"Sources": []any{gin.H{"kind": "session", "id": sourceSession}},
+	})
+	mcpCheck.Equal(t, "failed", cardSource.Status)
+	mcpCheck.Equal(t, "rule_source_invalid", cardSource.Code)
+	mcpCheck.Equal(t, beforeSourceCard, decisionCount(), "bad sources must not create a card")
 }

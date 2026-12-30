@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,7 +162,7 @@ func (a *App) writeAccountRuleError(c *gin.Context, err error) {
 
 func init() {
 	card := func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
-		return appRuleCard(ctx, call)
+		return appRuleCard(a, ctx, call)
 	}
 	appWriteRegisterAll(map[string]appWrite{
 		sessiontools.WriteRule:   {class: appWriteDirect, run: appRuleWrite, card: card},
@@ -198,10 +199,19 @@ func checkAppRuleSources(raw json.RawMessage) error {
 	if json.Unmarshal(raw, &fields) != nil {
 		return nil // 形态不对交给守则工具的严格解码报 invalid_arguments。
 	}
-	sources, present := fields["sources"]
-	if !present {
+	var sourceKeys []string
+	for key := range fields {
+		if strings.EqualFold(key, "sources") {
+			sourceKeys = append(sourceKeys, key)
+		}
+	}
+	if len(sourceKeys) == 0 {
 		return nil
 	}
+	if len(sourceKeys) > 1 {
+		return errInvalidArguments
+	}
+	sources := fields[sourceKeys[0]]
 	if strings.TrimSpace(string(sources)) == "null" {
 		return &ruleError{code: ruleCodeSourceInvalid, field: "sources"}
 	}
@@ -217,19 +227,42 @@ func checkAppRuleSources(raw json.RawMessage) error {
 	return nil
 }
 
-func appRuleCard(_ context.Context, call appWriteCall) (appCardFace, error) {
+func appRuleCard(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
+	if a.rules == nil {
+		return appCardFace{}, errors.New("request_unavailable")
+	}
+	if err := checkAppRuleSources(call.args); err != nil {
+		return appCardFace{}, err
+	}
 	var face appCardFace
 	var facts []ext.DecisionApprovalFact
-	addID := func(id string) {
-		if id != "" {
-			facts = append(facts, ext.DecisionApprovalFact{Code: "ruleId", Params: map[string]string{"id": id}})
-		}
+	addSeq := func(rule AccountRule) {
+		facts = append(facts, ext.DecisionApprovalFact{Code: "ruleSeq", Params: map[string]string{"seq": strconv.Itoa(rule.Seq)}})
 	}
-	addLine := func(line *string) {
-		if line == nil || strings.TrimSpace(*line) == "" {
+	addLine := func(line string) {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			return
 		}
-		facts = append(facts, ext.DecisionApprovalFact{Code: "ruleLine", Params: map[string]string{"line": strings.TrimSpace(*line)}})
+		facts = append(facts, ext.DecisionApprovalFact{Code: "ruleLine", Params: map[string]string{"line": line}})
+	}
+	load := func() (*ruleSnapshot, error) {
+		snap, err := a.rules.Snapshot(ctx, call.actor)
+		if err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+		return snap, nil
+	}
+	findRule := func(snap *ruleSnapshot, id string) (AccountRule, error) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return AccountRule{}, errInvalidArguments
+		}
+		idx, ok := snap.find(id)
+		if !ok {
+			return AccountRule{}, ruleNotFound(id)
+		}
+		return snap.Rules[idx], nil
 	}
 	switch call.tool {
 	case sessiontools.WriteRule:
@@ -238,41 +271,89 @@ func appRuleCard(_ context.Context, call appWriteCall) (appCardFace, error) {
 			return appCardFace{}, errInvalidArguments
 		}
 		face.Variant = appActionRuleWrite
-		addLine(p.OneLine)
+		if p.OneLine != nil {
+			addLine(*p.OneLine)
+		}
 	case sessiontools.UpdateRule:
 		var p updateRuleArgs
-		if jsonx.DecodeStrict(call.args, &p) != nil {
+		if jsonx.DecodeStrict(call.args, &p) != nil || strings.TrimSpace(p.RuleID) == "" || p.ExpectedVersion == 0 {
 			return appCardFace{}, errInvalidArguments
+		}
+		snap, err := load()
+		if err != nil {
+			return appCardFace{}, err
+		}
+		rule, err := findRule(snap, p.RuleID)
+		if err != nil {
+			return appCardFace{}, err
 		}
 		face.Variant = appActionRuleUpdate
-		addID(p.RuleID)
-		addLine(p.OneLine)
+		addSeq(rule)
+		line := rule.OneLine
+		if p.OneLine != nil {
+			line = *p.OneLine
+		}
+		addLine(line)
 	case sessiontools.MergeRules:
 		var p mergeRulesArgs
-		if jsonx.DecodeStrict(call.args, &p) != nil {
+		if jsonx.DecodeStrict(call.args, &p) != nil || len(p.RuleIDs) < sessiontools.RuleMergeMin {
 			return appCardFace{}, errInvalidArguments
+		}
+		snap, err := load()
+		if err != nil {
+			return appCardFace{}, err
+		}
+		var seqs []string
+		seen := map[string]bool{}
+		for _, id := range p.RuleIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				return appCardFace{}, errInvalidArguments
+			}
+			seen[id] = true
+			rule, err := findRule(snap, id)
+			if err != nil {
+				return appCardFace{}, err
+			}
+			seqs = append(seqs, "#"+strconv.Itoa(rule.Seq))
 		}
 		face.Variant = appActionRuleMerge
-		for _, id := range p.RuleIDs {
-			if id != "" {
-				facts = append(facts, ext.DecisionApprovalFact{Code: "ruleMerged", Params: map[string]string{"id": id}})
-			}
+		facts = append(facts, ext.DecisionApprovalFact{Code: "ruleMerged", Params: map[string]string{"seqs": strings.Join(seqs, ", ")}})
+		if p.OneLine != nil {
+			addLine(*p.OneLine)
 		}
-		addLine(p.OneLine)
 	case sessiontools.RetireRule:
 		var p retireRuleArgs
-		if jsonx.DecodeStrict(call.args, &p) != nil {
+		if jsonx.DecodeStrict(call.args, &p) != nil || strings.TrimSpace(p.RuleID) == "" || p.ExpectedVersion == 0 {
 			return appCardFace{}, errInvalidArguments
+		}
+		snap, err := load()
+		if err != nil {
+			return appCardFace{}, err
+		}
+		rule, err := findRule(snap, p.RuleID)
+		if err != nil {
+			return appCardFace{}, err
 		}
 		face.Variant = appActionRuleRetire
-		addID(p.RuleID)
+		addSeq(rule)
+		addLine(rule.OneLine)
 	case sessiontools.RestoreRule:
 		var p restoreRuleArgs
-		if jsonx.DecodeStrict(call.args, &p) != nil {
+		if jsonx.DecodeStrict(call.args, &p) != nil || strings.TrimSpace(p.RuleID) == "" || p.ExpectedVersion == 0 {
 			return appCardFace{}, errInvalidArguments
 		}
+		snap, err := load()
+		if err != nil {
+			return appCardFace{}, err
+		}
+		rule, err := findRule(snap, p.RuleID)
+		if err != nil {
+			return appCardFace{}, err
+		}
 		face.Variant = appActionRuleRestore
-		addID(p.RuleID)
+		addSeq(rule)
+		addLine(rule.OneLine)
 	default:
 		return appCardFace{}, errors.New("unknown_tool")
 	}

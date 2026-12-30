@@ -244,6 +244,16 @@ func (a *App) agentGetDispatchPolicy(ctx context.Context, c agentCredential, raw
 		view.Machines = []dispatchMachineOptionsView{}
 		return view, nil
 	}
+	if !a.hasTeamPolicy() && c.App == nil {
+		// 受限机器凭据只能看到范围内的电脑；应用桥接等同本人，不收窄。
+		kept := make([]dispatchMachineOptionsView, 0, len(view.Machines))
+		for _, m := range view.Machines {
+			if a.agentMachineAllowed(c, m.MachineID) {
+				kept = append(kept, m)
+			}
+		}
+		view.Machines = kept
+	}
 	// 模型显示名统一在核心补：个人与团队拿到的视图都从这里过一遍，只填取得到名字的键。
 	for i := range view.Machines {
 		for j := range view.Machines[i].Agents {
@@ -553,6 +563,9 @@ func (a *App) sameDispatchPolicyContent(ctx context.Context, owner string, curre
 	}
 	for i := range prepared.Tiers {
 		got, want := prepared.Tiers[i], current.Tiers[i]
+		if submittedKey := strings.TrimSpace(submitted.Tiers[i].Key); submittedKey != "" && got.Key != want.Key {
+			return false
+		}
 		if strings.TrimSpace(got.Label) != strings.TrimSpace(want.Label) ||
 			strings.TrimSpace(got.Description) != strings.TrimSpace(want.Description) ||
 			strings.TrimSpace(got.Agent) != strings.TrimSpace(want.Agent) ||

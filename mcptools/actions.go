@@ -216,9 +216,10 @@ func ActionCreateTools() []Tool {
 			Annotations: ReadOnly(),
 			Description: "读账号的自定义「派活分档」：每档有稳定 key、名称 label、用途 description、智能体、模型与思考深度，数组顺序即用户排序，" +
 				"以及默认档位 defaultTier。派对话、新建会话前先读一下，先按每档的 description 选择，再带 key 或名称作为 tier；新账号生效配置为空，未点名时沿用智能体默认，点名未配置档位报 tier_not_found。recommendedTiers 只提供 key、名称和说明，不预填厂商或模型，maxTiers 是上限。" +
-				"未配置智能体的档位不可派发，点名或账号默认均返回 tier_not_configured；限定该档位的授权票也不会放行。每一档附 machines：这一档在各台机器上能不能用（available=false 时 missing 说明缺智能体、模型还是思考深度）。revision 是版本号，改的时候用 expectedRevision 带上。默认不返回可选清单；带 includeOptions=true 时顶层 machines 列出各台电脑上每个智能体的可选模型与思考深度，agent 的 modelLabels 按模型取值给出显示名（取不到名字的模型不给键），个人与团队同一口径。只读。" + agenttext.T(agenttext.ZH, "dispatch_policy.key_reason", nil),
+				"未配置智能体的档位不可派发，点名或账号默认均返回 tier_not_configured；限定该档位的授权票也不会放行。每一档附 machines：这一档在各台机器上能不能用（available=false 时 missing 说明缺智能体、模型还是思考深度）。revision 是版本号，改的时候用 expectedRevision 带上。只读。" +
+				agenttext.T(agenttext.ZH, "tool.get_dispatch_policy.options_desc", nil) + agenttext.T(agenttext.ZH, "dispatch_policy.key_reason", nil),
 			InputSchema: obj(map[string]any{
-				"includeOptions": map[string]any{"type": "boolean", "description": "是否返回各台电脑的可选智能体、模型与思考深度（machines）以及模型显示名（modelLabels）；缺省 false，不返回机器选项。"},
+				"includeOptions": map[string]any{"type": "boolean", "description": agenttext.T(agenttext.ZH, "tool.get_dispatch_policy.include_options", nil)},
 			}),
 		},
 		{
