@@ -416,7 +416,7 @@ async function openPlan() {
   previewDoc.value = null // 预览器在最上层：先收起，再问存到哪个项目
   planOpen.value = true
   try {
-    planProjects.value = [...new Set((await plansApi.list()).map((p) => p.project))]
+    planProjects.value = [...new Set((await plansApi.list()).plans.map((p) => p.project))]
     if (!planProject.value) planProject.value = planProjects.value[0] ?? ''
   } catch {
     planProjects.value = []

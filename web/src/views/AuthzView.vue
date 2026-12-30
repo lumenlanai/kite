@@ -14,6 +14,7 @@ import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { useFleetStore } from '../stores/fleet'
 import UnlockFleetDialog from '../components/authz/UnlockFleetDialog.vue'
 import DelegateMachineDialog from '../components/authz/DelegateMachineDialog.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { isOpPwCancelled } from '../api/opPassword'
 import type { AuthzRule, AuthzDelegation, AuthzAttachLink } from '../api/authz'
 import type { Machine } from '../wire/view'
@@ -124,8 +125,19 @@ async function onRevokeRule(r: AuthzRule) {
 async function onRevokeDelegation(d: AuthzDelegation) {
   await run(d.controllerMachine + '>' + d.targetMachine, () => authz.revokeDelegation(d))
 }
-// 临时接入转常设（提权：过操作密码门；取消经 run 静默 no-op）。成功后从临时区消失、进常设区。
-async function onPromote(a: AuthzAttachLink) {
+// 临时接入转常设（提权）：先确认谁控制谁、范围与期限，再过操作密码门——密码 5 分钟内免重输时也要确认，免得误点就成了长期授权。
+const promoting = ref<AuthzAttachLink | null>(null)
+const promoteRoute = computed(() => {
+  const name = (id?: string) => {
+    const m = fleet.machines.find((x) => x.id === id)
+    return m?.displayName?.trim() || m?.hostname || t('authz.manage.unknownMachine')
+  }
+  return `${name(promoting.value?.controllerMachine)} ▶ ${name(promoting.value?.targetMachine)}`
+})
+async function onPromote() {
+  const a = promoting.value
+  promoting.value = null
+  if (!a) return
   await run('promote:' + a.controllerMachine + '>' + a.targetMachine, () => authz.promoteDelegation(a))
 }
 // 委派来源标注：帮用户理解「常设」区块每行从哪来（手动设立 / 接入审批·始终允许）。
@@ -262,7 +274,7 @@ async function run(key: string, fn: () => Promise<void>) {
             class="btn pri sm"
             :disabled="busyIds.has('promote:' + a.controllerMachine + '>' + a.targetMachine)"
             data-testid="attach-link-promote"
-            @click="onPromote(a)"
+            @click="promoting = a"
           >
             {{ t('authz.manage.promote') }}
           </button>
@@ -297,6 +309,16 @@ async function run(key: string, fn: () => Promise<void>) {
       </div>
     </section>
 
+    <ConfirmDialog
+      :open="!!promoting"
+      data-testid="promote-confirm"
+      :title="t('authz.manage.promoteTitle')"
+      :message="promoteRoute"
+      :lines="[t('authz.manage.promoteScope'), t('authz.manage.promoteTerm')]"
+      :confirm-label="t('authz.manage.promote')"
+      @confirm="onPromote"
+      @cancel="promoting = null"
+    />
     <UnlockFleetDialog :open="showUnlock" @close="showUnlock = false" />
     <!-- 设立点对点委派：target 空 + targets/controllers 传本人所有机器，用户在对话框内挑双方 + 期限。 -->
     <DelegateMachineDialog :open="showDelegate" :target="null" :targets="ownedMachines" :controllers="ownedMachines" @close="onDelegateClose" />

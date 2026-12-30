@@ -60,7 +60,7 @@ vi.mock('../../api/groups', async (orig) => ({
     updateMembers: h.updateMembers,
     create: async (input: unknown) => { h.created.push(input); return { ...(h.group as GroupView), groupId: 'g2' } },
   },
-  plansApi: { list: async () => [] },
+  plansApi: { list: async () => ({ plans: [] }) },
 }))
 
 async function pane(g: GroupView, messages: GroupMessageView[] = []) {

@@ -28,7 +28,16 @@ import type { MachineUpdateMode } from '../api/machineUpdate'
 import { machineUpdateBadge } from '../util/machineUpgrade'
 import type { Machine } from '../wire/view'
 
-const props = defineProps<{ open: boolean; x: number; y: number; machine: Machine | null }>()
+const props = withDefaults(defineProps<{
+  open: boolean
+  x: number
+  y: number
+  machine: Machine | null
+  /** 这个部署开没开调试页；没开就不出「调试」。 */
+  debugEnabled?: boolean
+  /** 撤销凭据、移除电脑的确认框里多写的一条后果；空 = 不加。 */
+  detachNote?: string
+}>(), { debugEnabled: true, detachNote: '' })
 const emit = defineEmits<{ close: []; upgrade: [Machine, MachineUpdateMode | undefined]; shared: [] }>()
 
 const fleet = useFleetStore()
@@ -81,7 +90,7 @@ const items = computed<MenuItem[]>(() => {
     { label: t('fleet.restart'), onClick: () => pick('restart', m) },
     // 这台电脑现在有可做的更新（卡片上能点的那几种）时才有这一项：点开是预览 → 确认的更新对话框，初始模式与卡片一致。
     ...(live && machineUpdateBadge(m)?.open ? [{ label: t('dev.update.menu'), onClick: () => emit('upgrade', m, machineUpdateBadge(m)?.open ?? undefined) }] : []),
-    { label: t('debug.section'), disabled: !live, onClick: () => pick('debug', m) },
+    ...(props.debugEnabled ? [{ label: t('debug.section'), disabled: !live, onClick: () => pick('debug', m) }] : []),
     { label: t('authz.delegate.menuItem'), onClick: () => pick('delegate', m) },
     { label: t('fleet.share'), onClick: () => pick('share', m) },
     { label: t('fleet.revoke'), onClick: () => pick('revoke', m) },
@@ -99,6 +108,7 @@ const removeLines = computed(() => [
   t('fleet.remove.dialogLine2'),
   t('fleet.remove.dialogLine3'),
   t('fleet.remove.dialogLine4', { cmd: inlineCommands(uninstallCommands(target.value?.os)) }),
+  ...(props.detachNote ? [props.detachNote] : []),
 ])
 
 async function doRevoke() {
@@ -154,6 +164,7 @@ function upgradeFromScope() {
       :open="dialog === 'revoke'"
       :title="t('fleet.revoke.dialogTitle')"
       :message="t('fleet.revoke.dialogMessage')"
+      :lines="detachNote ? [detachNote] : []"
       :confirm-label="t('fleet.revoke.dialogConfirm')"
       @confirm="doRevoke"
       @cancel="closeDialog"
@@ -170,7 +181,7 @@ function upgradeFromScope() {
       <ArchivePurgeToggle v-model="purgeArchives" />
     </ConfirmDialog>
     <MachineMergeDialog v-if="dialog === 'merge'" :key="target.id" :machine="target" @close="closeDialog" @done="closeDialog" />
-    <MachineRemoveDialog v-if="dialog === 'removeOffline'" :machine-id="target.id" :name="label(target) || target.id" @close="closeDialog" @done="closeDialog" />
+    <MachineRemoveDialog v-if="dialog === 'removeOffline'" :machine-id="target.id" :name="label(target) || target.id" :note="detachNote" @close="closeDialog" @done="closeDialog" />
     <ConfirmDialog :open="dialog === 'removed'" acknowledge :title="t('fleet.remove.done')" :lines="removedLines" :confirm-label="t('common.close')" @confirm="closeDialog" @cancel="closeDialog" />
   </template>
 </template>

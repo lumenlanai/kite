@@ -174,8 +174,10 @@ export const groupsApi = {
 }
 
 export const plansApi = {
-  async list(): Promise<PlanSummaryView[]> {
-    return listOf<PlanSummaryView>(await call('GET', '/plans'), 'plans')
+  /** 一页预案，新存的在前；next 有值就是还有下一页，原样作为 after 带回来。 */
+  async list(page: { after?: string; limit?: number } = {}): Promise<{ plans: PlanSummaryView[]; next?: string }> {
+    const data = await call<{ next?: string } | null>('GET', `/plans${qs(page)}`)
+    return { plans: listOf<PlanSummaryView>(data, 'plans'), next: data?.next || undefined }
   },
   async get(id: string): Promise<PlanDocView> {
     return call('GET', `/plans/${sid(id)}`)
