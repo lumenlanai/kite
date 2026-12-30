@@ -631,6 +631,15 @@ func (a *App) notifyPluginInvoke(ctx context.Context, owner string, install addo
 	if binding.Stored == "revoked" || binding.State == "revoked" {
 		return nil, mcpFailure("mcp_access_revoked", "")
 	}
+	// A call asks the host for its whole timeout plus the relay's margin, so it
+	// must be shorter than what is left of the delivery's own deadline.
+	if deadline, ok := ctx.Deadline(); ok {
+		left := int((time.Until(deadline) - addonBudgetMargin - time.Second) / time.Second)
+		if left < 1 {
+			return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+		}
+		timeoutSec = min(timeoutSec, left)
+	}
 	d := addonDispatch{
 		install: install, manifest: manifest, definition: definition, service: service,
 		call: opsCall{Member: owner}, tool: tool, args: args,
