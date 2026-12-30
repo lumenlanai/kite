@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -220,6 +221,11 @@ func l4Publish(t *testing.T, app *App, provider string) l4ReleaseFixture {
 	app.addons.catalog = addonCatalog{index: &index, keys: append(append(addonsig.KeySet(nil), app.addons.catalog.keys...), key)}
 	app.addons.mu.Unlock()
 	app.addonKeysForTest = addonsig.KeySet{key}
+	// The fixture stands in for the published package, so it is pinned by its
+	// own digest.
+	sum := sha256.Sum256(record)
+	app.addonPinsForTest = append(slices.DeleteFunc(app.addonPinsForTest, func(p addonpins.Pin) bool { return p.Name == provider }),
+		addonpins.Pin{Name: provider, Version: "1.0.0", ReleaseSHA256: hex.EncodeToString(sum[:])})
 	app.cfg.addonIndexURL = "https://plugins.lumenlan.com/v1/index.json"
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		body := zipBytes
@@ -784,8 +790,7 @@ func TestL4NotifyDispatcherSecurity(t *testing.T) {
 func TestL4BackfillGroupAndMarkers(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
-	fx := l4Publish(t, env.app, "feishu")
-	env.app.addonPinsForTest = []addonpins.Pin{{Name: "feishu", Version: "1.0.0", ReleaseSHA256: fx.digest}}
+	l4Publish(t, env.app, "feishu")
 	l4FakeRunner(env.app, "https://runner.example")
 	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
 	l4LegacyRow(t, env.app, "nob_dup", owner, "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/old", "", "authz_pending", 1)
@@ -896,6 +901,9 @@ func TestL4BackfillGroupAndMarkers(t *testing.T) {
 	}
 }
 func TestL4BackfillPinnedDigestsAndCompat(t *testing.T) {
+	for _, pin := range addonpins.NotifyOfficial {
+		l4Require(t, len(pin.ReleaseSHA256) == 64, "%s ships without a pinned digest", pin.Name)
+	}
 	env := newL4Env(t)
 	provider := "feishu"
 	fx := l4Publish(t, env.app, provider)

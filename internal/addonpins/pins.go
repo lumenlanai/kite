@@ -18,13 +18,12 @@ func NotifyProviderPin(provider string) (Pin, bool) {
 	return Pin{}, false
 }
 
-// NotifyOfficial lists the three notification plugin packages. Their released
-// digests are pinned here when published; an empty digest still requires a
-// verified official signature and the matching name and version.
+// NotifyOfficial pins the released digests of the three notification plugin
+// packages; the official signature, name and version are verified as well.
 var NotifyOfficial = []Pin{
-	{Name: "feishu", Version: "1.0.0"},
-	{Name: "wecom", Version: "1.0.0"},
-	{Name: "dingtalk", Version: "1.0.0"},
+	{Name: "feishu", Version: "1.0.0", ReleaseSHA256: "65aa5bc357ecdb5a6b4ace32ddde4f8d0517b5e3adbc7805331909ab4e1ef826"},
+	{Name: "wecom", Version: "1.0.0", ReleaseSHA256: "1bdd9bfd86824191558770cc41ea208e71cc5229ed57f7e1a6eb11f136d09c9c"},
+	{Name: "dingtalk", Version: "1.0.0", ReleaseSHA256: "6935df309244ab4de379be33d4f3571c95b1dce33d5f4faef3b9b340680dd0e2"},
 }
 
 var Official = []Pin{
