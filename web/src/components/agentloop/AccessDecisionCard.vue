@@ -678,5 +678,7 @@ onBeforeUnmount(() => {
 @media (max-width: 560px) {
   .dc { padding: 14px 14px 14px; }
   .ac-btn { padding: 7px 10px; }
+  /* 三个按钮放不下时在按钮里折行，不伸出卡片。 */
+  .ac-foot:not(.am-foot) .ac-btn { white-space: normal; }
 }
 </style>
