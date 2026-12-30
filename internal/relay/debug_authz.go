@@ -121,5 +121,5 @@ func (a *App) debugTargetAllowed(ctx context.Context, owner string, who debugCal
 		Target: debugAuditTarget(port), Result: "denied",
 		Detail: fmt.Sprintf("source=%s waiting approval by=%s", origin, who.debugBy()),
 	})
-	return hintedError{code: "op_password_required", hint: agenttext.T(agenttext.ZH, "debug.tool.approval_pending", nil)}
+	return hintedError{code: "op_password_required", hint: agenttext.T(a.accountAgentLocale(owner), "debug.tool.approval_pending", nil)}
 }

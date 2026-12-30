@@ -1577,6 +1577,7 @@
   "tool.list_action_insights.after": "nextAfter from the previous page; omit to start from the beginning.",
   "tool.list_action_insights.limit": "Items per page, default 20, maximum 50.",
   "debug.tool.approval_pending": "The user has been asked to approve. Retry with the same arguments once they approve.",
+  "debug.card.machine_unknown": "a computer",
   "notify.event.authz.title": "Kite · Cross-machine approval needed",
   "notify.event.authz.action.exec": "shell command",
   "notify.event.authz.action.agent": "agent task delegation",

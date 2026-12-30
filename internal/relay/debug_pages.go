@@ -165,7 +165,7 @@ func decodeEndedDebugAskCursor(raw string) (endedDebugAskCursor, error) {
 		return endedDebugAskCursor{}, errors.New("invalid cursor")
 	}
 	var c endedDebugAskCursor
-	if err := json.Unmarshal(body, &c); err != nil || c.ID == "" || len(c.ID) > 160 {
+	if err := json.Unmarshal(body, &c); err != nil || c.ID == "" || len(c.ID) > 160 || c.HandledAt.IsZero() {
 		return endedDebugAskCursor{}, errors.New("invalid cursor")
 	}
 	return c, nil

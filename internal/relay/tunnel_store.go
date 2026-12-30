@@ -190,6 +190,19 @@ func newTunnelStore(hmacKey []byte) *tunnelStore {
 	}
 }
 
+// validTunnelID 判断一个页面编号是否符合隧道编号格式（20 位小写十六进制）。
+func validTunnelID(id string) bool {
+	if len(id) != tunnelIDBytes*2 {
+		return false
+	}
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // newTunnelID 生成一个不可猜的隧道 id（子域那一段）。只用 [0-9a-f]，恒为合法的 DNS 标签。
 func newTunnelID() (string, error) {
 	buf := make([]byte, tunnelIDBytes)

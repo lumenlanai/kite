@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -243,14 +245,43 @@ func (a *App) debugOpenPageTool(ctx context.Context, owner string, raw json.RawM
 		p.Path = path
 	}
 	who := a.debugCallerOf(ctx, owner)
-	rec, found := a.tunnelStore.FindLive(owner, machineID, uint16(p.Port))
-	allowed := found && !who.User && rec.openedFor.matches(who.Origin, machineID, p.Port)
-	if !allowed {
+	// 端口策略先判：特权端口不该先出一张待授权卡再拒绝。
+	if code, ok := portAllowedForTunnel(p.Port, a.cfg.TunnelBlockedPorts); !ok {
+		a.audit.Log(AuditEntry{
+			Kind: AuditDebugTunnelDenied, MachineID: machineID, Actor: owner,
+			Target: fmt.Sprintf("port=%d", p.Port), Result: "denied",
+			Detail: appAuditDetail(ctx, code+" by="+who.debugBy()),
+		})
+		return nil, mcpError{code: "tunnel." + code}
+	}
+	req := tunnelOpenRequest{Port: p.Port, Path: p.Path, Title: p.Title}
+	requiredID := ""
+	if rec, found := a.tunnelStore.FindLive(owner, machineID, uint16(p.Port)); found && !who.User && rec.openedFor.matches(who.Origin, machineID, p.Port) {
+		requiredID = rec.ID
+	}
+	authzDone := false
+	if requiredID == "" {
 		if err := a.debugTargetAllowed(ctx, owner, who, machineID, p.Port); err != nil {
 			return nil, err
 		}
+		authzDone = true
 	}
-	view, fail := a.openTunnelFor(ctx, owner, tunnelOpenRequest{Port: p.Port, Path: p.Path, Title: p.Title}, machineID, who.debugBy())
+	var view tunnelView
+	var fail *tunnelFailure
+	if requiredID != "" {
+		var lost bool
+		view, fail, lost = a.openTunnelForReuse(ctx, owner, req, machineID, who.debugBy(), requiredID)
+		if lost {
+			// 已匹配的隧道在刷新前关闭 / 到期：绝不静默 Create，补走授权后再开。
+			if err := a.debugTargetAllowed(ctx, owner, who, machineID, p.Port); err != nil {
+				return nil, err
+			}
+			authzDone = true
+		}
+	}
+	if authzDone {
+		view, fail = a.openTunnelFor(ctx, owner, req, machineID, who.debugBy())
+	}
 	if fail != nil {
 		return nil, debugFailureErr(fail)
 	}
@@ -329,6 +360,17 @@ func debugViewOpenError(oerr *viewOpenErr) error {
 	}
 }
 
+func debugViewVia(who debugCaller) string {
+	switch who.debugBy() {
+	case "app":
+		return viewViaDelegate
+	case "user":
+		return viewViaWeb
+	default:
+		return viewViaMCP
+	}
+}
+
 func (a *App) debugEnterView(ctx context.Context, owner string, who debugCaller, viewID, path string) (any, error) {
 	v, ok, err := a.views.Get(ctx, owner, viewID)
 	if err != nil {
@@ -346,14 +388,24 @@ func (a *App) debugEnterView(ctx context.Context, owner string, who debugCaller,
 	if v.EffectiveStatus() == decisionWithdrawn || v.EffectiveStatus() == decisionExpired {
 		return nil, mcpError{code: "tunnel.not_found"}
 	}
-	rec, found := a.tunnelStore.FindLive(owner, v.MachineID, uint16(v.Port))
-	allowed := found && !who.User && rec.openedFor.matches(who.Origin, v.MachineID, v.Port)
-	if !allowed {
+	via := debugViewVia(who)
+	requiredID := ""
+	if rec, found := a.tunnelStore.FindLive(owner, v.MachineID, uint16(v.Port)); found && !who.User && rec.openedFor.matches(who.Origin, v.MachineID, v.Port) {
+		requiredID = rec.ID
+	}
+	if requiredID == "" {
 		if err := a.debugTargetAllowed(ctx, owner, who, v.MachineID, v.Port); err != nil {
 			return nil, err
 		}
 	}
-	res, oerr := a.openView(ctx, viewOpenIn{Actor: owner, ViewID: viewID, Via: viewViaMCP})
+	res, oerr := a.openView(ctx, viewOpenIn{Actor: owner, ViewID: viewID, Via: via, RequiredTunnelID: requiredID})
+	if requiredID != "" && oerr != nil && oerr.Code == viewCodeTunnelGone {
+		// 已匹配的隧道在打开前关闭 / 到期：补走授权后再开，不让 openView 静默新建。
+		if err := a.debugTargetAllowed(ctx, owner, who, v.MachineID, v.Port); err != nil {
+			return nil, err
+		}
+		res, oerr = a.openView(ctx, viewOpenIn{Actor: owner, ViewID: viewID, Via: via})
+	}
 	if oerr != nil {
 		return nil, debugViewOpenError(oerr)
 	}
@@ -466,11 +518,24 @@ func (a *App) debugClosePageTool(ctx context.Context, owner string, raw json.Raw
 	if pageID == "" || len(pageID) > 128 {
 		return nil, errors.New("invalid_arguments")
 	}
+	who := a.debugCallerOf(ctx, owner)
+	appBridge := who.debugBy() == "app"
+	formatOK := validTunnelID(pageID)
+	if appBridge && !formatOK {
+		return nil, errors.New("invalid_arguments")
+	}
 	rec, ok := a.tunnelStore.Get(pageID)
 	if !ok || rec.Owner != owner || !machineInCredentialScope(ctx, rec.MachineID) {
+		if appBridge && formatOK {
+			// §4.3 目标状态幂等：格式合法的编号对不存在 / 非本人统一成功、零副作用，不泄露跨租户存在性。
+			return map[string]any{"status": "closed"}, nil
+		}
 		return nil, errors.New("not_found")
 	}
-	if fail := a.closeTunnelFor(ctx, owner, pageID, a.debugCallerOf(ctx, owner).debugBy()); fail != nil {
+	if fail := a.closeTunnelFor(ctx, owner, pageID, who.debugBy()); fail != nil {
+		if appBridge && formatOK && fail.Code == "tunnel.not_found" {
+			return map[string]any{"status": "closed"}, nil
+		}
 		if fail.Code == "tunnel.not_found" {
 			return nil, errors.New("not_found")
 		}
@@ -498,7 +563,8 @@ func (a *App) debugDismissRequestTool(ctx context.Context, owner string, raw jso
 	if !ok || !machineInCredentialScope(ctx, v.MachineID) {
 		return nil, errors.New("not_found")
 	}
-	res, err := a.skipViewAs(ctx, owner, requestID, viewViaMCP)
+	who := a.debugCallerOf(ctx, owner)
+	res, err := a.skipViewAs(ctx, owner, requestID, debugViewVia(who), who.debugBy())
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
@@ -518,9 +584,17 @@ func debugPageSubject(title, label string) string {
 	return strings.TrimSpace(label)
 }
 
-func debugCardFacts(a *App, machineID string, port int) []ext.DecisionApprovalFact {
+func (a *App) debugMachineFactName(owner, machineID string) string {
+	name := strings.TrimSpace(a.machineLabelFor(machineID))
+	if name == "" || name == machineID {
+		return agenttext.T(a.accountAgentLocale(owner), "debug.card.machine_unknown", nil)
+	}
+	return name
+}
+
+func debugCardFacts(a *App, owner, machineID string, port int) []ext.DecisionApprovalFact {
 	return []ext.DecisionApprovalFact{
-		{Code: "machine", Params: map[string]string{"name": a.machineLabelFor(machineID)}},
+		{Code: "machine", Params: map[string]string{"name": a.debugMachineFactName(owner, machineID)}},
 		{Code: "port", Params: map[string]string{"port": strconv.Itoa(port)}},
 	}
 }
@@ -533,29 +607,39 @@ func debugPageCard(a *App, actor string, ctx context.Context, call appWriteCall,
 			return appCardFace{}, err
 		}
 		requestID := strings.TrimSpace(p.RequestID)
+		if requestID == "" || len(requestID) > 128 {
+			return appCardFace{}, errors.New("invalid_arguments")
+		}
 		if !isViewRef(requestID) {
 			return appCardFace{}, errors.New("not_found")
 		}
 		v, ok, err := a.views.Get(ctx, actor, requestID)
-		if err != nil || !ok {
+		if err != nil {
+			return appCardFace{}, errors.New("request_unavailable")
+		}
+		if !ok {
 			return appCardFace{}, errors.New("not_found")
 		}
 		return appCardFace{
 			Variant: variant, Subject: debugPageSubject(v.Title, ""),
-			Facts: debugCardFacts(a, v.MachineID, v.Port),
+			Facts: debugCardFacts(a, actor, v.MachineID, v.Port),
 		}, nil
 	default:
 		var p debugPageArgs
 		if err := decodeDebugArgs(call.args, &p); err != nil {
 			return appCardFace{}, err
 		}
-		rec, ok := a.tunnelStore.Get(strings.TrimSpace(p.PageID))
+		pageID := strings.TrimSpace(p.PageID)
+		if pageID == "" || len(pageID) > 128 {
+			return appCardFace{}, errors.New("invalid_arguments")
+		}
+		rec, ok := a.tunnelStore.Get(pageID)
 		if !ok || rec.Owner != actor {
 			return appCardFace{}, errors.New("not_found")
 		}
 		return appCardFace{
 			Variant: variant, Subject: debugPageSubject(rec.Title, rec.Label),
-			Facts: debugCardFacts(a, rec.MachineID, int(rec.Port)),
+			Facts: debugCardFacts(a, actor, rec.MachineID, int(rec.Port)),
 		}, nil
 	}
 }

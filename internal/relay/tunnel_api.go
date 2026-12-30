@@ -257,7 +257,7 @@ func (a *App) reissueDebugTunnelTicketBy(ctx context.Context, actor, id, path, b
 		return tunnelView{}, http.StatusNotFound, "tunnel.not_found"
 	}
 	a.audit.Log(AuditEntry{Kind: AuditDebugTunnelOpen, MachineID: rec.MachineID, Actor: actor,
-		Target: fmt.Sprintf("port=%d", rec.Port), Result: "ok", Detail: fmt.Sprintf("tunnel=%s reenter by=%s", rec.ID, by)})
+		Target: fmt.Sprintf("port=%d", rec.Port), Result: "ok", Detail: appAuditDetail(ctx, fmt.Sprintf("tunnel=%s reenter by=%s", rec.ID, by))})
 	v := a.tunnelViewOf(rec, ticket)
 	if path != "" {
 		v.EnterURL = a.tunnelEnterURLAt(rec, ticket, path)

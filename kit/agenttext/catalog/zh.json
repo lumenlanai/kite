@@ -1577,6 +1577,7 @@
   "tool.list_action_insights.after": "上一页返回的 nextAfter；不传从头开始。",
   "tool.list_action_insights.limit": "每页条数，默认 20，最多 50。",
   "debug.tool.approval_pending": "已请用户同意，同意后用同样的参数再调一次",
+  "debug.card.machine_unknown": "一台电脑",
   "notify.event.authz.title": "云鸢 · 跨机待授权",
   "notify.event.authz.action.exec": "shell 命令",
   "notify.event.authz.action.agent": "agent 任务委派",

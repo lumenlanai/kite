@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -242,6 +246,13 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 		t.Fatalf("denied audit missing source/waiting/by: %#v", deniedAudit)
 	}
 
+	// 特权端口在授权之前就拒绝，不出一张无效待授权卡。
+	pendingBeforePriv := len(app.crossAuthz.ListPending(owner))
+	debugAgentCallCode(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-b", "port": 22}, "tunnel.port_privileged")
+	if got := len(app.crossAuthz.ListPending(owner)); got != pendingBeforePriv {
+		t.Fatalf("privileged port created pending: %d -> %d", pendingBeforePriv, got)
+	}
+
 	// 「允许一次」后打开成功；进入、检查、续期、再打开不再问。
 	if _, ok := app.crossAuthz.SettlePending(owner, openPending[0].ID, PendingSettleAllowOnce, time.Minute); !ok {
 		t.Fatal("allow once for open failed")
@@ -449,6 +460,63 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 		t.Fatalf("debug notification route = %q", got)
 	}
 
+	// 游标缺 HandledAt 归零 / 缺时间拒绝。
+	zeroCursor := base64.RawURLEncoding.EncodeToString([]byte(`{"id":"vw_ended_01"}`))
+	debugAgentCallCode(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"ended"}, "after": zeroCursor}, "invalid_arguments")
+
+	// openedFor 免检的 TOCTOU：指定隧道失效时不得静默新建，必须回来补授权。
+	raceOpen := debugAgentCallOK(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5180})
+	raceID, _ := raceOpen["pageId"].(string)
+	if !validTunnelID(raceID) {
+		t.Fatalf("race page id = %q", raceID)
+	}
+	app.closeDebugTunnel(raceID, "user")
+	raceTunnels := len(app.tunnelStore.ListAll())
+	if _, fail, lost := app.openTunnelForReuse(t.Context(), owner, tunnelOpenRequest{Port: 5180}, "m-a", "agent", raceID); !lost || fail != nil {
+		t.Fatalf("gone required tunnel: lost=%t fail=%v", lost, fail)
+	}
+	if _, found := app.tunnelStore.FindLive(owner, "m-a", 5180); found {
+		t.Fatal("openTunnelForReuse recreated a tunnel after required tunnel closed")
+	}
+	if got := len(app.tunnelStore.ListAll()); got != raceTunnels {
+		t.Fatalf("tunnel count after lost reuse = %d, want %d", got, raceTunnels)
+	}
+	raceAgain := debugAgentCallOK(t, app, cSession, wbOpenDebugPage, map[string]any{"machineId": "m-a", "port": 5180})
+	if raceAgain["reused"] != false || raceAgain["pageId"] == raceID {
+		t.Fatalf("reopen after lost reuse = %#v", raceAgain)
+	}
+	raceView, err := app.views.CreateOrMerge(t.Context(), ViewCreate{
+		Owner: owner, MachineID: "m-a", Port: 5173, Title: "Race view",
+	})
+	if err != nil {
+		t.Fatalf("seed race view: %v", err)
+	}
+	viewTunnels := len(app.tunnelStore.ListAll())
+	if _, oerr := app.openView(t.Context(), viewOpenIn{Actor: owner, ViewID: raceView.View.ID, Via: viewViaMCP, RequiredTunnelID: "00000000000000000000"}); oerr == nil || oerr.Code != viewCodeTunnelGone {
+		t.Fatalf("required tunnel gone openView = %#v", oerr)
+	}
+	if _, found := app.tunnelStore.FindLive(owner, "m-a", 5173); found {
+		t.Fatal("openView recreated a tunnel after required tunnel missing")
+	}
+	if got := len(app.tunnelStore.ListAll()); got != viewTunnels {
+		t.Fatalf("tunnel count after lost view tunnel = %d, want %d", got, viewTunnels)
+	}
+
+	// 卡面事实取不到机器名时落可读通用称呼，不露原始机器编号。
+	goneView, err := app.views.CreateOrMerge(t.Context(), ViewCreate{Owner: owner, MachineID: "m-gone", Port: 5194, Title: "Gone machine"})
+	if err != nil {
+		t.Fatalf("seed gone-machine view: %v", err)
+	}
+	cardArgs, _ := json.Marshal(map[string]any{"requestId": goneView.View.ID})
+	face, err := appWriteTable[wbDismissDebugRequest].card(app, t.Context(), appWriteCall{actor: owner, tool: wbDismissDebugRequest, args: cardArgs})
+	if err != nil {
+		t.Fatalf("dismiss card for gone machine: %v", err)
+	}
+	wantMachine := agenttext.T(app.accountAgentLocale(owner), "debug.card.machine_unknown", nil)
+	if len(face.Facts) != 2 || face.Facts[0].Code != "machine" || face.Facts[0].Params["name"] != wantMachine || face.Facts[0].Params["name"] == "m-gone" {
+		t.Fatalf("gone machine fact = %#v, want %q", face.Facts, wantMachine)
+	}
+
 	// ── 7. 团队端口池 http 放行标记 ──
 	app.tunnelEdge.portHost, app.tunnelEdge.portScheme = "debug-host.test", "http"
 	httpView := app.tunnelViewOf(&tunnelRecord{ID: "abc", MachineID: "m-a", Port: 5173, ExternalPort: 41000}, "")
@@ -573,6 +641,58 @@ func TestDebugPagesAppNeverSeesEntry(t *testing.T) {
 		t.Fatalf("close_debug_page = %#v", closePage)
 	}
 	scanNoEntry(wbCloseDebugPage, closePage)
+	// 应用直写关闭幂等：已关闭 / 不存在 / 非本人的合法编号统一回 closed 且零副作用。
+	closeAgain := postAppWrite(t, web, installID, wbCloseDebugPage, "d2-close-again", gin.H{"pageId": rec.ID})
+	if closeAgain.Status != "done" || !strings.Contains(string(closeAgain.Result), "closed") {
+		t.Fatalf("close_debug_page idempotent = %#v", closeAgain)
+	}
+	scanNoEntry(wbCloseDebugPage, closeAgain)
+	otherRec, _, err := app.tunnelStore.Create("user-b3d2-other", machine, 5178, tunnelMeta{Title: "Other page"}, time.Hour)
+	if err != nil {
+		t.Fatalf("seed other-owner tunnel: %v", err)
+	}
+	for _, tc := range []struct{ key, pageID string }{
+		{"d2-close-missing", "0123456789abcdef0123"},
+		{"d2-close-other", otherRec.ID},
+	} {
+		reply := postAppWrite(t, web, installID, wbCloseDebugPage, tc.key, gin.H{"pageId": tc.pageID})
+		if reply.Status != "done" || !strings.Contains(string(reply.Result), "closed") {
+			t.Fatalf("close_debug_page %s = %#v, want closed", tc.key, reply)
+		}
+		scanNoEntry(wbCloseDebugPage, reply)
+	}
+	if _, ok := app.tunnelStore.Get(otherRec.ID); !ok {
+		t.Fatal("app close with another owner's page id changed that tunnel")
+	}
+	badClose := postAppWrite(t, web, installID, wbCloseDebugPage, "d2-close-bad", gin.H{"pageId": "not-a-tunnel-id"})
+	if badClose.Status != "failed" || badClose.Code != "invalid_arguments" {
+		t.Fatalf("close_debug_page bad format = %#v", badClose)
+	}
+	// 应用桥接业务审计带 via=app install=<安装编号>。
+	auditHas := func(kind ext.AuditKind, needles ...string) bool {
+		for _, entry := range app.audit.Query(AuditQuery{Kind: kind, Actor: actor, Limit: 50}) {
+			matched := true
+			for _, needle := range needles {
+				if !strings.Contains(entry.Detail, needle) {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+		return false
+	}
+	if !auditHas(AuditDebugTunnelOpen, "renew by=app", "via=app install="+installID) {
+		t.Fatalf("app renew audit missing install: %#v", app.audit.Query(AuditQuery{Kind: AuditDebugTunnelOpen, Actor: actor, Limit: 50}))
+	}
+	if !auditHas(AuditDebugTunnelClose, "reason=app by=app", "via=app install="+installID) {
+		t.Fatalf("app close audit missing install: %#v", app.audit.Query(AuditQuery{Kind: AuditDebugTunnelClose, Actor: actor, Limit: 50}))
+	}
+	if !auditHas(AuditDebugTunnelAsk, "skipped view="+waiting.View.ID, "by=app", "via=app install="+installID) {
+		t.Fatalf("app dismiss audit missing install: %#v", app.audit.Query(AuditQuery{Kind: AuditDebugTunnelAsk, Actor: actor, Limit: 50}))
+	}
 	machines := postAppWrite(t, web, installID, "kite_list_machines", "d2-machines", gin.H{})
 	if machines.Status != "done" {
 		t.Fatalf("list machines = %#v", machines)
@@ -594,6 +714,7 @@ func TestDebugPagesAppNeverSeesEntry(t *testing.T) {
 	// 第三方应用调 renew / close / dismiss：直写转成应用卡，卡面有完整信息且不泄露链接。
 	third := installWriteTestApp(t, app, router, token, "b3thirddebug", "third_party", "debug_manage")
 	chooseWritePermission(t, router, token, third, gin.H{"debug_manage": "allow"})
+	thirdCards := map[string]wire.AppCallReply{}
 	for _, tc := range []struct {
 		tool, variant, subject, key string
 		args                        gin.H
@@ -606,6 +727,7 @@ func TestDebugPagesAppNeverSeesEntry(t *testing.T) {
 		if reply.Status != "needs_confirmation" {
 			t.Fatalf("%s third-party reply = %#v", tc.tool, reply)
 		}
+		thirdCards[tc.key] = reply
 		scanNoEntry(tc.tool, reply)
 		ap := appCardFaceOfVariant(t, app, reply.CallID)
 		if ap.Kind != approvalAppAction || ap.Payload.Variant != tc.variant || ap.Payload.Subject != tc.subject ||
@@ -615,5 +737,37 @@ func TestDebugPagesAppNeverSeesEntry(t *testing.T) {
 		if ap.Payload.App == nil || ap.Payload.App.InstallID != third || !ap.Payload.App.ThirdParty {
 			t.Fatalf("%s card app = %#v", tc.tool, ap.Payload.App)
 		}
+	}
+	// 第三方对不存在 / 他人的对象不发卡。
+	for _, tc := range []struct {
+		tool, key string
+		args      gin.H
+	}{
+		{wbCloseDebugPage, "d2-card-missing-close", gin.H{"pageId": "fedcba9876543210fedc"}},
+		{wbCloseDebugPage, "d2-card-other-close", gin.H{"pageId": otherRec.ID}},
+		{wbDismissDebugRequest, "d2-card-missing-dismiss", gin.H{"requestId": "vw_missing_request_0001"}},
+	} {
+		reply := postAppWrite(t, web, third, tc.tool, tc.key, tc.args)
+		if reply.Status != "failed" || reply.Code != "not_found" || reply.CallID != "" {
+			t.Fatalf("%s %s = %#v, want failed not_found without card", tc.tool, tc.key, reply)
+		}
+	}
+	if _, ok := app.tunnelStore.Get(otherRec.ID); !ok {
+		t.Fatal("third-party close card creation changed another owner's tunnel")
+	}
+	// 同意第三方卡后执行，业务审计仍带该应用的安装编号。
+	for _, key := range []string{"d2-card-renew", "d2-card-close", "d2-card-dismiss"} {
+		if code := answerAppApproval(t, web, thirdCards[key].CallID, "approval.approve"); code != http.StatusOK {
+			t.Fatalf("approve %s card = %d", key, code)
+		}
+	}
+	if !auditHas(AuditDebugTunnelOpen, "renew by=app", "via=app install="+third) {
+		t.Fatalf("third-party renew audit missing install: %#v", app.audit.Query(AuditQuery{Kind: AuditDebugTunnelOpen, Actor: actor, Limit: 50}))
+	}
+	if !auditHas(AuditDebugTunnelClose, "reason=app by=app", "via=app install="+third) {
+		t.Fatalf("third-party close audit missing install: %#v", app.audit.Query(AuditQuery{Kind: AuditDebugTunnelClose, Actor: actor, Limit: 50}))
+	}
+	if !auditHas(AuditDebugTunnelAsk, "skipped view="+cardWaiting.View.ID, "by=app", "via=app install="+third) {
+		t.Fatalf("third-party dismiss audit missing install: %#v", app.audit.Query(AuditQuery{Kind: AuditDebugTunnelAsk, Actor: actor, Limit: 50}))
 	}
 }
