@@ -882,6 +882,9 @@ func (a *App) agentPutDoc(ctx context.Context, c agentCredential, raw json.RawMe
 			if _, found := fields["machineId"]; found {
 				return nil, errInvalidArguments
 			}
+			if _, found := fields["uploadId"]; found {
+				return nil, errInvalidArguments
+			}
 		}
 	}
 	id, replay, err := a.lookupConsent(ctx, c, approvalDossierChange, input)
@@ -1069,7 +1072,7 @@ func (a *App) dossierChangeApprovalFace(ctx context.Context, t AgentTask, frozen
 	if frozen.Update != nil {
 		var finalizeOps []dossierOp
 		var overwritePaths []string
-		hasBinding := false
+		governanceChange := false
 		for _, op := range frozen.Update.Ops {
 			switch op.Op {
 			case dossierOpFinalize:
@@ -1084,36 +1087,45 @@ func (a *App) dossierChangeApprovalFace(ctx context.Context, t AgentTask, frozen
 						overwritePaths = append(overwritePaths, t.GoalDocPath)
 					}
 				}
-			case "set_binding":
-				hasBinding = true
+			case "set_binding", "set_policy":
+				governanceChange = true
 			}
 		}
+		pendingFinalize := []string{}
 		if len(finalizeOps) > 0 {
-			variant = "finalize"
 			targets, err := a.finalizeTargets(ctx, t.Owner, t.ID, finalizeOps)
 			if err != nil {
 				return "", nil, nil, err
 			}
-			paths := []string{}
 			for _, target := range targets {
-				paths = append(paths, target.Path)
+				doc, found, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, target.Path, 0)
+				if err != nil {
+					return "", nil, nil, errors.New("request_unavailable")
+				}
+				if !found {
+					return "", nil, nil, errDocNotFound
+				}
+				if doc.FinalizedAt == nil {
+					pendingFinalize = append(pendingFinalize, target.Path)
+				}
 			}
-			paths = uniqueDossierPaths(paths)
-			if len(paths) > 0 {
-				facts = append(facts, ext.DecisionApprovalFact{Code: "locksFiles", Params: map[string]string{"n": strconv.Itoa(len(paths))}, Tone: "warn"})
-				facts = append(facts, dossierFileListFacts(paths)...)
-			}
-			for _, path := range uniqueDossierPaths(overwritePaths) {
+			pendingFinalize = uniqueDossierPaths(pendingFinalize)
+		}
+		overwritePaths = uniqueDossierPaths(overwritePaths)
+		if len(pendingFinalize) > 0 {
+			variant = "finalize"
+			facts = append(facts, ext.DecisionApprovalFact{Code: "locksFiles", Params: map[string]string{"n": strconv.Itoa(len(pendingFinalize))}, Tone: "warn"})
+			facts = append(facts, dossierFileListFacts(pendingFinalize)...)
+			for _, path := range overwritePaths {
 				facts = append(facts, dossierOverwritesFinalFact(path))
 			}
 		} else if len(overwritePaths) > 0 {
 			variant = "doc"
-			overwritePaths = uniqueDossierPaths(overwritePaths)
 			params["path"] = overwritePaths[0]
 			for _, path := range overwritePaths {
 				facts = append(facts, dossierOverwritesFinalFact(path))
 			}
-		} else if hasBinding {
+		} else if governanceChange {
 			variant = "binding"
 		} else {
 			variant = "criterion_refs"
@@ -1228,17 +1240,35 @@ func (a *App) reconcileDossierChangeApproval(ctx context.Context, d AgentDecisio
 		return actionApprovalOutcome{}, false
 	}
 	if frozen.Update != nil {
-		var paths []string
-		for _, op := range frozen.Update.Ops {
-			if op.Op == dossierOpFinalize {
-				paths = append(paths, op.Paths...)
-			}
-		}
-		paths = uniqueDossierPaths(paths)
-		if len(paths) == 0 {
+		if t.DossierRev <= frozen.Revision {
 			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
 		}
-		for _, path := range paths {
+		var paths []string
+		verifiedWrite := false
+		for _, op := range frozen.Update.Ops {
+			verifiedWrite = true
+			switch op.Op {
+			case dossierOpFinalize:
+				paths = append(paths, op.Paths...)
+			case dossierOpSetGoal:
+				if t.GoalDocPath == "" {
+					return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+				}
+				doc, found, err := a.dossier.GetDoc(ctx, d.Owner, t.ID, t.GoalDocPath, 0)
+				if err != nil {
+					return actionApprovalOutcome{}, false
+				}
+				if !found || doc.SHA256 != digest.Bytes([]byte(op.Text)) {
+					return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+				}
+			default:
+				return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+			}
+		}
+		if !verifiedWrite {
+			return actionApprovalOutcome{Status: "unknown", Retryable: true}, true
+		}
+		for _, path := range uniqueDossierPaths(paths) {
 			doc, found, err := a.dossier.GetDoc(ctx, d.Owner, t.ID, path, 0)
 			if err != nil {
 				return actionApprovalOutcome{}, false

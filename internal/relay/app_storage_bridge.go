@@ -89,6 +89,9 @@ func (a *App) appStorageCleanupAllowed(ctx context.Context, owner string, t stor
 	if t.Owner != "" && t.Owner != owner {
 		return false
 	}
+	if len(t.Items) == 0 && len(t.Selections) == 0 {
+		return false
+	}
 	check := func(kind, actionID string) bool {
 		ok, err := a.appStorageItemAllowed(ctx, owner, kind, actionID)
 		return err == nil && ok

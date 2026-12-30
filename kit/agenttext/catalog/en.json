@@ -1596,5 +1596,10 @@
   "notify.event.offline.body": "Machine {machine} is offline (connector disconnected or heartbeat timed out). If unexpected, check the connector and network on that computer.",
   "tool.list_notify_channels.desc": "List installed plugins that can deliver notifications, with each channel's enabled state, subscribed events and latest delivery result.",
   "tool.set_notify_subscription.desc": "Change one notification channel's enabled state and subscribed events. A channel without a connection cannot be enabled; events must be among those the channel supports.",
-  "release.ev.reject_rollback_tag_not_found": "The previous version for rollback wasn't found; nothing changed"
+  "release.ev.reject_rollback_tag_not_found": "The previous version for rollback wasn't found; nothing changed",
+  "action.criterion_drop.reason_prefix": "Your reason, written in {app}:",
+  "action.criterion_drop.unnamed_app": "an app",
+  "tool.list_action_doc_versions.desc": "Session (called action by the tool): list one dossier file's versions from newest to oldest. Each row gives version, size, sha256, kind, writer kind and creation time; no content and no writer id. Pass the previous page's nextBefore as before to read older versions; limit defaults to 20 and is at most 100. The generated plan file has one version. Read a version with read_action_doc; restoring an old version means reading it and writing it as a new version. Read-only.",
+  "tool.list_action_doc_versions.path": "Path inside the dossier.",
+  "tool.list_action_doc_versions.before": "Only versions older than this number; pass the previous page's nextBefore."
 }

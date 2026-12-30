@@ -120,7 +120,7 @@ func TestActionManageBridge(t *testing.T) {
 			t.Fatalf("%s: %+v", name, reply)
 		}
 	}
-	// A direct update with a key writes; replaying that key finds no card and conflicts.
+	// A direct update with a key writes; replaying that key with changed content finds no card and conflicts.
 	task := load(actionID)
 	updateArgs := gin.H{"actionId": actionID, "expectedRevision": task.DossierRev, "ops": []any{gin.H{"op": "set_brief", "text": "应用改的简介"}}}
 	upd := postAppWrite(t, web, appID, sessiontools.UpdateActionDossier, "upd-key", updateArgs)
@@ -131,9 +131,11 @@ func TestActionManageBridge(t *testing.T) {
 		t.Fatalf("brief = %q", got.Brief)
 	}
 	afterFirst := load(actionID)
-	replay := postAppWrite(t, web, appID, sessiontools.UpdateActionDossier, "upd-key", updateArgs)
-	if replay.Status != "done" || load(actionID).DossierRev != afterFirst.DossierRev {
-		t.Fatalf("direct write replay wrote again: %+v", replay)
+	replay := postAppWrite(t, web, appID, sessiontools.UpdateActionDossier, "upd-key", gin.H{
+		"actionId": actionID, "expectedRevision": task.DossierRev, "ops": []any{gin.H{"op": "set_brief", "text": "应用改的另一简介"}},
+	})
+	if replay.Status != "failed" || replay.Code != "conflict" || load(actionID).DossierRev != afterFirst.DossierRev || load(actionID).Brief != "应用改的简介" {
+		t.Fatalf("direct write replay must conflict without writing: %+v", replay)
 	}
 	// confirmationToken is rejected before anything is written.
 	task = load(actionID)
@@ -169,6 +171,32 @@ func TestActionManageBridge(t *testing.T) {
 	if again.Status != "needs_confirmation" || again.CallID != fin.CallID {
 		t.Fatalf("same key must replay the same card: %+v vs %+v", again, fin)
 	}
+	reused := postAppWrite(t, web, appID, sessiontools.UpdateActionDossier, "fin-key", gin.H{
+		"actionId": actionID, "expectedRevision": task.DossierRev, "ops": []any{gin.H{"op": "finalize", "paths": []string{"任务单/A.md"}}, gin.H{"op": "set_brief", "text": "另一组参数"}},
+	})
+	if reused.Status != "failed" || reused.Code != "idempotency_key_reused" {
+		t.Fatalf("same key with different args: %+v", reused)
+	}
+	reconcileStatus := func(callID string) string {
+		t.Helper()
+		d, ok, err := app.decisions.GetDecision(ctx, actor, callID)
+		mcpCheck.NoError(t, err)
+		if !ok {
+			t.Fatalf("decision missing: %s", callID)
+		}
+		ap, ok := app.approvalOf(callID)
+		if !ok {
+			t.Fatalf("approval missing: %s", callID)
+		}
+		out, handled := app.reconcileDossierChangeApproval(ctx, d, ap)
+		if !handled {
+			t.Fatalf("reconcile not handled: %s", callID)
+		}
+		return out.Status
+	}
+	if status := reconcileStatus(fin.CallID); status != "unknown" {
+		t.Fatalf("finalize reconcile before execution = %s", status)
+	}
 	finAP := appCardFaceOfVariant(t, app, fin.CallID)
 	if finAP.Kind != approvalDossierChange || finAP.Payload.Variant != "finalize" || finAP.Payload.App == nil || finAP.Payload.App.InstallID != appID {
 		t.Fatalf("finalize card face: %+v", finAP)
@@ -191,6 +219,9 @@ func TestActionManageBridge(t *testing.T) {
 	if _, done := appGetCall(t, web, appID, fin.CallID); done.Status != "done" {
 		t.Fatalf("finalize getAppCall: %+v", done)
 	}
+	if status := reconcileStatus(fin.CallID); status != "applied" {
+		t.Fatalf("finalize reconcile after execution = %s", status)
+	}
 	// Finalizing the goal, then changing it only, is the doc variant with overwritesFinal.
 	task = load(actionID)
 	goalFin := postAppWrite(t, web, appID, sessiontools.UpdateActionDossier, "goal-fin", gin.H{
@@ -202,18 +233,25 @@ func TestActionManageBridge(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, goalFin.CallID, "approval.approve"))
 	task = load(actionID)
 	overwrite := postAppWrite(t, web, appID, sessiontools.UpdateActionDossier, "goal-edit", gin.H{
-		"actionId": actionID, "expectedRevision": task.DossierRev, "ops": []any{gin.H{"op": "set_goal", "text": "# 目标\n应用改的目标"}},
+		"actionId": actionID, "expectedRevision": task.DossierRev,
+		"ops": []any{gin.H{"op": "set_goal", "text": "# 目标\n应用改的目标"}, gin.H{"op": "finalize", "paths": []string{"任务单/A.md"}}},
 	})
 	if overwrite.Status != "needs_confirmation" {
 		t.Fatalf("overwrite final goal: %+v", overwrite)
 	}
 	overAP := appCardFaceOfVariant(t, app, overwrite.CallID)
-	if overAP.Payload.Variant != "doc" || len(bridgeFactsOf(overAP, "overwritesFinal")) != 1 || bridgeFactsOf(overAP, "overwritesFinal")[0].Params["path"] != "目标.md" {
+	if overAP.Payload.Variant != "doc" || len(bridgeFactsOf(overAP, "overwritesFinal")) != 1 || bridgeFactsOf(overAP, "overwritesFinal")[0].Params["path"] != "目标.md" || len(bridgeFactsOf(overAP, "locksFiles")) != 0 {
 		t.Fatalf("overwrite final card face: %+v", overAP)
+	}
+	if status := reconcileStatus(overwrite.CallID); status != "unknown" {
+		t.Fatalf("mixed update reconcile before execution = %s", status)
 	}
 	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, overwrite.CallID, "approval.approve"))
 	if doc, _, err := app.dossier.GetDoc(ctx, actor, actionID, "目标.md", 0); err != nil || !strings.Contains(string(doc.Content), "应用改的目标") {
 		t.Fatalf("goal not overwritten: %s %v", doc.Content, err)
+	}
+	if status := reconcileStatus(overwrite.CallID); status != "applied" {
+		t.Fatalf("mixed update reconcile after execution = %s", status)
 	}
 	// The same finalize through an agent credential still returns a confirmation token.
 	bridgeActionDoc(t, app, actor, actionID, "任务单/Agent.md", "# Agent\n")
@@ -242,12 +280,67 @@ func TestActionManageBridge(t *testing.T) {
 	if tpAP.Kind != approvalAppAction || tpAP.Payload.Variant != appActionActionUpdate || tpAP.Payload.App == nil || !tpAP.Payload.App.ThirdParty {
 		t.Fatalf("third-party card face: %+v", tpAP)
 	}
+	if changes := bridgeFactsOf(tpAP, "actionChanges"); len(changes) != 1 || !strings.Contains(changes[0].Params["items"], "set_brief") {
+		t.Fatalf("third-party actionChanges facts: %+v", tpAP.Payload.Facts)
+	}
 	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, tp.CallID, "approval.approve"))
 	if got := load(actionID); got.Brief != "第三方改的" {
 		t.Fatalf("third-party brief = %q", got.Brief)
 	}
 	if _, done := appGetCall(t, web, thirdID, tp.CallID); done.Status != "done" {
 		t.Fatalf("third-party getAppCall: %+v", done)
+	}
+	// Third-party lowering concurrency on a plain action and tightening defaults ask first.
+	plainConc := newTaskID()
+	nowConc := time.Now().UTC()
+	mcpCheck.NoError(t, app.tasks.CreateTask(ctx, AgentTask{ID: plainConc, Owner: actor, Title: "普通行动调低并发", State: actionStateActive, CreatedAt: nowConc, UpdatedAt: nowConc}))
+	oldLimit, _, err := app.actionGrants.limitOf(ctx, plainConc)
+	mcpCheck.NoError(t, err)
+	newLimit := oldLimit - 1
+	conc := postAppWrite(t, web, thirdID, sessiontools.SetActionConcurrency, "tp-conc", gin.H{"actionId": plainConc, "maxConcurrent": newLimit})
+	if conc.Status != "needs_confirmation" || !strings.HasPrefix(conc.CallID, approvalIDPrefix) {
+		t.Fatalf("third-party concurrency card: %+v", conc)
+	}
+	if got, _, err := app.actionGrants.limitOf(ctx, plainConc); err != nil || got != oldLimit {
+		t.Fatalf("concurrency changed before approval: %d %v", got, err)
+	}
+	concAP := appCardFaceOfVariant(t, app, conc.CallID)
+	if concAP.Kind != approvalAppAction || concAP.Payload.Variant != appActionActionLimits || concAP.Payload.App == nil || !concAP.Payload.App.ThirdParty || !strings.Contains(concAP.Payload.Subject, "普通行动调低并发") {
+		t.Fatalf("third-party concurrency face: %+v", concAP)
+	}
+	if lc := bridgeFactsOf(concAP, "limitChange"); len(lc) != 1 || lc[0].Params["from"] != strconv.Itoa(oldLimit) || lc[0].Params["to"] != strconv.Itoa(newLimit) {
+		t.Fatalf("concurrency facts: %+v", concAP.Payload.Facts)
+	}
+	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, conc.CallID, "approval.approve"))
+	if got, _, err := app.actionGrants.limitOf(ctx, plainConc); err != nil || got != newLimit {
+		t.Fatalf("concurrency after approval: %d %v", got, err)
+	}
+	if _, done := appGetCall(t, web, thirdID, conc.CallID); done.Status != "done" {
+		t.Fatalf("concurrency getAppCall: %+v", done)
+	}
+	curDefaults, err := app.actionGrants.getDefaults(ctx, actor)
+	mcpCheck.NoError(t, err)
+	tightened := curDefaults.MaxConcurrent - 1
+	defs := postAppWrite(t, web, thirdID, sessiontools.SetActionDefaults, "tp-defs", gin.H{"expectedRevision": curDefaults.Revision, "maxConcurrent": tightened})
+	if defs.Status != "needs_confirmation" || !strings.HasPrefix(defs.CallID, approvalIDPrefix) {
+		t.Fatalf("third-party defaults card: %+v", defs)
+	}
+	defsAP := appCardFaceOfVariant(t, app, defs.CallID)
+	if defsAP.Kind != approvalAppAction || defsAP.Payload.Variant != appActionActionLimits || defsAP.Payload.App == nil || !defsAP.Payload.App.ThirdParty {
+		t.Fatalf("third-party defaults face: %+v", defsAP)
+	}
+	if dm := bridgeFactsOf(defsAP, "defaultMax"); len(dm) != 1 || dm[0].Params["from"] != strconv.Itoa(curDefaults.MaxConcurrent) || dm[0].Params["to"] != strconv.Itoa(tightened) {
+		t.Fatalf("defaults facts: %+v", defsAP.Payload.Facts)
+	}
+	if got, err := app.actionGrants.getDefaults(ctx, actor); err != nil || got.MaxConcurrent != curDefaults.MaxConcurrent {
+		t.Fatalf("defaults changed before approval: %d %v", got.MaxConcurrent, err)
+	}
+	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, defs.CallID, "approval.approve"))
+	if got, err := app.actionGrants.getDefaults(ctx, actor); err != nil || got.MaxConcurrent != tightened {
+		t.Fatalf("defaults after approval: %d %v", got.MaxConcurrent, err)
+	}
+	if _, done := appGetCall(t, web, thirdID, defs.CallID); done.Status != "done" {
+		t.Fatalf("defaults getAppCall: %+v", done)
 	}
 
 	// Launch and resume each dispatch once after approval and report done from getAppCall.
@@ -374,6 +467,37 @@ func TestActionManageBridge(t *testing.T) {
 	if !foundCard || !strings.Contains(dropCard.Context, "你在“") || !strings.Contains(dropCard.Context, "里写的理由：") || strings.Contains(dropCard.Context, "主持的理由：") {
 		t.Fatalf("criterion drop context: %q", dropCard.Context)
 	}
+	// English reason prefix uses a trailing space and falls back to "an app" for an unnamed app.
+	en := "en"
+	mcpCheck.NoError(t, app.uiPrefs.put(ctx, actor, 0, uiPrefs{Locale: &en, Revision: 1, UpdatedAt: time.Now().UTC()}))
+	enCriteria, err := app.dossier.ApplyCriteria(ctx, CriteriaApply{Owner: actor, TaskID: actionID, Ops: []CriteriaOp{
+		{Op: criteriaOpAdd, Title: ptrStr("English titled")}, {Op: criteriaOpAdd, Title: ptrStr("English unnamed")},
+	}, ByKind: dossierActorUser, Now: time.Now().UTC()})
+	mcpCheck.NoError(t, err)
+	englishReason := func(criterionID, title, reason string) string {
+		t.Helper()
+		cred := agentCredential{ID: "app-en-" + token, Owner: actor, Scopes: agentScopes, App: &ext.AppBridge{InstallID: "inst-en", Permission: "action_manage", Title: title}}
+		raw, err := json.Marshal(gin.H{"actionId": actionID, "criterionId": criterionID, "reason": reason})
+		mcpCheck.NoError(t, err)
+		out, err := app.requestActionCriterionDrop(ctx, cred, raw)
+		mcpCheck.NoError(t, err)
+		id, _ := out.(map[string]any)["decisionId"].(string)
+		if id == "" {
+			t.Fatalf("english drop decision missing: %+v", out)
+		}
+		d, found, err := app.decisions.GetDecision(ctx, actor, id)
+		mcpCheck.NoError(t, err)
+		if !found {
+			t.Fatal("english drop decision not found")
+		}
+		return d.Context
+	}
+	if got := englishReason(enCriteria.Changes[0].After.ID, "Actions", "not needed"); !strings.HasPrefix(got, "Your reason, written in Actions: not needed") {
+		t.Fatalf("english titled reason: %q", got)
+	}
+	if got := englishReason(enCriteria.Changes[1].After.ID, "", "why not"); !strings.HasPrefix(got, "Your reason, written in an app: why not") {
+		t.Fatalf("english unnamed reason: %q", got)
+	}
 }
 
 func TestActionFilesManageBridge(t *testing.T) {
@@ -395,7 +519,7 @@ func TestActionFilesManageBridge(t *testing.T) {
 	for i, field := range []struct {
 		name string
 		args gin.H
-	}{{"localPath", gin.H{"actionId": id, "path": "任务单/Bad.md", "content": "x", "localPath": "/tmp/secret"}}, {"machineId", gin.H{"actionId": id, "path": "任务单/Bad2.md", "content": "x", "machineId": "m1"}}} {
+	}{{"localPath", gin.H{"actionId": id, "path": "任务单/Bad.md", "content": "x", "localPath": "/tmp/secret"}}, {"machineId", gin.H{"actionId": id, "path": "任务单/Bad2.md", "content": "x", "machineId": "m1"}}, {"uploadId", gin.H{"actionId": id, "path": "任务单/Bad3.md", "content": "x", "uploadId": "up-1"}}} {
 		reply := postAppWrite(t, web, appID, sessiontools.PutActionDoc, "bad-"+strconv.Itoa(i), field.args)
 		if reply.Status != "failed" || reply.Code != "invalid_arguments" {
 			t.Fatalf("%s accepted: %+v", field.name, reply)
@@ -507,6 +631,13 @@ func TestActionFilesManageBridge(t *testing.T) {
 	mixed := postAppWrite(t, web, appID, "kite_get_storage_cleanup", "", gin.H{"id": mixedID})
 	if mixed.Status != "failed" || mixed.Code != "not_found" {
 		t.Fatalf("mixed cleanup ticket: %+v", mixed)
+	}
+	emptyID := "sc_b5empty" + token
+	_, err = app.sqlDB().ExecContext(ctx, `INSERT INTO storage_cleanup_tickets (id,owner,actor_kind,actor_id,mode,selections,items,items_hash,refs,external_refs_unknown,state,decision_id,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 1 DAY),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`,
+		emptyID, actor, "credential", "agent", "trash", "[]", "[]", "hash", "[]", false, "previewed", emptyID)
+	mcpCheck.NoError(t, err)
+	if empty := postAppWrite(t, web, appID, "kite_get_storage_cleanup", "", gin.H{"id": emptyID}); empty.Status != "failed" || empty.Code != "not_found" {
+		t.Fatalf("empty cleanup ticket: %+v", empty)
 	}
 
 	// A third-party put_doc that needs no own card gets an app card with the file list.

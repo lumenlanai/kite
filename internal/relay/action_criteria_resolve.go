@@ -327,14 +327,14 @@ func (a *App) requestActionCriterionDrop(ctx context.Context, c agentCredential,
 	// 同一版条件已有一张还在等答复的卡就回它；用户答过「继续保留」、卡被撤下或到期之后允许再发一轮（有上限）。
 	prefix := "主持的理由："
 	if c.App != nil {
+		loc := a.accountAgentLocaleCtx(ctx, c.Owner)
 		name := strings.TrimSpace(c.App.Title)
 		if name == "" {
-			name = "应用"
+			name = agenttext.T(loc, "action.criterion_drop.unnamed_app", nil)
 		}
-		if a.accountAgentLocaleCtx(ctx, c.Owner) == agenttext.EN {
-			prefix = fmt.Sprintf("Your reason, written in %s:", name)
-		} else {
-			prefix = fmt.Sprintf("你在“%s”里写的理由：", name)
+		prefix = agenttext.T(loc, "action.criterion_drop.reason_prefix", agenttext.P{"app": name})
+		if loc == agenttext.EN {
+			prefix += " "
 		}
 	}
 	var card AgentDecision

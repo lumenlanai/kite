@@ -52,21 +52,39 @@ func appBridgeCredential(ctx context.Context) (agentCredential, error) {
 	return c, nil
 }
 
+func (a *App) appActionManageError(tool string, err error) error {
+	if err == nil || errors.Is(err, errAppMustAsk) {
+		return err
+	}
+	if (tool == sessiontools.EndAction || tool == sessiontools.SetActionConcurrency) && err.Error() == "task_not_found" {
+		err = errActionNotFound
+	}
+	return a.dossierMCPError(err)
+}
+
 func appActionManageRun(a *App, ctx context.Context, call appWriteCall) (any, error) {
 	cred, err := appBridgeCredential(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if a.tasks == nil || a.dossier == nil {
+		return nil, errors.New("request_unavailable")
+	}
+	var out any
 	switch call.tool {
 	case sessiontools.EndAction:
-		return a.agentEndActionTool(ctx, cred, call.args)
+		out, err = a.agentEndActionTool(ctx, cred, call.args)
 	case sessiontools.SetActionConcurrency:
-		return a.agentSetActionConcurrency(ctx, cred, call.args)
+		out, err = a.agentSetActionConcurrency(ctx, cred, call.args)
 	case sessiontools.SetActionDefaults:
-		return a.agentSetActionDefaults(ctx, cred, call.args)
+		out, err = a.agentSetActionDefaults(ctx, cred, call.args)
 	default:
-		return a.agentDossierDispatch(ctx, cred, call.tool, call.args)
+		out, err = a.agentDossierDispatch(ctx, cred, call.tool, call.args)
 	}
+	if err != nil {
+		return nil, a.appActionManageError(call.tool, err)
+	}
+	return out, nil
 }
 
 func appActionFilesRun(a *App, ctx context.Context, call appWriteCall) (any, error) {
@@ -74,29 +92,45 @@ func appActionFilesRun(a *App, ctx context.Context, call appWriteCall) (any, err
 	if err != nil {
 		return nil, err
 	}
+	if a.tasks == nil || a.dossier == nil {
+		return nil, errors.New("request_unavailable")
+	}
+	var out any
 	switch call.tool {
 	case "kite_restore_storage_items", "kite_preview_storage_cleanup":
-		return a.agentStorageTool(ctx, cred, call.tool, call.args)
+		out, err = a.agentStorageTool(ctx, cred, call.tool, call.args)
 	default:
-		return a.agentDossierDispatch(ctx, cred, call.tool, call.args)
+		out, err = a.agentDossierDispatch(ctx, cred, call.tool, call.args)
 	}
+	if err != nil {
+		if errors.Is(err, errAppMustAsk) {
+			return nil, err
+		}
+		return nil, a.dossierMCPError(err)
+	}
+	return out, nil
+}
+
+func appCardTask(ctx context.Context, a *App, actor string, target dossierTarget, plain bool) (AgentTask, error) {
+	if plain {
+		return a.resolveRenameTask(ctx, actor, target)
+	}
+	return a.resolveDossierTask(ctx, actor, target)
+}
+
+func appCardSubjectOf(task AgentTask) string {
+	if strings.TrimSpace(task.Title) != "" {
+		return task.Title
+	}
+	return task.Codename
 }
 
 func appCardTaskSubject(ctx context.Context, a *App, actor string, target dossierTarget, plain bool) (string, error) {
-	var task AgentTask
-	var err error
-	if plain {
-		task, err = a.resolveRenameTask(ctx, actor, target)
-	} else {
-		task, err = a.resolveDossierTask(ctx, actor, target)
-	}
+	task, err := appCardTask(ctx, a, actor, target, plain)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(task.Title) != "" {
-		return task.Title, nil
-	}
-	return task.Codename, nil
+	return appCardSubjectOf(task), nil
 }
 
 func appCardFirstLine(s string) string {
@@ -108,6 +142,10 @@ func appCardFirstLine(s string) string {
 	return strings.TrimSpace(line)
 }
 
+func appCardFact(code, key, value string) ext.DecisionApprovalFact {
+	return ext.DecisionApprovalFact{Code: code, Params: map[string]string{key: value}}
+}
+
 func appActionDraftCard(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
 	var p struct {
 		Codename string `json:"codename"`
@@ -117,9 +155,13 @@ func appActionDraftCard(a *App, ctx context.Context, call appWriteCall) (appCard
 	if json.Unmarshal(call.args, &p) != nil {
 		return appCardFace{}, errInvalidArguments
 	}
-	face := appCardFace{Variant: appActionActionDraft, Subject: strings.TrimSpace(p.Codename)}
+	name := strings.TrimSpace(p.Codename)
+	face := appCardFace{Variant: appActionActionDraft, Subject: name}
+	if name != "" {
+		face.Facts = append(face.Facts, appCardFact("actionName", "name", name))
+	}
 	if line := appCardFirstLine(p.Goal); line != "" {
-		face.Facts = []ext.DecisionApprovalFact{{Code: "goal", Params: map[string]string{"text": line}}}
+		face.Facts = append(face.Facts, appCardFact("goal", "text", line))
 	}
 	return face, nil
 }
@@ -133,21 +175,56 @@ func appActionRenameCard(a *App, ctx context.Context, call appWriteCall) (appCar
 	if err != nil {
 		return appCardFace{}, err
 	}
-	return appCardFace{Variant: appActionActionRename, Subject: subject}, nil
+	face := appCardFace{Variant: appActionActionRename, Subject: subject}
+	if name := strings.TrimSpace(p.Name); name != "" {
+		face.Facts = append(face.Facts, appCardFact("newName", "name", name))
+	}
+	return face, nil
 }
 
 func appActionTodoCard(a *App, ctx context.Context, call appWriteCall, variant string) (appCardFace, error) {
 	var p struct {
 		dossierTarget
+		TodoID int64  `json:"todoId"`
+		State  string `json:"state"`
+		Text   string `json:"text"`
 	}
 	if json.Unmarshal(call.args, &p) != nil {
 		return appCardFace{}, errInvalidArguments
 	}
-	subject, err := appCardTaskSubject(ctx, a, call.actor, p.dossierTarget, false)
+	task, err := appCardTask(ctx, a, call.actor, p.dossierTarget, false)
 	if err != nil {
 		return appCardFace{}, err
 	}
-	return appCardFace{Variant: variant, Subject: subject}, nil
+	todos, err := a.dossier.ListTodos(ctx, call.actor, task.ID, false)
+	if err != nil {
+		return appCardFace{}, errors.New("request_unavailable")
+	}
+	var todo ActionTodo
+	found := false
+	for _, td := range todos {
+		if td.ID == p.TodoID {
+			todo, found = td, true
+			break
+		}
+	}
+	if !found {
+		return appCardFace{}, errTodoNotFound
+	}
+	face := appCardFace{Variant: variant, Subject: appCardSubjectOf(task)}
+	if body := strings.TrimSpace(todo.Body); body != "" {
+		face.Facts = append(face.Facts, appCardFact("todoItem", "text", body))
+	}
+	if variant == appActionTodoState {
+		if state := strings.TrimSpace(p.State); state != "" && state != todo.State {
+			face.Facts = append(face.Facts, ext.DecisionApprovalFact{Code: "settingChange", Params: map[string]string{
+				"field": "state", "from": todo.State, "to": state,
+			}})
+		}
+	} else if reply := appCardFirstLine(p.Text); reply != "" {
+		face.Facts = append(face.Facts, appCardFact("todoReply", "text", reply))
+	}
+	return face, nil
 }
 
 func appActionTodoStateCard(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
@@ -161,11 +238,13 @@ func appActionTodoReplyCard(a *App, ctx context.Context, call appWriteCall) (app
 func appActionDependencyCard(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
 	var p struct {
 		dossierTarget
+		DependsOn    *dependencyInput `json:"dependsOn"`
+		DependencyID string           `json:"dependencyId"`
 	}
 	if json.Unmarshal(call.args, &p) != nil {
 		return appCardFace{}, errInvalidArguments
 	}
-	subject, err := appCardTaskSubject(ctx, a, call.actor, p.dossierTarget, false)
+	task, err := appCardTask(ctx, a, call.actor, p.dossierTarget, false)
 	if err != nil {
 		return appCardFace{}, err
 	}
@@ -173,7 +252,39 @@ func appActionDependencyCard(a *App, ctx context.Context, call appWriteCall) (ap
 	if call.tool == sessiontools.RemoveActionDependency {
 		variant = appActionDependencyRemove
 	}
-	return appCardFace{Variant: variant, Subject: subject}, nil
+	face := appCardFace{Variant: variant, Subject: appCardSubjectOf(task)}
+	name := ""
+	if variant == appActionDependencyAdd {
+		if p.DependsOn == nil {
+			return appCardFace{}, errInvalidArguments
+		}
+		if p.DependsOn.Kind == depKindAction {
+			dep, err := a.resolveDependency(ctx, task, *p.DependsOn)
+			if err != nil {
+				return appCardFace{}, err
+			}
+			name = dep.Label
+		}
+	} else {
+		deps, err := a.dossier.ListDependencies(ctx, call.actor, task.ID)
+		if err != nil {
+			return appCardFace{}, errors.New("request_unavailable")
+		}
+		found := false
+		for _, dep := range deps {
+			if dep.ID == p.DependencyID {
+				name, found = dep.Label, true
+				break
+			}
+		}
+		if !found {
+			return appCardFace{}, errDependencyNotFound
+		}
+	}
+	if strings.TrimSpace(name) != "" {
+		face.Facts = append(face.Facts, appCardFact("actionName", "name", name))
+	}
+	return face, nil
 }
 
 func appActionStartCard(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
@@ -211,7 +322,21 @@ func appActionUpdateDossierCard(a *App, ctx context.Context, call appWriteCall) 
 	if err != nil {
 		return appCardFace{}, err
 	}
-	return appCardFace{Variant: appActionActionUpdate, Subject: subject}, nil
+	face := appCardFace{Variant: appActionActionUpdate, Subject: subject}
+	seen := map[string]bool{}
+	items := []string{}
+	for _, op := range p.Ops {
+		name := strings.TrimSpace(op.Op)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		items = append(items, name)
+	}
+	if len(items) > 0 {
+		face.Facts = append(face.Facts, appCardFact("actionChanges", "items", strings.Join(items, ", ")))
+	}
+	return face, nil
 }
 
 func appActionLimitsCard(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
@@ -222,7 +347,7 @@ func appActionLimitsCard(a *App, ctx context.Context, call appWriteCall) (appCar
 	if json.Unmarshal(call.args, &p) != nil {
 		return appCardFace{}, errInvalidArguments
 	}
-	subject, err := appCardTaskSubject(ctx, a, call.actor, dossierTarget{ActionID: p.ActionID}, false)
+	subject, err := appCardTaskSubject(ctx, a, call.actor, dossierTarget{ActionID: p.ActionID}, true)
 	if err != nil {
 		return appCardFace{}, err
 	}
