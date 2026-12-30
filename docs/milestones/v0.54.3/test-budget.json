@@ -1,0 +1,7 @@
+{
+  "base": "v0.54.2",
+  "limits": {
+    "functions": 0,
+    "lines": 240
+  }
+}
