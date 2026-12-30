@@ -10,6 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
@@ -150,4 +152,130 @@ func (a *App) writeAccountRuleError(c *gin.Context, err error) {
 		return
 	}
 	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "request_unavailable"})
+}
+
+// ── 应用桥接：守则 ───────────────────────────────────────────────────────────
+//
+// 应用里保存守则与网页是同一份状态：写入者记为用户本人（不受「成员不能写」限制），
+// 走 agentRuleTool 以留下 auditRuleWrite 审计；幂等键由桥接填，出处与网页同样只收本人行动。
+
+func init() {
+	card := func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
+		return appRuleCard(ctx, call)
+	}
+	appWriteRegisterAll(map[string]appWrite{
+		sessiontools.WriteRule:   {class: appWriteDirect, run: appRuleWrite, card: card},
+		sessiontools.UpdateRule:  {class: appWriteDirect, run: appRuleWrite, card: card},
+		sessiontools.MergeRules:  {class: appWriteDirect, run: appRuleWrite, card: card},
+		sessiontools.RetireRule:  {class: appWriteDirect, run: appRuleWrite, card: card},
+		sessiontools.RestoreRule: {class: appWriteDirect, run: appRuleWrite, card: card},
+	})
+}
+
+func appRuleWrite(a *App, ctx context.Context, call appWriteCall) (any, error) {
+	if a.rules == nil {
+		return nil, errors.New("request_unavailable")
+	}
+	if call.key != "" {
+		call.args = appWriteArgsWithKey(call.args, call.key)
+	}
+	if err := checkAppRuleSources(call.args); err != nil {
+		return nil, err
+	}
+	cred, _ := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if cred.Owner == "" {
+		cred = agentCredential{ID: "user:" + call.actor, Owner: call.actor, Scopes: agentScopes}
+	}
+	ctx = context.WithValue(ctx, ruleWebWriterKey{}, ruleWriter{Kind: ruleWriterUser, ID: call.actor})
+	return a.agentRuleTool(ctx, cred, call.tool, call.args)
+}
+
+// checkAppRuleSources mirrors the web API: an application may cite only the
+// user's own actions. Ownership itself is checked by verifyRuleSources inside
+// the shared rule commit path.
+func checkAppRuleSources(raw json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil // 形态不对交给守则工具的严格解码报 invalid_arguments。
+	}
+	sources, present := fields["sources"]
+	if !present {
+		return nil
+	}
+	if strings.TrimSpace(string(sources)) == "null" {
+		return &ruleError{code: ruleCodeSourceInvalid, field: "sources"}
+	}
+	var list []ruleSourceArg
+	if json.Unmarshal(sources, &list) != nil {
+		return &ruleError{code: ruleCodeSourceInvalid, field: "sources"}
+	}
+	for _, source := range list {
+		if source.Kind != "action" {
+			return &ruleError{code: ruleCodeSourceInvalid, field: "sources"}
+		}
+	}
+	return nil
+}
+
+func appRuleCard(_ context.Context, call appWriteCall) (appCardFace, error) {
+	var face appCardFace
+	var facts []ext.DecisionApprovalFact
+	addID := func(id string) {
+		if id != "" {
+			facts = append(facts, ext.DecisionApprovalFact{Code: "ruleId", Params: map[string]string{"id": id}})
+		}
+	}
+	addLine := func(line *string) {
+		if line == nil || strings.TrimSpace(*line) == "" {
+			return
+		}
+		facts = append(facts, ext.DecisionApprovalFact{Code: "ruleLine", Params: map[string]string{"line": strings.TrimSpace(*line)}})
+	}
+	switch call.tool {
+	case sessiontools.WriteRule:
+		var p writeRuleArgs
+		if jsonx.DecodeStrict(call.args, &p) != nil {
+			return appCardFace{}, errInvalidArguments
+		}
+		face.Variant = appActionRuleWrite
+		addLine(p.OneLine)
+	case sessiontools.UpdateRule:
+		var p updateRuleArgs
+		if jsonx.DecodeStrict(call.args, &p) != nil {
+			return appCardFace{}, errInvalidArguments
+		}
+		face.Variant = appActionRuleUpdate
+		addID(p.RuleID)
+		addLine(p.OneLine)
+	case sessiontools.MergeRules:
+		var p mergeRulesArgs
+		if jsonx.DecodeStrict(call.args, &p) != nil {
+			return appCardFace{}, errInvalidArguments
+		}
+		face.Variant = appActionRuleMerge
+		for _, id := range p.RuleIDs {
+			if id != "" {
+				facts = append(facts, ext.DecisionApprovalFact{Code: "ruleMerged", Params: map[string]string{"id": id}})
+			}
+		}
+		addLine(p.OneLine)
+	case sessiontools.RetireRule:
+		var p retireRuleArgs
+		if jsonx.DecodeStrict(call.args, &p) != nil {
+			return appCardFace{}, errInvalidArguments
+		}
+		face.Variant = appActionRuleRetire
+		addID(p.RuleID)
+	case sessiontools.RestoreRule:
+		var p restoreRuleArgs
+		if jsonx.DecodeStrict(call.args, &p) != nil {
+			return appCardFace{}, errInvalidArguments
+		}
+		face.Variant = appActionRuleRestore
+		addID(p.RuleID)
+	default:
+		return appCardFace{}, errors.New("unknown_tool")
+	}
+	face.Facts = facts
+	return face, nil
 }

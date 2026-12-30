@@ -267,6 +267,21 @@ func appFailureResult(err error) json.RawMessage {
 		out, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": next}}, "structuredContent": raw})
 		return out
 	}
+	var conflict dispatchPolicyConflictViewError
+	if errors.As(err, &conflict) {
+		detail := gin.H{"code": errPolicyConflict, "error": errPolicyConflict, "message": conflict.hint}
+		if conflict.Current != nil {
+			detail["current"] = *conflict.Current
+		}
+		raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": errPolicyConflict}}, "structuredContent": detail})
+		return raw
+	}
+	var inUse dispatchTierInUseError
+	if errors.As(err, &inUse) {
+		detail := gin.H{"code": errTierInUse, "error": errTierInUse, "message": inUse.hint, "references": inUse.References}
+		raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": errTierInUse}}, "structuredContent": detail})
+		return raw
+	}
 	var problem addonProblem
 	if !errors.As(err, &problem) || problem.CurrentVersion == nil && problem.Permission == "" {
 		return nil

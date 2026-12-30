@@ -241,9 +241,14 @@ func DossierTools() []Tool {
 			Name:        FindAction,
 			Annotations: ReadOnly(),
 			Description: "会话（工具里叫 action）：默认仅查有代号的会话；kind=light 仅无代号的会话，kind=all 两者。按代号或关键词查会话。用户提到一个短名（如「牵线」「接着做牵线」）时先用这个：它可能是会话代号（工具里叫 action）。" +
-				"代号精确命中（含 30 天内的旧代号，matchedBy=alias）只回那一条；否则按代号 / 简介关键词最多回 10 条；没找到如实回空，不要猜。" +
+				"不带 query（或 query 为空）时按创建时间倒序列出最近的代号会话（默认 10 条，limit 1–30），含进行中与已结束，不含已删除；每条给 id、codename、state、endedAt，不带各路明细。" +
+				"带 query 时代号精确命中（含 30 天内的旧代号，matchedBy=alias）只回那一条；否则按代号 / 简介关键词最多回 10 条；没找到如实回空，不要猜。" +
 				"返回代号、状态（draft 定稿未启动 / active 进行中 / unhosted 没人主持 / ended 已结束）、简介、编号、档案修订号。只读。",
-			InputSchema: obj(map[string]any{"query": described(str(200), "代号或关键词。"), "kind": map[string]any{"type": "string", "enum": []string{"codename", "light", "all"}}}, "query"),
+			InputSchema: obj(map[string]any{
+				"query": described(map[string]any{"type": []string{"string", "null"}, "maxLength": 200}, "代号或关键词。不传或为空时列出最近的行动。"),
+				"kind":  map[string]any{"type": "string", "enum": []string{"codename", "light", "all"}},
+				"limit": described(map[string]any{"type": "integer", "minimum": 1, "maximum": 30}, "只对空查询生效：返回条数，缺省 10，最多 30。"),
+			}),
 		},
 		{
 			Name:        GetActionResumePack,

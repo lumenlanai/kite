@@ -320,6 +320,9 @@ func (a *App) auditRuleWrite(c agentCredential, tool string, out any) {
 	if !a.hasTeamPolicy() {
 		summary = sessiontools.Canonical(tool) + " " + summary
 	}
+	if c.App != nil && c.App.InstallID != "" {
+		summary = appAuditDetailForInstall(summary, c.App.InstallID)
+	}
 	a.auditMemoryWrite(c.Owner, callerSessionOf(c), "rule", res.Rule.ID, summary)
 }
 
