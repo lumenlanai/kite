@@ -64,7 +64,7 @@ func stops(t *testing.T, conn *wsConn) (removed, kept int) {
 func TestAddonTargetsNeedAComputer(t *testing.T) {
 	app, _, _ := setupMCP(t)
 	manifest, _ := multiExtractManifest(t)
-	_, err := app.addonRunMachines("user-nobody", wire.PluginRunOn{Kind: "machine", AllMachines: true}, manifest, "official", "user", nil)
+	_, err := app.addonRunMachines("user-nobody", wire.PluginRunOn{Kind: "machine", AllMachines: true}, manifest, "official", "user", "")
 	if mcpFailureCode(err) != "plugin_run_location_not_allowed" {
 		t.Fatalf("no computer: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestAddonTargetsNeedAComputer(t *testing.T) {
 		source wire.PluginSource
 		scope  wire.MCPSource
 	}{"third party": {"third_party", "user"}, "team": {"official", "team"}} {
-		if _, err := app.addonRunMachines("user-alice", wire.PluginRunOn{Kind: "machine", AllMachines: true}, manifest, tc.source, tc.scope, nil); err == nil {
+		if _, err := app.addonRunMachines("user-alice", wire.PluginRunOn{Kind: "machine", AllMachines: true}, manifest, tc.source, tc.scope, ""); err == nil {
 			t.Fatalf("%s may not follow every computer", name)
 		}
 	}
@@ -193,15 +193,16 @@ func TestAddonTargetsFollowComputers(t *testing.T) {
 func TestAddonFileHandlerPreference(t *testing.T) {
 	app, router, daemon := setupMCP(t)
 	id := installReader(t, app, daemon, wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"})
-	alice := relaytestHTTP(router, "user-alice")
+	alice := relaytestHTTP(router, "alice")
 	set := func(user, ext string, selected bool) int {
-		return relaytestHTTP(router, user).Request("POST", "/v1/plugins/"+id+":set-file-handler",
-			map[string]any{"extension": ext, "selected": selected}).Code
+		response := relaytestHTTP(router, user).Request("POST", "/v1/plugins/"+id+":set-file-handler",
+			map[string]any{"extension": ext, "selected": selected})
+		return response.Code
 	}
 	for name, tc := range map[string]struct {
 		user, ext string
 		want      int
-	}{"upper case": {"user-alice", " .XYZ ", 200}, "not declared": {"user-alice", ".pdf", 400}, "no dot": {"user-alice", "xyz", 400}, "someone else": {"user-bob", ".xyz", 404}} {
+	}{"upper case": {"alice", " .XYZ ", 200}, "not declared": {"alice", ".pdf", 400}, "no dot": {"alice", "xyz", 400}, "someone else": {"bob", ".xyz", 404}} {
 		if got := set(tc.user, tc.ext, true); got != tc.want {
 			t.Fatalf("%s: %d", name, got)
 		}
@@ -217,7 +218,7 @@ func TestAddonFileHandlerPreference(t *testing.T) {
 	if got := listed(); len(got) != 1 || got[0] != (wire.FileHandlerPreference{Extension: ".xyz", InstallID: id}) {
 		t.Fatalf("disabling dropped the choice: %v", got)
 	}
-	if set("user-alice", ".docx", true) != 400 {
+	if set("alice", ".docx", true) != 400 {
 		t.Fatal("a disabled app was chosen")
 	}
 	mustNoErr(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))

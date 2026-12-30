@@ -38,6 +38,7 @@ func init() {
 		CrossCut: []dbpolicy.CrossRef{
 			{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."},
 			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Insert migrated installations and remove orphaned installations during link repair."},
+			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Installations follow their computers when targets change, merge or are removed."},
 		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
@@ -63,12 +64,21 @@ func init() {
 		Retention: "Delete with the installation, the computer and on account purge.",
 		CrossCut: []dbpolicy.CrossRef{
 			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Merging or removing a computer moves or deletes its targets."},
+			{File: "addon_targets.go", Kind: dbpolicy.CrossRead, Note: "Sweeps find stale, failed and waiting computers across installations."},
+			{File: "addon_exec.go", Kind: dbpolicy.CrossMerge, Note: "A computer that lost its package is marked for that installation."},
+			{File: "addon_lifecycle.go", Kind: dbpolicy.CrossMerge, Note: "Revocation and location changes update targets with the installation."},
 		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_file_handler_prefs", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note:      "The installation a person chose to open one file extension.",
 		Retention: "Delete on uninstall, when an update drops the extension and on account purge.",
+		CrossCut: []dbpolicy.CrossRef{
+			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Startup removes choices whose installation is gone."},
+			{File: "addon_file_handoff.go", Kind: dbpolicy.CrossMerge, Note: "The person choosing an app reads, sets and clears their own choices."},
+			{File: "addon_upgrade.go", Kind: dbpolicy.CrossMerge, Note: "An update drops choices for extensions it no longer opens."},
+			{File: "mcp_store.go", Kind: dbpolicy.CrossMerge, Note: "Account purge locks the choices with the other member rows."},
+		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_app_state", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
@@ -130,7 +140,7 @@ type addonStore struct {
 	cloudPreparing cache.Pending[string, struct{}]
 	// targetsStarted runs the startup reconciliation of targets once.
 	targetsStarted sync.Once
-	installLocks   sync.Map // install id -> *sync.Mutex
+	installLocks   cache.Pending[string, *sync.Mutex] // by install id
 
 	// retries holds the automatic retry backoff per install. It lives only in
 	// memory: after a restart every recoverable install is due at once.

@@ -236,8 +236,8 @@ func (a *App) changeAddonTargets(ctx context.Context, installID string,
 // several computers about one installation.
 func (a *App) lockAddonInstall(id string) func() {
 	lock, _ := a.addons.installLocks.LoadOrStore(id, &sync.Mutex{})
-	lock.(*sync.Mutex).Lock()
-	return lock.(*sync.Mutex).Unlock
+	lock.Lock()
+	return lock.Unlock
 }
 
 // addonStoredCandidate is what an update keeps until it ends, so it can go on
@@ -299,8 +299,11 @@ func (a *App) dispatchAddonTargets(ctx context.Context, installID string, pick f
 					t.Code = mcpNullableString(addonMachineOutdated)
 				}
 			default:
-				t.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
-				t.PrepareStartedMS = sql.NullInt64{Int64: mcpNow(), Valid: true}
+				// A repeated dispatch of the same preparation keeps its id and clock.
+				if !t.PrepareID.Valid || t.PendingVersion != install.PendingVersion {
+					t.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+					t.PrepareStartedMS = sql.NullInt64{Int64: mcpNow(), Valid: true}
+				}
 				t.Code, t.PendingVersion = sql.NullString{}, install.PendingVersion
 				if !updating || t.State != "active" {
 					t.State = "installing"

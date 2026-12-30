@@ -125,8 +125,10 @@ func (a *App) setFileHandlerSelected(ctx context.Context, owner, installID, ext 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockAddonInstallForUpdate(ctx, tx, installID); err != nil {
+	if err := lockAddonInstallForUpdate(ctx, tx, installID); errors.Is(err, sql.ErrNoRows) {
 		return addonProblem{Code: "not_found"}
+	} else if err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO addon_file_handler_prefs (owner, ext, install_id, updated_at_ms) VALUES (?,?,?,?)
 		ON DUPLICATE KEY UPDATE install_id=VALUES(install_id), updated_at_ms=VALUES(updated_at_ms)`,

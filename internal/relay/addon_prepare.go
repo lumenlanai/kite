@@ -183,7 +183,6 @@ func (a *App) failAddonPrepare(ctx context.Context, install addonInstall, versio
 func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, version, code string, retryAfterSec int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	prepareID := install.PrepareID.String
 	stopping, stop := install, true
 	recorded := code
 	if install.PendingVersion.Valid && install.PendingVersion.String == version {
