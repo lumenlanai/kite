@@ -211,7 +211,7 @@ func TestCloudAddonFileStageCallIDMatchesInvoke(t *testing.T) {
 	daemon.mcpServicesCap = true
 	runner := newPluginRunner("fixture-runner-token", t.TempDir())
 	t.Cleanup(func() { _ = runner.host.Close() })
-	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token", http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+	app.addonRunner.Store(&addonRunnerClient{url: "http://localhost", token: "fixture-runner-token", http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
 		reply := httptest.NewRecorder()
 		runner.routes().ServeHTTP(reply, r)
 		return reply.Result(), nil
