@@ -173,11 +173,36 @@ func (call *opsCall) savePreview(preview opsStoredPreview) {
 }
 
 func (a *App) opsCredentialContext(ctx context.Context, svc mcpService, id string) context.Context {
-	use := ext.OpsCredentialUse{CallID: id}
-	if entry, ok := a.opsCatalogEntryFor(ctx, svc); ok {
-		use.Spec = opsCredentialSpec(entry)
+	return a.secretCredentialContext(ctx, svc, "", id)
+}
+
+// secretCredentialContext tells the edition's custody which call reads a key and
+// what shape the connection method expects.
+func (a *App) secretCredentialContext(ctx context.Context, svc mcpService, methodID, callID string) context.Context {
+	return ext.WithOpsCredentialUse(ctx, ext.OpsCredentialUse{CallID: callID, Spec: a.secretCredentialSpec(ctx, svc, methodID)})
+}
+
+// secretCredentialSpec is empty for a service that declares no key shape. A
+// connection that recorded no method, on a plugin with several, is an older ops
+// connection and keeps the catalog entry's shape.
+func (a *App) secretCredentialSpec(ctx context.Context, svc mcpService, methodID string) ext.OpsCredentialSpec {
+	if svc.AddonInstallID != "" {
+		if install, err := a.addons.getInstall(ctx, svc.AddonInstallID); err == nil {
+			if manifest, err := install.manifest(); err == nil {
+				if method, ok := manifest.SecretMethod(methodID); ok && method.CredentialType != "" {
+					spec := ext.OpsCredentialSpec{Type: method.CredentialType, Fields: make(map[string]string, len(method.Fields))}
+					for _, field := range method.Fields {
+						spec.Fields[field.Key] = field.VaultField
+					}
+					return spec
+				}
+			}
+		}
 	}
-	return ext.WithOpsCredentialUse(ctx, use)
+	if entry, ok := a.opsCatalogEntryFor(ctx, svc); ok {
+		return opsCredentialSpec(entry)
+	}
+	return ext.OpsCredentialSpec{}
 }
 
 func (a *App) opsApprovers(ctx context.Context, svc mcpService, member string) ([]string, error) {
@@ -1305,6 +1330,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	a.sweepAddonRevocations(ctx)
 	a.retryRecoverableAddons(ctx, now)
 	a.retryOpsAddonBackfill(ctx, now)
+	a.retryNotifyAddonBackfill(ctx, now)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
 		WHERE catalog_id IS NOT NULL AND addon_install_id IS NULL AND scope='user' AND created_at_ms<? AND NOT EXISTS
 		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state IN ('authorized','expired','revoked'))

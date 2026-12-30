@@ -22,12 +22,24 @@ import (
 func init() {
 	for _, policy := range []dbpolicy.Table{
 		{
+			Name: "addon_notify_subscriptions", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+			Retention: "Removed when the plugin is uninstalled or the owner is deleted.",
+			Note:      "Stores each owner's subscription to one installed notification plugin, last delivery time and redacted error code.",
+			CrossCut: []dbpolicy.CrossRef{
+				{File: "addon_store.go", Kind: dbpolicy.CrossMigration, Note: "Remove subscriptions and mark legacy rows in the same transaction as uninstalling a plugin."},
+				{File: "mcp_store.go", Kind: dbpolicy.CrossPurge, Note: "Account deletion removes the owner's subscriptions in the same transaction."},
+				{File: "connect_release.go", Kind: dbpolicy.CrossMigration, Note: "User disconnect disables the subscription in the binding deletion transaction."},
+			},
+		},
+		{
 			Name: "mcp_services", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
 			Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve current service visibility and state on each call.",
 			CrossCut: []dbpolicy.CrossRef{
 				{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."},
 				{File: "addon_backfill.go", Kind: dbpolicy.CrossRead, Note: "Read connections that need plugin installation links."},
 				{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Link migrated connections and clear dangling plugin references."},
+				{File: "notify_channels_http.go", Kind: dbpolicy.CrossMigration, Note: "Subscription writes lock the linked service before the binding and subscription."},
+				{File: "connect_release.go", Kind: dbpolicy.CrossRead, Note: "Disconnect locks the linked service before deleting the binding."},
 			},
 		},
 		{Name: "mcp_service_tools", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed on catalog refresh or service withdrawal.", Note: "Read current tool access on each call."},
@@ -39,7 +51,7 @@ func init() {
 		{Name: "mcp_oauth_flows", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Single use, expires in ten minutes. Removed with the service or account.", Note: "Stores encrypted PKCE verifiers."},
 		{Name: "oauth_client_apps", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed with the registration or the install it belongs to.", Note: "App registrations; the secret is only a vault reference."},
 		{Name: "vault_items", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Removed by its owner, with the connection or install it serves, or on account deletion.", Note: "Account keys and grants are stored as identity-bound ciphertext.",
-			CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Check that the installer's referenced key still exists before resuming preparation."}}},
+			CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Check that the installer's referenced key still exists before resuming preparation."}, {File: "addon_notify_backfill.go", Kind: dbpolicy.CrossRead, Note: "Verify the staged notification secret reads back before committing the migrated binding."}}},
 		{Name: "mcp_call_counters", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Swept after two days, on window disable, or when the member is deleted.", Note: "Only configured quota windows are incremented."},
 		{Name: "mcp_limit_settings", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Deployment configuration independent of owner deletion.", Note: "A single versioned row; no row means unlimited."},
 		{Name: "skills", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve effective skill state on each read.",
@@ -560,6 +572,14 @@ func (s mcpStore) transitionBindingCredential(ctx context.Context, q mcpSQLWrite
 	return mcpRequireWrite(result, err)
 }
 
+// setCustodyExpiry records the end date custody reports without changing the
+// connection's version, and lets the new date be announced again.
+func (s mcpStore) setCustodyExpiry(ctx context.Context, q mcpSQLWriter, b mcpBinding, expires sql.NullInt64) error {
+	result, err := q.ExecContext(ctx, `UPDATE mcp_bindings SET expires_at_ms=?,expiry_notified_ms=NULL,renew_after_ms=NULL
+		WHERE service_id=? AND member=? AND updated_at_ms=?`, expires, b.ServiceID, b.Member, b.UpdatedAt)
+	return mcpRequireWrite(result, err)
+}
+
 func (s mcpStore) upsertRevoked(ctx context.Context, q mcpSQLWriter, id, member, by string) error {
 	now := time.Now().UnixMilli()
 	_, err := q.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms)
@@ -692,6 +712,8 @@ func lockOwnerRows(ctx context.Context, tx *sql.Tx, owner string, installs []add
 		{"SELECT ext FROM addon_file_handler_prefs WHERE owner=? ORDER BY ext FOR UPDATE", []any{owner}},
 		{"SELECT id FROM vault_items WHERE scope='member' AND scope_id=? OR scope='install' AND scope_id IN (" + audiences + ") ORDER BY id FOR UPDATE",
 			append([]any{owner}, args...)},
+		{"SELECT install_id FROM addon_notify_subscriptions WHERE owner=? ORDER BY install_id FOR UPDATE", []any{owner}},
+		{"SELECT id FROM notify_outbound_channel WHERE owner=? ORDER BY id FOR UPDATE", []any{owner}},
 	} {
 		rows, err := tx.QueryContext(ctx, step.query, step.args...)
 		if _, err = mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
@@ -734,6 +756,8 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 			"DELETE FROM vault_items WHERE scope='member' AND scope_id=?",
 			"DELETE FROM mcp_services WHERE scope='user' AND scope_id=?",
 			"DELETE FROM skills WHERE scope='user' AND scope_id=?",
+			"DELETE FROM addon_notify_subscriptions WHERE owner=?",
+			"DELETE FROM notify_outbound_channel WHERE owner=?",
 		} {
 			if _, err := tx.ExecContext(ctx, query, owner); err != nil {
 				return err
@@ -752,6 +776,20 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 func (s mcpStore) serviceForAddon(ctx context.Context, install string) (mcpService, error) {
 	return scanMCPService(s.db.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+
 		" FROM mcp_services WHERE addon_install_id=?", install))
+}
+
+func (s mcpStore) servicesByInstall(ctx context.Context, scope wire.MCPSource, scopeID string) (map[string]mcpService, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+
+		" FROM mcp_services WHERE scope=? AND scope_id=? AND addon_install_id IS NOT NULL ORDER BY id", scope, scopeID)
+	services, err := mcpRows(rows, err, scanMCPService)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]mcpService, len(services))
+	for _, service := range services {
+		out[service.AddonInstallID] = service
+	}
+	return out, nil
 }
 
 func (s mcpStore) serviceScopeNameID(ctx context.Context, scope wire.MCPSource, scopeID, name string) string {

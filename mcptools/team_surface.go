@@ -37,6 +37,7 @@ func loadTeamHiddenTools() map[string]struct{} {
 		"kite_set_device_volume", "kite_get_device_usage", "kite_list_app_connections", "kite_disconnect_app_connection",
 		"kite_reconnect_app_connection", "kite_list_action_sync", "kite_retry_action_sync",
 		"kite_start_machine_enrollment", "kite_get_machine_enrollment",
+		ListNotifyChannels, SetNotifySubscription,
 	} {
 		hidden[name] = struct{}{}
 	}

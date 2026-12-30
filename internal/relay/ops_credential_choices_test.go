@@ -99,8 +99,8 @@ func TestOpsCredentialListToolPagesWithoutValues(t *testing.T) {
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
 	mcpCheck.Equal(t, jsonValue(t, `{"plugin":"mosaic","counts":{"matched":1,"untagged":1},"items":[{"credentialId":"c_old","name":"旧令牌","fit":"untagged"}]}`), jsonValue(t, string(reply.Data))) // 最后一页不带游标
 	mcpCheck.Equal(t, []ext.OpsCredentialQuery{
-		{Service: "mosaic", Limit: 50},
-		{Service: "mosaic", Cursor: "page-2", Limit: 50},
+		{Service: "mosaic", CredentialType: "token", Limit: 50},
+		{Service: "mosaic", CredentialType: "token", Cursor: "page-2", Limit: 50},
 	}, fixture.seen())
 
 	// 参数不对：缺目录号、游标过长、目录里没有这项服务，都不去问对端。
@@ -260,7 +260,7 @@ func TestOpsCredentialRouteCountsAndChecksOneCredential(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusNotFound, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "no-such-service"}).Code)
 	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "credentialId": "c prod"}).Code)
 	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "limit": 5}).Code)
-	mcpCheck.Equal(t, []ext.OpsCredentialQuery{{Service: "mosaic"}, {Service: "mosaic", ID: "c_prod"}, {Service: "mosaic", ID: "c_gone"}}, fixture.seen())
+	mcpCheck.Equal(t, []ext.OpsCredentialQuery{{Service: "mosaic", CredentialType: "token"}, {Service: "mosaic", CredentialType: "token", ID: "c_prod"}, {Service: "mosaic", CredentialType: "token", ID: "c_gone"}}, fixture.seen())
 }
 
 func TestOpsCredentialRouteReportsWhyItIsUnavailable(t *testing.T) {

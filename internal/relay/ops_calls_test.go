@@ -1215,7 +1215,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			t.Fatal("overview plugin was not installed")
 		}
 		service := struct{ ServiceID string }{installed.Plugin.ServiceID}
-		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+service.ServiceID+"/binding/token", MCPBindingTokenInput{CredentialRef: "fixture-ref"})
+		bound := web.Request(http.MethodPost, "/v1/mcp/services/"+service.ServiceID+"/binding/token", MCPBindingTokenInput{CredentialRef: "mb_fixture"})
 		mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
 		stored, err := app.mcp.store.getService(t.Context(), service.ServiceID)
 		mcpCheck.NoError(t, err)

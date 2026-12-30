@@ -560,6 +560,16 @@ func (s mcpStore) renewalsDue(ctx context.Context, now int64) ([]appConnection, 
 	})
 }
 
+// custodyDue lists custody connections whose end date is near, past or unknown
+// and that are not being left alone.
+func (s mcpStore) custodyDue(ctx context.Context, now int64) ([]mcpBinding, error) {
+	rows, err := s.db.QueryContext(ctx, mcpBindingSelect+` WHERE b.credential_ref LIKE 'keytail:%' AND b.state IN ('authorized','expired')
+		AND (b.expires_at_ms IS NULL OR b.expires_at_ms<=?) AND (b.renew_after_ms IS NULL OR b.renew_after_ms<=?)
+		ORDER BY COALESCE(b.renew_after_ms,0),b.service_id,b.member LIMIT ?`,
+		now+custodyRefreshWindow.Milliseconds(), now, renewSweepLimit)
+	return mcpRows(rows, err, s.scanBinding)
+}
+
 // deadlinesToAnnounce lists working connections inside their notice period (see
 // connectExpiring) whose current deadline has not been announced, soonest
 // first. A sign-in still in the old column has no deadline (compat: T-27).

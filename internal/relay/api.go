@@ -171,6 +171,9 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	a.registerOpsRoutes(web)
 	a.registerFlowRoutes(web)
 	a.registerAddonRoutes(r, web)
+	if !a.notifyChannelsDisabled() {
+		a.registerNotifyChannelRoutes(web)
+	}
 	a.registerAppRoutes(r, web)
 	if a.personalVault() != nil {
 		vault := r.Group("/v1/agent-keys", personalVaultNoStore)

@@ -1038,7 +1038,11 @@ func (a *App) startAddonRunner(ctx context.Context) {
 		_ = os.RemoveAll(temporary)
 		return
 	}
-	cmd := exec.CommandContext(ctx, binary, "plugin-runner")
+	life := ctx
+	if a.runnerLife != nil {
+		life = a.runnerLife
+	}
+	cmd := exec.CommandContext(life, binary, "plugin-runner")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	cmd.Env = []string{"KITE_ADDON_DIR=" + a.cfg.addonDir, "KITE_ADDON_RUNNER_LISTEN=" + address,
@@ -1069,7 +1073,7 @@ func addonRunnerURL(raw string) bool {
 		return false
 	}
 	ip := net.ParseIP(u.Hostname())
-	return ip != nil && ip.IsLoopback() || u.Hostname() == "localhost" || u.Hostname() == "lumenlan-kite-plugins"
+	return ip != nil && ip.IsLoopback() || strings.EqualFold(u.Hostname(), "localhost")
 }
 
 func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invoke *wire.AddonInvoke, credentials json.RawMessage,
@@ -1078,6 +1082,9 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 	client := a.addonRunner.Load()
 	if client == nil || install.Source != "official" {
 		return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if !addonRunnerURL(client.url) {
+		return reply, addonProblem{Code: "runner_insecure"}
 	}
 	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {
@@ -1123,6 +1130,9 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 	client := a.addonRunner.Load()
 	if client == nil || install.Source != "official" {
 		return nil, addonProblem{Code: "runner_unavailable"}
+	}
+	if !addonRunnerURL(client.url) {
+		return nil, addonProblem{Code: "runner_insecure"}
 	}
 	prep, err := buildAddonPrepare(install, addonRunnerPlatform)
 	if err != nil {

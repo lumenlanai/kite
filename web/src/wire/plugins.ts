@@ -95,6 +95,7 @@ export interface PluginDiff {
   removed: PluginTool[]
   changed: PluginRiskChange[]
   credentialsChanged: boolean
+  notifyChanged?: boolean
   hostsChanged: string[]
   serversChanged: boolean
   widens: boolean
@@ -219,6 +220,10 @@ export interface NotifyChannelView {
   lastDeliveredAt?: string
   lastErrorCode?: string
   lastErrorAt?: string
+  skippedTotal?: number
+  lastSkippedAt?: string
+  pendingMigration?: boolean
+  pendingMigrationReason?: string
 }
 
 /** GET /v1/notify/channels */

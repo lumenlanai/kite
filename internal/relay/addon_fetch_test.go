@@ -172,7 +172,7 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 		options.platform, input.RunOn.MachineID = "linux-amd64", "m-mcp-fixture"
 		origin = serveAddonFixture(t, app, "1.0.0", local, nil, options)
 	case "cloud":
-		app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+		app.addonRunner.Store(&addonRunnerClient{url: "http://127.0.0.1:8790", token: "fixture-runner-token",
 			http: &http.Client{Transport: opsTestTransport(r.runner)}})
 		options.platform = runtime.GOOS + "-" + runtime.GOARCH
 		serveSignedAddonFixture(t, app, "official", "1.0.0", local, options)

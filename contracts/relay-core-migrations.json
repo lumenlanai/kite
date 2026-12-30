@@ -1326,6 +1326,11 @@
   },
   {
     "set": "core",
+    "name": "0375_addon_notify_subscriptions.sql",
+    "sha256": "3230bca8f2e56d0144a6d73522ed73d55a430711ed50392e67288b045f42f203"
+  },
+  {
+    "set": "core",
     "name": "0376_addon_install_targets.sql",
     "sha256": "fd2b67d1abe09a3e09f696ec0ade7da839ca74aa67c660815563697561117e23"
   },

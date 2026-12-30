@@ -120,6 +120,7 @@ type Config struct {
 	addonRunnerMode      string
 	addonRunnerURL       string
 	addonRunnerTokenFile string
+	notifyOutboundPaused bool
 
 	CreatorUploadHosts         []string
 	CreatorOwnEnabled          bool
@@ -1031,6 +1032,15 @@ func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpP
 		executable, _ := os.Executable()
 		cfg.addonDir = defaultAddonDir(executable)
 		cfg.addonPreloadDir = defaultAddonPreloadDir(executable, cfg.addonDir)
+	}
+	// A stop switch must not fall back to "running" on a typo.
+	switch strings.ToLower(strings.TrimSpace(getenv("KITE_RELAY_NOTIFY_OUTBOUND_PAUSED", ""))) {
+	case "1", "true", "yes", "on":
+		cfg.notifyOutboundPaused = true
+	case "", "0", "false", "no", "off":
+		cfg.notifyOutboundPaused = false
+	default:
+		return errors.New("KITE_RELAY_NOTIFY_OUTBOUND_PAUSED must be a boolean")
 	}
 	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
 	cfg.addonRunnerURL = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_URL", ""))

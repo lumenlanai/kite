@@ -40,6 +40,7 @@ func init() {
 			{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."},
 			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Insert migrated installations and remove orphaned installations during link repair."},
 			{File: "addon_targets.go", Kind: dbpolicy.CrossMerge, Note: "Installations follow their computers when targets change, merge or are removed."},
+			{File: "connect_release.go", Kind: dbpolicy.CrossRead, Note: "Disconnect locks the installing row before disabling its notification subscription."},
 		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
@@ -353,6 +354,16 @@ func scanAddonInstall(row interface{ Scan(...any) error }) (addonInstall, error)
 	return a, err
 }
 
+func insertAddonInstallRow(ctx context.Context, tx *sql.Tx, a addonInstall) error {
+	_, err := tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
+		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
+		a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID, a.State, a.Code, a.MissingTools, a.IgnoredTools,
+		a.PendingVersion, a.PendingSinceMS, a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.InstalledBy,
+		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON, a.RunAllMachines, nullableJSON(a.PendingCandidateJSON))
+	return err
+}
+
 // insertInstall includes associated writes in the same transaction. The caller
 // holds the prefix claim and releases it on failure.
 func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked func(*sql.Tx) (string, error)) error {
@@ -364,13 +375,7 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
-		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
-		a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID, a.State, a.Code, a.MissingTools, a.IgnoredTools,
-		a.PendingVersion, a.PendingSinceMS, a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.InstalledBy,
-		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON, a.RunAllMachines, nullableJSON(a.PendingCandidateJSON))
-	if err != nil {
+	if err := insertAddonInstallRow(ctx, tx, a); err != nil {
 		return err
 	}
 	if linked != nil {
@@ -482,11 +487,28 @@ func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked f
 			return nil, err
 		}
 	}
+	if linked != nil {
+		if err := linked(tx); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM addon_app_state WHERE install_id=?", a.ID); err != nil {
 		return nil, err
 	}
-	if linked != nil {
-		if err := linked(tx); err != nil {
+	// Notify channel cascade follows the fixed transaction table order and keeps
+	// the legacy table from re-creating an uninstalled channel on next startup.
+	if a.Scope == "user" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM addon_notify_subscriptions WHERE owner=? AND install_id=?", a.ScopeID, a.ID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE notify_outbound_channel SET migrated_install_id='user:uninstalled' WHERE owner=? AND migrated_install_id=?", a.ScopeID, a.ID); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM addon_notify_subscriptions WHERE install_id=?", a.ID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE notify_outbound_channel SET migrated_install_id='user:uninstalled' WHERE migrated_install_id=?", a.ID); err != nil {
 			return nil, err
 		}
 	}

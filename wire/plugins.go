@@ -106,6 +106,7 @@ type PluginDiff struct {
 	Removed            []PluginTool       `json:"removed"`
 	Changed            []PluginRiskChange `json:"changed"`
 	CredentialsChanged bool               `json:"credentialsChanged"`
+	NotifyChanged      bool               `json:"notifyChanged,omitempty"`
 	HostsChanged       []string           `json:"hostsChanged"`
 	ServersChanged     bool               `json:"serversChanged"`
 	Widens             bool               `json:"widens"`
@@ -267,19 +268,23 @@ type PluginNotify struct {
 // NotifyChannelView is one installed plugin that can deliver notifications,
 // and the member's subscription to it.
 type NotifyChannelView struct {
-	InstallID       string     `json:"installId"`
-	PluginName      string     `json:"pluginName"`
-	Title           LocalText  `json:"title"`
-	IconURL         string     `json:"iconUrl,omitempty"`
-	PluginState     string     `json:"pluginState"`
-	Connected       bool       `json:"connected"`
-	ConnectionLabel *LocalText `json:"connectionLabel,omitempty"`
-	SupportedEvents []string   `json:"supportedEvents"`
-	Enabled         bool       `json:"enabled"`
-	Events          []string   `json:"events"`
-	LastDeliveredAt string     `json:"lastDeliveredAt,omitempty"` // RFC 3339
-	LastErrorCode   string     `json:"lastErrorCode,omitempty"`
-	LastErrorAt     string     `json:"lastErrorAt,omitempty"` // RFC 3339
+	InstallID              string     `json:"installId"`
+	PluginName             string     `json:"pluginName"`
+	Title                  LocalText  `json:"title"`
+	IconURL                string     `json:"iconUrl,omitempty"`
+	PluginState            string     `json:"pluginState"`
+	Connected              bool       `json:"connected"`
+	ConnectionLabel        *LocalText `json:"connectionLabel,omitempty"`
+	SupportedEvents        []string   `json:"supportedEvents"`
+	Enabled                bool       `json:"enabled"`
+	Events                 []string   `json:"events"`
+	LastDeliveredAt        string     `json:"lastDeliveredAt,omitempty"` // RFC 3339
+	LastErrorCode          string     `json:"lastErrorCode,omitempty"`
+	LastErrorAt            string     `json:"lastErrorAt,omitempty"` // RFC 3339
+	SkippedTotal           int64      `json:"skippedTotal,omitempty"`
+	LastSkippedAt          string     `json:"lastSkippedAt,omitempty"` // RFC 3339
+	PendingMigration       bool       `json:"pendingMigration,omitempty"`
+	PendingMigrationReason string     `json:"pendingMigrationReason,omitempty"`
 }
 
 // NotifyChannelList answers GET /v1/notify/channels.

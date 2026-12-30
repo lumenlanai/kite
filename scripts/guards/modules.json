@@ -6,7 +6,16 @@
   "modules": {
     "addon": {
       "files": [
-        "addon_store.go"
+        "addon_store.go",
+        "addon_notify_backfill.go",
+        "host_adapter_outbound.go",
+        "notify_channel_validate.go",
+        "notify_channels_http.go",
+        "notify_channels_mcp.go",
+        "notify_outbound_compat.go",
+        "notify_plugin_dispatch.go",
+        "notify_subscription_store.go",
+        "notify_subscription_store_mysql.go"
       ],
       "patterns": []
     },
@@ -19,7 +28,8 @@
         "ops_calls.go",
         "ops_http.go",
         "ops_store.go",
-        "vault_store.go"
+        "vault_store.go",
+        "connect_vault_sweep.go"
       ],
       "patterns": []
     },
@@ -414,10 +424,7 @@
         "notify_center_mysql.go",
         "notify_compat_metrics.go",
         "notify_legacy_share.go",
-        "notify_outbound.go",
         "cloud/notify_outbound_api.go",
-        "notify_outbound_store.go",
-        "notify_outbound_store_mysql.go",
         "cloud/notify_platform_actions.go",
         "cloud/notify_platform_business.go",
         "cloud/notify_platform_client.go",

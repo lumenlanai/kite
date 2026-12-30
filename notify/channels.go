@@ -1,28 +1,35 @@
 package notify
 
 import (
-	"context"
-	"time"
+	"encoding/json"
+	"sort"
+	"strings"
 )
 
-// OutboundChannelConfig 是一条外发渠道配置（明文域模型；加密只在 MySQL backend 落库时发生）。
-type OutboundChannelConfig struct {
-	ID         string
-	Owner      string
-	Provider   OutboundProvider
-	WebhookURL string
-	Secret     string // 加签 secret（可空）
-	Events     []OutboundEvent
-	Enabled    bool
-	CreatedAt  time.Time
+// ChannelSubscription is one owner's subscription to an installed plugin that
+// delivers notifications. It is the vendor-neutral core record stored in
+// addon_notify_subscriptions.
+type ChannelSubscription struct {
+	Owner             string
+	InstallID         string
+	Enabled           bool
+	Events            []OutboundEvent
+	LastDeliveredAtMS int64
+	LastErrorCode     string
+	LastErrorMS       int64
+	UpdatedAtMS       int64
+	// SkippedCount counts deliveries not attempted while the channel was
+	// backing off. It only grows.
+	SkippedCount    int64
+	LastSkippedAtMS int64
 }
 
-// SubscribedTo 报告该渠道是否启用且订阅了某事件。
-func (c OutboundChannelConfig) SubscribedTo(ev OutboundEvent) bool {
-	if !c.Enabled {
+// SubscribedTo reports whether this subscription is enabled and includes ev.
+func (s ChannelSubscription) SubscribedTo(ev OutboundEvent) bool {
+	if !s.Enabled {
 		return false
 	}
-	for _, e := range c.Events {
+	for _, e := range s.Events {
 		if e == ev {
 			return true
 		}
@@ -30,35 +37,71 @@ func (c OutboundChannelConfig) SubscribedTo(ev OutboundEvent) bool {
 	return false
 }
 
-// OutboundChannelPatch 是部分更新入参（nil 字段 = 不改）。
-type OutboundChannelPatch struct {
-	WebhookURL *string
-	Secret     *string
-	Events     *[]OutboundEvent
-	Enabled    *bool
+// ParseOutboundEvents parses a comma-separated legacy event list, ignoring
+// unknown or empty values and preserving a stable order.
+func ParseOutboundEvents(raw string) []OutboundEvent {
+	var out []OutboundEvent
+	seen := map[OutboundEvent]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		ev := OutboundEvent(strings.TrimSpace(part))
+		if ev.Valid() && !seen[ev] {
+			seen[ev] = true
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
-// OutboundStore 是外发渠道配置持久层（owner 边界）。
-type OutboundStore interface {
-	ListByOwner(ctx context.Context, owner string) ([]OutboundChannelConfig, error)
-	Get(ctx context.Context, owner, id string) (OutboundChannelConfig, bool, error)
-	Add(ctx context.Context, cfg OutboundChannelConfig) error
-	Update(ctx context.Context, owner, id string, patch OutboundChannelPatch) (bool, error)
-	Delete(ctx context.Context, owner, id string) (bool, error)
-	// EnabledForEvent 返回某 owner 下「启用且订阅了 ev」的渠道（派发用）。
-	EnabledForEvent(ctx context.Context, owner string, ev OutboundEvent) ([]OutboundChannelConfig, error)
+// MarshalOutboundEvents renders events as a JSON array. It returns "[]" for an
+// empty set, never "null".
+func MarshalOutboundEvents(events []OutboundEvent) string {
+	keys := normalizeEvents(events)
+	names := make([]string, len(keys))
+	for i, ev := range keys {
+		names[i] = string(ev)
+	}
+	raw, _ := json.Marshal(names)
+	return string(raw)
 }
 
-// OutboundStoreHost supplies the notification store before the dispatcher starts.
-type OutboundStoreHost interface {
-	OutboundNoticeStore() Store
+// UnmarshalOutboundEvents reads a stored JSON array of event names.
+func UnmarshalOutboundEvents(raw []byte) ([]OutboundEvent, error) {
+	var names []string
+	if len(raw) == 0 {
+		return []OutboundEvent{}, nil
+	}
+	if err := json.Unmarshal(raw, &names); err != nil {
+		return nil, err
+	}
+	events := make([]OutboundEvent, 0, len(names))
+	seen := map[OutboundEvent]bool{}
+	for _, name := range names {
+		ev := OutboundEvent(name)
+		if ev.Valid() && !seen[ev] {
+			seen[ev] = true
+			events = append(events, ev)
+		}
+	}
+	return events, nil
 }
 
-type ChannelHost interface {
-	OutboundChannels() OutboundStore
-	OutboundTester() OutboundTester
+// NormalizeOutboundEvents returns the known events in a stable order.
+func NormalizeOutboundEvents(events []OutboundEvent) []OutboundEvent {
+	return normalizeEvents(events)
 }
 
-type OutboundTester interface {
-	TestSend(ctx context.Context, owner, id string) error
+func normalizeEvents(events []OutboundEvent) []OutboundEvent {
+	seen := map[OutboundEvent]bool{}
+	var out []OutboundEvent
+	for _, ev := range events {
+		if ev.Valid() && !seen[ev] {
+			seen[ev] = true
+			out = append(out, ev)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	if out == nil {
+		out = []OutboundEvent{}
+	}
+	return out
 }

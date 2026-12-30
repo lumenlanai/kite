@@ -101,7 +101,7 @@ func (a *App) dropCustody(ctx context.Context, service, member, ref string) {
 
 // endBinding removes a connection under its lock and then releases its token.
 // write does the deleting in the transaction.
-func (a *App) endBinding(ctx context.Context, serviceID, member string, write func(*sql.Tx, mcpBinding) error) (string, error) {
+func (a *App) endBinding(ctx context.Context, serviceID, member string, write func(*sql.Tx, mcpService, mcpBinding) error) (string, error) {
 	s, err := a.mcp.store.getService(ctx, serviceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		s, err = mcpService{ID: serviceID}, nil
@@ -131,7 +131,7 @@ func (a *App) endBinding(ctx context.Context, serviceID, member string, write fu
 			continue
 		}
 		if err == nil {
-			err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error { return write(tx, b) })
+			err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error { return write(tx, s, b) })
 		}
 		release()
 		if err != nil {
@@ -153,20 +153,91 @@ func (a *App) endBinding(ctx context.Context, serviceID, member string, write fu
 
 // disconnect removes the member's connection and any authorization in progress.
 func (a *App) disconnect(ctx context.Context, service, member string) (string, error) {
-	return a.endBinding(ctx, service, member, func(tx *sql.Tx, b mcpBinding) error {
+	revoked, err := a.endBinding(ctx, service, member, func(tx *sql.Tx, s mcpService, b mcpBinding) error {
 		if b.State == "revoked" {
 			return mcpFailure("mcp_access_revoked", "")
 		}
+		// Lock order: install -> service -> binding -> subscription -> legacy.
+		installID := ""
+		if s.AddonInstallID != "" {
+			var locked string
+			err := tx.QueryRowContext(ctx, "SELECT id FROM addon_installs WHERE id=? FOR UPDATE", s.AddonInstallID).Scan(&locked)
+			switch {
+			case err == nil:
+				if err := lockAddonService(ctx, tx, s.ID, s.AddonInstallID); err == nil {
+					installID = s.AddonInstallID
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			case errors.Is(err, sql.ErrNoRows):
+				// The plugin was removed meanwhile; no channel row remains.
+			default:
+				return err
+			}
+		}
+		current, err := a.mcp.store.bindingForUpdate(ctx, tx, s.ID, member)
+		found := !errors.Is(err, sql.ErrNoRows)
+		if found && err != nil {
+			return err
+		}
+		if err == nil {
+			if current.Stored == "revoked" {
+				return mcpFailure("mcp_access_revoked", "")
+			}
+			if b.Stored != "" && (current.Stored != b.Stored || current.UpdatedAt != b.UpdatedAt) {
+				return errBindingStateChanged
+			}
+		} else if b.Stored != "" {
+			return errBindingStateChanged
+		}
 		if b.Stored != "" {
-			if err := a.mcp.store.deleteBinding(ctx, tx, b, []string{"pending", "authorized", "expired"}); err != nil {
+			erase := b
+			if found {
+				erase = current
+			}
+			if err := a.mcp.store.deleteBinding(ctx, tx, erase, []string{"pending", "authorized", "expired"}); err != nil {
 				return err
 			}
 		}
 		if _, err := cancelFlows(ctx, tx, service, member, "", flowEndedByDisconnect); err != nil || b.Stored == "" {
+			if err != nil {
+				return err
+			}
+			if installID != "" {
+				if err := disableNotifyChannelInTx(ctx, tx, member, installID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := deleteGrantItem(ctx, tx, service, member); err != nil {
 			return err
 		}
-		return deleteGrantItem(ctx, tx, service, member)
+		if installID != "" {
+			if err := disableNotifyChannelInTx(ctx, tx, member, installID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+	if err == nil && a.notifyChannels != nil {
+		if s, serviceErr := a.mcp.store.getService(context.WithoutCancel(ctx), service); serviceErr == nil && s.AddonInstallID != "" {
+			a.notifyChannels.ClearBackoff(member, s.AddonInstallID)
+		}
+	}
+	return revoked, err
+}
+
+func disableNotifyChannelInTx(ctx context.Context, tx *sql.Tx, member, installID string) error {
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE addon_notify_subscriptions SET enabled=0, updated_at_ms=GREATEST(updated_at_ms+1, ?) WHERE owner=? AND install_id=?",
+		mcpNow(), member, installID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		"UPDATE notify_outbound_channel SET migrated_install_id='user:disconnected' WHERE owner=? AND migrated_install_id=?",
+		member, installID)
+	return err
 }
 
 func (a *App) disconnectMCP(ctx context.Context, service, member string) error {
@@ -175,7 +246,7 @@ func (a *App) disconnectMCP(ctx context.Context, service, member string) error {
 }
 
 func (a *App) revokeAccess(ctx context.Context, id, member, by string) error {
-	revoked, err := a.endBinding(ctx, id, member, func(tx *sql.Tx, _ mcpBinding) error {
+	revoked, err := a.endBinding(ctx, id, member, func(tx *sql.Tx, _ mcpService, _ mcpBinding) error {
 		if err := a.mcp.store.upsertRevoked(ctx, tx, id, member, by); err != nil {
 			return err
 		}

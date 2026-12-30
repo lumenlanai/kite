@@ -37,6 +37,9 @@ func (a *App) addonFetchReady(ctx context.Context, install addonInstall) error {
 		}
 	case "cloud":
 		if client := a.addonRunner.Load(); client != nil {
+			if !addonRunnerURL(client.url) {
+				return addonProblem{Code: "runner_insecure"}
+			}
 			if header, reached := client.health(ctx); reached && !runnerFetches(header) {
 				return outdated
 			}
@@ -124,6 +127,11 @@ type addonAttempt struct {
 }
 
 func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential mcpCredential, binding mcpBinding) addonAttempt {
+	// Covers every caller of a notification plugin: agents, apps, automations
+	// and cards approved earlier.
+	if d.manifest.Notify != nil && a.notifyOutboundPaused() {
+		return addonAttempt{err: addonProblem{Code: "notify_paused"}}
+	}
 	if d.invokeReqID == "" {
 		d.invokeReqID = uuid.NewString()
 	}

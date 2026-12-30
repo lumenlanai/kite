@@ -74,11 +74,12 @@ it('个人版：核心页面加一张设备页与初始化页，登录页是自�
 
   // 收起的分页对应的接口个人部署确实没有：后端补回来时这里会红，提醒把分页放出来（连接一页的内容来自公网插件，不对接口）。
   const soloRoutes: string[] = JSON.parse(readFileSync(resolve(process.cwd(), '../contracts/relay-routes-solo.json'), 'utf8'))
-  const endpoint = { sayHi: '/v1/agent-say-hi', notify: '/v1/notify/outbound-channels', privacy: '/v1/consents' }
+  const endpoint = { sayHi: '/v1/agent-say-hi', notify: '/v1/notify/channels', privacy: '/v1/consents' }
   for (const [tab, path] of Object.entries(endpoint)) {
     expect(settingsTabVisible(tab), tab).toBe(false)
     expect(soloRoutes.filter((r) => r.split(' ')[1].startsWith(path)), tab).toEqual([])
   }
   expect([settingsTabVisible('connections'), settingsTabVisible('dispatchPolicy'), settingsTabVisible('security')]).toEqual([false, true, true])
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/v1/notify/channels'))).toBe(false)
   vi.unstubAllGlobals()
 })
