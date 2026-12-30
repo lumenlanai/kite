@@ -94,7 +94,8 @@ it('提示出现前后，列表与详情的结构和各行内容不变；提示�
   await start()
   await page.get('[data-key="tn_1"]').trigger('click')
   h.fail.kite_renew_debug_page = 'machine.offline'
-  const shell = () => page.get('[data-testid="k-shell"]').html()
+  // 选中条的过渡样式首帧后才放开，与提示无关，不参与比较。
+  const shell = () => page.get('[data-testid="k-shell"]').html().replaceAll('transition: none; ', '')
   const before = shell()
   await click('dp-do-renew')
   expect(toasts()).toEqual(['这台电脑不在线'])
