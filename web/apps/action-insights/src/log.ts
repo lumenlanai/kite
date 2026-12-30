@@ -28,5 +28,5 @@ export function logBodyText(kind: string, body: string): string {
   } catch {
     // Unreadable record: use the generic text, never the raw body.
   }
-  return t(Object.hasOwn(opsOutcome, status) ? opsOutcome[status] : 'actionInsights.ops.generic')
+  return t(Object.prototype.hasOwnProperty.call(opsOutcome, status) ? opsOutcome[status] : 'actionInsights.ops.generic')
 }
