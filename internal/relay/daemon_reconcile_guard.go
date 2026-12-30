@@ -46,6 +46,7 @@ func helloStartingRuns(hello wire.Hello) helloStarting {
 		starting.runs[run.SessionID] = run.RunID
 	}
 	starting.legacy = len(hello.StartingRuns) == 0 && versionAtLeast(hello.Version, "0.0.0") &&
+		!wire.HasCap(hello.Caps, wire.CapHelloStartingRunsV1) &&
 		!versionAtLeast(hello.Version, helloStartingRunsDaemon)
 	return starting
 }

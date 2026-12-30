@@ -1024,6 +1024,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		plugins:                      deps.Plugins,
 		accountOps:                   accountOps,
 		caps:                         caps,
+		catalog:                      relayToolCatalog{disableBots: caps.DisableBots},
 		log:                          log,
 		hub:                          NewHub(),
 		registry:                     NewRegistryWithRepo(deps.MachineRepo, log),
@@ -1084,8 +1085,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		traffic:               NewTrafficMeter(),
 		trafficRepo:           deps.Traffic,
 		trafficLedger:         trafficLedger,
-
-		archiveRepo: archiveRepoOrMem(deps.Archive),
+		archiveRepo:           archiveRepoOrMem(deps.Archive),
 		// 限流器：参数 env 可调、<=0 关闭该道（ratelimit.NewKeyed 返回 nil）。
 		enrollActorLimiter:   ratelimit.NewKeyed(cfg.EnrollRatePerMin, cfg.EnrollBurst),
 		enrollIPLimiter:      ratelimit.NewKeyed(cfg.EnrollRatePerMin, cfg.EnrollBurst),

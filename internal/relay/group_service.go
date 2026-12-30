@@ -595,6 +595,33 @@ func (a *App) groupRemoveStaged(ctx context.Context, asks []groupAsk) {
 	}
 }
 
+// removeGroupStagedAsk 在停用成员结案前清掉同编号仍处于 waiting 的暂存项；
+// 读或撤回失败返回错误，让调用方保持 ask 为 created，下一轮对账可重试。
+func (a *App) removeGroupStagedAsk(ctx context.Context, ask groupAsk) error {
+	unlock := a.stagedGate(ask.SessionID)
+	defer unlock()
+	list, err := a.staged.snapshot(ctx, ask.SessionID)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(list.Void, ask.deliveryID()) || !stagedHas(list.Items, ask.deliveryID()) {
+		return nil
+	}
+	out, err := a.stagedDo(ctx, ask.SessionID, stagedq.Op{Kind: stagedq.OpRemove, ID: ask.deliveryID()}, nil)
+	if err != nil {
+		return err
+	}
+	if !out.OK {
+		switch out.Reason {
+		case wire.StagedMissing, wire.StagedVoid:
+			return nil
+		default:
+			return fmt.Errorf("remove staged group ask %s: %s", ask.deliveryID(), out.Reason)
+		}
+	}
+	return nil
+}
+
 func groupWithdraw(tx *groupTransaction, reason string) []groupAsk {
 	var removed []groupAsk
 	now := time.Now().UTC()

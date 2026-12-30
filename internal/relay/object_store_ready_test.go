@@ -16,19 +16,37 @@ import (
 
 type readyzObjectStore struct {
 	ext.ObjectStore
-	data []byte
-	err  error
+	data, readData          []byte
+	err, readErr, deleteErr error
+	backend, bucket         string
 }
 
-func (*readyzObjectStore) Backend() string { return "memory" }
+func (s *readyzObjectStore) Backend() string {
+	if s.backend == "" {
+		return "memory"
+	}
+	return s.backend
+}
+func (s *readyzObjectStore) Bucket() string { return s.bucket }
 
 func (s *readyzObjectStore) Put(_ context.Context, _ string, data []byte, _ string) error {
+	if s.err != nil {
+		return s.err
+	}
 	s.data = data
-	return s.err
+	return nil
 }
 
-func (s *readyzObjectStore) Get(context.Context, string) ([]byte, error) { return s.data, nil }
-func (*readyzObjectStore) Delete(context.Context, string) error          { return nil }
+func (s *readyzObjectStore) Get(context.Context, string) ([]byte, error) {
+	if s.readErr != nil {
+		return nil, s.readErr
+	}
+	if s.readData != nil {
+		return s.readData, nil
+	}
+	return s.data, nil
+}
+func (s *readyzObjectStore) Delete(context.Context, string) error { return s.deleteErr }
 
 func TestReadyzReportsObjectStorageCode(t *testing.T) {
 	a := newTestApp()

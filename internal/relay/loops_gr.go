@@ -16,10 +16,7 @@ func init() {
 		}, schedule.RunWork(a.groupReconcile)
 	})
 	registerSchedule("gr", func(a *App) (schedule.Spec, schedule.RunFunc) {
-		return schedule.Spec{
-			Name: "gr.objects.probe", Every: 5 * time.Minute, FixedInterval: true, Scope: schedule.Local, NoDB: true,
-			Probe: func(context.Context) (bool, error) { return a.groupObjects.store != nil, nil },
-		}, schedule.RunError(a.groupObjects.probe)
+		return objectProbeSpec(a, 5*time.Minute), schedule.RunError(a.groupObjects.probe)
 	})
 	registerSchedule("gr", func(a *App) (schedule.Spec, schedule.RunFunc) {
 		return schedule.Spec{
@@ -27,4 +24,17 @@ func init() {
 			Budget: schedule.Budget{Reads: 12000},
 		}, schedule.RunWork(a.groupSweepOrphanObjects)
 	})
+}
+
+// objectProbeSpec 构造对象存储探测任务；ObjectStoreOptional 下显式把 IdleMax 设为 Every，
+// 让连续失败也保持每 5 分钟重试一次，不退避到默认的 8 倍间隔。
+func objectProbeSpec(a *App, every time.Duration) schedule.Spec {
+	spec := schedule.Spec{
+		Name: "gr.objects.probe", Every: every, FixedInterval: true, Scope: schedule.Local, NoDB: true,
+		Probe: func(context.Context) (bool, error) { return a.groupObjects.store != nil, nil },
+	}
+	if a.caps.ObjectStoreOptional {
+		spec.IdleMax = every
+	}
+	return spec
 }

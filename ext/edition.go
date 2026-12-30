@@ -16,6 +16,10 @@ type Caps struct {
 	PortTunnel bool
 	// PlainMigrateOnly：只迁移模式直接执行迁移，不做账本证明。
 	PlainMigrateOnly bool
+	// DisableBots：在代码层关闭自动化（机器人）与账号时区接口，不依赖环境变量。
+	DisableBots bool
+	// ObjectStoreOptional：启动探测对象存储不可达时记警告继续启动，之后由周期探测恢复。
+	ObjectStoreOptional bool
 }
 
 // CapsProvider 由插件实现，声明装上它这一版就有的能力；各插件的能力合在一起就是这一版的能力。

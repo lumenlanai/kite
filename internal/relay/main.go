@@ -213,8 +213,8 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	}
 	deps.ObjectStore = objects
 	app := NewAppWithDeps(cfg, log, deps)
-	if err := app.groupObjects.probe(ctx); err != nil {
-		return nil, fmt.Errorf("object storage probe: %w", err)
+	if err := app.probeObjectStorageAtStartup(ctx, log); err != nil {
+		return nil, err
 	}
 	r.app, r.log = app, log
 

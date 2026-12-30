@@ -12,8 +12,8 @@ import (
 
 type hostToolHost struct{ a *App }
 
-func (hostToolHost) AgentTools(credential ext.AgentCredential) []mcptools.Tool {
-	return (relayToolCatalog{}).agentTools(agentCredential(credential))
+func (h hostToolHost) AgentTools(credential ext.AgentCredential) []mcptools.Tool {
+	return h.a.catalog.agentTools(agentCredential(credential))
 }
 
 func (h hostToolHost) AgentToolScope(name string) string {

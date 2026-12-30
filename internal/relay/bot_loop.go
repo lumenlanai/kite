@@ -36,6 +36,11 @@ func botsEnabled() bool {
 	return envBool("KITE_BOTS_ENABLED", true)
 }
 
+// botsEnabled 是核心判断自动化是否可用的统一入口：环境变量允许，且这一版没有声明 DisableBots。
+func (a *App) botsEnabled() bool {
+	return botsEnabled() && !a.caps.DisableBots
+}
+
 func (a *App) wakeBots() {
 	if handle := a.botWake.Load(); handle != nil {
 		handle.Kick()
@@ -198,7 +203,7 @@ func (a *App) dueScheduled(ctx context.Context, now time.Time) error {
 }
 
 func (a *App) botsOnMachineOnline(ctx context.Context, owner, machine string) {
-	if a.bots == nil || !botsEnabled() {
+	if a.bots == nil || !a.botsEnabled() {
 		return
 	}
 	rows, err := a.bots.selectBots(ctx, "owner=? AND machine_id=? AND catchup_slot IS NOT NULL", []any{owner, machine}, 50, func(b botRow) bool {
@@ -273,7 +278,7 @@ func (s *botStore) work(ctx context.Context, filter string, args []any, match fu
 }
 
 func (a *App) botsTick(ctx context.Context) {
-	if a.bots == nil || !botsEnabled() {
+	if a.bots == nil || !a.botsEnabled() {
 		return
 	}
 	if a.botLeaderEpoch != nil {

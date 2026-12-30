@@ -99,6 +99,29 @@ func TestCoreMigrationSets(t *testing.T) {
 			t.Fatalf("historical permission unexpectedly applied to runtime read: %v", err)
 		}
 	})
+	t.Run("0369 resumed after partial apply with existing column", func(t *testing.T) {
+		pg, ctx := historyTestMySQL(t)
+		// Simulate a process exit after ALTER TABLE sessions ADD COLUMN holds_rev
+		// committed but before the schema_migrations receipt: the ledger row is gone
+		// while the column exists. Re-running restart must record the migration.
+		if _, err := pg.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, sessionWatchesMigrationName); err != nil {
+			t.Fatal(err)
+		}
+		present, _, err := pg.inspectColumn(ctx, "sessions", "holds_rev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !present {
+			t.Fatalf("test precondition: sessions.holds_rev must already exist")
+		}
+		if err := pg.migrate(ctx); err != nil {
+			t.Fatalf("0369 resume with existing column failed: %v", err)
+		}
+		var recorded bool
+		if err := pg.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=?)`, sessionWatchesMigrationName).Scan(&recorded); err != nil || !recorded {
+			t.Fatalf("0369 ledger receipt not restored: recorded=%v err=%v", recorded, err)
+		}
+	})
 	merged, err := relayMigrationFiles()
 	if err != nil {
 		t.Fatal(err)
