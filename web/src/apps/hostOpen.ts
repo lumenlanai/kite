@@ -103,10 +103,11 @@ function rememberOpsPlugin(p: PluginView): PluginView {
   if (p.serviceId) opsPlugins.set(p.serviceId, p)
   return p
 }
-export async function lookupOpsPlugin(id: string): Promise<PluginView | undefined> {
+/** fresh：不认缓存，向服务端重读（改权限之前）。 */
+export async function lookupOpsPlugin(id: string, fresh = false): Promise<PluginView | undefined> {
   const owner = syncOpsOwner()
   const hit = opsPlugins.get(id)
-  if (hit) return hit
+  if (hit && !fresh) return hit
   const key = `${owner}\u0000${id}`
   const generation = opsGeneration
   let request = opsRequests.get(key)

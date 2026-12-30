@@ -24,15 +24,16 @@ const dirty = computed(() => !!plugin.value?.policy && Object.keys(policyEdit(pl
 const readonly = computed(() => !plugin.value?.editable || plugin.value.state === 'revoked')
 const busy = ref(false)
 /** 缓存只垫首帧：每次打开、换目标都重读，别处收紧过的权限不能被旧值写回去。
- *  读到之前不让改；读不到只提示，留着旧内容看。 */
+ *  读到之前不让改；读不到就提示并关掉。 */
 const fresh = ref(false)
 async function load(id: string) {
   fresh.value = false
-  const found = await lookupOpsPlugin(id)
+  const found = await lookupOpsPlugin(id, true)
   // 换了目标以后，更早发出的查询回来不能盖掉现在这一项。
   if (props.installId !== id) return
-  if (found) { plugin.value = found; fresh.value = true }
-  else if (!plugin.value) toast(t('apps.open.missing'))
+  if (!found) { toast(t('apps.open.missing')); emit('close'); return }
+  plugin.value = found
+  fresh.value = true
 }
 onMounted(() => void load(props.installId))
 watch(() => props.installId, (id) => { picked.value = {}; plugin.value = cachedOpsPlugin(id) ?? null; void load(id) })

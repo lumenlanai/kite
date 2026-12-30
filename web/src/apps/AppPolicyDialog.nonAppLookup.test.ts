@@ -4,6 +4,8 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { config } from '../api/config'
+import { pluginsApi } from '../api/plugins'
+import OpsTierPicker from '../components/ops/OpsTierPicker.vue'
 import { installTestAuth } from '../test/auth.fixture'
 import { useAppsStore } from '../stores/apps'
 import AppPolicyDialog from './AppPolicyDialog.vue'
@@ -11,7 +13,7 @@ import { cachedOpsPlugin, clearOpsPluginCache, lookupOpsPlugin, useHostOpen } fr
 import { useAuthStore } from '../stores/auth'
 
 const L = (zh: string, en = zh) => ({ zh, en })
-const policy = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
+const policy: Record<string, string> = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
 const opsPlugin = (installId: string, serviceId: string, name = '阿里云') => ({
   installId, serviceId, kind: 'package', name: 'aliyun', displayName: L(name), description: L(''), category: 'ops',
   version: '1.1.0', source: 'official', scope: 'user', state: 'active', runOn: { kind: 'remote' }, credentialState: 'ready',
@@ -34,6 +36,7 @@ const reply = (status: number, data: unknown = {}) => ({
 let wrapper: VueWrapper | undefined
 let reqs: string[]
 let held: Record<string, (() => void)[]> = {}
+let server = policy
 beforeEach(() => {
   config.mock = false
   installTestAuth('tok')
@@ -41,12 +44,13 @@ beforeEach(() => {
   clearOpsPluginCache()
   reqs = []
   held = {}
+  server = policy
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.replace(/^\/api/, '')
     reqs.push(`${init?.method ?? 'GET'} ${path}`)
     if (held[path]) await new Promise<void>((go) => held[path]!.push(go))
     if (path === '/plugins/mcp_svc_nonapp_lookup') return reply(200, opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'))
-    if (path === '/plugins/ad_nonapp_policy_1') return reply(200, opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'))
+    if (path === '/plugins/ad_nonapp_policy_1') return reply(200, { ...opsPlugin('ad_nonapp_policy_1', 'mcp_svc_nonapp_lookup'), policy: server })
     if (path === '/plugins/ad_nonapp_policy_2' || path === '/plugins/mcp_svc_nonapp_lookup_2') return reply(200, opsPlugin('ad_nonapp_policy_2', 'mcp_svc_nonapp_lookup_2', '火山引擎'))
     return reply(404, { code: 'not_found' })
   }))
@@ -66,12 +70,33 @@ it('运维权限弹框对非应用插件按 serviceId / installId 单条查询�
   expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).toContain('「阿里云」允许做什么')
   expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_1'])
 
-  // 重新打开同一项：命中独立轻缓存，不再查一次。
-  wrapper.unmount()
-  wrapper = mount(AppPolicyDialog, { props: { installId: 'ad_nonapp_policy_1' }, attachTo: document.body })
+})
+
+it('重新打开取最新权限：别处收紧的「删除」不会被首帧旧缓存写回去', async () => {
+  const open = async () => {
+    wrapper?.unmount()
+    wrapper = mount(AppPolicyDialog, { props: { installId: 'ad_nonapp_policy_1' }, attachTo: document.body })
+    await flushPromises()
+  }
+  await open()
+  // 另一台设备或智能体把「删除」改成了「关闭」。
+  server = { ...policy, delete: 'off' }
+  held['/plugins/ad_nonapp_policy_1'] = []
+  await open()
+  const picker = () => wrapper!.findComponent(OpsTierPicker)
+  // 首帧用缓存垫着，读到最新之前不让改。
+  expect(picker().props('readonly')).toBe(true)
+  expect(picker().props('modelValue')).toMatchObject({ delete: 'ask' })
+  held['/plugins/ad_nonapp_policy_1']!.splice(0).forEach((go) => go())
   await flushPromises()
-  expect(document.querySelector('[data-testid="app-policy-dialog"]')!.textContent).toContain('「阿里云」允许做什么')
-  expect(reqs).toEqual(['GET /plugins/ad_nonapp_policy_1'])
+  expect(picker().props('readonly')).toBe(false)
+  picker().vm.$emit('update:modelValue', { ...picker().props('modelValue'), write: 'ask' })
+  await flushPromises()
+  const save = vi.spyOn(pluginsApi, 'setPolicy').mockImplementation(async (p, next) => ({ ...p, policy: next }))
+  document.querySelector<HTMLElement>('[data-testid="app-policy-save"]')!.click()
+  await flushPromises()
+  expect(save.mock.calls[0]![1]).toMatchObject({ write: 'ask', delete: 'off' })
+  save.mockRestore()
 })
 
 it('换目标时更早发出的查询回来不覆盖新目标（targetId 核对）', async () => {

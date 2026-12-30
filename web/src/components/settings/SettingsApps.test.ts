@@ -305,7 +305,7 @@ it('跨页签安装：插件页装到应用即进应用缓存；应用页装到�
   await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({}))
   await click(tid('apps-crumb-root'))
   plugins.push(plug('mail', 'ad_mail', '邮箱', {
-    permissions: { tools: [], hosts: [], runOptions: [], connect: [{ id: 'oauth', kind: 'oauth', label: L('授权') }] },
+    permissions: { tools: [], hosts: [], runOptions: [], connectSite: L('邮局'), connect: [{ id: 'oauth', kind: 'oauth', label: L('授权'), recipients: [], scopes: [] }] },
     connection: { status: 'not_connected' },
   }) as never)
   await installed('settings-apps', 'ad_mail')
