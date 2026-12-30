@@ -533,6 +533,13 @@ func testUpgradeRecipients(t *testing.T) {
 	}
 	refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "moved_read"})
 	mcpCheck.Contains(t, string(refused.Data)+refused.Message, "请到云鸢的「设置 · 插件」连接账号")
+	var denied wire.MCPServicesDenied
+	mcpCheck.NoError(t, json.Unmarshal(refused.Detail, &denied))
+	mcpCheck.Equal(t, "https://kite.example/?settings=plugins&plugin="+moved.InstallID+"&open=signin", denied.BindURL)
+	linked := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetMCPBindingLink, map[string]string{"serviceId": moved.ServiceID})
+	var link struct{ URL string }
+	mcpCheck.NoError(t, json.Unmarshal(linked.Data, &link))
+	mcpCheck.Equal(t, denied.BindURL, link.URL)
 	mcpCheck.Equal(t, 0, upstream.requestsTo("moved.example"))
 	connect("alice", moved, "agreed-again")
 	awaitAddonActive(t, app, moved.InstallID)

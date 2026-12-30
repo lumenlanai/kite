@@ -911,8 +911,12 @@ func (a *App) mcpManagementRead(ctx context.Context, actor, method string, raw j
 		if err != nil {
 			return nil, err
 		}
+		s, err := a.mcp.store.getService(ctx, in.ServiceID)
+		if err != nil {
+			return nil, err
+		}
 		out := gin.H{"access": v.Access}
-		if link := a.mcpBindingURL(in.ServiceID); link != "" {
+		if link := a.mcpBindingURL(s); link != "" {
 			out["url"] = link
 		}
 		return out, nil

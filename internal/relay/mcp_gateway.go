@@ -783,7 +783,19 @@ func mcpFailureCode(err error) string {
 	return "mcp_upstream_error"
 }
 
-func (a *App) mcpBindingURL(service string) string {
+// addonBindingURL is the web app's deep link to one installed plugin's sign-in.
+func (a *App) addonBindingURL(installID string) string {
+	link := strings.TrimRight(a.cfg.WebAppBaseURL, "/") + "/?settings=plugins&plugin=" + url.QueryEscape(installID) + "&open=signin"
+	if u, err := url.Parse(link); err != nil || !mcpHTTPURL(u) {
+		return ""
+	}
+	return link
+}
+
+func (a *App) mcpBindingURL(s mcpService) string {
+	if s.AddonInstallID != "" {
+		return a.addonBindingURL(s.AddonInstallID)
+	}
 	if a.cfg.WebAppBaseURL == "" {
 		return ""
 	}
@@ -791,7 +803,7 @@ func (a *App) mcpBindingURL(service string) string {
 	if err != nil || !mcpHTTPURL(base) {
 		return ""
 	}
-	base.RawQuery = url.Values{"mcp": {service}}.Encode()
+	base.RawQuery = url.Values{"mcp": {s.ID}}.Encode()
 	return base.String()
 }
 
@@ -803,7 +815,7 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 	}
 	switch code {
 	case "mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone":
-		d.BindURL = a.mcpBindingURL(s.ID)
+		d.BindURL = a.mcpBindingURL(s)
 		next := "mcp.binding.next"
 		if s.AddonInstallID != "" {
 			next = "mcp.binding.plugin.next"

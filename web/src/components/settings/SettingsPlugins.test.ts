@@ -571,6 +571,7 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
     if (p === '/vault/items') return reply(200, { items: [item('v_1', [])], total: 2, needCount: 0, types: [], next: 'n2' })
     if (p === '/vault/items?cursor=n2') return reply(200, { items: [item('v_2', [{ installId: used, name: '看板助手' }])], total: 2, needCount: 0, types: [] })
     if (p === '/plugins/ad_up:upgrade') return reply(200, { status: 'upgraded', plugin: Object.assign(store.find((x) => x.installId === 'ad_up')!, { upgrading: true }) })
+    if (p === '/plugins/ad_moved/connection/secret') return reply(422, { code: 'webhook_invalid_host' })
     if (p === '/plugins/ad_key/connection/credential') { return reply(200, { credentialId: 'c_9', name: '团队令牌', needsAllow: allow }) }
     return fake(url, init)
   }))
@@ -637,6 +638,11 @@ it('更换密钥：旧密钥按插件在后面几页里找到，在插件页上�
   // 还没同意交给新的地方，就不说已经交给了它。
   expect($(tid('plugin-connection'))!.textContent).toContain('lin')
   expect($(tid('plugin-connection'))!.textContent).not.toContain('new.example.test')
+  Object.assign(caps, { mcpCredentialVault: false }) // 群机器人地址不在允许范围：直接说明，不叫人稍后再试
+  await click(tid('plugin-primary'))
+  await type(tid('vault-field-token'), 'https://elsewhere.example.test/hook')
+  await click(tid('plugin-connect-go'))
+  await vi.waitFor(() => expect(toasts()).toContain('Webhook 地址不在该插件允许的域名范围内，请核对后重试。'))
 
   // 装好时没有推送：详情开着，状态自己从「正在安装」换过来。
   await router.push('/?settings=plugins&plugin=ad_slow')
