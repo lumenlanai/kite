@@ -1327,6 +1327,6 @@
   {
     "set": "core",
     "name": "0375_addon_notify_subscriptions.sql",
-    "sha256": "252084bb56b2e05b104fce856326c114a850e0702b36471dfc74dfca57ca8b77"
+    "sha256": "3230bca8f2e56d0144a6d73522ed73d55a430711ed50392e67288b045f42f203"
   }
 ]

@@ -149,7 +149,7 @@ func TestConnectAppRegistration(t *testing.T) {
 // Which custody key a connection uses, still answered after it was refused.
 func testConnectionCredential(t *testing.T) {
 	t.Helper()
-	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-lookup-fixture"}}
+	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-lookup-fixture"}, secret: `{"v":2,"fields":{"token":"vault-fixture-marker"}}`}
 	app, router, _ := setupMCP(t, keyLookupVault{vault})
 	options := signInFixture("vaultkey")
 	options.category = "" // an ops plugin would expect another credential shape

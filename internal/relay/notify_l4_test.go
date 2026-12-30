@@ -12,17 +12,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/gin-gonic/gin"
-	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/internal/addonpins"
-	"github.com/lumenlanai/kite/internal/addonsig"
-	"github.com/lumenlanai/kite/internal/relay/addon"
-	sessiontools "github.com/lumenlanai/kite/mcptools"
-	"github.com/lumenlanai/kite/notify"
-	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
-	sessiontests "github.com/lumenlanai/kite/relay/relaytest"
-	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +25,19 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/addonpins"
+	"github.com/lumenlanai/kite/internal/addonsig"
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
+	sessiontests "github.com/lumenlanai/kite/relay/relaytest"
+	"github.com/lumenlanai/kite/wire"
 )
 
 func l4Require(t *testing.T, ok bool, format string, args ...any) {
@@ -1140,7 +1142,9 @@ func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
 		l4Require(t, w.Code == 200, "%s test send: %d %s", tc.provider, w.Code, w.Body)
 		l4Sub(t, env.app, owner, install.ID, notify.EventMachineOffline)
 		env.app.notifyChannels.DispatchMachineOffline(owner, "m1", "开发机")
-		l4Wait(t, func() bool { return len(runner.seen()) == before+2 && env.app.notifyChannels.InFlight() == 0 })
+		l4Wait(t, func() bool { return env.app.notifyChannels.InFlight() == 0 })
+		list, err := env.app.notifyChannelList(t.Context(), owner)
+		l4Require(t, len(runner.seen()) == before+2, "%s %s system event never ran: %v %+v", tc.provider, tc.method, err, list.Channels)
 		callID, hash := l4AgentSend(t, env, tc.provider)
 		approved := l4Approve(env, callID, hash)
 		l4Require(t, len(runner.seen()) == before+3, "%s agent send never ran: %s", tc.provider, approved)

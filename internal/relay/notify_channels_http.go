@@ -188,25 +188,6 @@ func (a *App) addonCatalogHasNotify() bool {
 	return false
 }
 
-func (a *App) notifyChannelInstall(ctx context.Context, owner, installID string) (addonInstall, *addon.Manifest, mcpService, error) {
-	install, err := a.addons.getInstall(ctx, installID)
-	if err != nil {
-		return install, nil, mcpService{}, addonProblem{Code: "not_found"}
-	}
-	if install.Scope != "user" || install.ScopeID != owner {
-		return install, nil, mcpService{}, addonProblem{Code: "not_found"}
-	}
-	manifest, err := install.manifest()
-	if err != nil || manifest.Notify == nil {
-		return install, nil, mcpService{}, addonProblem{Code: "not_found"}
-	}
-	service, err := a.addonService(ctx, install.ID)
-	if err != nil {
-		return install, nil, mcpService{}, err
-	}
-	return install, manifest, service, nil
-}
-
 func notifyEventStrings(events []notify.OutboundEvent) []string {
 	out := make([]string, 0, len(events))
 	for _, ev := range notify.NormalizeOutboundEvents(events) {
@@ -290,19 +271,6 @@ func (a *App) notifyChannelViewFrom(ctx context.Context, owner string, install a
 		view.LastErrorAt = rfc3339Milli(sub.LastErrorMS)
 	}
 	return view
-}
-
-func (a *App) notifyChannelView(ctx context.Context, owner string, install addonInstall, manifest *addon.Manifest, service mcpService) (wire.NotifyChannelView, error) {
-	sub, found, err := a.notifySubs.get(ctx, owner, install.ID)
-	if err != nil {
-		return wire.NotifyChannelView{}, err
-	}
-	binding, err := a.mcpReadBinding(ctx, service.ID, owner)
-	bindingFound := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return wire.NotifyChannelView{}, err
-	}
-	return a.notifyChannelViewFrom(ctx, owner, install, manifest, service, sub, found, binding, bindingFound), nil
 }
 
 func (a *App) notifyChannelList(ctx context.Context, owner string) (wire.NotifyChannelList, error) {
@@ -580,7 +548,7 @@ func (a *App) httpTestNotifyChannel(c *gin.Context) {
 		case errors.As(err, &problem) && problem.Code == "not_found":
 			writeNotifyChannelError(c, err)
 			return
-		case errors.As(err, &failure) && (failure.code == "channel_not_connected" || failure.code == "mcp_binding_required"):
+		case errors.As(err, &failure) && (failure.code == "channel_not_connected" || failure.code == "mcp_binding_required" || failure.code == "notify_paused"):
 			writeNotifyChannelError(c, err)
 			return
 		}

@@ -932,11 +932,3 @@ func firstLocalText(text wire.LocalText, fallback string) string {
 	}
 	return fallback
 }
-
-func mustAddonServiceID(ctx context.Context, a *App, installID string) string {
-	service, err := a.addonService(ctx, installID)
-	if err != nil {
-		return ""
-	}
-	return service.ID
-}

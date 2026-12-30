@@ -890,7 +890,7 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'notify.channels.col.name': 'Name',
   'notify.channels.col.state': 'State',
   'notify.channels.col.events': 'Events',
-  'notify.channels.col.actions': 'Actions',
+  'notify.channels.col.actions': 'Operations',
   'notify.channels.state.active': 'On',
   'notify.channels.state.off': 'Off',
   'notify.channels.state.needsConnect': 'Needs connection',
