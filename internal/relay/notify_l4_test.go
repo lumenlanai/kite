@@ -239,7 +239,6 @@ func l4Publish(t *testing.T, app *App, provider string) l4ReleaseFixture {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 	})}
-	sum := sha256.Sum256(record)
 	return l4ReleaseFixture{record: record, sig: sig, zip: zipBytes, digest: hex.EncodeToString(sum[:]), release: release}
 }
 func l4FakeRunner(app *App, url string) {
