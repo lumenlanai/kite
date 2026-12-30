@@ -1165,6 +1165,7 @@ func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
 	}
 
 	// The credential picker asks custody by site and shape.
+	l4Publish(t, env.app, "wecom")
 	w := client.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "wecom", "methodId": "webhook_url"})
 	l4Require(t, w.Code == 200, "picker: %d %s", w.Code, w.Body)
 	l4Eq(t, custody.queries[len(custody.queries)-1], ext.OpsCredentialQuery{Service: "wecom", CredentialType: "webhook_url"}, "picker query")
