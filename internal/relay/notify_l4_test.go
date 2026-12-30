@@ -1680,7 +1680,7 @@ func TestNotifyPluginRunsOnlyInTheCloud(t *testing.T) {
 
 	// The same declaration from anywhere else runs nowhere, remote server or not.
 	tool := `{"risk":"write","confirmWrite":true,"label":{"en":"Send"}}`
-	origin := serveAddonFixture(t, env.app, "1.0.0", `,"notify":{"sendTool":"send_message","testTool":"test_webhook","events":["machine_offline"]}`, nil,
+	origin := serveAddonFixture(t, env.app, "1.0.0", `,"description":{"en":"Send","zh":"发送"},"notify":{"sendTool":"send_message","testTool":"test_webhook","events":["machine_offline"]}`, nil,
 		addonFixtureOptions{protocol: "1.5", tools: `{"send_message":` + tool + `,"test_webhook":` + tool + `}`})
 	other := preview(gin.H{"url": origin})
 	l4Eq(t, len(other.Permissions.RunOptions), 0, "third-party run options")
