@@ -172,6 +172,7 @@
   "flow.word.machine": "电脑",
   "ops.card.field": "{label}：{value}",
   "ops.card.subject": "要处理的是：「{text}」",
+  "ops.card.no_inputs": "没有其他要核对的内容，同意后就会执行。",
   "ops.card.unknown": "没能查到具体是哪一个。不确定就先拒绝，问清智能体再说。",
   "ops.error.ops_not_allowed": "你没有允许智能体做这类操作",
   "ops.error.mcp_input_invalid": "请检查资源类型或分页参数。",

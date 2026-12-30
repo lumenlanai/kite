@@ -172,6 +172,7 @@
   "flow.word.machine": "the computer",
   "ops.card.field": "{label}: {value}",
   "ops.card.subject": "This is about: \"{text}\"",
+  "ops.card.no_inputs": "Nothing else to check. It runs once you approve.",
   "ops.card.unknown": "Couldn't find out which one this is. If you're not sure, decline and ask the agent first.",
   "ops.error.ops_not_allowed": "You haven’t allowed agents to do this",
   "ops.error.mcp_input_invalid": "Check the resource type or page parameter.",
