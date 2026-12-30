@@ -19,7 +19,7 @@ const en: Record<MessageKey, string> = {
   'col.name': 'Name', 'col.agent': 'Agent', 'col.state': 'Status', 'col.saved': 'Saved',
   'do.start': 'Start', 'do.stop': 'Shut down', 'do.restart': 'Restart', 'do.rename': 'Rename', 'do.export': 'Export', 'do.restore': 'Restore', 'do.remove': 'Delete', 'do.refresh': 'Refresh',
   'state.on': 'On', 'state.starting': 'Starting', 'state.saving': 'Saving', 'state.off': 'Off', 'state.archived': 'Archived',
-  channel: 'Model source', 'channel.platform': 'Provided by the platform', 'channel.byok': 'Your own key', disk: 'Disk used', idle: 'Shuts down automatically', archive: 'Archived on',
+  channel: 'Model source', 'channel.platform': 'Provided by the platform', 'channel.byok': 'Your own key', disk: 'Disk used', idle: 'Shuts down automatically', archive: 'Archive date',
   today: 'Today {time}', yesterday: 'Yesterday {time}', tomorrow: 'Tomorrow {time}',
   empty: 'No cloud computers yet', noService: 'No cloud computer service is available', toDevices: 'Go to devices', denied: 'This app isn’t allowed to see your cloud computers yet', allow: 'Allow',
   failed: 'Couldn’t load. Try again', deferred: 'Moved to “Waiting for you”',

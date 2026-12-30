@@ -242,6 +242,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 .cc-more:hover:not(:disabled) { background: var(--k-surface-2); }
 .cc-more:disabled { opacity: .4; cursor: default; }
 .cc-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 2; display: flex; flex-direction: column; width: min(380px, 100vw); border-left: var(--k-bw) solid var(--k-line); background: var(--k-surface); box-shadow: var(--k-shadow-lg); outline: none; }
+@media (max-width: 639px) { .cc-drawer { width: 100%; border-left: 0; } }
 .cc-drawer header { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: var(--k-bw) solid var(--k-line-2); }
 .cc-drawer h3 { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .cc-drawer dl { flex: 1 1 auto; min-height: 0; margin: 0; padding: 8px 16px; overflow-y: auto; font-size: 13px; }
