@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -36,6 +38,7 @@ type Relay struct {
 	handler        http.Handler
 	checkpointDone <-chan struct{}
 	closers        []func()
+	drainFailed    atomic.Bool
 }
 
 // New 装配中继：插件配置、持久层、App、回填、后台任务与路由。函数体搬自 main 原来的同一段，
@@ -53,7 +56,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	assembled := false
 	defer func() {
 		if !assembled {
-			r.Close()
+			_ = r.Close()
 		}
 	}()
 
@@ -291,17 +294,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	if closePG != nil {
 		r.onClose(closePG)
 	}
-	r.onClose(func() {
-		if app.notifyChannels == nil {
-			return
-		}
-		app.notifyChannels.Stop()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := app.notifyChannels.Drain(ctx); err != nil {
-			log.Warn("kite-relay: notification dispatcher drain timed out", zap.Error(err), zap.Int("inFlight", app.notifyChannels.InFlight()))
-		}
-	})
+	r.onClose(func() { r.drainNotifications(app.notifyChannels, log, 10*time.Second) })
 	r.onClose(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -533,11 +526,35 @@ func (r *Relay) Handler() http.Handler { return r.handler }
 func (r *Relay) Host() ext.Host { return r.app }
 
 // Close 按与装配相反的顺序收尾（停后台任务、落缓存、关连接）；只跑一次。
-func (r *Relay) Close() {
+// 通知没有发完时，全部收尾做完后返回错误。
+func (r *Relay) Close() error {
 	for i := len(r.closers) - 1; i >= 0; i-- {
 		r.closers[i]()
 	}
 	r.closers = nil
+	if r.drainFailed.Load() {
+		return errNotifyDrainIncomplete
+	}
+	return nil
+}
+
+var errNotifyDrainIncomplete = errors.New("notification deliveries did not finish before shutdown")
+
+// drainNotifications stops the dispatcher and records whether every accepted
+// delivery finished.
+func (r *Relay) drainNotifications(d *notifyPluginDispatcher, log *zap.Logger, wait time.Duration) {
+	if d == nil {
+		return
+	}
+	d.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := d.Drain(ctx); err != nil {
+		r.drainFailed.Store(true)
+		log.Warn("kite-relay: notify_drain_status=timeout inFlight="+strconv.Itoa(d.InFlight()), zap.Error(err))
+		return
+	}
+	log.Info("kite-relay: notify_drain_status=ok inFlight=0")
 }
 
 func (r *Relay) onClose(fn func()) { r.closers = append(r.closers, fn) }

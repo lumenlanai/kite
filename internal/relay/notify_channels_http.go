@@ -145,11 +145,13 @@ func notifyChannelErrorStatus(err error) (int, gin.H) {
 		return http.StatusNotFound, body
 	case "mcp_input_invalid":
 		return http.StatusBadRequest, body
-	case "channel_not_connected", "mcp_binding_required", "mcp_binding_expired", "mcp_access_revoked":
+	case "channel_not_connected", "mcp_binding_required", "mcp_binding_expired", "mcp_access_revoked", "mcp_credential_gone":
 		if code != "channel_not_connected" {
 			body["code"] = "channel_not_connected"
 		}
 		return http.StatusConflict, body
+	case "notify_paused":
+		return http.StatusServiceUnavailable, body
 	case "rate_limited", "mcp_rate_limited":
 		body["code"] = "rate_limited"
 		return http.StatusTooManyRequests, body
@@ -279,6 +281,9 @@ func (a *App) notifyChannelViewFrom(ctx context.Context, owner string, install a
 	}
 	if sub.LastDeliveredAtMS > 0 {
 		view.LastDeliveredAt = rfc3339Milli(sub.LastDeliveredAtMS)
+	}
+	if sub.SkippedCount > 0 {
+		view.SkippedTotal, view.LastSkippedAt = sub.SkippedCount, rfc3339Milli(sub.LastSkippedAtMS)
 	}
 	if sub.LastErrorCode != "" {
 		view.LastErrorCode = sub.LastErrorCode

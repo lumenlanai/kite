@@ -113,7 +113,7 @@ func addonHTTPStatus(code string) int {
 	switch code {
 	case "not_found":
 		return http.StatusNotFound
-	case "plugin_unavailable":
+	case "plugin_unavailable", "notify_paused":
 		return http.StatusServiceUnavailable
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
 		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",

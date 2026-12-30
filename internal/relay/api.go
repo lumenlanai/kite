@@ -171,7 +171,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	a.registerOpsRoutes(web)
 	a.registerFlowRoutes(web)
 	a.registerAddonRoutes(r, web)
-	if !a.cfg.soloRelay() {
+	if !a.notifyChannelsDisabled() {
 		a.registerNotifyChannelRoutes(web)
 	}
 	a.registerAppRoutes(r, web)

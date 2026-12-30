@@ -147,7 +147,7 @@ func Run(opts Options) {
 	if err != nil {
 		return // 写入租约拿不到：New 已记日志并关掉连接，与原先在这里直接返回相同
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -173,4 +173,10 @@ func Run(opts Options) {
 		log.Warn("kite-relay: 关停超时", zap.Error(err))
 	}
 	r.flushAfterShutdown()
+	if err := r.Close(); err != nil {
+		// A non-zero exit tells the deployment to stop and check before it goes on.
+		log.Error("kite-relay: 关停未完成", zap.Error(err))
+		_ = log.Sync()
+		os.Exit(1)
+	}
 }

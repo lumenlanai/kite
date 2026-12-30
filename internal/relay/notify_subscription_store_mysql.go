@@ -19,13 +19,13 @@ func newMysqlNotifySubscriptionStore(pg *MySQLStore) *mysqlNotifySubscriptionSto
 
 var _ notifySubscriptionStore = (*mysqlNotifySubscriptionStore)(nil)
 
-const notifySubscriptionColumns = "owner, install_id, enabled, events_json, last_delivered_at_ms, last_error_code, last_error_at_ms, updated_at_ms"
+const notifySubscriptionColumns = "owner, install_id, enabled, events_json, last_delivered_at_ms, last_error_code, last_error_at_ms, updated_at_ms, skipped_count, last_skipped_at_ms"
 
 func scanNotifySubscription(row interface{ Scan(...any) error }) (notify.ChannelSubscription, error) {
 	var sub notify.ChannelSubscription
 	var events string
 	err := row.Scan(&sub.Owner, &sub.InstallID, &sub.Enabled, &events, &sub.LastDeliveredAtMS,
-		&sub.LastErrorCode, &sub.LastErrorMS, &sub.UpdatedAtMS)
+		&sub.LastErrorCode, &sub.LastErrorMS, &sub.UpdatedAtMS, &sub.SkippedCount, &sub.LastSkippedAtMS)
 	if err != nil {
 		return sub, err
 	}
@@ -70,7 +70,7 @@ func (s *mysqlNotifySubscriptionStore) upsert(ctx context.Context, sub notify.Ch
 	qctx, cancel := s.queryCtx(ctx)
 	defer cancel()
 	_, err := s.pg.db.ExecContext(qctx,
-		`INSERT INTO addon_notify_subscriptions (`+notifySubscriptionColumns+`) VALUES (?,?,?,?,0,'',0,?)
+		`INSERT INTO addon_notify_subscriptions (`+notifySubscriptionColumns+`) VALUES (?,?,?,?,0,'',0,?,0,0)
 		 ON DUPLICATE KEY UPDATE enabled=VALUES(enabled), events_json=VALUES(events_json),
 		   updated_at_ms=GREATEST(updated_at_ms+1, VALUES(updated_at_ms))`,
 		sub.Owner, sub.InstallID, sub.Enabled, notify.MarshalOutboundEvents(sub.Events), sub.UpdatedAtMS)
@@ -91,6 +91,14 @@ func (s *mysqlNotifySubscriptionStore) recordDelivery(ctx context.Context, owner
 		`UPDATE addon_notify_subscriptions SET last_error_code=?, last_error_at_ms=?,
 		 updated_at_ms=GREATEST(updated_at_ms+1, ?) WHERE owner=? AND install_id=?`,
 		mcpTrimRunes(errorCode, 64), atMS, atMS, owner, installID)
+	return err
+}
+
+func (s *mysqlNotifySubscriptionStore) recordSkipped(ctx context.Context, owner, installID string, atMS int64) error {
+	qctx, cancel := s.queryCtx(ctx)
+	defer cancel()
+	_, err := s.pg.db.ExecContext(qctx, `UPDATE addon_notify_subscriptions SET skipped_count=skipped_count+1, last_skipped_at_ms=?
+		WHERE owner=? AND install_id=?`, atMS, owner, installID)
 	return err
 }
 

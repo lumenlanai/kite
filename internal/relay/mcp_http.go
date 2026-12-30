@@ -152,7 +152,7 @@ func mcpWebStatus(code string) int {
 	case "mcp_input_invalid", "mcp_trust_cert_private_key", "mcp_binding_invalid", "mcp_credential_not_found":
 		return http.StatusBadRequest
 	case "mcp_name_taken", "skill_name_taken", "mcp_service_disabled", "mcp_access_revoked", "mcp_catalog_needs_binding",
-		"mcp_binding_required", "mcp_binding_expired", "decision_stale", "mcp_limits_stale", "mcp_service_limit", "mcp_machine_unavailable",
+		"mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone", "decision_stale", "mcp_limits_stale", "mcp_service_limit", "mcp_machine_unavailable",
 		"plugin_disabled", "machine_offline", "machine_outdated":
 		return http.StatusConflict
 	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_endpoint_not_mcp", "mcp_auth_url_invalid", "mcp_machine_egress_denied",

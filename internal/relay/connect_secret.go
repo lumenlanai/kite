@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -42,11 +43,10 @@ type connectInput struct {
 	ExpiresOn string            `json:"expiresOn,omitempty"`
 	Ref       string            `json:"credentialRef,omitempty"`
 
-	autoName   bool          // the name came from the manifest, not from the member
-	verified   bool          // the custody application already verified the reference
-	installing bool          // named at installation: the plugin cannot be asked to try it yet
-	refExpires sql.NullInt64 // as the custody application reported it
-	replace    *bool         // the older ops entry points say which they expect
+	autoName   bool              // the name came from the manifest, not from the member
+	installing bool              // named at installation: the plugin cannot be asked to try it yet
+	serverKey  *ext.OpsServerKey // a server's key as just read from it; else the stored one
+	replace    *bool             // the older ops entry points say which they expect
 	after      func(*sql.Tx) error
 }
 
@@ -122,13 +122,20 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 	if current.State == "revoked" {
 		return mcpFailure("mcp_access_revoked", "")
 	}
-	write := vaultBinding{ServiceID: service.ID, Member: actor, MethodID: target.method.ID, ItemID: in.ItemID, Ref: in.Ref, ExpiresAt: in.refExpires}
+	write := vaultBinding{ServiceID: service.ID, Member: actor, MethodID: target.method.ID, ItemID: in.ItemID}
+	verified := in.Ref != ""
+	if verified {
+		if in.Ref, write.ExpiresAt, err = a.verifyCustodyRef(ctx, target, in); err != nil {
+			return err
+		}
+		write.Ref = in.Ref
+	}
 	recipient, err := json.Marshal(recipientOf(target.install, target.manifest, target.method))
 	if err != nil {
 		return err
 	}
 	write.Recipient = string(recipient)
-	credential, staged, source, err := a.connectCandidate(ctx, target, in)
+	credential, staged, source, err := a.connectCandidate(ctx, target, in, verified)
 	if err != nil {
 		return err
 	}
@@ -147,7 +154,7 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 		write.ItemID = staged.Ref
 	}
 	target.unasked = in.installing && target.install.State == "installing"
-	if !in.verified || a.connectCheckable(ctx, target) {
+	if !verified || a.connectCheckable(ctx, target) {
 		if write.Account, err = a.checkConnectSecret(ctx, target, credential); err != nil {
 			return err
 		}
@@ -185,21 +192,50 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 	return nil
 }
 
+// custodyBindingRe is the binding id the custody application hands out.
+var custodyBindingRe = regexp.MustCompile(`^mb_[A-Za-z0-9_-]{2,64}$`)
+
+const custodyRefPrefix = "keytail:"
+
+// verifyCustodyRef is the one place a custody reference is checked and put in
+// its stored form. It returns the date the custody application says it ends.
+func (a *App) verifyCustodyRef(ctx context.Context, target connectTarget, in connectInput) (string, sql.NullInt64, error) {
+	var none sql.NullInt64
+	bindingID := strings.TrimPrefix(in.Ref, custodyRefPrefix)
+	if !custodyBindingRe.MatchString(bindingID) {
+		return "", none, mcpFailure("mcp_input_invalid", "credentialRef")
+	}
+	vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding)
+	if !ok {
+		return "", none, mcpFailure("mcp_vault_unreachable", "")
+	}
+	key := in.serverKey
+	if key == nil {
+		key = target.service.Auth.ServerKey
+	}
+	expires, err := vault.VerifyOpsBinding(ctx, target.actor, target.service.ID, bindingID,
+		a.secretCredentialSpec(ctx, target.service, target.method.ID), key)
+	if errors.Is(err, ext.ErrMCPCredentialGone) {
+		err = mcpFailure("mcp_credential_not_found", "credentialRef")
+	}
+	if err != nil {
+		return "", none, err
+	}
+	return custodyRefPrefix + bindingID, opsTimestamp(expires), nil
+}
+
 // connectCandidate reads or prepares the value to be checked. staged is set
 // only when the value is new and still has to be stored.
-func (a *App) connectCandidate(ctx context.Context, target connectTarget, in connectInput) (mcpCredential, *stagedSecret, string, error) {
+func (a *App) connectCandidate(ctx context.Context, target connectTarget, in connectInput, verified bool) (mcpCredential, *stagedSecret, string, error) {
 	var none mcpCredential
 	switch {
 	case in.Ref != "":
-		if len(in.Ref) > 255 || strings.TrimSpace(in.Ref) != in.Ref {
-			return none, nil, "", mcpFailure("mcp_input_invalid", "credentialRef")
-		}
 		// A reference the custody application just verified is only read again
 		// when there is something to check it against.
-		if in.verified && !a.connectCheckable(ctx, target) && !notifyWebhookMethod(target.manifest, target.method) {
+		if verified && !a.connectCheckable(ctx, target) && !notifyWebhookMethod(target.manifest, target.method) {
 			return none, nil, "vault", nil
 		}
-		use := a.opsCredentialContext(ctx, target.service, newOpsID(time.Now()))
+		use := a.secretCredentialContext(ctx, target.service, target.method.ID, newOpsID(time.Now()))
 		credential, err := a.useMCPCredential(use, target.actor, in.Ref, target.service.ID)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			err = mcpFailure("mcp_credential_not_found", "credentialRef")
@@ -354,7 +390,9 @@ func (a *App) writeConnection(ctx context.Context, target connectTarget, read mc
 		if in.replace != nil {
 			// Choosing the reference already in place changes nothing.
 			if write.Ref != "" && current.Stored == "authorized" && current.CredentialRef == write.Ref {
-				return nil
+				// The key may have been renewed in custody since. updated_at
+				// is the connection's version, so it stays.
+				return a.mcp.store.setCustodyExpiry(ctx, tx, current, write.ExpiresAt)
 			}
 			replaceable := current.Stored == "authorized" || current.Stored == "expired"
 			// A row whose item was deleted has no state: nothing is connected.

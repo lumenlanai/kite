@@ -147,6 +147,9 @@ async function testChannel(ch: NotifyChannel) {
         <div v-for="ch in channels" :key="ch.installId" class="sn-row" role="row" data-testid="notify-channel-row">
           <span class="sn-name" role="cell">
             {{ lt(ch.title) }}
+            <span v-if="ch.skippedTotal" class="sn-count" data-testid="notify-skipped-total">
+              {{ t('notify.channels.skippedTotal', { n: ch.skippedTotal }) }}
+            </span>
             <span v-if="ch.pendingMigration" class="sn-pending" data-testid="notify-pending-migration">
               {{ ch.pendingMigrationReason === 'connect_method_unavailable' ? t('notify.channels.pendingUnsupported') : t('notify.channels.pendingReconnect') }}
             </span>
@@ -183,6 +186,11 @@ async function testChannel(ch: NotifyChannel) {
 </template>
 
 <style scoped>
+.sn-count {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
 .sn {
   display: flex;
   flex-direction: column;

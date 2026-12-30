@@ -162,7 +162,7 @@ func connectMethodsUsable(view wire.PluginView, methodID string) error {
 // connectSuggestion 核对智能体点名的那一把：要是本人的、且这个插件用得上。
 func (a *App) connectSuggestion(ctx context.Context, member string, install addonInstall, manifest *addon.Manifest, method addon.ConnectMethod, id string) (*wire.OpsCredentialRef, error) {
 	if a.mcpCredentialVault() != nil {
-		return a.checkOpsCredentialSuggestion(ctx, member, install.Name, "", id)
+		return a.checkOpsCredentialSuggestion(ctx, member, manifest, method.ID, "", id)
 	}
 	row, err := a.mcp.store.getVaultItem(ctx, "member", member, id)
 	if err != nil || !secretFits(row, vaultType(manifest, method).Key, fieldKeys(method.Fields)) {

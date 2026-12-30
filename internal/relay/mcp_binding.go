@@ -416,7 +416,13 @@ func (a *App) markExpired(ctx context.Context, b mcpBinding) error {
 		a.notifyMCPChanged(ctx, []string{b.Member})
 		return mcpFailure("mcp_binding_expired", "")
 	}
-	err := a.mcp.store.transitionBinding(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", nil, sql.NullInt64{})
+	// A custody reference and its end date are kept: a renewal made in the
+	// custody application brings the connection back.
+	var expires sql.NullInt64
+	if b.CredentialRef != "" {
+		expires = b.ExpiresAt
+	}
+	err := a.mcp.store.transitionBindingCredential(ctx, a.mcp.store.db, b, []string{"authorized"}, "expired", nil, expires, b.CredentialRef)
 	if err != nil {
 		return a.translateBindingConflict(ctx, b, err)
 	}
@@ -474,6 +480,7 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 		return c, mcpFailure("mcp_binding_required", "")
 	}
 	if b.CredentialRef != "" {
+		ctx = a.releaseContext(ctx, b)
 		start := time.Now()
 		cred, err := a.useMCPCredential(ctx, b.Member, b.CredentialRef, b.ServiceID)
 		a.observeCredential(credentialPhaseRelease, b, start, err)
@@ -503,6 +510,20 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 		}
 	}
 	return mcpCredential{}, a.markExpired(ctx, b)
+}
+
+// releaseContext is where every read of a custody key passes: the shape comes
+// from the method the connection was made with, the call id from the caller.
+func (a *App) releaseContext(ctx context.Context, b mcpBinding) context.Context {
+	service, err := a.mcp.store.getService(ctx, b.ServiceID)
+	if err != nil {
+		return ctx
+	}
+	use, _ := ext.OpsCredentialUseOf(ctx)
+	if use.CallID == "" {
+		use.CallID = newOpsID(time.Now())
+	}
+	return a.secretCredentialContext(ctx, service, b.MethodID, use.CallID)
 }
 
 // openHeldCredential reads the referenced item. The caller has checked State.

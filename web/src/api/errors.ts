@@ -42,6 +42,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   'notify.version_conflict': 'err.notify.unavailable',
   'notify.idempotency_conflict': 'err.notify.unavailable',
   channel_not_connected: 'notify.channels.err.notConnected',
+  notify_paused: 'notify.channels.err.paused',
   delivery_failed: 'notify.channels.err.delivery',
   mcp_input_invalid: 'notify.channels.err.invalid',
   mcp_service_not_found: 'notify.channels.err.notFound',

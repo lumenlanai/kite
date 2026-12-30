@@ -30,10 +30,21 @@ import (
 type walkthroughCredentialVault struct{ frameTestPlugin }
 
 func (walkthroughCredentialVault) UseMCPCredential(_ context.Context, member, ref, service string) ([]byte, error) {
-	if member != "user-alice" || ref != "fixture-ref" || service != addonServiceID(member, "walkthrough") {
+	if member != "user-alice" || ref != "keytail:mb_fixture" || service != addonServiceID(member, "walkthrough") {
 		return nil, ext.ErrMCPCredentialGone
 	}
 	return []byte(`{"v":2,"fields":{"token":"mosaic-vault-fixture"}}`), nil
+}
+
+func (walkthroughCredentialVault) VerifyOpsBinding(_ context.Context, _, _, id string, _ ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+	if id != "mb_fixture" {
+		return 0, ext.ErrMCPCredentialGone
+	}
+	return 0, nil
+}
+
+func (walkthroughCredentialVault) UnbindOps(context.Context, string, string, *ext.OpsServerKey) error {
+	return nil
 }
 
 // C24 drives the package lifecycle through the session's MCP tools.
@@ -98,9 +109,9 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 	app.sweepAddonPreparations(t.Context(), time.Now().Add(61*time.Minute))
 	mcpCheck.Equal(t, int32(0), requests.Load())
 	bind := "/v1/mcp/services/" + serviceID + "/binding/token"
-	badBind := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "c_prod"})
+	badBind := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "mb_other"})
 	mcpCheck.Contains(t, badBind.Body.String(), "mcp_credential_not_found")
-	bound := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "fixture-ref"})
+	bound := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "mb_fixture"})
 	mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String(), "fixture requests", requests.Load())
 	mcpCheck.True(t, requests.Load() > 0, "binding did not probe the mock upstream")
 	awaitAddonActive(t, app, id)

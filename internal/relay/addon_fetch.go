@@ -117,6 +117,11 @@ type addonAttempt struct {
 }
 
 func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential mcpCredential, binding mcpBinding) addonAttempt {
+	// Covers every caller of a notification plugin: agents, apps, automations
+	// and cards approved earlier.
+	if d.manifest.Notify != nil && a.notifyOutboundPaused() {
+		return addonAttempt{err: addonProblem{Code: "notify_paused"}}
+	}
 	if err := a.admitRecipient(ctx, d.install, d.manifest, binding); err != nil {
 		return addonAttempt{err: err}
 	}

@@ -10,12 +10,12 @@ CREATE TABLE IF NOT EXISTS addon_notify_subscriptions (
   last_error_code       VARCHAR(64)  NOT NULL DEFAULT '',
   last_error_at_ms      BIGINT       NOT NULL DEFAULT 0,
   updated_at_ms         BIGINT       NOT NULL,
+  skipped_count         BIGINT       NOT NULL DEFAULT 0,
+  last_skipped_at_ms    BIGINT       NOT NULL DEFAULT 0,
   PRIMARY KEY (owner, install_id),
   KEY idx_addon_notify_owner_enabled (owner, enabled),
   KEY idx_addon_notify_install (install_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE INDEX idx_addon_notify_install ON addon_notify_subscriptions (install_id);
 
 ALTER TABLE notify_outbound_channel ADD COLUMN migrated_install_id VARCHAR(64) NULL;
 

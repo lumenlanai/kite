@@ -18,6 +18,10 @@ type ChannelSubscription struct {
 	LastErrorCode     string
 	LastErrorMS       int64
 	UpdatedAtMS       int64
+	// SkippedCount counts deliveries not attempted while the channel was
+	// backing off. It only grows.
+	SkippedCount    int64
+	LastSkippedAtMS int64
 }
 
 // SubscribedTo reports whether this subscription is enabled and includes ev.

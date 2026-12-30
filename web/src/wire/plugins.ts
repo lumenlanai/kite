@@ -200,6 +200,8 @@ export interface NotifyChannelView {
   lastDeliveredAt?: string
   lastErrorCode?: string
   lastErrorAt?: string
+  skippedTotal?: number
+  lastSkippedAt?: string
   pendingMigration?: boolean
   pendingMigrationReason?: string
 }

@@ -164,7 +164,7 @@ func testConnectionCredential(t *testing.T) {
 		return reply.Body.String()
 	}
 	get("alice", http.StatusNotFound) // nothing connected yet
-	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, path+"secret", gin.H{"methodId": "token", "credentialRef": "fixture-ref"})
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, path+"secret", gin.H{"methodId": "token", "credentialRef": "mb_fixture"})
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	awaitAddonActive(t, app, plugin.InstallID)
 	mcpCheck.JSONEq(t, `{"credentialId":"cred-fixture","name":"Deploy key","needsAllow":false}`, get("alice", http.StatusOK))

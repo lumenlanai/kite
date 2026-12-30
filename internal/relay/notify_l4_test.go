@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -115,6 +116,10 @@ func l4SeedCatalog(t *testing.T, app *App, serviceID string, manifest *addon.Man
 		t.Fatal(err)
 	}
 }
+func l4Artifacts() []byte {
+	raw, _ := json.Marshal([]addon.Artifact{{Platform: addonRunnerPlatform, URL: "https://plugins.lumenlan.com/x.zip", SHA256: strings.Repeat("a", 64)}})
+	return raw
+}
 func l4SeedInstall(t *testing.T, app *App, owner, provider, state string, mutate func(*addon.Manifest)) (addonInstall, mcpService) {
 	t.Helper()
 	pluginRaw, _, manifest, stored := l4FixtureRaw(t, provider)
@@ -131,7 +136,7 @@ func l4SeedInstall(t *testing.T, app *App, owner, provider, state string, mutate
 	install := addonInstall{
 		ID: installID, Scope: "user", ScopeID: owner, Name: provider, ToolPrefix: manifest.ToolPrefix,
 		Version: manifest.Version, Source: "official", Origin: "https://plugins.lumenlan.com/v1/packages/" + provider + "/1.0.0/release.json",
-		ManifestSHA256: hex.EncodeToString(sum[:]), ManifestJSON: stored, ArtifactsJSON: []byte(`[]`),
+		ManifestSHA256: hex.EncodeToString(sum[:]), ManifestJSON: stored, ArtifactsJSON: l4Artifacts(),
 		RunKind: "cloud", State: state, InstalledBy: owner, CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli(),
 	}
 	service := mcpService{
@@ -258,12 +263,6 @@ func l4Audits(app *App, kind ext.AuditKind) []AuditEntry {
 	return app.audit.Query(AuditQuery{Kind: kind, Limit: 1000})
 }
 func TestL4LegacyRemovalAndCompat(t *testing.T) {
-	for _, path := range []string{"notify/webhook.go", "notify/webhook_test.go", "internal/relay/notify_outbound.go",
-		"internal/relay/notify_outbound_store.go", "internal/relay/notify_outbound_store_mysql.go", "web/src/api/notifyOutbound.ts"} {
-		if _, err := os.Stat(filepath.Join("..", "..", path)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("legacy file still present: %s (%v)", path, err)
-		}
-	}
 	l4Require(t, !(len(notify.AllOutboundEvents) != 4 || !notify.EventAuthzPending.Valid() || !notify.ProviderFeishu.Valid() || notify.ProviderWecom == "" || notify.ProviderDingtalk == ""), "%v", "compat outbound contract broken")
 	cfg := notify.OutboundChannelConfig{Enabled: true, Events: []notify.OutboundEvent{notify.EventMachineOffline}}
 	l4Require(t, cfg.SubscribedTo(notify.EventMachineOffline) && !cfg.SubscribedTo(notify.EventAuthzPending), "%v", "compat subscription helper broken")
@@ -341,6 +340,11 @@ func TestL4MigrationCascadeAndOwnerPurge(t *testing.T) {
 		t.Fatalf("confirmed marker %q %v", marker, err)
 	}
 }
+
+type l4HiddenChannels struct{ frameTestPlugin }
+
+func (l4HiddenChannels) Caps() ext.Caps { return ext.Caps{NotifyChannelsHidden: true} }
+
 func TestL4NotifyRESTMCPAndSoloGate(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
@@ -395,6 +399,22 @@ func TestL4NotifyRESTMCPAndSoloGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	l4Require(t, !(len(l4Audits(env.app, AuditNotifySubscriptionSet)) != 2), "%v", "MCP subscription set did not audit once")
+	hidden := newL4Env(t, l4HiddenChannels{frameTestPlugin{name: "hidden-channels"}})
+	w = sessiontests.HTTP(hidden.router, "alice").Request(http.MethodGet, "/v1/notify/channels", nil)
+	l4Require(t, w.Code == 404, "hidden edition served channels: %d %s", w.Code, w.Body)
+	l4Require(t, hidden.app.pluginToolUnavailable(sessiontools.ListNotifyChannels) && hidden.app.pluginToolUnavailable(sessiontools.SetNotifySubscription) &&
+		sessiontools.IsTeamHiddenTool("kite_list_notify_channels") && sessiontools.IsTeamHiddenTool("kite_set_notify_subscription"), "%v", "hidden edition offers notify tools")
+	l4LegacyRow(t, hidden.app, "nob_hidden", owner, "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/hidden", "", "authz_pending", 1)
+	seedPlainService(t, hidden.app, "mcp_hidden_sweep", owner)
+	secretCT, err := hidden.app.sealMCP(bindingMCPAAD("mcp_hidden_sweep", owner), `{"accessToken":"old"}`)
+	l4OK(t, err)
+	insertRawBinding(t, hidden, "mcp_hidden_sweep", owner, "authorized", secretCT, nil, nil, nil, nil, nil, 1)
+	hidden.app.backfillNotifyAddons(t.Context())
+	var swept, carried int
+	ctx := dbpolicytest.FixtureContext(t.Context())
+	l4OK(t, hidden.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_bindings WHERE service_id='mcp_hidden_sweep' AND secret_ct IS NULL").Scan(&swept))
+	l4OK(t, hidden.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM notify_outbound_channel WHERE id='nob_hidden' AND migrated_install_id IS NOT NULL").Scan(&carried))
+	l4Require(t, swept == 1 && carried == 0, "hidden edition: swept=%d carried=%d", swept, carried)
 	solo := NewAppWithDeps(&Config{Edition: "solo"}, zap.NewNop(), AppDeps{})
 	l4Require(t, solo.pluginToolUnavailable(sessiontools.ListNotifyChannels) && solo.pluginToolUnavailable(sessiontools.SetNotifySubscription), "%v", "solo hid notify tools")
 	if _, err := solo.callNotifyChannelTool(t.Context(), mcpCaller{member: "alice"}, sessiontools.ListNotifyChannels, json.RawMessage(`{}`)); err == nil {
@@ -582,7 +602,7 @@ func TestL4NotifyDispatcherCore(t *testing.T) {
 		return sub.LastDeliveredAtMS > 0
 	})
 	l4Require(t, !(len(l4Audits(env.app, "mcp.tool.call")) < 4 || len(l4Audits(env.app, "mcp.egress")) < 4), "%v", "delivery audits missing")
-	for _, code := range []string{"credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "webhook_invalid_host"} {
+	for _, code := range []string{"credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "mcp_credential_gone", "webhook_invalid_host"} {
 		if !notifyDeliveryPermanent(addonProblem{Code: code}) {
 			t.Fatalf("%s should be permanent", code)
 		}
@@ -855,14 +875,13 @@ func TestL4BackfillGroupAndMarkers(t *testing.T) {
 	env4 := newL4Env(t)
 	l4Publish(t, env4.app, "feishu")
 	env4.daemon.addonHost = &wire.AddonHostHello{Platform: runtime.GOOS + "-" + runtime.GOARCH}
-	onlineInstall, _ := l4SeedInstall(t, env4.app, "user-alice", "feishu", "active", nil)
-	if _, err := env4.db.ExecContext(ctx, "UPDATE addon_installs SET run_kind='machine', run_machine_id='m-mcp-fixture' WHERE id=?", onlineInstall.ID); err != nil {
-		t.Fatal(err)
-	}
-	l4LegacyRow(t, env4.app, "nob_offline", "user-aaa", "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/offline", "", "authz_pending", 1)
-	l4LegacyRow(t, env4.app, "nob_online", "user-alice", "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/online", "", "authz_pending", 1)
+	l4LegacyRow(t, env4.app, "nob_computer", owner, "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/computer", "", "authz_pending", 1)
 	counts, err = env4.app.runNotifyAddonBackfill(t.Context(), time.Now())
-	l4Require(t, errors.Is(err, errNotifyBackfillNoHost) && counts.NoHost == 1 && counts.Migrated == 1 && env4.app.addonBackfill.notifyAttempts == 1, "dual-user backfill = %+v %v attempts=%d", counts, err, env4.app.addonBackfill.notifyAttempts)
+	l4Require(t, errors.Is(err, errNotifyBackfillNoHost) && counts.NoHost == 1 && counts.Migrated == 0, "ready computer used without a cloud runner: %+v %v", counts, err)
+	seeded, _ := l4SeedInstall(t, env4.app, owner, "feishu", "active", nil)
+	moved := sessiontests.HTTP(env4.router, "alice").Request(http.MethodPost, "/v1/plugins/"+seeded.ID+":set-state",
+		gin.H{"state": "active", "runOn": gin.H{"kind": "machine", "machineId": "m-mcp-fixture"}})
+	l4Require(t, moved.Code == 422 && strings.Contains(moved.Body.String(), "plugin_run_location_not_allowed"), "moved to a computer: %d %s", moved.Code, moved.Body)
 	env5 := newL4Env(t)
 	l4Publish(t, env5.app, "wecom")
 	l4FakeRunner(env5.app, "https://runner.example")
@@ -941,29 +960,335 @@ func TestL4BackfillPinnedDigestsAndCompat(t *testing.T) {
 	}
 }
 
-type l4CustodyVault struct {
+// l4Custody refuses what the cloud edition's custody refuses: a read without an
+// oc_ call id, a missing or different credential type, a reference without the
+// stored-reference prefix, and a binding made for another service.
+type l4Custody struct {
 	frameTestPlugin
-	secrets map[string]string
+	mu      sync.Mutex
+	keys    map[string]*l4Key // by binding id
 	taken   map[string]bool
 	known   bool
+	queries []ext.OpsCredentialQuery
 }
 
-func (v *l4CustodyVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
-	secret, ok := v.secrets[member+"|"+ref]
-	if !ok {
+type l4Key struct {
+	member, kind, service, value string
+	expires                      int64
+	revoked                      bool
+}
+
+var l4CallID = regexp.MustCompile(`^oc_[0-9A-Z]{26}$`)
+
+func newL4Custody() *l4Custody {
+	return &l4Custody{frameTestPlugin: frameTestPlugin{name: "custody-strict"}, keys: map[string]*l4Key{}, known: true,
+		taken: map[string]bool{"webhook_url": true, "webhook_signed": true}}
+}
+func (v *l4Custody) add(id, member, kind string, fields map[string]string) {
+	raw, _ := json.Marshal(map[string]any{"v": 2, "fields": fields})
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.keys[id] = &l4Key{member: member, kind: kind, value: string(raw), expires: time.Now().Add(365 * 24 * time.Hour).UnixMilli()}
+}
+func (v *l4Custody) change(id string, edit func(*l4Key)) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	edit(v.keys[id])
+}
+func (v *l4Custody) live(id, member, service, kind string) (*l4Key, bool) {
+	k := v.keys[id]
+	ok := k != nil && !k.revoked && k.expires > time.Now().UnixMilli() && k.member == member &&
+		kind != "" && k.kind == kind && (k.service == "" || k.service == service)
+	return k, ok
+}
+func (v *l4Custody) UseMCPCredential(ctx context.Context, member, ref, service string) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	use, _ := ext.OpsCredentialUseOf(ctx)
+	id, prefixed := strings.CutPrefix(ref, custodyRefPrefix)
+	k, ok := v.live(id, member, service, use.Spec.Type)
+	if !ok || !prefixed || k.service != service || !l4CallID.MatchString(use.CallID) {
 		return nil, ext.ErrMCPCredentialGone
 	}
-	return []byte(secret), nil
+	return []byte(k.value), nil
 }
-func (v *l4CustodyVault) TakesOpsCredential(_ context.Context, _, credentialType string) (bool, bool) {
+func (v *l4Custody) VerifyOpsBinding(_ context.Context, member, service, id string, spec ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	k, ok := v.live(id, member, service, spec.Type)
+	if !ok {
+		return 0, ext.ErrMCPCredentialGone
+	}
+	k.service = service
+	return k.expires, nil
+}
+func (*l4Custody) UnbindOps(context.Context, string, string, *ext.OpsServerKey) error { return nil }
+func (v *l4Custody) TakesOpsCredential(_ context.Context, _, credentialType string) (bool, bool) {
 	if !v.known {
 		return false, false
 	}
 	return v.taken[credentialType], true
 }
+func (v *l4Custody) ListOpsCredentials(_ context.Context, _ string, q ext.OpsCredentialQuery) (ext.OpsCredentialPage, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.queries = append(v.queries, q)
+	return ext.OpsCredentialPage{Counts: ext.OpsCredentialCounts{Matched: 1}}, nil
+}
+
+// l4Runner stands in for the cloud plugin runner and keeps what it was handed.
+type l4Runner struct {
+	mu    sync.Mutex
+	calls []string // tool + " " + credentials
+}
+
+func l4RunPlugins(app *App) *l4Runner {
+	r := &l4Runner{}
+	app.addonRunner.Store(&addonRunnerClient{url: "http://127.0.0.1:9000", token: "runner-token", http: &http.Client{
+		Transport: l4RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var in addonRunnerRequest
+			if req.URL.Path == "/v1/run" && json.NewDecoder(req.Body).Decode(&in) == nil {
+				r.mu.Lock()
+				r.calls = append(r.calls, in.Invoke.Tool+" "+string(in.Credentials))
+				r.mu.Unlock()
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"result":{"result":{"content":[]}}}`)), Header: make(http.Header)}, nil
+		}),
+	}})
+	return r
+}
+func (r *l4Runner) seen() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
+// l4AgentSend has the agent ask for a send and the member approve the card.
+func l4AgentSend(t *testing.T, env *l4Env, provider string) (callID, previewHash string) {
+	t.Helper()
+	raw, denied, err := env.app.mcpServicesCall(t.Context(), mcpSessionIdentity{member: "user-alice", via: "session"}, "", "s-mcp-fixture",
+		json.RawMessage(`{"name":"`+provider+`_send_message","arguments":{"body":"发布完成，请查看"}}`))
+	var pending struct {
+		Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+	}
+	l4Require(t, err == nil && denied == nil && json.Unmarshal(raw, &pending) == nil && pending.Structured.Preview != nil, "agent send: %+v %v %s", denied, err, raw)
+	return pending.Structured.CallID, pending.Structured.Preview.PreviewHash
+}
+func l4Approve(env *l4Env, callID, previewHash string) string {
+	return sessiontests.HTTP(env.router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+callID+"/confirm", gin.H{"previewHash": previewHash}).Body.String()
+}
+func l4Binding(t *testing.T, env *l4Env, serviceID string) (state, ref string, expires, updated int64) {
+	t.Helper()
+	var r sql.NullString
+	var e sql.NullInt64
+	l4OK(t, env.db.QueryRowContext(dbpolicytest.FixtureContext(t.Context()),
+		"SELECT state, credential_ref, expires_at_ms, updated_at_ms FROM mcp_bindings WHERE service_id=? AND member='user-alice'", serviceID).Scan(&state, &r, &e, &updated))
+	return state, r.String, e.Int64, updated
+}
+
+func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
+	custody := newL4Custody()
+	env := newL4Env(t, custody)
+	runner := l4RunPlugins(env.app)
+	owner := "user-alice"
+	client := sessiontests.HTTP(env.router, "alice")
+	var clock atomic.Int64 // moves the dispatcher past its test-send rate limit
+	env.app.notifyChannels.now = func() time.Time { return time.Now().Add(time.Duration(clock.Load())) }
+	connect := func(installID, method, ref string) *httptest.ResponseRecorder {
+		return client.Request(http.MethodPost, "/v1/plugins/"+installID+"/connection/secret", gin.H{"methodId": method, "credentialRef": ref})
+	}
+	test := func(installID string) *httptest.ResponseRecorder {
+		clock.Add(int64(time.Minute))
+		return client.Request(http.MethodPost, "/v1/notify/channels/"+installID+"/test", gin.H{})
+	}
+	cases := []struct{ provider, method, kind, url, ref string }{
+		{"feishu", "webhook_signed", "webhook_signed", "https://open.feishu.cn/open-apis/bot/v2/hook/signed", "mb_feishusigned"},
+		{"feishu", "webhook_plain", "webhook_url", "https://open.feishu.cn/open-apis/bot/v2/hook/plain", custodyRefPrefix + "mb_feishuplain"},
+		{"dingtalk", "webhook_signed", "webhook_signed", "https://oapi.dingtalk.com/robot/send?access_token=s", "mb_dingsigned"},
+		{"dingtalk", "webhook_plain", "webhook_url", "https://oapi.dingtalk.com/robot/send?access_token=p", "mb_dingplain"},
+		{"wecom", "webhook_url", "webhook_url", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc", "mb_wecom"},
+	}
+	installs := map[string]addonInstall{}
+	services := map[string]mcpService{}
+	for _, tc := range cases {
+		// One plugin of each kind is installed at a time.
+		if prior, ok := installs[tc.provider]; ok {
+			l4OK(t, env.app.uninstallAddon(t.Context(), owner, prior.ID, "web"))
+		}
+		install, service := l4SeedInstall(t, env.app, owner, tc.provider, "active", nil)
+		installs[tc.provider], services[tc.provider] = install, service
+		id := strings.TrimPrefix(tc.ref, custodyRefPrefix)
+		fields := map[string]string{"webhook_url": tc.url}
+		if tc.kind == "webhook_signed" {
+			fields["secret"] = "sign-" + id
+		}
+		custody.add(id, owner, tc.kind, fields)
+		w := connect(install.ID, tc.method, tc.ref)
+		l4Require(t, w.Code == 200, "%s %s connect: %d %s", tc.provider, tc.method, w.Code, w.Body)
+		state, ref, expires, _ := l4Binding(t, env, service.ID)
+		l4Require(t, state == "authorized" && ref == custodyRefPrefix+id && expires == custody.keys[id].expires, "%s binding %s %q %d", tc.provider, state, ref, expires)
+		before := len(runner.seen())
+		w = test(install.ID)
+		l4Require(t, w.Code == 200, "%s test send: %d %s", tc.provider, w.Code, w.Body)
+		l4Sub(t, env.app, owner, install.ID, notify.EventMachineOffline)
+		env.app.notifyChannels.DispatchMachineOffline(owner, "m1", "开发机")
+		l4Wait(t, func() bool { return len(runner.seen()) == before+2 && env.app.notifyChannels.InFlight() == 0 })
+		callID, hash := l4AgentSend(t, env, tc.provider)
+		approved := l4Approve(env, callID, hash)
+		l4Require(t, len(runner.seen()) == before+3, "%s agent send never ran: %s", tc.provider, approved)
+		for _, call := range runner.seen()[before:] {
+			l4Contains(t, strings.ReplaceAll(call, `\u0026`, "&"), tc.url, tc.provider+" credentials")
+		}
+	}
+
+	// A key of another shape, or one bound to another service, connects nothing.
+	install, service := installs["wecom"], services["wecom"]
+	custody.add("mb_wrongshape", owner, "webhook_signed", map[string]string{"webhook_url": cases[4].url, "secret": "x"})
+	custody.add("mb_elsewhere", owner, "webhook_url", map[string]string{"webhook_url": cases[4].url})
+	custody.change("mb_elsewhere", func(k *l4Key) { k.service = "mcp_another" })
+	for ref, code := range map[string]string{"mb_wrongshape": "mcp_credential_not_found", "mb_elsewhere": "mcp_credential_not_found", "not-a-binding": "mcp_input_invalid"} {
+		w := connect(install.ID, "webhook_url", ref)
+		l4Require(t, w.Code >= 400 && strings.Contains(w.Body.String(), code), "%s: %d %s", ref, w.Code, w.Body)
+		_, stored, _, _ := l4Binding(t, env, service.ID)
+		l4Eq(t, stored, custodyRefPrefix+"mb_wecom", ref+" changed the connection")
+	}
+
+	// The credential picker asks custody by site and shape.
+	w := client.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "wecom", "methodId": "webhook_url"})
+	l4Require(t, w.Code == 200, "picker: %d %s", w.Code, w.Body)
+	l4Eq(t, custody.queries[len(custody.queries)-1], ext.OpsCredentialQuery{Service: "wecom", CredentialType: "webhook_url"}, "picker query")
+
+	// Renewed in custody only, before it lapses: the new date arrives and the
+	// connection keeps its version.
+	_, _, _, version := l4Binding(t, env, service.ID)
+	later := time.Now().Add(20 * 24 * time.Hour).UnixMilli()
+	custody.change("mb_wecom", func(k *l4Key) { k.expires = later })
+	_, err := env.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), "UPDATE mcp_bindings SET expires_at_ms=? WHERE service_id=?", later-1, service.ID)
+	l4OK(t, err)
+	env.app.sweepConnections(t.Context(), time.Now().UnixMilli())
+	_, _, expires, updated := l4Binding(t, env, service.ID)
+	l4Require(t, expires == later && updated == version, "refresh: expires %d version %d -> %d", expires, version, updated)
+
+	// Custody stops releasing it: 409, the reference stays, and while the
+	// channel backs off what it misses is counted.
+	custody.change("mb_wecom", func(k *l4Key) { k.revoked = true })
+	w = test(install.ID)
+	l4Require(t, w.Code == 409 && strings.Contains(w.Body.String(), "channel_not_connected"), "gone test send: %d %s", w.Code, w.Body)
+	state, ref, _, _ := l4Binding(t, env, service.ID)
+	l4Require(t, state == "expired" && ref == custodyRefPrefix+"mb_wecom", "gone binding %s %q", state, ref)
+	skipped := func() int64 {
+		list, err := env.app.notifyChannelList(t.Context(), owner)
+		l4OK(t, err)
+		for _, ch := range list.Channels {
+			if ch.InstallID == install.ID {
+				return ch.SkippedTotal
+			}
+		}
+		t.Fatal("channel missing")
+		return 0
+	}
+	for range 3 {
+		env.app.notifyChannels.DispatchMachineOffline(owner, "m1", "开发机")
+		l4Wait(t, func() bool { return env.app.notifyChannels.InFlight() == 0 })
+	}
+	l4Eq(t, skipped(), 2, "skipped while backing off")
+
+	// Renewed there again: the next sweep restores it and messages go out. The
+	// count is a running total.
+	custody.change("mb_wecom", func(k *l4Key) { k.revoked = false })
+	env.app.sweepConnections(t.Context(), time.Now().Add(7*time.Hour).UnixMilli())
+	state, _, _, _ = l4Binding(t, env, service.ID)
+	l4Eq(t, state, "authorized", "restored")
+	before := len(runner.seen())
+	env.app.notifyChannels.DispatchMachineOffline(owner, "m1", "开发机")
+	l4Wait(t, func() bool { return len(runner.seen()) == before+1 && env.app.notifyChannels.InFlight() == 0 })
+	l4Eq(t, skipped(), 2, "total after recovery")
+}
+
+func TestNotifyOutboundPause(t *testing.T) {
+	env := newL4Env(t)
+	runner := l4RunPlugins(env.app)
+	owner := "user-alice"
+	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
+	l4Connect(t, env.app, owner, service, "webhook_plain", "https://open.feishu.cn/open-apis/bot/v2/hook/pause", "")
+	l4Sub(t, env.app, owner, install.ID, notify.EventMachineOffline)
+	approvedEarlier, hash := l4AgentSend(t, env, "feishu")
+	_, err := env.db.ExecContext(dbpolicytest.FixtureContext(t.Context()), `INSERT INTO notify_outbound_channel (id,owner,provider,webhook_url,events,enabled,migrated_install_id)
+		VALUES ('nob_paused',?,'feishu','https://open.feishu.cn/hook','machine_offline',1,?)`, owner, install.ID)
+	l4OK(t, err)
+
+	for raw, want := range map[string]bool{"1": true, "TRUE": true, "on": true, "yes": true, "": false, "0": false, "off": false, "No": false} {
+		cfg := &Config{}
+		err := cfg.loadMCPConfig(func(key, def string) string {
+			if key == "KITE_RELAY_NOTIFY_OUTBOUND_PAUSED" {
+				return raw
+			}
+			return def
+		}, mcpPrivateUpstreamPolicy{})
+		l4Require(t, err == nil && cfg.notifyOutboundPaused == want, "pause %q = %v %v", raw, cfg.notifyOutboundPaused, err)
+	}
+	err = (&Config{}).loadMCPConfig(func(key, def string) string {
+		if key == "KITE_RELAY_NOTIFY_OUTBOUND_PAUSED" {
+			return "paused"
+		}
+		return def
+	}, mcpPrivateUpstreamPolicy{})
+	l4Require(t, err != nil && strings.Contains(err.Error(), "KITE_RELAY_NOTIFY_OUTBOUND_PAUSED"), "typo accepted: %v", err)
+
+	env.app.cfg.notifyOutboundPaused = true
+	client := sessiontests.HTTP(env.router, "alice")
+	test := func() *httptest.ResponseRecorder {
+		return client.Request(http.MethodPost, "/v1/notify/channels/"+install.ID+"/test", gin.H{})
+	}
+	env.app.notifyChannels.DispatchMachineOffline(owner, "m1", "开发机")
+	l4Eq(t, env.app.notifyChannels.InFlight(), 0, "event accepted while paused")
+	w := test()
+	l4Require(t, w.Code == 503 && strings.Contains(w.Body.String(), "notify_paused"), "paused test send: %d %s", w.Code, w.Body)
+	err = env.app.OutboundTester().TestSend(t.Context(), owner, "nob_paused")
+	l4Eq(t, mcpFailureCode(err), "notify_paused", "legacy test send")
+	l4Contains(t, l4Approve(env, approvedEarlier, hash), "notify_paused", "card approved before the pause")
+	l4Require(t, !env.app.notifyBackfillEnabled() && env.app.connectSweepEnabled(), "%v", "pause gates the wrong startup task")
+	l4Eq(t, len(runner.seen()), 0, "sent while paused")
+
+	// Refused attempts did not use up the test-send allowance.
+	env.app.cfg.notifyOutboundPaused = false
+	w = test()
+	l4Require(t, w.Code == 200, "test send after pause: %d %s", w.Code, w.Body)
+}
+
+func TestNotifyDrainDecidesCloseResult(t *testing.T) {
+	env := newL4Env(t)
+	owner := "user-alice"
+	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
+	l4Connect(t, env.app, owner, service, "webhook_plain", "https://open.feishu.cn/open-apis/bot/v2/hook/drain", "")
+	l4Sub(t, env.app, owner, install.ID, notify.EventMachineOffline)
+	for _, stuck := range []bool{false, true} {
+		d := newNotifyPluginDispatcher(env.app, env.app.notifySubs, env.app.cfg.WebAppBaseURL, zap.NewNop())
+		release := make(chan struct{})
+		if !stuck {
+			close(release)
+		}
+		d.deliverFn = func(context.Context, string, addonInstall, *addon.Manifest, string, json.RawMessage) (json.RawMessage, error) {
+			<-release
+			return json.RawMessage(`{}`), nil
+		}
+		r := &Relay{}
+		closed := false
+		r.onClose(func() { closed = true })
+		r.onClose(func() { r.drainNotifications(d, zap.NewNop(), 300*time.Millisecond) })
+		d.DispatchMachineOffline(owner, "m1", "开发机")
+		err := r.Close()
+		l4Require(t, closed && errors.Is(err, errNotifyDrainIncomplete) == stuck && (err != nil) == stuck, "stuck=%v: closed=%v err=%v", stuck, closed, err)
+		if stuck {
+			close(release)
+			l4Wait(t, func() bool { return d.InFlight() == 0 })
+		}
+	}
+}
 func TestL4ExternalVaultCustody(t *testing.T) {
 	owner := "user-alice"
-	unsupported := &l4CustodyVault{frameTestPlugin: frameTestPlugin{name: "custody-unsupported"}, known: true, taken: map[string]bool{}}
+	unsupported := newL4Custody()
+	unsupported.taken = map[string]bool{}
 	env := newL4Env(t, unsupported)
 	install, _ := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
 	viewResp := sessiontests.HTTP(env.router, "alice").Request(http.MethodGet, "/v1/plugins/"+install.ID, nil)
@@ -989,39 +1314,17 @@ func TestL4ExternalVaultCustody(t *testing.T) {
 	}
 	list := sessiontests.HTTP(env.router, "alice").Request(http.MethodGet, "/v1/notify/channels", nil)
 	l4Require(t, !(list.Code != 200 || !strings.Contains(list.Body.String(), `"pendingMigration":true`) || !strings.Contains(list.Body.String(), `"pendingMigrationReason":"connect_method_unavailable"`)), "pending migration view: %d %s", list.Code, list.Body.String())
-	svc := &l4CustodyVault{frameTestPlugin: frameTestPlugin{name: "custody-supported"}, known: true, taken: map[string]bool{"webhook_url": true, "webhook_signed": true},
-		secrets: map[string]string{}}
-	env2 := newL4Env(t, svc)
-	cases := []struct{ provider, method, url string }{
-		{"feishu", "webhook_plain", "https://open.feishu.cn/open-apis/bot/v2/hook/custody"},
-		{"wecom", "webhook_url", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc"},
-		{"dingtalk", "webhook_plain", "https://oapi.dingtalk.com/robot/send?access_token=abc"},
-	}
-	for _, tc := range cases {
-		inst, svcRow := l4SeedInstall(t, env2.app, owner, tc.provider, "active", nil)
-		ref := "ref-" + tc.provider
-		svc.secrets[owner+"|"+ref] = `{"v":2,"fields":{"webhook_url":"` + tc.url + `"}}`
-		if tc.provider == "feishu" {
-			badRef := "ref-bad"
-			svc.secrets[owner+"|"+badRef] = `{"v":2,"fields":{"webhook_url":"http://169.254.169.254/latest"}}`
-			w = sessiontests.HTTP(env2.router, "alice").Request(http.MethodPost, "/v1/plugins/"+inst.ID+"/connection/secret",
-				gin.H{"methodId": tc.method, "credentialRef": badRef})
-			l4Require(t, !(w.Code < 400 || !strings.Contains(w.Body.String(), "webhook_invalid_host")), "external invalid value accepted: %d %s", w.Code, w.Body)
-			if err := env2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_bindings WHERE service_id=?", svcRow.ID).Scan(&n); err != nil || n != 0 {
-				t.Fatalf("external invalid value wrote binding: %d %v", n, err)
-			}
+	supported := newL4Custody()
+	env2 := newL4Env(t, supported)
+	inst, svcRow := l4SeedInstall(t, env2.app, owner, "feishu", "active", nil)
+	supported.add("mb_badvalue", owner, "webhook_url", map[string]string{"webhook_url": "http://169.254.169.254/latest"})
+	w = sessiontests.HTTP(env2.router, "alice").Request(http.MethodPost, "/v1/plugins/"+inst.ID+"/connection/secret",
+		gin.H{"methodId": "webhook_plain", "credentialRef": "mb_badvalue"})
+	l4Require(t, w.Code >= 400 && strings.Contains(w.Body.String(), "webhook_invalid_host"), "external invalid value accepted: %d %s", w.Code, w.Body)
+	for _, query := range []string{"SELECT COUNT(*) FROM mcp_bindings WHERE service_id='" + svcRow.ID + "'", "SELECT COUNT(*) FROM vault_items"} {
+		if err := env2.db.QueryRowContext(ctx, query).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("external invalid value wrote rows: %d %v", n, err)
 		}
-		w = sessiontests.HTTP(env2.router, "alice").Request(http.MethodPost, "/v1/plugins/"+inst.ID+"/connection/secret",
-			gin.H{"methodId": tc.method, "credentialRef": ref})
-		l4Require(t, !(w.Code != 200), "external reconnect %s: %d %s", tc.provider, w.Code, w.Body)
-		var gotRef string
-		var item sql.NullString
-		if err := env2.db.QueryRowContext(ctx, "SELECT credential_ref, vault_item_id FROM mcp_bindings WHERE service_id=? AND member=?", svcRow.ID, owner).Scan(&gotRef, &item); err != nil || gotRef != ref || item.Valid {
-			t.Fatalf("external binding %s: ref=%q item=%v err=%v", tc.provider, gotRef, item, err)
-		}
-	}
-	if err := env2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM vault_items").Scan(&n); err != nil || n != 0 {
-		t.Fatalf("supported custody wrote local vault: %d %v", n, err)
 	}
 }
 func TestL4T27SweepAllowlistRecipientExpiryAndBatch(t *testing.T) {

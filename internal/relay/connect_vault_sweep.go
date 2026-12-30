@@ -23,6 +23,7 @@ type legacyConnectSweep struct {
 	MissingRecipientRemaining int
 	BadCiphertextRemaining    int
 	ExternalVaultSkipped      int
+	Applicable                bool // false when the edition's custody holds the keys
 }
 
 type legacyConnectRow struct {
@@ -40,7 +41,8 @@ func (a *App) sweepLegacyConnectSecretsImpl(ctx context.Context) (legacyConnectS
 	if a.mcp == nil || a.mcp.store.db == nil || a.box == nil {
 		return out, nil
 	}
-	if a.mcpCredentialVault() != nil || a.mcp.store.externalItems {
+	out.Applicable = a.mcpCredentialVault() == nil && !a.mcp.store.externalItems
+	if !out.Applicable {
 		var count int
 		if err := a.mcp.store.db.QueryRowContext(ctx, legacyConnectRemainingSQL).Scan(&count); err != nil {
 			return out, err

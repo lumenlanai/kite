@@ -89,11 +89,13 @@ var addonToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
 func addonRunOptions(candidate addonCandidate) []string {
 	for _, server := range candidate.Manifest.Servers {
 		if server.Command != "" {
-			switch candidate.Release.Source {
-			case "builtin":
+			switch {
+			case candidate.Release.Source == "builtin":
 				// Built-in plugins run only as remote services (A9).
 				return []string{}
-			case "third_party":
+			case candidate.Manifest.Notify != nil:
+				return []string{"cloud"}
+			case candidate.Release.Source == "third_party":
 				return []string{"machine"}
 			default:
 				return []string{"machine", "cloud"}
@@ -449,7 +451,7 @@ func (a *App) addonCredentialSuggestion(ctx context.Context, actor string, scope
 		candidate.Release.Source != "official" {
 		return nil, addonProblem{Code: "mcp_input_invalid", Field: "credentialId"}
 	}
-	return a.checkOpsCredentialSuggestion(ctx, actor, candidate.Manifest.Name, scope, id)
+	return a.checkOpsCredentialSuggestion(ctx, actor, candidate.Manifest, method, scope, id)
 }
 
 type personalAddonPolicy struct{}

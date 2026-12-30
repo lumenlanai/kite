@@ -103,6 +103,9 @@ func (d *notifyPluginDispatcher) TestSend(ctx context.Context, owner, id string)
 	if d == nil || d.app == nil {
 		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
+	if d.app.notifyOutboundPaused() {
+		return mcpError{code: "notify_paused"}
+	}
 	if d.app.mcp == nil || d.app.mcp.store.db == nil {
 		return errNotifyChannelNotMigrated
 	}

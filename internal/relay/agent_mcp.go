@@ -270,7 +270,7 @@ func (a *App) agentMCPTools(c agentCredential) []sessiontools.Tool {
 }
 
 func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, name string) bool {
-	if sessiontools.IsNotifyTool(name) && (a.cfg == nil || a.cfg.soloRelay() || !a.opsEnabled()) {
+	if sessiontools.IsNotifyTool(name) && a.notifyToolsUnavailable() {
 		return false
 	}
 	if id.IsDelegated() {

@@ -8,10 +8,22 @@ import (
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
-// notifyToolsUnavailable is the Solo/ops gate for the two core notification
-// channel tools. It is also used by hello.ack to hide them on daemons.
+// notifyChannelsDisabled is the one edition gate for per-member notification
+// channels: routes, tools and the legacy channel backfill all ask it.
+func (a *App) notifyChannelsDisabled() bool {
+	return a == nil || a.cfg == nil || a.cfg.soloRelay() || a.caps.NotifyChannelsHidden
+}
+
+// notifyOutboundPaused reports the deployment's stop switch for outbound
+// notifications.
+func (a *App) notifyOutboundPaused() bool {
+	return a != nil && a.cfg != nil && a.cfg.notifyOutboundPaused
+}
+
+// notifyToolsUnavailable gates the two core notification channel tools. It is
+// also used by hello.ack to hide them on daemons.
 func (a *App) notifyToolsUnavailable() bool {
-	return a == nil || a.cfg == nil || a.cfg.soloRelay() || !a.opsEnabled()
+	return a.notifyChannelsDisabled() || !a.opsEnabled()
 }
 
 func (a *App) callNotifyChannelTool(ctx context.Context, who mcpCaller, method string, raw json.RawMessage) (any, error) {

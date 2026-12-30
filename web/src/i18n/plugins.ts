@@ -453,6 +453,8 @@ export const pluginsZh = {
   'notify.channels.err.notConnected': '这个渠道还没有连接，请先连接账号',
   'notify.channels.err.rateLimited': '操作太频繁，请稍后再试',
   'notify.channels.err.delivery': '发送失败，请检查渠道连接后再试',
+  'notify.channels.err.paused': '通知发送已暂停，请稍后再试',
+  'notify.channels.skippedTotal': '累计 {n} 条未发送',
 }
 
 export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
@@ -905,4 +907,6 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'notify.channels.err.notConnected': 'This channel isn’t connected. Connect its account first.',
   'notify.channels.err.rateLimited': 'Too many attempts. Try again shortly.',
   'notify.channels.err.delivery': 'Sending failed. Check the channel connection and try again.',
+  'notify.channels.err.paused': 'Notification sending is paused. Try again later',
+  'notify.channels.skippedTotal': '{n} not sent in total',
 }

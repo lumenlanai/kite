@@ -31,6 +31,7 @@ func relayCaps(plugins []ext.RelayPlugin) ext.Caps {
 		caps.PlatformPush = caps.PlatformPush || c.PlatformPush
 		caps.PortTunnel = caps.PortTunnel || c.PortTunnel
 		caps.PlainMigrateOnly = caps.PlainMigrateOnly || c.PlainMigrateOnly
+		caps.NotifyChannelsHidden = caps.NotifyChannelsHidden || c.NotifyChannelsHidden
 	}
 	return caps
 }

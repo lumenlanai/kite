@@ -132,13 +132,20 @@ func (d *notifyPluginDispatcher) worker() {
 	}
 }
 
-func (d *notifyPluginDispatcher) recordDropped() {
+const (
+	notifyDropQueueFull = "queue_full"
+	notifyDropPaused    = "paused"
+	notifyDropStopping  = "stopping"
+	notifyDropTimeout   = "timeout"
+)
+
+func (d *notifyPluginDispatcher) recordDropped(reason string) {
 	if d == nil {
 		return
 	}
 	d.dropped.Add(1)
 	if d.app != nil && d.app.metrics != nil {
-		d.app.metrics.notifyDispatchDropped.Inc()
+		d.app.metrics.notifyDispatchDropped.WithLabelValues(reason).Inc()
 	}
 }
 
@@ -237,10 +244,14 @@ func (d *notifyPluginDispatcher) enqueue(job notifyDispatchJob) bool {
 	if d == nil || d.subs == nil || job.owner == "" || isDevEscapeActor(job.owner) || !job.event.Valid() {
 		return false
 	}
+	if d.app != nil && d.app.notifyOutboundPaused() {
+		d.recordDropped(notifyDropPaused)
+		return false
+	}
 	d.stopMu.RLock()
 	defer d.stopMu.RUnlock()
 	if d.stopping.Load() {
-		d.recordDropped()
+		d.recordDropped(notifyDropStopping)
 		return false
 	}
 	d.start()
@@ -249,7 +260,7 @@ func (d *notifyPluginDispatcher) enqueue(job notifyDispatchJob) bool {
 		d.addInFlight(1)
 		return true
 	default:
-		d.recordDropped()
+		d.recordDropped(notifyDropQueueFull)
 		return false
 	}
 }
@@ -294,7 +305,7 @@ func (d *notifyPluginDispatcher) dispatchJob(job notifyDispatchJob) {
 		select {
 		case d.sem <- struct{}{}:
 		case <-ctx.Done():
-			d.recordDropped()
+			d.recordDropped(notifyDropTimeout)
 			release()
 			continue
 		}
@@ -338,8 +349,10 @@ func (d *notifyPluginDispatcher) deliverOne(ctx context.Context, job notifyDispa
 		return
 	}
 	key := notifyBackoffKey{owner: job.owner, installID: install.ID, version: binding.version()}
-	if entry, blocked := d.backoffBlocked(key); blocked {
-		_ = entry
+	if _, blocked := d.backoffBlocked(key); blocked {
+		if err := d.subs.recordSkipped(context.Background(), job.owner, install.ID, d.now().UnixMilli()); err != nil {
+			d.log.Warn("kite-relay: unable to count a skipped notification", zap.Error(err))
+		}
 		return
 	}
 	deepLink := d.trustedDeepLink(job.target)
@@ -517,11 +530,11 @@ func notifyDeliveryPermanent(err error) bool {
 		return false
 	}
 	switch mcpFailureCode(err) {
-	case "credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "webhook_invalid_host":
+	case "credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "mcp_credential_gone", "webhook_invalid_host":
 		return true
 	}
 	switch err.Error() {
-	case "credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "webhook_invalid_host":
+	case "credential_rejected", "plugin_revoked", "mcp_access_revoked", "mcp_binding_expired", "mcp_credential_gone", "webhook_invalid_host":
 		return true
 	default:
 		return false
@@ -603,6 +616,7 @@ func (a *App) notifyPluginInvoke(ctx context.Context, owner string, install addo
 	if timeoutSec <= 0 {
 		timeoutSec = int(notifyDispatchTimeout / time.Second)
 	}
+	ctx = a.secretCredentialContext(ctx, service, binding.MethodID, newOpsID(time.Now()))
 	credential, current, err := a.credentialFor(ctx, service, owner, 0)
 	if err != nil {
 		return nil, err
@@ -645,6 +659,9 @@ func (d *notifyPluginDispatcher) TestInstall(ctx context.Context, owner, install
 	}
 	if d == nil || d.app == nil {
 		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if d.app.notifyOutboundPaused() {
+		return mcpError{code: "notify_paused"}
 	}
 	if !d.allowTest(owner, installID) {
 		return mcpError{code: "rate_limited"}

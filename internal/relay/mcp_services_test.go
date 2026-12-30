@@ -2208,13 +2208,24 @@ type mcpTestCredentialVault struct {
 }
 
 func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
-	if member != "user-alice" || ref != "fixture-ref" {
+	if member != "user-alice" || ref != "fixture-ref" && ref != "keytail:mb_fixture" {
 		return nil, ext.ErrMCPCredentialGone
 	}
 	if v.err != nil {
 		return nil, v.err
 	}
 	return []byte(cmp.Or(v.secret, "vault-fixture-marker")), nil
+}
+
+func (*mcpTestCredentialVault) VerifyOpsBinding(_ context.Context, member, _, id string, _ ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+	if member != "user-alice" || id != "mb_fixture" {
+		return 0, ext.ErrMCPCredentialGone
+	}
+	return 0, nil
+}
+
+func (*mcpTestCredentialVault) UnbindOps(context.Context, string, string, *ext.OpsServerKey) error {
+	return nil
 }
 
 func TestMCPTenantLimits(t *testing.T) {

@@ -52,14 +52,22 @@ type notifyBackfillRow struct {
 	createdAt                   time.Time
 }
 
-// backfillNotifyAddons runs the legacy channel backfill and the T-27 legacy
-// credential sweep under the single startup backfill gate.
+// notifyBackfillEnabled gates only the carrying over of older group-bot
+// channels.
 func (a *App) notifyBackfillEnabled() bool {
-	return a != nil && a.cfg != nil && !a.cfg.soloRelay() && a.opsEnabled()
+	return !a.notifyChannelsDisabled() && a.opsEnabled() && !a.notifyOutboundPaused()
 }
 
+// connectSweepEnabled gates the T-27 legacy credential sweep, which every
+// edition needs whatever its notification settings.
+func (a *App) connectSweepEnabled() bool {
+	return a != nil && a.addons.db != nil && a.opsEnabled()
+}
+
+// backfillNotifyAddons runs the T-27 legacy credential sweep and then the legacy
+// channel backfill, each behind its own gate.
 func (a *App) backfillNotifyAddons(parent context.Context) {
-	if a.addons.db == nil || !a.notifyBackfillEnabled() {
+	if !a.connectSweepEnabled() {
 		return
 	}
 	if !a.addonBackfill.acquire(parent, true) {
@@ -73,6 +81,9 @@ func (a *App) backfillNotifyAddons(parent context.Context) {
 		a.log.Warn("legacy connection secret sweep failed", zap.Error(err), zap.Int("scanned", sweep.Scanned),
 			zap.Int("migrated", sweep.Migrated), zap.Int("legacy_secret_remaining", sweep.LegacySecretRemaining),
 			zap.Int("external_vault_skipped", sweep.ExternalVaultSkipped))
+	}
+	if !a.notifyBackfillEnabled() {
+		return
 	}
 	if _, err := a.runNotifyAddonBackfill(ctx, time.Now()); err != nil {
 		a.log.Warn("notification channel backfill failed", zap.Error(err))
@@ -227,14 +238,11 @@ func (a *App) runNotifyAddonBackfill(ctx context.Context, now time.Time) (notify
 
 var errNotifyBackfillDecrypt = errors.New("notification channel row decrypt failed")
 
-func (a *App) notifyBackfillHost(ctx context.Context, owner string) (runKind, machine string, ok bool) {
+func (a *App) notifyBackfillHost(context.Context, string) (runKind, machine string, ok bool) {
+	// Notification plugins run only in the cloud: a computer may be off when
+	// there is something to tell.
 	if runner := a.addonRunner.Load(); runner != nil && addonRunnerURL(runner.url) {
 		return "cloud", "", true
-	}
-	for _, id := range a.ownedMachineIDs(owner, "") {
-		if a.addonMachineReady(id) {
-			return "machine", id, true
-		}
 	}
 	return "", "", false
 }

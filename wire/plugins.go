@@ -257,6 +257,8 @@ type NotifyChannelView struct {
 	LastDeliveredAt        string     `json:"lastDeliveredAt,omitempty"` // RFC 3339
 	LastErrorCode          string     `json:"lastErrorCode,omitempty"`
 	LastErrorAt            string     `json:"lastErrorAt,omitempty"` // RFC 3339
+	SkippedTotal           int64      `json:"skippedTotal,omitempty"`
+	LastSkippedAt          string     `json:"lastSkippedAt,omitempty"` // RFC 3339
 	PendingMigration       bool       `json:"pendingMigration,omitempty"`
 	PendingMigrationReason string     `json:"pendingMigrationReason,omitempty"`
 }

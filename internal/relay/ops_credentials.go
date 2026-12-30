@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -44,6 +45,26 @@ func opsCredentialRefOf(item *ext.OpsCredentialChoice) *wire.OpsCredentialRef {
 	return &wire.OpsCredentialRef{ID: item.Ref, Name: item.Name, Fit: item.Fit}
 }
 
+// opsChooserQuery is what the custody application is asked for a plugin and one
+// of its secret methods (empty takes the recommended one). ok is false when its
+// form cannot take such a key.
+func (a *App) opsChooserQuery(ctx context.Context, manifest *addon.Manifest, methodID string) (ext.OpsCredentialQuery, bool) {
+	var query ext.OpsCredentialQuery
+	site, ok := manifest.ConnectSite()
+	if !ok {
+		return query, false
+	}
+	method, ok := manifest.SecretMethod(methodID)
+	if methods := manifest.SecretMethods(); !ok && methodID == "" && len(methods) != 0 {
+		method, ok = methods[0], true
+	}
+	if !ok || a.custodyRefuses(ctx, manifest, method) {
+		return query, false
+	}
+	query.Service, query.CredentialType = site.ID, method.CredentialType
+	return query, true
+}
+
 // postOpsCredentials 是添加服务弹框的读取入口：计数，或带 credentialId 时再核对那一份（计数加单条）。参数放请求体，不进访问日志。
 func (a *App) postOpsCredentials(c *gin.Context) {
 	actor, ok := a.mcpWebActor(c, false)
@@ -53,6 +74,7 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 	var input struct {
 		CatalogID    string `json:"catalogId"`
 		CredentialID string `json:"credentialId"`
+		MethodID     string `json:"methodId"`
 	}
 	if decodeStrictJSONBody(c, 1024, &input) != nil {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", ""))
@@ -62,17 +84,19 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", "credentialId"))
 		return
 	}
-	_, entry, err := a.opsCatalogCandidate(c.Request.Context(), input.CatalogID)
+	candidate, err := a.resolveAddonCandidate(c.Request.Context(), addonInstallInput{Name: input.CatalogID})
 	if err != nil {
 		writeOpsReply(c, nil, err)
 		return
 	}
+	query, ok := a.opsChooserQuery(c.Request.Context(), candidate.Manifest, input.MethodID)
 	chooser := a.opsCredentialChooser()
-	if chooser == nil {
+	if !ok || chooser == nil {
 		writeOpsReply(c, nil, mcpFailure("ops_credentials_unsupported", ""))
 		return
 	}
-	page, err := chooser.ListOpsCredentials(c.Request.Context(), actor, ext.OpsCredentialQuery{Service: entry.ID, ID: input.CredentialID})
+	query.ID = input.CredentialID
+	page, err := chooser.ListOpsCredentials(c.Request.Context(), actor, query)
 	if err != nil {
 		writeOpsReply(c, nil, opsChooserFailure(err))
 		return
@@ -87,8 +111,9 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 // listOpsCredentialsTool 是智能体工具 kite_list_ops_credentials：按服务分页列出可选的凭据（编号、名称、适用程度）。
 func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw json.RawMessage) (any, error) {
 	var input struct {
-		Plugin string `json:"plugin"`
-		Cursor string `json:"cursor"`
+		Plugin   string `json:"plugin"`
+		MethodID string `json:"methodId"`
+		Cursor   string `json:"cursor"`
 	}
 	if decodeActionArguments(raw, &input) != nil || len(input.Cursor) > opsCursorMaxLen {
 		return nil, mcpFailure("mcp_input_invalid", "")
@@ -104,14 +129,16 @@ func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw jso
 	if err != nil {
 		return nil, err
 	}
-	if candidate.Release.Source != "official" || candidate.Manifest.CredentialSpec("") == nil {
+	query, ok := a.opsChooserQuery(ctx, candidate.Manifest, input.MethodID)
+	if !ok {
 		return nil, mcpFailure("ops_credentials_unsupported", "plugin")
 	}
 	chooser := a.opsCredentialChooser()
 	if chooser == nil {
 		return nil, mcpFailure("ops_credentials_unsupported", "")
 	}
-	page, err := chooser.ListOpsCredentials(ctx, who.member, ext.OpsCredentialQuery{Service: candidate.Manifest.Name, Cursor: input.Cursor, Limit: opsCredentialPageSize})
+	query.Cursor, query.Limit = input.Cursor, opsCredentialPageSize
+	page, err := chooser.ListOpsCredentials(ctx, who.member, query)
 	if err != nil {
 		return nil, opsChooserFailure(err)
 	}
@@ -133,15 +160,17 @@ func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw jso
 
 // checkOpsCredentialSuggestion 核对智能体建议的凭据：scope 必须是 user；对端支持；查得到且适用。
 // 查不到、别人的、个人空间的、不适用的统一回 ops_credential_not_found。
-func (a *App) checkOpsCredentialSuggestion(ctx context.Context, member, service string, scope wire.MCPSource, credentialID string) (*wire.OpsCredentialRef, error) {
+func (a *App) checkOpsCredentialSuggestion(ctx context.Context, member string, manifest *addon.Manifest, methodID string, scope wire.MCPSource, credentialID string) (*wire.OpsCredentialRef, error) {
 	if scope != "" && scope != "user" {
 		return nil, mcpFailure("ops_credential_scope", "")
 	}
+	query, ok := a.opsChooserQuery(ctx, manifest, methodID)
 	chooser := a.opsCredentialChooser()
-	if chooser == nil {
+	if !ok || chooser == nil {
 		return nil, mcpFailure("ops_credentials_unsupported", "")
 	}
-	page, err := chooser.ListOpsCredentials(ctx, member, ext.OpsCredentialQuery{Service: service, ID: credentialID})
+	query.ID = credentialID
+	page, err := chooser.ListOpsCredentials(ctx, member, query)
 	if err != nil {
 		return nil, opsChooserFailure(err)
 	}
