@@ -54,8 +54,9 @@ func PluginTools() []Tool {
 	}
 	return []Tool{
 		tool(SearchPlugins, "tool.search_plugins.desc", map[string]any{"query": str, "category": str, "cursor": str,
-			"kind": map[string]any{"type": "string", "enum": []string{"app", "plugin"}},
-			"ext":  map[string]any{"type": "string", "pattern": `^\.[a-z0-9]{1,12}$`}}),
+			"kind":    map[string]any{"type": "string", "enum": []string{"app", "plugin"}},
+			"ext":     map[string]any{"type": "string", "pattern": `^\.[a-z0-9]{1,12}$`},
+			"refresh": map[string]any{"type": "boolean"}}),
 		tool(ListPlugins, "tool.list_plugins.desc", map[string]any{
 			"scope": scope, "scopeId": str, "manageable": map[string]any{"type": "boolean"},
 			"kind": map[string]any{"type": "string", "enum": []string{"app", "plugin", "package", "custom_tools", "custom_guide"}},

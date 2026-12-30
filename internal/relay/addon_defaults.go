@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -15,22 +16,112 @@ const addonDefaultInstallOp = "kite.default_plugin"
 
 func addonDefaultKey(name string) string { return "builtin-default:" + name }
 
-func (a *App) builtinDefaultAddons() []string {
+// builtinDefaultAddon is one built-in package installed by default when the
+// deployment has what it needs.
+type builtinDefaultAddon struct {
+	name    string
+	enabled func(*App) bool
+}
+
+// builtinDefaultAddons is the data table of built-in default applications and
+// the deployment capability each one requires. The whole table is still gated
+// on opsEnabled.
+var builtinDefaultAddons = []builtinDefaultAddon{
+	{name: "ops", enabled: func(a *App) bool { return a.opsEnabled() }},
+	{name: "action-insights", enabled: func(*App) bool { return true }},
+	{name: "debug-pages", enabled: func(a *App) bool { return a.tunnelEdge != nil && a.tunnelEdge.enabled() }},
+	{name: "cloud-computers", enabled: func(a *App) bool { return a.containerProduct.CallTool != nil }},
+}
+
+// defaultAddonNames lists the default packages for this deployment. The
+// edition-provided list stays in front of the built-in table.
+func (a *App) defaultAddonNames() []string {
+	if !a.opsEnabled() {
+		return nil
+	}
 	out := slices.Clone(a.addonDefaults)
-	if a.opsEnabled() && !slices.Contains(out, "ops") {
-		out = append(out, "ops")
+	for _, item := range builtinDefaultAddons {
+		if item.enabled(a) && !slices.Contains(out, item.name) {
+			out = append(out, item.name)
+		}
 	}
 	return out
 }
 
-func (a *App) startAddonDefaults(actor string) {
-	if actor == "" || len(a.builtinDefaultAddons()) == 0 || !a.opsEnabled() || a.addons.db == nil {
-		return
+// builtinDefaultAddons keeps the old method name available for callers that ask
+// which defaults are enabled on this deployment.
+func (a *App) builtinDefaultAddons() []string { return a.defaultAddonNames() }
+
+// appPins returns the built-in application package pins, with a test override.
+func (a *App) appPins() []addonpins.Pin {
+	if a.addonAppPinsForTest != nil {
+		return slices.Clone(a.addonAppPinsForTest)
 	}
-	defaults := a.builtinDefaultAddons()
+	return slices.Clone(addonpins.Apps)
+}
+
+// addonDirectoryNow returns the directory to use right now. Once the real
+// directory has been read it always wins; before that (no directory configured
+// or not read yet) a local directory is assembled from verified preloaded app
+// pins. The bool reports whether the result is the local directory.
+func (a *App) addonDirectoryNow() (*addon.Index, bool) {
+	if !a.opsEnabled() {
+		return nil, false
+	}
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
+	if index != nil {
+		return index, false
+	}
+	local := &addon.Index{}
+	for _, pin := range a.appPins() {
+		release, err := a.readAppPinnedRelease(pin)
+		if err != nil {
+			continue
+		}
+		local.Plugins = append(local.Plugins, release)
+		local.Builtin = append(local.Builtin, addon.Builtin{Name: release.Name})
+	}
+	if len(local.Plugins) == 0 {
+		return nil, false
+	}
+	return local, true
+}
+
+func (a *App) readAppPinnedRelease(pin addonpins.Pin) (addon.Release, error) {
+	release, err := a.readPinnedRelease(pin, "builtin")
+	if err != nil {
+		return addon.Release{}, err
+	}
+	return release, nil
+}
+
+func (a *App) localAppPin(name, version string) (addonpins.Pin, bool) {
+	for _, pin := range a.appPins() {
+		if pin.Name == name && pin.Version == version {
+			return pin, true
+		}
+	}
+	return addonpins.Pin{}, false
+}
+
+func (a *App) localAddonOrigin(release addon.Release) string {
+	if a.cfg.addonIndexURL != "" {
+		return a.cfg.addonIndexURL + "#" + release.Name
+	}
+	return addon.PackageOrigin + "/v1/packages/" + release.Name + "/" + release.Version + "/release.json"
+}
+
+func (a *App) startAddonDefaults(actor string) {
+	if actor == "" || a.addons.db == nil {
+		return
+	}
+	defaults := a.defaultAddonNames()
+	if len(defaults) == 0 {
+		return
+	}
+	index, _ := a.addonDirectoryNow()
 	if index == nil {
 		return
 	}
@@ -56,13 +147,14 @@ func (a *App) startAddonDefaults(actor string) {
 }
 
 func (a *App) installAddonDefaults(ctx context.Context, actor string) {
-	a.addons.mu.RLock()
-	index := a.addons.catalog.index
-	a.addons.mu.RUnlock()
+	if actor == "" || !a.opsEnabled() || a.addons.db == nil {
+		return
+	}
+	index, _ := a.addonDirectoryNow()
 	if index == nil {
 		return
 	}
-	defaults := a.builtinDefaultAddons()
+	defaults := a.defaultAddonNames()
 	for _, builtin := range index.Builtin {
 		if !slices.Contains(defaults, builtin.Name) {
 			continue

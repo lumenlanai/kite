@@ -291,7 +291,7 @@ func (a *App) readNotifyBackfillRelease(pin addonpins.Pin) (addon.Release, error
 	if a.addonKeysForTest != nil {
 		keys = a.addonKeysForTest
 	}
-	release, err := addon.VerifyPinnedRelease(body, signature, pin.Name, pin.Version, digest, keys)
+	release, err := addon.VerifyPinnedRelease(body, signature, pin.Name, pin.Version, digest, "official", keys)
 	if err != nil {
 		return addon.Release{}, fmt.Errorf("%w: %v", errNotifyBackfillPinFailed, err)
 	}
