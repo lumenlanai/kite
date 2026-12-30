@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { locale } from '../i18n'
 import { config } from '../api/config'
+import { useToasts } from '../composables/useToast'
 
 // 「智能体接入」页：只剩接入本身与生态入口（原 MCP 服务 / Skills 页签已并进设置 · 插件）；生态入口的地址、命令、说明页链接全部来自配置层，复制的就是屏幕上写的那一条。
 vi.mock('../api/agentAuth', async (orig) => ({ ...(await orig<typeof import('../api/agentAuth')>()), agentAPI: vi.fn(async () => ({ credentials: [] })) }))
@@ -108,6 +109,7 @@ it('手工创建走弹框：三处文案分开；结果只露头尾、复制的�
   await create()
   await click('[aria-label="复制密钥"]')
   expect(writeText).toHaveBeenLastCalledWith(KEY)
+  expect(useToasts().items.value.at(-1)?.message).toBe('已复制')
   expect(w.get('[data-testid="agent-done"]').text()).toBe('完成')
   await click('[data-testid="agent-done"]')
   expect(w.find('[data-testid="agent-dialog"]').exists()).toBe(false)
@@ -130,7 +132,9 @@ it('复制失败原地展开并选中完整密钥，手动复制后可直接关�
   for (const [id, want] of wanted.entries()) {
     await click(`[data-client="${id}"]`)
     expect(w.findAll('.aa-panel:not(.off)').map((p) => p.attributes('data-testid'))).toEqual([`agent-panel-${id}`])
+    const shown = useToasts().items.value.length
     await click(`[data-testid="agent-panel-${id}"] [data-testid="copy-btn"]`)
+    expect(useToasts().items.value.slice(shown).map((it) => it.message)).toEqual(['Copied'])
     expect(writeText).toHaveBeenLastCalledWith(want)
   }
   await w.get('[data-client="2"]').trigger('keydown', { key: 'ArrowRight' })
@@ -156,7 +160,29 @@ it('改名与撤销走弹框，确认后才调接口', async () => {
   expect(w.get('[data-testid="agent-revoke"]').text()).toContain('撤销「Demo」？')
   expect(agentAPI).not.toHaveBeenCalledWith('/credentials/c1', 'DELETE')
   await click('[data-testid="agent-revoke"] .cd-confirm')
-  expect([vi.mocked(agentAPI).mock.calls.some((c) => c[1] === 'DELETE'), w.find('.credential').exists()]).toEqual([true, false])
+  expect(vi.mocked(agentAPI).mock.calls.slice(-2).map((c) => c[1] ?? 'GET')).toEqual(['DELETE', 'GET']) // 撤销后刷新列表
+  expect(w.find('[data-testid="agent-revoke"]').exists()).toBe(false)
+  w.unmount()
+})
+
+it('授权页：选了「选择机器」后取消机器权限，可直接允许且不带机器', async () => {
+  const { agentAPI } = await import('../api/agentAuth')
+  vi.mocked(agentAPI).mockImplementation((async () => ({ name: 'Demo', scopes: ['remote.exec', 'machines.read'], createdAt: '2026-01-01T00:00:00Z', expiresAt: '2099-01-01T00:00:00Z' })) as typeof agentAPI)
+  config.mock = false
+  const { default: View } = await import('./AgentAuthView.vue')
+  const { createRouter, createMemoryHistory } = await import('vue-router')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: View }] })
+  await router.push('/agent-auth?code=K7QM-4TXR')
+  const w = mount(View, { global: { plugins: [router] } })
+  await flushPromises()
+  const allow = () => [w.get('button.primary').attributes('disabled') !== undefined, w.text().includes('至少选择一台机器')]
+  w.findComponent({ name: 'AgentGrantFields' }).vm.$emit('update:limited', true)
+  await nextTick()
+  expect(allow()).toEqual([true, true])
+  await w.get('input[value="remote.exec"]').setValue(false)
+  expect(allow()).toEqual([false, false])
+  await w.get('button.primary').trigger('click')
+  expect(agentAPI).toHaveBeenLastCalledWith('/decision', 'POST', expect.objectContaining({ decision: 'allow', machines: [] }))
   w.unmount()
 })
 

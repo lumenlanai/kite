@@ -39,8 +39,8 @@ const sentence = computed(() => t('agentAuth.sentence', { url: `${config.siteUrl
 const endpoint = computed(() => `${new URL(config.apiBase, location.origin).href.replace(/\/$/, '')}/mcp`)
 const connectCommands = computed(() => CONNECT_CLIENTS.map((entry) => buildAgentConnectCommand(entry, endpoint.value)))
 const clientTabs = computed(() => [...CONNECT_CLIENTS.map((entry) => entry.label), t('agentAuth.otherClient')])
-const incomplete = computed(() => !name.value.trim() || !scopes.value.length
-  || (limited.value && !machines.value.length && (scopes.value.includes('remote.exec') || scopes.value.includes('sessions.write'))))
+const needsMachines = computed(() => scopes.value.includes('remote.exec') || scopes.value.includes('sessions.write'))
+const incomplete = computed(() => !name.value.trim() || !scopes.value.length || (limited.value && needsMachines.value && !machines.value.length))
 // 接入发布的产品数由版本给；没有就不能授予发布的权限。
 const releases = releasesHook()
 const grantable = computed(() => grantableScopes((releases?.available() ?? 0) > 0))
@@ -66,7 +66,7 @@ function showToken(value: string) {
 async function create() {
  if (busy.value || incomplete.value) return
  busy.value = true
- try { if (config.mock) { showToken('example-for-layout-only'); return }; const result = await agentAPI<{access_token: string}>('/credentials', 'POST', { name: name.value, scopes: scopes.value, machines: limited.value ? machines.value : [], days: days.value }); showToken(result.access_token); await load() } catch { toastError(t('agentAuth.errorBody')) } finally { busy.value = false }
+ try { if (config.mock) { showToken('example-for-layout-only'); return }; const result = await agentAPI<{access_token: string}>('/credentials', 'POST', { name: name.value, scopes: scopes.value, machines: limited.value && needsMachines.value ? machines.value : [], days: days.value }); showToken(result.access_token); await load() } catch { toastError(t('agentAuth.errorBody')) } finally { busy.value = false }
 }
 // 取消、×、Esc、底部按钮都走这里：密钥还没复制过就先问一句；问的时候再按 Esc 是「返回复制」。
 function requestClose() {
@@ -76,11 +76,12 @@ function requestClose() {
  else forgetToken()
 }
 function onKeyCopied(ok: boolean) {
- if (ok) { tokenCopied.value = true; return }
+ if (ok) { tokenCopied.value = true; toastSuccess(t('common.copied')); return }
  // 复制不了：原地展开完整密钥并选中，让人手动复制。
  tokenRevealed.value = true
  void nextTick(() => { if (!keyEl.value) return; const range = document.createRange(); range.selectNodeContents(keyEl.value); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range) })
 }
+function onTextCopied(ok: boolean) { if (ok) toastSuccess(t('common.copied')) }
 function stepClient(step: number, event: KeyboardEvent) {
  client.value = (client.value + step + clientTabs.value.length) % clientTabs.value.length
  ;(event.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>(`[data-client="${client.value}"]`)?.focus()
@@ -157,9 +158,9 @@ onMounted(() => { void load(); void releases?.probe() })
       <div v-for="(label, i) in clientTabs" :key="i" class="aa-panel" :class="{ off: client !== i }" role="tabpanel" :aria-label="label" :data-testid="`agent-panel-${i}`">
        <template v-if="i === connectCommands.length">
         <p>{{ t('agentAuth.other') }}</p>
-        <div class="aa-box"><code>{{ endpoint }}</code><CopyButton :text="endpoint" :label="t('agentAuth.copyUrl')" /></div>
+        <div class="aa-box"><code>{{ endpoint }}</code><CopyButton :text="endpoint" :label="t('agentAuth.copyUrl')" @copied="onTextCopied" /></div>
        </template>
-       <div v-else class="aa-box cmd"><pre>{{ connectCommands[i] }}</pre><CopyButton :text="connectCommands[i]!" :label="t('agentAuth.copyCmd')" /></div>
+       <div v-else class="aa-box cmd"><pre>{{ connectCommands[i] }}</pre><CopyButton :text="connectCommands[i]!" :label="t('agentAuth.copyCmd')" @copied="onTextCopied" /></div>
       </div>
      </div>
     </section>

@@ -26,7 +26,7 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
   const box = (sel) => page.locator(sel).first().boundingBox()
   // 元素中心点上最上面的就是它自己：可见、没被遮住。
   const onTop = (sel) => page.locator(sel).first().evaluate((el) => { const r = el.getBoundingClientRect(); return r.bottom <= innerHeight + 0.5 && r.top >= 0 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) })
-  const noOverflow = async (where) => check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.rds-body')].every((e) => e.scrollWidth <= e.clientWidth + 1)), `${tag} ${where} 横向溢出`)
+  const noOverflow = async (where) => check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.rds-body, .agent-auth')].every((e) => e.scrollWidth <= e.clientWidth + 1)), `${tag} ${where} 横向溢出`)
   try {
     await page.goto(`${base}${size === 'phone' ? '/settings/agents?' : '/?settings=agents&'}mock=1&state=filled`)
     await page.locator(T('agent-list')).waitFor({ timeout: 60_000 })
@@ -69,11 +69,13 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }); document.addEventListener('copy', () => { window.copiedText = document.activeElement?.value }) })
     await page.locator('.aa-step:first-child .copy-btn').click()
     check(await page.evaluate(() => window.copiedText) === 'example-for-layout-only', `${tag} 弹框里兜底复制没有复制到密钥`)
+    await page.locator(T('toast')).filter({ hasText: lang === 'zh' ? '已复制' : 'Copied' }).waitFor()
+    await shot('copied')
     await page.locator(T('agent-done')).click()
     await page.locator(T('agent-dialog')).waitFor({ state: 'detached' })
     // 操作结果是浮层提示：出现前后列表各行原地不动。
     const rows = () => page.locator('.aa-item').evaluateAll((els) => JSON.stringify(els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) })))
-    const unmoved = async (what, act) => { const before = await rows(); await act(); await page.locator(T('toast')).last().waitFor(); check(before === await rows(), `${tag} ${what}提示出现后列表挪了位：${before} → ${await rows()}`) }
+    const unmoved = async (what, act) => { await page.locator(T('toast')).first().waitFor({ state: 'detached' }); const before = await rows(); await act(); await page.locator(T('toast')).last().waitFor(); check(before === await rows(), `${tag} ${what}提示出现后列表挪了位：${before} → ${await rows()}`) }
     await page.locator('.aa-acts button').first().click()
     await page.locator(`${T('agent-rename')} input`).fill('Demo 2')
     check(await onTop(T('agent-rename-save')), `${tag} 改名弹框的保存按钮被挡住`)
@@ -85,6 +87,11 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     await shot('revoke')
     await noOverflow('撤销弹框')
     await unmoved('撤销', () => page.locator(`${T('agent-revoke')} .cd-confirm`).click())
+    await page.goto(`${base}/agent-auth?mock=1`)
+    await page.locator('.decisions .primary').waitFor()
+    await shot('agent-auth')
+    check(await onTop('.decisions .primary') || size === 'desktop' && await page.locator('.decisions .primary').scrollIntoViewIfNeeded().then(() => onTop('.decisions .primary')), `${tag} 授权页「允许」按钮看不到或被遮挡`)
+    await noOverflow('授权页')
   } catch (error) {
     failures.push(`${tag} 脚本异常：${String(error.message).slice(0, 400)}`)
     await shot('error').catch(() => undefined)

@@ -11,6 +11,7 @@ const code = ref(normalizePairingCode(String(route.query.code || '')))
 const state = ref('input'), busy = ref(false), framed = ref(false)
 const request = ref<AgentRequest | null>(null)
 const scopes = ref<string[]>([]), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
+const needsMachines = computed(() => scopes.value.includes('remote.exec') || scopes.value.includes('sessions.write'))
 const now = ref(Date.now())
 const remaining = computed(() => Math.max(0, Math.ceil((Date.parse(request.value?.expiresAt || '') - now.value) / 1000)))
 const time = computed(() => `${Math.floor(remaining.value / 60)}:${String(remaining.value % 60).padStart(2, '0')}`)
@@ -27,7 +28,7 @@ async function lookup() {
 async function decide(decision: string) {
   if (busy.value || framed.value || state.value !== 'pending') return
   busy.value = true
-  try { await agentAPI('/decision', 'POST', { code: code.value, decision, scopes: scopes.value, machines: limited.value ? machines.value : [], days: days.value }); state.value = decision === 'allow' ? 'allowed' : 'denied' } catch (e) { fail(e) } finally { busy.value = false }
+  try { await agentAPI('/decision', 'POST', { code: code.value, decision, scopes: scopes.value, machines: limited.value && needsMachines.value ? machines.value : [], days: days.value }); state.value = decision === 'allow' ? 'allowed' : 'denied' } catch (e) { fail(e) } finally { busy.value = false }
 }
 onMounted(() => {
   try { framed.value = window.top !== window.self } catch { framed.value = true }
@@ -49,8 +50,8 @@ onMounted(() => {
       <p :class="{ urgent: remaining < 60 }">{{ t('agentAuth.time') }}　{{ t('agentAuth.remaining', { minutes, time }) }}</p>
       <AgentGrantFields v-model:scopes="scopes" v-model:machines="machines" v-model:days="days" v-model:limited="limited" :requested="request.scopes" />
       <p class="warning">{{ t('agentAuth.warning') }}</p>
-      <p v-if="!scopes.length">{{ t('agentAuth.minimum') }}</p><p v-if="limited && !machines.length">{{ t('agentAuth.selectMachine') }}</p>
-      <div class="decisions"><button :disabled="busy" @click="decide('deny')">{{ t('agentAuth.deny') }}</button><button class="primary" :disabled="busy || !scopes.length || (limited && !machines.length)" @click="decide('allow')">{{ busy ? t('agentAuth.loading') : t('agentAuth.allow') }}</button></div>
+      <p v-if="!scopes.length">{{ t('agentAuth.minimum') }}</p><p v-if="limited && needsMachines && !machines.length">{{ t('agentAuth.selectMachine') }}</p>
+      <div class="decisions"><button :disabled="busy" @click="decide('deny')">{{ t('agentAuth.deny') }}</button><button class="primary" :disabled="busy || !scopes.length || (limited && needsMachines && !machines.length)" @click="decide('allow')">{{ busy ? t('agentAuth.loading') : t('agentAuth.allow') }}</button></div>
       <p>{{ t('agentAuth.delivery') }}</p><RouterLink to="/settings/agents">{{ t('agentAuth.revokeHint') }}</RouterLink>
     </template>
     <template v-else-if="state === 'input' && !framed"><h1>{{ t('agentAuth.input') }}</h1><p>{{ t('agentAuth.inputBody') }}</p><form @submit.prevent="lookup"><input :value="code" :aria-label="t('agentAuth.input')" autocomplete="off" @input="code = normalizePairingCode(($event.target as HTMLInputElement).value)"><button>{{ t('agentAuth.continue') }}</button></form></template>
