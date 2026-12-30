@@ -84,6 +84,15 @@ func (a *App) lookupConsent(ctx context.Context, c agentCredential, kind string,
 			result["replayed"] = true
 			return id, result, nil
 		}
+		if c.App != nil {
+			// An application request key names one card. Terminal outcomes such as
+			// declined, withdrawn or expired stay on that card instead of issuing a
+			// new one; a different request with the same key is refused above.
+			markToolReplay(ctx, d.CreatedAt)
+			result := consentToolResult(d, ap, nil)
+			result["replayed"] = true
+			return id, result, nil
+		}
 	}
 }
 
@@ -162,7 +171,7 @@ func (a *App) checkApprovalInitiator(ctx context.Context, ap actionApproval) err
 		}
 		allowed, err := a.appPermissionAllowed(ctx, ap.Owner, app.InstallID, app.Permission)
 		if err != nil {
-			return err
+			return errors.New("storage_unavailable")
 		}
 		if !allowed {
 			return addonProblem{Code: wire.AppErrPermissionRequired, Permission: app.Permission}
@@ -191,6 +200,9 @@ func (a *App) checkApprovalInitiator(ctx context.Context, ap actionApproval) err
 
 func (a *App) createConsent(ctx context.Context, c agentCredential, id string, input consentInput, ap actionApproval,
 	frozen, preview any, question, detail string) (any, error) {
+	if marked, _ := ctx.Value(appActionExecutionKey{}).(bool); marked {
+		return nil, errors.New("preview_stale")
+	}
 	host, _ := a.sessions.Get(callerSessionOf(c))
 	ap.Payload.Fingerprint = input.Fingerprint
 	if ap.Payload.Initiator == nil {

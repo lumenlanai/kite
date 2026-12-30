@@ -597,7 +597,6 @@ type App struct {
 	hostedTerms    hostedTerminalState
 	mcp            *mcpRuntime
 	flow           flowState // release flows and test environments
-	appNews        appNews   // application change notices
 	addonRuntime
 	addonFileHandoffs addonFileHandoffStore
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id

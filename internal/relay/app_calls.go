@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,7 +195,7 @@ func (a *App) expandAppUses(ctx context.Context, actor string, install addonInst
 			}
 		}
 	}
-	// Every application reaches these, and callToolAs alone judges them.
+	// Every application reaches these; runAppCoreCall judges them.
 	for _, permission := range appPermissionTable {
 		for _, name := range permission.tools {
 			out[name] = appToolTarget{core: true}
@@ -642,21 +643,21 @@ func appActionSubjectText(variant, subject string) string {
 	switch {
 	case strings.HasPrefix(variant, "container_"):
 		if subject != "" {
-			return "云电脑「" + subject + "」"
+			return agenttext.T(agenttext.ZH, "approval.subject.container", agenttext.P{"name": subject})
 		}
-		return "一台云电脑"
+		return agenttext.T(agenttext.ZH, "approval.subject.container_any", nil)
 	case strings.HasPrefix(variant, "debug_"):
 		if subject != "" {
-			return "调试页「" + subject + "」"
+			return agenttext.T(agenttext.ZH, "approval.subject.debug", agenttext.P{"name": subject})
 		}
-		return "一个调试页"
+		return agenttext.T(agenttext.ZH, "approval.subject.debug_any", nil)
 	case variant == appActionDispatchPolicy || strings.HasPrefix(variant, "rule_"):
 		return ""
 	default:
 		if subject != "" {
-			return "会话「" + subject + "」"
+			return agenttext.T(agenttext.ZH, "approval.subject.action", agenttext.P{"name": subject})
 		}
-		return "这个会话"
+		return agenttext.T(agenttext.ZH, "approval.subject.action_any", nil)
 	}
 }
 
@@ -672,6 +673,30 @@ func (a *App) auditAppWrite(actor string, app *appIdentity, tool, permission str
 		"appInstallId": app.installID, "app": app.name, "permission": permission, "class": string(class),
 	})
 	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: AuditAppWrite, Actor: actor, Target: tool, Result: result, Detail: string(detail)})
+}
+
+// auditAppWriteDenied records a refused call to a recognised write tool (for
+// example while its install is disabled or the caller is rate limited).
+func (a *App) auditAppWriteDenied(actor string, app *appIdentity, manifest *addon.Manifest, tool string) {
+	if app == nil {
+		return
+	}
+	permissions := appToolPermissions(tool)
+	class, write := appToolWriteClassOf(tool)
+	if len(permissions) == 0 || !write {
+		return
+	}
+	permission := permissions[0]
+	if manifest != nil {
+		asked := askedPermissions(manifest)
+		for _, candidate := range permissions {
+			if slices.Contains(asked, candidate) {
+				permission = candidate
+				break
+			}
+		}
+	}
+	a.auditAppWrite(actor, app, tool, permission, class, "denied")
 }
 
 func (a *App) auditApprovalAppWrite(ap actionApproval, outcome actionApprovalOutcome) {
@@ -778,6 +803,17 @@ func appToolDoneReply(result any) wire.AppCallReply {
 // allowed; when none is allowed it returns the first declared one so the
 // permission check reports app_permission_required. A tool the application
 // never declared is refused as undeclared and audited.
+func appPermissionPriority(permission string) int {
+	switch {
+	case permission == "action_files":
+		return 0
+	case permission == "action_insights" || appManagePermission(permission):
+		return 2
+	default:
+		return 1
+	}
+}
+
 func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, tool string) (string, error) {
 	if app == nil {
 		return "", addonProblem{Code: wire.AppErrToolUndeclared}
@@ -803,7 +839,11 @@ func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdent
 		a.auditAppUndeclared(actor, app, tool, app.view)
 		return "", addonProblem{Code: wire.AppErrToolUndeclared}
 	}
-	for _, permission := range declared {
+	ordered := slices.Clone(declared)
+	slices.SortStableFunc(ordered, func(left, right string) int {
+		return cmp.Compare(appPermissionPriority(right), appPermissionPriority(left))
+	})
+	for _, permission := range ordered {
 		allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
 		if err != nil {
 			return "", err
@@ -859,23 +899,6 @@ func (a *App) callAppBoundTool(ctx context.Context, actor string, app *appIdenti
 	}
 }
 
-func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
-	if permissions := appToolPermissions(name); len(permissions) > 0 && app != nil {
-		permission, err := a.appCallPermission(ctx, actor, app, name)
-		if err != nil {
-			return nil, err
-		}
-		if appManagePermission(permission) {
-			if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
-				return nil, err
-			}
-			return a.callAppUserRead(ctx, actor, app, permission, name, raw)
-		}
-		return a.callAppBoundTool(ctx, actor, app, permission, name, raw)
-	}
-	return a.callAppBoundTool(ctx, actor, app, "", name, raw)
-}
-
 func (a *App) callAppUserRead(ctx context.Context, actor string, app *appIdentity, permission, name string, raw json.RawMessage) (any, error) {
 	title := a.appBridgeTitle(ctx, actor, app)
 	cred, ctx := a.appWriteCaller(ctx, actor, app, permission, title, appIsThirdParty(app.source), false)
@@ -890,12 +913,43 @@ func (a *App) callAppWriteRun(ctx context.Context, actor string, app *appIdentit
 	return entry.run(a, ctx, call)
 }
 
+// appActionPriorReply returns the answer for an application card that already
+// exists under the same install and request key. It runs before reading the
+// current object or deciding whether a card is needed, so an object deleted by
+// an approved call still replays its original outcome.
+func (a *App) appActionPriorReply(ctx context.Context, actor string, app *appIdentity, permission, title string, call appWriteCall, class appWriteClass) (wire.AppCallReply, bool) {
+	cred := a.appBridgeCredential(ctx, actor, app, permission, title, appIsThirdParty(app.source), false)
+	fingerprint := digest.JSON([]string{call.tool, string(call.args)})
+	id := approvalDecisionID(actor, cred.ID, approvalAppAction+":"+call.key)
+	existing, found, err := a.actionGrants.getApproval(ctx, id)
+	if err != nil {
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(errors.New("request_unavailable")), true
+	}
+	if !found {
+		return wire.AppCallReply{}, false
+	}
+	if existing.Owner != actor || existing.Kind != approvalAppAction || existing.Payload.Fingerprint != fingerprint ||
+		existing.Payload.App == nil || existing.Payload.App.InstallID != app.installID || existing.Payload.App.Tool != call.tool {
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(errors.New("idempotency_key_reused")), true
+	}
+	d, ok, derr := a.decisions.GetDecision(ctx, actor, id)
+	if derr != nil || !ok {
+		return appFailureReply(errors.New("request_unavailable")), true
+	}
+	return a.appApprovalReply(d, existing), true
+}
+
 func (a *App) appActionCardReply(ctx context.Context, actor string, app *appIdentity, permission, title string, thirdParty bool, entry appWrite, call appWriteCall, class appWriteClass) wire.AppCallReply {
 	if entry.card == nil {
 		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
 		return appFailureReply(errors.New("request_unavailable"))
 	}
 	cred, cardCtx := a.appWriteCaller(ctx, actor, app, permission, title, thirdParty, false)
+	if reply, found := a.appActionPriorReply(ctx, actor, app, permission, title, call, class); found {
+		return reply
+	}
 	face, err := entry.card(a, cardCtx, call)
 	if err != nil {
 		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
@@ -903,21 +957,6 @@ func (a *App) appActionCardReply(ctx context.Context, actor string, app *appIden
 	}
 	fingerprint := digest.JSON([]string{call.tool, string(call.args)})
 	id := approvalDecisionID(actor, cred.ID, approvalAppAction+":"+call.key)
-	if existing, found, err := a.actionGrants.getApproval(ctx, id); err != nil {
-		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
-		return appFailureReply(errors.New("request_unavailable"))
-	} else if found {
-		if existing.Owner != actor || existing.Kind != approvalAppAction || existing.Payload.Fingerprint != fingerprint ||
-			existing.Payload.App == nil || existing.Payload.App.InstallID != app.installID || existing.Payload.App.Tool != call.tool {
-			a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
-			return appFailureReply(errors.New("idempotency_key_reused"))
-		}
-		d, ok, derr := a.decisions.GetDecision(ctx, actor, id)
-		if derr != nil || !ok {
-			return appFailureReply(errors.New("request_unavailable"))
-		}
-		return a.appApprovalReply(d, existing)
-	}
 	ap := actionApproval{Kind: approvalAppAction, Payload: actionApprovalPayload{
 		Kind: approvalAppAction, Subject: face.Subject, Variant: face.Variant, Facts: face.Facts, Irreversible: face.Irreversible,
 	}}
@@ -927,6 +966,7 @@ func (a *App) appActionCardReply(ctx context.Context, actor string, app *appIden
 		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
 		return appFailureReply(err)
 	}
+	a.auditAppWrite(actor, app, call.tool, permission, class, "pending")
 	d, found, err := a.decisions.GetDecision(ctx, actor, id)
 	if err != nil || !found {
 		return appFailureReply(errors.New("request_unavailable"))
@@ -938,7 +978,6 @@ func (a *App) appActionCardReply(ctx context.Context, actor string, app *appIden
 	if d.Status != decisionPending {
 		return a.appApprovalReply(d, got)
 	}
-	a.auditAppWrite(actor, app, call.tool, permission, class, "pending")
 	return appNeedsConfirmationReply(id)
 }
 
@@ -968,6 +1007,11 @@ func (a *App) runAppWrite(ctx context.Context, actor string, app *appIdentity, p
 	case appWriteCard:
 		return a.appActionCardReply(ctx, actor, app, permission, title, thirdParty, entry, call, class)
 	case appWriteOwnCard:
+		if thirdParty {
+			if reply, found := a.appActionPriorReply(ctx, actor, app, permission, title, call, class); found {
+				return reply
+			}
+		}
 		result, err := a.callAppWriteRun(ctx, actor, app, permission, title, thirdParty, entry, call, thirdParty)
 		if errors.Is(err, errAppMustAsk) && thirdParty {
 			return a.appActionCardReply(ctx, actor, app, permission, title, thirdParty, entry, call, class)
@@ -977,6 +1021,14 @@ func (a *App) runAppWrite(ctx context.Context, actor string, app *appIdentity, p
 			return appFailureReply(err)
 		}
 		if id, ok := appOwnCardDecisionID(result); ok {
+			d, found, derr := a.decisions.GetDecision(ctx, actor, id)
+			ap, hasApproval := a.approvalOf(id)
+			if derr != nil || !found || !hasApproval {
+				return appFailureReply(errors.New("request_unavailable"))
+			}
+			if d.Status != decisionPending || ap.Outcome != nil {
+				return a.appApprovalReply(d, ap)
+			}
 			a.auditAppWrite(actor, app, call.tool, permission, class, "pending")
 			return appNeedsConfirmationReply(id)
 		}

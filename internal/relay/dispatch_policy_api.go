@@ -95,7 +95,7 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 		return dispatchPolicyRecord{}, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditDispatchPolicy, Actor: owner, Result: "ok",
-		Detail: fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next, nil)))})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next, nil))))})
 	return rec, nil
 }
 

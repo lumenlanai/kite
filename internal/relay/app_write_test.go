@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -147,6 +148,13 @@ func TestAppWriteArbitration(t *testing.T) {
 	web := relaytestHTTP(router, token)
 	var probe appWriteProbe
 
+	// The write table must give every real write tool except own_ask a card face.
+	for tool, entry := range appWriteTable {
+		if entry.class != appWriteOwnAsk {
+			mcpCheck.True(t, entry.card != nil, "missing card face for %s", tool)
+		}
+	}
+
 	setAppWriteFixture(t, sessiontools.UpdateDispatchPolicy, appWrite{
 		class: appWriteDirect,
 		run: func(a *App, ctx context.Context, call appWriteCall) (any, error) {
@@ -189,13 +197,6 @@ func TestAppWriteArbitration(t *testing.T) {
 			return map[string]any{"status": "needs_user_decision", "decisionId": "av_retro_b2"}, nil
 		},
 	})
-
-	// The write table must give every write tool except own_ask a card face.
-	for tool, entry := range appWriteTable {
-		if entry.class != appWriteOwnAsk {
-			mcpCheck.True(t, entry.card != nil, "missing card face for %s", tool)
-		}
-	}
 
 	signed := installWriteTestApp(t, app, router, token, "b2signed", "official", "dispatch_policy_manage")
 	undeclared := installWriteTestApp(t, app, router, token, "b2undecl", "official")
@@ -277,8 +278,37 @@ func TestAppWriteArbitration(t *testing.T) {
 	}
 	mcpCheck.True(t, foundOK, "%+v", audits)
 
-	// A third-party direct write becomes an application card, with the fixed
-	// third-party row first, and does not write before approval.
+	// A recognised write refused because the install is disabled is audited as
+	// denied; so is one refused by the rate limit. Neither leaks the arguments.
+	_, err = app.setAddonState(t.Context(), actor, signed, "disabled", nil)
+	mcpCheck.NoError(t, err)
+	disabledWrite := postAppWrite(t, web, signed, sessiontools.UpdateDispatchPolicy, "audit-disabled", args)
+	mcpCheck.Equal(t, wire.AppErrUnavailable, disabledWrite.Code)
+	_, err = app.setAddonState(t.Context(), actor, signed, "active", nil)
+	mcpCheck.NoError(t, err)
+	app.appCallRate.mu.Lock()
+	priorWindows := app.appCallRate.windows
+	app.appCallRate.windows = map[string]appRateWindow{signed: {start: time.Now(), count: appCallsPerInstall}}
+	app.appCallRate.mu.Unlock()
+	limited := postAppWrite(t, web, signed, sessiontools.UpdateDispatchPolicy, "audit-limited", args)
+	mcpCheck.Equal(t, wire.AppErrRateLimited, limited.Code)
+	app.appCallRate.mu.Lock()
+	app.appCallRate.windows = priorWindows
+	app.appCallRate.mu.Unlock()
+	deniedAudits := app.audit.Query(AuditQuery{Kind: AuditAppWrite, Actor: actor, Target: sessiontools.UpdateDispatchPolicy, Limit: 100})
+	foundDenied := 0
+	for _, entry := range deniedAudits {
+		mcpCheck.NotContains(t, entry.Detail, "b2-secret-arg-value")
+		if entry.Result == "denied" && strings.Contains(entry.Detail, signed) &&
+			strings.Contains(entry.Detail, "dispatch_policy_manage") && strings.Contains(entry.Detail, "direct") {
+			foundDenied++
+		}
+	}
+	mcpCheck.True(t, foundDenied >= 2, "%+v", deniedAudits)
+
+	// A third-party direct write becomes an application card and does not write
+	// before approval. The frontend prepends the fixed "third-party app" row from
+	// approval.app.thirdParty, so the backend keeps only the card's own facts.
 	third := installWriteTestApp(t, app, router, token, "b2third", "third_party", "dispatch_policy_manage")
 	chooseWritePermission(t, router, token, third, gin.H{"dispatch_policy_manage": "allow"})
 	thirdReply := postAppWrite(t, web, third, sessiontools.UpdateDispatchPolicy, "third-direct", args)
@@ -297,6 +327,17 @@ func TestAppWriteArbitration(t *testing.T) {
 	mcpCheck.Equal(t, appActionDispatchPolicy, ap.Payload.Variant)
 	mcpCheck.True(t, len(ap.Payload.Facts) == 1)
 	mcpCheck.Equal(t, "warn", ap.Payload.Facts[0].Tone)
+	// Creating the application card records a pending app.write audit.
+	pendingAudits := app.audit.Query(AuditQuery{Kind: AuditAppWrite, Actor: actor, Target: sessiontools.UpdateDispatchPolicy, Limit: 100})
+	foundPending := false
+	for _, entry := range pendingAudits {
+		mcpCheck.NotContains(t, entry.Detail, "b2-secret-arg-value")
+		if entry.Result == "pending" && strings.Contains(entry.Detail, third) &&
+			strings.Contains(entry.Detail, "dispatch_policy_manage") && strings.Contains(entry.Detail, "direct") {
+			foundPending = true
+		}
+	}
+	mcpCheck.True(t, foundPending, "%+v", pendingAudits)
 	decision, found, err := app.decisions.GetDecision(t.Context(), actor, thirdReply.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.True(t, found)
@@ -318,6 +359,25 @@ func TestAppWriteArbitration(t *testing.T) {
 	chooseWritePermission(t, router, token, multi, gin.H{"debug_manage": "deny", "container_manage": "deny"})
 	deniedMulti := postAppWrite(t, web, multi, "kite_list_machines", "multi-both-denied", gin.H{})
 	mcpCheck.Equal(t, wire.AppErrPermissionRequired, deniedMulti.Code)
+
+	// A tool opened by both the narrow linked-action permission and a wider one
+	// prefers the wider permission; the narrow one is used only when it is the
+	// remaining allowed choice.
+	wide := installWriteTestApp(t, app, router, token, "b2wide", "official", "action_files", "action_insights", "action_files_manage")
+	chooseWritePermission(t, router, token, wide, gin.H{"action_files": "allow", "action_insights": "allow", "action_files_manage": "allow"})
+	wideInstall, err := app.addons.getInstall(t.Context(), wide)
+	mcpCheck.NoError(t, err)
+	gotPerm, err := app.appCallPermission(t.Context(), actor, appIdentityOf(wideInstall), sessiontools.ListActionFiles)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "action_insights", gotPerm)
+	chooseWritePermission(t, router, token, wide, gin.H{"action_insights": "deny"})
+	gotPerm, err = app.appCallPermission(t.Context(), actor, appIdentityOf(wideInstall), sessiontools.ListActionFiles)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "action_files_manage", gotPerm)
+	chooseWritePermission(t, router, token, wide, gin.H{"action_files_manage": "deny"})
+	gotPerm, err = app.appCallPermission(t.Context(), actor, appIdentityOf(wideInstall), sessiontools.ListActionFiles)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "action_files", gotPerm)
 
 	// A third-party own_card tool stops before writing and the bridge sends an
 	// application card instead.
@@ -355,18 +415,62 @@ func TestAppWriteArbitration(t *testing.T) {
 func TestAppActionCardRunsOnce(t *testing.T) {
 	app, router, _ := setupMCP(t)
 	const token, actor = "b2card", "user-b2card"
+	ctx := t.Context()
 	web := relaytestHTTP(router, token)
+	if app.actionGrants.db != nil {
+		_, err := app.actionGrants.db.ExecContext(ctx, `DELETE FROM account_action_defaults WHERE owner=?`, actor)
+		mcpCheck.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = app.actionGrants.db.ExecContext(context.Background(), `DELETE FROM account_action_defaults WHERE owner=?`, actor)
+		})
+	}
+
+	countAudit := func(kind AuditKind, target, result, needle string) int {
+		n := 0
+		for _, entry := range app.audit.Query(AuditQuery{Kind: kind, Actor: actor, Target: target, Limit: 200}) {
+			if entry.Result == result && (needle == "" || strings.Contains(entry.Detail, needle)) {
+				n++
+			}
+		}
+		return n
+	}
+	decisionCounts := func() (total, pending int) {
+		all, err := app.decisions.ListDecisions(ctx, actor, false, 200)
+		mcpCheck.NoError(t, err)
+		waiting, err := app.decisions.ListDecisions(ctx, actor, true, 200)
+		mcpCheck.NoError(t, err)
+		return len(all), len(waiting)
+	}
+
 	var mu sync.Mutex
 	stopRuns := 0
+	stopGone := false
+	stopBlock := false
+	stopStarted := make(chan struct{}, 4)
+	stopRelease := make(chan struct{})
 	setAppWriteFixture(t, "kite_stop_container", appWrite{
 		class: appWriteCard,
 		run: func(a *App, ctx context.Context, call appWriteCall) (any, error) {
 			mu.Lock()
 			stopRuns++
+			block, started, release := stopBlock, stopStarted, stopRelease
 			mu.Unlock()
+			if block {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+			}
 			return map[string]any{"status": "stopped"}, nil
 		},
 		card: func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
+			mu.Lock()
+			gone := stopGone
+			mu.Unlock()
+			if gone {
+				return appCardFace{}, errors.New("not_found")
+			}
 			return appCardFace{
 				Variant: appActionContainerStop, Subject: "Box",
 				Facts:        []ext.DecisionApprovalFact{{Code: "interrupt", Params: map[string]string{"n": "1"}, Tone: "warn"}},
@@ -375,61 +479,82 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 		},
 	})
 
-	// A tool's own consent card (the same createConsent path an action end uses).
+	// A tool's own consent card through the real action end tool.
 	setAppWriteFixture(t, sessiontools.EndAction, appWrite{
 		class: appWriteOwnCard,
 		run: func(a *App, ctx context.Context, call appWriteCall) (any, error) {
 			cred, _ := ctx.Value(sessionToolAgentKey{}).(agentCredential)
-			if cred.App != nil && cred.App.AskFirst {
-				return nil, errAppMustAsk
-			}
-			keyed := appWriteArgsWithKey(call.args, call.key)
-			input, err := a.consentToolInput(ctx, cred, call.tool, keyed)
-			if err != nil {
-				return nil, err
-			}
-			id, replay, err := a.lookupConsent(ctx, cred, approvalDefaultsWiden, input)
-			if err != nil || replay != nil {
-				return replay, err
-			}
-			cur, err := a.actionGrants.getDefaults(ctx, call.actor)
-			if err != nil {
-				return nil, err
-			}
-			mode := actionApprovalAuto
-			if cur.ApprovalMode == actionApprovalAuto {
-				mode = actionApprovalAsk
-			}
-			ap := actionApproval{Kind: approvalDefaultsWiden, Payload: actionApprovalPayload{
-				Kind: approvalDefaultsWiden, Max: cur.MaxConcurrent, DefaultsRevision: &cur.Revision, Mode: mode,
-			}}
-			return a.createConsent(ctx, cred, id, input, ap, nil, map[string]any{"defaults": cur},
-				approvalAsk(approvalDefaultsWiden, "", nil), "")
+			return a.agentEndActionTool(ctx, cred, call.args)
 		},
 		card: func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
 			return appCardFace{Variant: appActionActionLimits, Subject: "OwnCard"}, nil
 		},
 	})
 
+	// A real defaults write checks that its business audit names the installation.
+	setAppWriteFixture(t, sessiontools.SetActionDefaults, appWrite{
+		class: appWriteOwnCard,
+		run: func(a *App, ctx context.Context, call appWriteCall) (any, error) {
+			cred, _ := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+			return a.agentSetActionDefaults(ctx, cred, call.args)
+		},
+		card: func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
+			return appCardFace{Variant: appActionActionLimits, Subject: "Defaults"}, nil
+		},
+	})
+
 	// Third-party own_card: AskFirst stops before writing; after approval the
 	// same tool runs without AskFirst; if it now needs its own card the outcome
-	// is failed + preview_stale.
+	// is failed + preview_stale and no orphan card is stored. The switches also
+	// cover a tool-created own card, state changes after approval and declined replay.
 	var mixMu sync.Mutex
 	mixNeedOwn := false
+	mixConflict := false
+	mixCreateOwn := false
 	mixRuns := 0
+	mixCalls := 0
+	var mixStaleErr error
 	setAppWriteFixture(t, sessiontools.SetActionConcurrency, appWrite{
 		class: appWriteOwnCard,
 		run: func(a *App, ctx context.Context, call appWriteCall) (any, error) {
 			cred, _ := ctx.Value(sessionToolAgentKey{}).(agentCredential)
-			if cred.App != nil && cred.App.AskFirst {
+			mixMu.Lock()
+			mixCalls++
+			conflict, needOwn, createOwn := mixConflict, mixNeedOwn, mixCreateOwn
+			mixMu.Unlock()
+			if conflict {
+				return nil, errors.New("conflict")
+			}
+			if cred.App != nil && cred.App.AskFirst && !createOwn {
 				return nil, errAppMustAsk
 			}
-			mixMu.Lock()
-			defer mixMu.Unlock()
-			if mixNeedOwn {
-				return map[string]any{"status": "user_decision_required", "decisionId": "ap_stale_own"}, nil
+			if createOwn || needOwn {
+				keyed := appWriteArgsWithKey(call.args, call.key)
+				input, err := a.consentToolInput(ctx, cred, call.tool, keyed)
+				if err != nil {
+					return nil, err
+				}
+				id, replay, err := a.lookupConsent(ctx, cred, approvalRaiseLimit, input)
+				if err != nil || replay != nil {
+					return replay, err
+				}
+				ap := actionApproval{Kind: approvalRaiseLimit, Payload: actionApprovalPayload{
+					Kind: approvalRaiseLimit, From: 1, To: 2, Max: 1,
+				}}
+				result, err := a.createConsent(ctx, cred, id, input, ap, nil, map[string]any{"from": 1, "to": 2}, approvalAsk(approvalRaiseLimit, "", nil), "")
+				if err != nil {
+					if needOwn {
+						mixMu.Lock()
+						mixStaleErr = err
+						mixMu.Unlock()
+					}
+					return nil, err
+				}
+				return result, nil
 			}
+			mixMu.Lock()
 			mixRuns++
+			mixMu.Unlock()
 			return map[string]any{"status": "applied"}, nil
 		},
 		card: func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
@@ -449,6 +574,21 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 	}
 	chooseWritePermission(t, router, token, ownApp, gin.H{"action_manage": "allow"})
 	chooseWritePermission(t, router, token, mixApp, gin.H{"action_manage": "allow"})
+
+	// A real defaults write through the application bridge records via=app and
+	// the install id in the business audit.
+	defaultsReply := postAppWrite(t, web, ownApp, sessiontools.SetActionDefaults, "defaults-tighten",
+		gin.H{"expectedRevision": 0, "maxConcurrent": 5})
+	mcpCheck.Equal(t, "done", defaultsReply.Status, defaultsReply.Code)
+	mcpCheck.Contains(t, string(defaultsReply.Result), "updated")
+	defaultsAudits := app.audit.Query(AuditQuery{Kind: AuditActionGrant, Actor: actor, Result: "defaults_set", Limit: 20})
+	foundDefaultsSource := false
+	for _, entry := range defaultsAudits {
+		if strings.Contains(entry.Detail, "via=app install="+ownApp) && strings.Contains(entry.Detail, "by=agent:user:"+actor) {
+			foundDefaultsSource = true
+		}
+	}
+	mcpCheck.True(t, foundDefaultsSource, "%+v", defaultsAudits)
 
 	stopArgs := gin.H{"containerId": "box-1"}
 	first := postAppWrite(t, web, cardA, "kite_stop_container", "run-once", stopArgs)
@@ -510,7 +650,6 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 
 	startedReply := postAppWrite(t, web, cardA, "kite_stop_container", "started-map", stopArgs)
 	mcpCheck.Equal(t, "needs_confirmation", startedReply.Status)
-	ctx := t.Context()
 	_, _, err := app.decisions.ResolveDecision(ctx, actor, startedReply.CallID, decisionAnswered, "approval.approve", decisionByUser, "web", time.Now())
 	mcpCheck.NoError(t, err)
 	settled, err := app.actionGrants.settleApproval(ctx, startedReply.CallID, actionApprovalOutcome{
@@ -531,10 +670,14 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 	// Unknown, expired and in-progress outcomes have their own stable codes.
 	unknownReply := postAppWrite(t, web, cardA, "kite_stop_container", "unknown-map", stopArgs)
 	mcpCheck.Equal(t, "needs_confirmation", unknownReply.Status)
-	_, err = app.actionGrants.settleApproval(ctx, unknownReply.CallID, actionApprovalOutcome{Status: "unknown", At: time.Now().UTC()})
+	unknownDecision, found, err := app.decisions.GetDecision(ctx, actor, unknownReply.CallID)
 	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	unknownAP := appCardFaceOfVariant(t, app, unknownReply.CallID)
+	app.finishApprovalOutcome(ctx, unknownDecision, unknownAP, actionApprovalOutcome{Status: "unknown", At: time.Now().UTC()}, false)
 	_, unknownGot := appGetCall(t, web, cardA, unknownReply.CallID)
 	mcpCheck.Equal(t, wire.AppErrCallUnknown, unknownGot.Code)
+	mcpCheck.True(t, countAudit(AuditAppWrite, "kite_stop_container", "unknown", cardA) > 0)
 
 	expiredReply := postAppWrite(t, web, cardA, "kite_stop_container", "expired-map", stopArgs)
 	mcpCheck.Equal(t, "needs_confirmation", expiredReply.Status)
@@ -597,62 +740,241 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 	})
 
 	t.Run("tool own card rechecks", func(t *testing.T) {
-		// Tool-own-card pre-execution recheck: permission revoked before approval.
-		beforeDefaults, err := app.actionGrants.getDefaults(ctx, actor)
-		mcpCheck.NoError(t, err)
-		ownRevoke := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-revoke", gin.H{"actionId": "tk_fixture"})
+		const endTaskID = "tk_b2_end_fixture"
+		now := time.Now().UTC()
+		mcpCheck.NoError(t, app.tasks.CreateTask(ctx, AgentTask{
+			ID: endTaskID, Owner: actor, Title: "B2 action end", State: actionStateActive, CreatedAt: now, UpdatedAt: now,
+		}))
+		endArgs := gin.H{"actionId": endTaskID}
+
+		// Permission revoked before approval: the real action_end card fails and
+		// the action is still active.
+		ownRevoke := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-revoke", endArgs)
 		mcpCheck.Equal(t, "needs_confirmation", ownRevoke.Status, ownRevoke.Code)
 		ownRevokeAP := appCardFaceOfVariant(t, app, ownRevoke.CallID)
-		mcpCheck.Equal(t, approvalDefaultsWiden, ownRevokeAP.Kind)
-		mcpCheck.True(t, ownRevokeAP.Payload.App != nil && ownRevokeAP.Payload.App.InstallID == ownApp)
+		mcpCheck.Equal(t, approvalActionEnd, ownRevokeAP.Kind)
+		mcpCheck.True(t, ownRevokeAP.Payload.App != nil && ownRevokeAP.Payload.App.InstallID == ownApp &&
+			ownRevokeAP.Payload.App.Permission == "action_manage" && ownRevokeAP.Payload.App.Tool == sessiontools.EndAction)
+		frozenRevoke, err := decodeFrozenApproval[frozenActionEnd](ownRevokeAP)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, endTaskID, frozenRevoke.Spec.TaskID)
 		chooseWritePermission(t, router, token, ownApp, gin.H{"action_manage": "deny"})
 		mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, ownRevoke.CallID, "approval.approve"))
 		ownRevokeAP = appCardFaceOfVariant(t, app, ownRevoke.CallID)
 		mcpCheck.True(t, ownRevokeAP.Outcome != nil)
 		mcpCheck.Equal(t, "failed", ownRevokeAP.Outcome.Status)
 		mcpCheck.Equal(t, wire.AppErrPermissionRequired, ownRevokeAP.Outcome.Code)
-		afterRevoke, err := app.actionGrants.getDefaults(ctx, actor)
+		endTask, found, err := app.tasks.GetTask(ctx, endTaskID)
 		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, beforeDefaults.ApprovalMode, afterRevoke.ApprovalMode)
-		mcpCheck.Equal(t, beforeDefaults.Revision, afterRevoke.Revision)
+		mcpCheck.True(t, found && endTask.EndedAt == nil)
 		_, ownRevokeGot := appGetCall(t, web, ownApp, ownRevoke.CallID)
 		mcpCheck.Equal(t, wire.AppErrPermissionRequired, ownRevokeGot.Code)
 		chooseWritePermission(t, router, token, ownApp, gin.H{"action_manage": "allow"})
 
-		// Tool-own-card pre-execution recheck: install disabled before approval.
-		ownDisable := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-disable", gin.H{"actionId": "tk_fixture"})
+		// Install disabled before approval: same failure with app_unavailable.
+		ownDisable := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-disable", endArgs)
 		mcpCheck.Equal(t, "needs_confirmation", ownDisable.Status, ownDisable.Code)
+		ownDisableAP := appCardFaceOfVariant(t, app, ownDisable.CallID)
+		mcpCheck.Equal(t, approvalActionEnd, ownDisableAP.Kind)
 		_, err = app.setAddonState(ctx, actor, ownApp, "disabled", nil)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, ownDisable.CallID, "approval.approve"))
-		ownDisableAP := appCardFaceOfVariant(t, app, ownDisable.CallID)
+		ownDisableAP = appCardFaceOfVariant(t, app, ownDisable.CallID)
 		mcpCheck.True(t, ownDisableAP.Outcome != nil)
 		mcpCheck.Equal(t, "failed", ownDisableAP.Outcome.Status)
 		mcpCheck.Equal(t, wire.AppErrUnavailable, ownDisableAP.Outcome.Code)
-		afterDisable, err := app.actionGrants.getDefaults(ctx, actor)
+		endTask, found, err = app.tasks.GetTask(ctx, endTaskID)
 		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, beforeDefaults.ApprovalMode, afterDisable.ApprovalMode)
-		mcpCheck.Equal(t, beforeDefaults.Revision, afterDisable.Revision)
+		mcpCheck.True(t, found && endTask.EndedAt == nil)
 		_, ownDisableGot := appGetCall(t, web, ownApp, ownDisable.CallID)
 		mcpCheck.Equal(t, wire.AppErrUnavailable, ownDisableGot.Code)
 		_, err = app.setAddonState(ctx, actor, ownApp, "active", nil)
 		mcpCheck.NoError(t, err)
 
-		// With permission and install back, the own card executes once and still
-		// maps to a done receipt.
-		ownOK := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-ok", gin.H{"actionId": "tk_fixture"})
+		// With permission and install back, the real action_end card ends the
+		// action once, records the application source, and replays without a
+		// second execution or pending audit.
+		ownOK := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-ok", endArgs)
 		mcpCheck.Equal(t, "needs_confirmation", ownOK.Status, ownOK.Code)
-		mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, ownOK.CallID, "approval.approve"))
 		ownOKAP := appCardFaceOfVariant(t, app, ownOK.CallID)
-		mcpCheck.True(t, ownOKAP.Outcome != nil && ownOKAP.Outcome.Status == "applied", "%+v", ownOKAP.Outcome)
-		afterOK, err := app.actionGrants.getDefaults(ctx, actor)
+		mcpCheck.Equal(t, approvalActionEnd, ownOKAP.Kind)
+		frozenOK, err := decodeFrozenApproval[frozenActionEnd](ownOKAP)
 		mcpCheck.NoError(t, err)
-		mcpCheck.NotEqual(t, beforeDefaults.ApprovalMode, afterOK.ApprovalMode)
-		mcpCheck.Equal(t, beforeDefaults.Revision+1, afterOK.Revision)
+		mcpCheck.Equal(t, endTaskID, frozenOK.Spec.TaskID)
+		mcpCheck.Equal(t, handoffByAgent, frozenOK.Spec.By)
+		pendingBeforeReplay := countAudit(AuditAppWrite, sessiontools.EndAction, "pending", ownApp)
+		mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, ownOK.CallID, "approval.approve"))
+		ownOKAP = appCardFaceOfVariant(t, app, ownOK.CallID)
+		mcpCheck.True(t, ownOKAP.Outcome != nil && ownOKAP.Outcome.Status == "applied", "%+v", ownOKAP.Outcome)
+		mcpCheck.Equal(t, endTaskID, ownOKAP.Outcome.Receipt["taskId"])
+		endTask, found, err = app.tasks.GetTask(ctx, endTaskID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found && endTask.EndedAt != nil)
+		endedAt := *endTask.EndedAt
 		_, ownOKGot := appGetCall(t, web, ownApp, ownOK.CallID)
 		mcpCheck.Equal(t, "done", ownOKGot.Status, ownOKGot.Code)
+		var ownOKBody struct {
+			DecisionID string            `json:"decisionId"`
+			Receipt    map[string]string `json:"receipt"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(ownOKGot.Result, &ownOKBody))
+		mcpCheck.Equal(t, ownOK.CallID, ownOKBody.DecisionID)
+		mcpCheck.Equal(t, endTaskID, ownOKBody.Receipt["taskId"])
+		mcpCheck.Equal(t, 1, countAudit(AuditTaskEnd, "", "ok", "task="+endTaskID+" "))
+		mcpCheck.Equal(t, 1, countAudit(AuditTaskEnd, "", "ok", "via=app install="+ownApp))
+		replayOK := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-ok", endArgs)
+		mcpCheck.Equal(t, "done", replayOK.Status, replayOK.Code)
+		mcpCheck.Equal(t, ownOK.CallID, appReplyCardID(t, replayOK))
+		endTask, found, err = app.tasks.GetTask(ctx, endTaskID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found && endTask.EndedAt != nil && endTask.EndedAt.Equal(endedAt))
+		mcpCheck.Equal(t, 1, countAudit(AuditTaskEnd, "", "ok", "task="+endTaskID+" "))
+		mcpCheck.Equal(t, pendingBeforeReplay, countAudit(AuditAppWrite, sessiontools.EndAction, "pending", ownApp))
 
+		// Declining a real own card preserves its terminal outcome on replay:
+		// same key returns ops_call_rejected and stores no new card, while a
+		// different request under the same key is refused.
+		const endDeclineID = "tk_b2_end_decline"
+		mcpCheck.NoError(t, app.tasks.CreateTask(ctx, AgentTask{
+			ID: endDeclineID, Owner: actor, Title: "B2 declined action end", State: actionStateActive, CreatedAt: now, UpdatedAt: now,
+		}))
+		declineArgs := gin.H{"actionId": endDeclineID}
+		ownDecline := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-decline", declineArgs)
+		mcpCheck.Equal(t, "needs_confirmation", ownDecline.Status, ownDecline.Code)
+		mcpCheck.Equal(t, approvalActionEnd, appCardFaceOfVariant(t, app, ownDecline.CallID).Kind)
+		mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, ownDecline.CallID, "approval.decline"))
+		_, ownDeclineGot := appGetCall(t, web, ownApp, ownDecline.CallID)
+		mcpCheck.Equal(t, wire.AppErrCallRejected, ownDeclineGot.Code)
+		totalBeforeReplay, pendingBeforeReplayDecisions := decisionCounts()
+		declineReplay := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-decline", declineArgs)
+		mcpCheck.Equal(t, "failed", declineReplay.Status)
+		mcpCheck.Equal(t, wire.AppErrCallRejected, declineReplay.Code)
+		totalAfterReplay, pendingAfterReplay := decisionCounts()
+		mcpCheck.Equal(t, totalBeforeReplay, totalAfterReplay)
+		mcpCheck.Equal(t, pendingBeforeReplayDecisions, pendingAfterReplay)
+		declineDifferent := postAppWrite(t, web, ownApp, sessiontools.EndAction, "own-decline", gin.H{"actionId": endDeclineID, "summary": "different"})
+		mcpCheck.Equal(t, "failed", declineDifferent.Status)
+		mcpCheck.Equal(t, "idempotency_key_reused", declineDifferent.Code)
 	})
+
+	// P0-1 barrier: the sweep claims and blocks inside the non-idempotent tool,
+	// then the normal answer arrives. It must not execute the tool a second time.
+	raceReply := postAppWrite(t, web, cardA, "kite_stop_container", "concurrent-reply", stopArgs)
+	mcpCheck.Equal(t, "needs_confirmation", raceReply.Status, raceReply.Code)
+	raceDecision, found, err := app.decisions.GetDecision(ctx, actor, raceReply.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	_, _, err = app.decisions.ResolveDecision(ctx, actor, raceReply.CallID, decisionAnswered, relayChoiceLabel("approval.approve"), decisionByUser, "web", time.Now())
+	mcpCheck.NoError(t, err)
+	raceDecision, found, err = app.decisions.GetDecision(ctx, actor, raceReply.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	mcpCheck.True(t, app.actionGrants.db != nil, "concurrency barrier needs the SQL store")
+	_, err = app.actionGrants.db.ExecContext(ctx, `UPDATE action_approvals SET created_at=? WHERE decision_id=?`, time.Now().Add(-time.Hour).UTC(), raceReply.CallID)
+	mcpCheck.NoError(t, err)
+	app.actionGrants.invalidateApprovalCA2(raceReply.CallID)
+	mu.Lock()
+	beforeRaceRuns := stopRuns
+	stopBlock = true
+	stopStarted = make(chan struct{}, 4)
+	stopRelease = make(chan struct{})
+	releaseRace := stopRelease
+	mu.Unlock()
+	sweepDone := make(chan struct{})
+	go func() {
+		defer close(sweepDone)
+		app.sweepApprovals(ctx)
+	}()
+	select {
+	case <-stopStarted:
+	case <-time.After(3 * time.Second):
+		close(releaseRace)
+		t.Fatal("sweep did not enter the application write tool")
+	}
+	settleDone := make(chan struct{})
+	go func() {
+		defer close(settleDone)
+		app.settleApprovalDecision(ctx, raceDecision)
+	}()
+	select {
+	case <-settleDone:
+	case <-time.After(2 * time.Second):
+		close(releaseRace)
+		<-sweepDone
+		t.Fatal("normal answer executed while the sweep already owned the card")
+	}
+	mu.Lock()
+	raceRuns := stopRuns
+	stopBlock = false
+	mu.Unlock()
+	mcpCheck.Equal(t, beforeRaceRuns+1, raceRuns, "non-idempotent app_action executed more than once")
+	close(releaseRace)
+	select {
+	case <-sweepDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sweep did not finish after the tool returned")
+	}
+	raceAP := appCardFaceOfVariant(t, app, raceReply.CallID)
+	mcpCheck.True(t, raceAP.Outcome != nil && raceAP.Outcome.Status == "applied", "%+v", raceAP.Outcome)
+	_, raceGot := appGetCall(t, web, cardA, raceReply.CallID)
+	mcpCheck.Equal(t, "done", raceGot.Status, raceGot.Code)
+	mu.Lock()
+	mcpCheck.Equal(t, beforeRaceRuns+1, stopRuns)
+	mu.Unlock()
+
+	// Replay after the approved delete: the current object is gone (card builder
+	// would now fail), but the same key returns the original done card.
+	mu.Lock()
+	stopGone = true
+	mu.Unlock()
+	replayDeleted := postAppWrite(t, web, cardA, "kite_stop_container", "run-once", stopArgs)
+	mcpCheck.Equal(t, "done", replayDeleted.Status, replayDeleted.Code)
+	mcpCheck.Equal(t, first.CallID, appReplyCardID(t, replayDeleted))
+	replayDeletedDifferent := postAppWrite(t, web, cardA, "kite_stop_container", "run-once", gin.H{"containerId": "box-2"})
+	mcpCheck.Equal(t, "failed", replayDeletedDifferent.Status)
+	mcpCheck.Equal(t, "idempotency_key_reused", replayDeletedDifferent.Code)
+	mu.Lock()
+	mcpCheck.Equal(t, beforeRaceRuns+1, stopRuns)
+	mu.Unlock()
+
+	// Third-party own_card that genuinely creates its own consent card exposes
+	// ThirdParty on the view, and a declined card replays as rejected without a
+	// new pending card or a second pending audit.
+	totalBeforeOwnCard, pendingBeforeOwnCard := decisionCounts()
+	mixMu.Lock()
+	mixCreateOwn = true
+	mixMu.Unlock()
+	mixOwn := postAppWrite(t, web, mixApp, sessiontools.SetActionConcurrency, "mix-own-decline", gin.H{"actionId": "tk_fixture", "max": 3})
+	mcpCheck.Equal(t, "needs_confirmation", mixOwn.Status, mixOwn.Code)
+	mixOwnAP := appCardFaceOfVariant(t, app, mixOwn.CallID)
+	mcpCheck.Equal(t, approvalRaiseLimit, mixOwnAP.Kind)
+	mcpCheck.True(t, mixOwnAP.Payload.App != nil && mixOwnAP.Payload.App.InstallID == mixApp && mixOwnAP.Payload.App.ThirdParty)
+	mixOwnDecision, found, err := app.decisions.GetDecision(ctx, actor, mixOwn.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	mixOwnView := app.decisionViewOf(mixOwnDecision)
+	mcpCheck.True(t, mixOwnView.Approval != nil && mixOwnView.Approval.App != nil && mixOwnView.Approval.App.ThirdParty)
+	mixOwnArgs := gin.H{"actionId": "tk_fixture", "max": 3}
+	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, mixOwn.CallID, "approval.decline"))
+	_, mixOwnGot := appGetCall(t, web, mixApp, mixOwn.CallID)
+	mcpCheck.Equal(t, wire.AppErrCallRejected, mixOwnGot.Code)
+	totalAfterDecline, pendingAfterDecline := decisionCounts()
+	mcpCheck.Equal(t, totalBeforeOwnCard+1, totalAfterDecline)
+	mcpCheck.Equal(t, pendingBeforeOwnCard, pendingAfterDecline)
+	pendingMixAudits := countAudit(AuditAppWrite, sessiontools.SetActionConcurrency, "pending", mixApp)
+	replayOwnDecline := postAppWrite(t, web, mixApp, sessiontools.SetActionConcurrency, "mix-own-decline", mixOwnArgs)
+	mcpCheck.Equal(t, "failed", replayOwnDecline.Status)
+	mcpCheck.Equal(t, wire.AppErrCallRejected, replayOwnDecline.Code)
+	totalAfterOwnDeclineReplay, pendingAfterOwnDeclineReplay := decisionCounts()
+	mcpCheck.Equal(t, totalAfterDecline, totalAfterOwnDeclineReplay)
+	mcpCheck.Equal(t, pendingAfterDecline, pendingAfterOwnDeclineReplay)
+	mcpCheck.Equal(t, pendingMixAudits, countAudit(AuditAppWrite, sessiontools.SetActionConcurrency, "pending", mixApp))
+	replayOwnDifferent := postAppWrite(t, web, mixApp, sessiontools.SetActionConcurrency, "mix-own-decline", gin.H{"actionId": "tk_fixture", "max": 4})
+	mcpCheck.Equal(t, "failed", replayOwnDifferent.Status)
+	mcpCheck.Equal(t, "idempotency_key_reused", replayOwnDifferent.Code)
+	mixMu.Lock()
+	mixCreateOwn = false
+	mixMu.Unlock()
 
 	// Third-party own_card AskFirst flow: zero writes before the card, one write
 	// after approval, and a stale need-own-card after approval fails closed.
@@ -664,19 +986,28 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, mixCard.CallID, "approval.approve"))
 	mixMu.Lock()
 	mcpCheck.Equal(t, 1, mixRuns)
+	mixCallsAfterAsk := mixCalls
 	mixMu.Unlock()
 	_, mixDone := appGetCall(t, web, mixApp, mixCard.CallID)
 	mcpCheck.Equal(t, "done", mixDone.Status, mixDone.Code)
-	// Same key replays the completed card without running again.
+	// State changes after approval. The same key still replays the existing
+	// app_action card without re-entering the tool.
+	mixMu.Lock()
+	mixConflict = true
+	mixMu.Unlock()
 	againMix := postAppWrite(t, web, mixApp, sessiontools.SetActionConcurrency, "mix-ask", gin.H{"actionId": "tk_fixture", "max": 2})
 	mcpCheck.Equal(t, "done", againMix.Status, againMix.Code)
+	mcpCheck.Equal(t, mixCard.CallID, appReplyCardID(t, againMix))
 	mixMu.Lock()
 	mcpCheck.Equal(t, 1, mixRuns)
-	mixMu.Unlock()
-
-	mixMu.Lock()
+	mcpCheck.Equal(t, mixCallsAfterAsk, mixCalls)
+	mixConflict = false
 	mixNeedOwn = true
 	mixMu.Unlock()
+
+	// The preview-stale path really calls createConsent: it must be refused
+	// before storing, broadcasting or pushing an orphan card.
+	totalBeforeStale, pendingBeforeStale := decisionCounts()
 	mixStale := postAppWrite(t, web, mixApp, sessiontools.SetActionConcurrency, "mix-stale", gin.H{"actionId": "tk_fixture", "max": 2})
 	mcpCheck.Equal(t, "needs_confirmation", mixStale.Status, mixStale.Code)
 	mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, mixStale.CallID, "approval.approve"))
@@ -684,9 +1015,26 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 	mcpCheck.True(t, staleAP.Outcome != nil)
 	mcpCheck.Equal(t, "failed", staleAP.Outcome.Status)
 	mcpCheck.Equal(t, "preview_stale", staleAP.Outcome.Code)
-	_, staleGot := appGetCall(t, web, mixApp, mixStale.CallID)
-	mcpCheck.Equal(t, "preview_stale", staleGot.Code)
 	mixMu.Lock()
+	mcpCheck.True(t, mixStaleErr != nil && mixStaleErr.Error() == "preview_stale", "%v", mixStaleErr)
 	mcpCheck.Equal(t, 1, mixRuns)
 	mixMu.Unlock()
+	_, staleGot := appGetCall(t, web, mixApp, mixStale.CallID)
+	mcpCheck.Equal(t, "preview_stale", staleGot.Code)
+	totalAfterStale, pendingAfterStale := decisionCounts()
+	mcpCheck.Equal(t, totalBeforeStale+1, totalAfterStale)
+	mcpCheck.Equal(t, pendingBeforeStale, pendingAfterStale)
+}
+
+func appReplyCardID(t *testing.T, reply wire.AppCallReply) string {
+	t.Helper()
+	var body struct {
+		DecisionID string `json:"decisionId"`
+		CallID     string `json:"callId"`
+	}
+	mcpCheck.NoError(t, json.Unmarshal(reply.Result, &body))
+	if body.DecisionID != "" {
+		return body.DecisionID
+	}
+	return body.CallID
 }

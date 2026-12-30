@@ -419,7 +419,7 @@ func (a *App) setActionConcurrency(ctx context.Context, t AgentTask, n int, by s
 		return errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: t.Owner, SessionID: t.MainSessionID, Result: "limit_set",
-		Detail: fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, prev, n)})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, prev, n))})
 	return nil
 }
 
@@ -442,7 +442,7 @@ func (a *App) lowerActionConcurrency(ctx context.Context, t AgentTask, n int, by
 		return 0, false, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: t.Owner, SessionID: t.MainSessionID, Result: "limit_set",
-		Detail: fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, cur, n)})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, cur, n))})
 	return cur, true, nil
 }
 

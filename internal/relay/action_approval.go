@@ -565,7 +565,14 @@ func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApprova
 			}
 			ap.Outcome = &actionApprovalOutcome{Status: "applying", Attempt: 1}
 			sweep = false
-		} else if sweep {
+		} else {
+			// The normal answer path may execute only after winning the first
+			// execution claim (CAS above). If an outcome already exists another
+			// path (the sweep or an earlier answer) owns it; return without
+			// calling the tool again. Retry and reconcile have their own paths.
+			if !sweep {
+				return
+			}
 			claimed, err := a.actionGrants.claimApprovalReconcile(ctx, ap)
 			if err != nil || !claimed {
 				return
@@ -681,6 +688,9 @@ func (a *App) executeConsent(ctx context.Context, d AgentDecision, ap actionAppr
 		}
 		return def.Reconcile(a, ctx, d, ap)
 	}
+	if ap.Payload.App != nil {
+		ctx = withSessionToolAgent(ctx, approvalCaller(d, ap))
+	}
 	if err := a.checkApprovalInitiator(ctx, ap); err != nil {
 		return approvalFailure(err), true
 	}
@@ -692,6 +702,11 @@ type frozenAppAction struct {
 	Args json.RawMessage `json:"args"`
 	Key  string          `json:"key,omitempty"`
 }
+
+// appActionExecutionKey marks the context of an approved application card
+// while its frozen write runs. Tools must not create another consent card
+// there: any new card would be an orphan after the outer card is marked stale.
+type appActionExecutionKey struct{}
 
 func (a *App) executeAppActionApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
 	out := actionApprovalOutcome{At: time.Now().UTC()}
@@ -716,15 +731,19 @@ func (a *App) executeAppActionApproval(ctx context.Context, d AgentDecision, ap 
 	}
 	identity := appIdentityOf(install)
 	call := appWriteCall{actor: d.Owner, app: identity, tool: frozen.Tool, args: frozen.Args, key: frozen.Key}
+	ctx = context.WithValue(ctx, appActionExecutionKey{}, true)
 	result, err := a.callAppWriteRun(ctx, d.Owner, identity, info.Permission, info.Title, info.ThirdParty, entry, call, false)
 	if errors.Is(err, errAppMustAsk) {
 		out.Status, out.Code = "failed", "preview_stale"
 		return out
 	}
 	if err != nil {
-		return approvalFailure(err)
+		return approvalFailure(errors.New(appCallErrorCode(err)))
 	}
-	if _, needsOwn := appOwnCardDecisionID(result); needsOwn {
+	if ownID, needsOwn := appOwnCardDecisionID(result); needsOwn {
+		if ownID != "" && ownID != d.ID {
+			_, _, _ = a.finishDecision(context.WithoutCancel(ctx), d.Owner, ownID, decisionWithdrawn, "", decisionByAsker, "relay")
+		}
 		out.Status, out.Code = "failed", "preview_stale"
 		return out
 	}

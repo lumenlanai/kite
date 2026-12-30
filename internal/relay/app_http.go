@@ -326,16 +326,18 @@ func (a *App) postAppCall(c *gin.Context) {
 			return
 		}
 	}
+	identity := appIdentityOf(install)
+	identity.view = req.View
 	if install.State != "active" || a.appInstallRevoked(ctx, install) != nil {
+		a.auditAppWriteDenied(actor, identity, manifest, req.Name)
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrUnavailable})
 		return
 	}
 	if !a.appCallRate.allowAppCall(actor, install.ID, time.Now()) {
+		a.auditAppWriteDenied(actor, identity, manifest, req.Name)
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrRateLimited})
 		return
 	}
-	identity := appIdentityOf(install)
-	identity.view = req.View
 	targets, err := a.expandAppUses(ctx, actor, install, manifest, service)
 	if err != nil {
 		writeAppError(c, err)

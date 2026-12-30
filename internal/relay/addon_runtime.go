@@ -26,6 +26,7 @@ type addonRuntime struct {
 	appTickets       appTicketStore
 	appCallRate      appRateLimiter
 	appStateRate     appRateLimiter
+	appNews          appNews // application change notices
 }
 
 func (a *App) opsPins() []addonpins.Pin {

@@ -841,7 +841,7 @@ func (a *App) putActionDoc(ctx context.Context, owner string, actor dossierActor
 	doc.Content = nil
 	doc.Warnings = docWarnings
 	cur := got.Task
-	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: owner, Result: "ok", Detail: fmt.Sprintf("task=%s doc=%s v=%d by=%s", t.ID, path, doc.Version, actor.writer())})
+	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: owner, Result: "ok", Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s doc=%s v=%d by=%s", t.ID, path, doc.Version, actor.writer()))})
 	return doc, cur.DossierRev, nil
 }
 
