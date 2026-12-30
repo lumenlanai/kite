@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 守则页两个弹框（新建 / 编辑、合并）共用的外壳：模态、带标题与底部按钮。
+// 设置里各弹框共用的外壳：模态、带标题与底部按钮。
 // aria-modal="true"：SettingsDialog 据此让 Esc 只收这个弹框、不连设置一起关。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '../../i18n'
@@ -60,7 +60,7 @@ onBeforeUnmount(() => release?.())
 </style>
 
 <style>
-/* 三个守则弹框共用的表单件（弹框 Teleport 到 body，所以不用 scoped）。 */
+/* 各弹框共用的表单件（弹框 Teleport 到 body，所以不用 scoped）。 */
 .rds-f { display: grid; gap: 6px; min-width: 0; font-size: 12px; color: var(--ink-2); }
 .rds-f > span, .rds-f > label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .rds-input, .rds-area { box-sizing: border-box; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper-2); color: var(--ink); font: inherit; font-size: 14px; }

@@ -7,14 +7,13 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import { anchorOf, type DialogOrigin } from '../lib/dialogMotion'
-import { settingsTabVisible } from '@lumenlanai/kite-web/surface'
+import { pluginSettingsTab, settingsTabVisible } from '@lumenlanai/kite-web/surface'
 
 // tab 键。顺序即左导航呈现顺序。
 export type SettingsTab =
   | 'appearance'
-  // 派活分档（牵线 H-2）：哪类活用哪个智能体、模型与思考深度。
+  // 派活分档、守则：已搬到行动应用，只在下游插件带了内容时出现。
   | 'dispatchPolicy'
-  // 守则：派活时带给智能体的协作习惯（?settings=rules）。
   | 'rules'
   | 'approval'
   | 'sayHi'
@@ -54,6 +53,15 @@ export function isSettingsTab(v: unknown): v is SettingsTab {
   return typeof v === 'string' && (TABS as string[]).includes(v)
 }
 
+// compat: T-46 核心不再自带这两页；下游插件注册了就照旧显示，两个下游都不再注册后删除，退役版本见过渡台账。
+export const DOWNSTREAM_TABS = ['dispatchPolicy', 'rules'] as const
+
+/** 这一页有没有内容可显示。 */
+export function settingsTabProvided(tab: SettingsTab): boolean {
+  return !(DOWNSTREAM_TABS as readonly string[]).includes(tab) || !!pluginSettingsTab(tab)
+}
+const canOpen = (tab: SettingsTab) => settingsTabVisible(tab) && settingsTabProvided(tab)
+
 export const useSettingsUiStore = defineStore('settingsUi', () => {
   // open = 用户想要它开着；present = 它还挂在页面上。关的时候 open 先翻 false，收回动画播完 present 才翻 false，
   // 两者之差就是「离场中」。App 用 present 决定挂不挂，弹框用 open 决定播进场还是离场。
@@ -73,7 +81,7 @@ export const useSettingsUiStore = defineStore('settingsUi', () => {
   // from = 触发它的元素或点击事件（必须在事件处理同步段里传，见 anchorOf）。
   function openAt(tab?: SettingsTab, from?: Element | Event | null) {
     // 这个版本没有的分页（如团队版的「通知外发」）：任何入口都定位不过去，沿用当前分页。
-    if (tab && settingsTabVisible(tab)) activeTab.value = tab
+    if (tab && canOpen(tab)) activeTab.value = tab
     // 已经开着时再被深链 / 别处唤起：只换 tab，不重算锚点，免得面板上的缩放原点跟着跳。
     if (!open.value) {
       const a = anchorOf(from)
@@ -91,7 +99,7 @@ export const useSettingsUiStore = defineStore('settingsUi', () => {
     if (!open.value) present.value = false
   }
   function switchTab(tab: SettingsTab) {
-    if (settingsTabVisible(tab)) activeTab.value = tab
+    if (canOpen(tab)) activeTab.value = tab
   }
 
   return { open, present, activeTab, intentPending, beginSettingsIntent, endSettingsIntent, origin, trigger, openAt, close, settle, switchTab }

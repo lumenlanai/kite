@@ -6,6 +6,7 @@ import { setLocale, t } from './i18n'
 import ActionListPane from './components/ActionListPane.vue'
 import DispatchView from './components/DispatchView.vue'
 import RetroView from './components/RetroView.vue'
+import RulesView from './components/RulesView.vue'
 import UsageView from './components/UsageView.vue'
 import type { ActionListPage, ActionSummary } from './types'
 
@@ -17,7 +18,8 @@ const wanted = ref<Page | ''>('')
 /** 宿主说得出名字的才显示：别处已经提供的页，这里不重复。 */
 const hostPages = ref<string[]>([])
 const usageMounted = ref(false)
-const dispatchView = ref<InstanceType<typeof DispatchView>>()
+/** 派活分档与守则同时只有一页在。 */
+const manageView = ref<{ load: () => Promise<void> }>()
 const state = ref<'ended' | 'open'>('ended')
 const actions = ref<ActionSummary[]>([])
 const selectedId = ref('')
@@ -109,7 +111,7 @@ async function openSettings() {
   try {
     const outcome = await props.app.hostOpen('app.permissions', {}) as { changed?: boolean } | undefined
     if (outcome?.changed) {
-      if (topTab.value === 'dispatch') await dispatchView.value?.load()
+      await manageView.value?.load()
       if (listAsked) await loadList(true)
       usageRefresh.value += 1
     }
@@ -158,8 +160,8 @@ void props.app.ready.catch(() => undefined).then(() => {
           <KEmpty v-else :title="t('actionInsights.detail.pick')" />
         </div>
         <UsageView v-if="usageMounted" v-show="topTab === 'usage'" :app="app" :refresh-key="usageRefresh" @open-settings="openSettings" />
-        <DispatchView v-if="topTab === 'dispatch'" ref="dispatchView" :app="app" @open-settings="openSettings" />
-        <div v-if="topTab === 'rules'" class="ai-tab-pane" data-testid="ai-rules" />
+        <DispatchView v-if="topTab === 'dispatch'" ref="manageView" :app="app" @open-settings="openSettings" />
+        <RulesView v-if="topTab === 'rules'" ref="manageView" :app="app" @open-settings="openSettings" />
       </KMain>
     </KShell>
     <KToast />

@@ -67,9 +67,9 @@ const close = () => { if (!props.busy) emit('close') }
 
 <template>
   <KDialog :open="true" :title="title" :close-label="t('dispatch.close')" @close="close">
-    <form id="tier-form" class="td-form" novalidate data-testid="tier-dialog" @submit.prevent="save">
+    <div class="td-form" data-testid="tier-dialog">
       <label>{{ t('dispatch.col.name') }}
-        <input v-model="label" maxlength="40" :placeholder="fallbackName || t('dispatch.dialog.namePlaceholder')" :aria-invalid="touched && !!errors.name" data-testid="tier-name" />
+        <input v-model="label" maxlength="40" :placeholder="fallbackName || t('dispatch.dialog.namePlaceholder')" :aria-invalid="touched && !!errors.name" data-testid="tier-name" @keydown.enter.prevent="$event.isComposing || save()" />
       </label>
       <label>{{ t('dispatch.dialog.desc') }}
         <textarea v-model="description" rows="2" maxlength="240" :placeholder="t('dispatch.dialog.descPlaceholder')" :aria-invalid="touched && !!errors.desc" data-testid="tier-desc" />
@@ -89,10 +89,10 @@ const close = () => { if (!props.busy) emit('close') }
         <template v-if="problem">{{ problem }}</template>
         <template v-else-if="optionsFailed">{{ t('dispatch.dialog.optionsFailed') }} <button type="button" class="k-link" @click="loadOptions">{{ t('actionInsights.retry') }}</button></template>
       </p>
-    </form>
+    </div>
     <template #footer>
       <KButton :disabled="busy" @click="close">{{ t('dispatch.cancel') }}</KButton>
-      <KButton variant="primary" type="submit" form="tier-form" :disabled="busy" data-testid="tier-save">{{ busy ? t('dispatch.saving') : t('dispatch.save') }}</KButton>
+      <KButton variant="primary" :disabled="busy" data-testid="tier-save" @click="save">{{ busy ? t('dispatch.saving') : t('dispatch.save') }}</KButton>
     </template>
   </KDialog>
 </template>

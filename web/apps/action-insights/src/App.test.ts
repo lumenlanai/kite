@@ -8,6 +8,7 @@ import { formatUsd } from './format'
 import { setLocale } from './i18n'
 import { renderMarkdown } from './markdown'
 import type { Policy, Tier } from './dispatch'
+import type { Rule } from './rules'
 import type { ActionListPage, ActionSummary, RetroFacts, UsageReport } from './types'
 
 type Call = { name: string; args: Record<string, unknown> }
@@ -39,6 +40,7 @@ function fakeHost(): HostLink {
       if (method !== 'tools/call') return {}
       const name = body.name as string
       const args = (body.arguments ?? {}) as Record<string, unknown>
+      structuredClone(args) // 真实宿主跨窗口传参，传不过去的在这里就报错
       h.calls.push({ name, args })
       if (h.errors[name]) throw h.errors[name]
       const reply = h.replies[name]
@@ -594,14 +596,14 @@ it('保存冲突：列表换成最新，弹框保留已填内容，再存用新�
   await menu('b', 'edit')
   await page!.get('[data-testid="tier-name"]').setValue('我改的名字')
   h.errors[put] = refused('conflict', { current: policy({ revision: 8, tiers: [tier('a', { label: '别处改的' }), tier('b')] }) })
-  await page!.get('[data-testid="tier-dialog"]').trigger('submit')
+  await click('[data-testid="tier-save"]')
   await flushPromises()
   expect(shownToasts()).toEqual(['刚在别处改过，已换成最新的'])
   expect(page!.get('[data-key="a"]').text()).toContain('别处改的')
   expect((page!.get('[data-testid="tier-name"]').element as HTMLInputElement).value).toBe('我改的名字')
   delete h.errors[put]
   h.replies[put] = (args) => ({ ...(args.policy as Policy), revision: 9 })
-  await page!.get('[data-testid="tier-dialog"]').trigger('submit')
+  await click('[data-testid="tier-save"]')
   await flushPromises()
   const sent = callsOf(put)[1].args as { expectedRevision: number; policy: Policy }
   expect([sent.expectedRevision, sent.policy.tiers!.map((x) => x.label)]).toEqual([8, ['别处改的', '我改的名字']])
@@ -674,4 +676,136 @@ it('电脑有变化时只在分档页看得见、且没开弹框时重读', asyn
   await click('.k-tab[data-key="retro"]')
   await changed()
   expect(callsOf(get)).toHaveLength(4)
+})
+
+// ── 守则 ──
+const rule = (seq: number, oneLine: string, over: Partial<Rule> = {}): Rule => ({
+  id: `r${seq}`, seq, oneLine, scenes: ['member'], status: 'in_use', version: 3, sources: [{ kind: 'action', id: 'tk_a', label: '汇流' }], ...over,
+})
+const rulesList = 'kite_list_rules', find = 'kite_find_action'
+async function openRules(rules: Rule[], retired: Rule[] = []) {
+  h.context = { pages: ['dispatch', 'rules'], 'com.lumenlan.kite/route': { path: '/rules', query: {} } }
+  h.replies[rulesList] = (args) => {
+    const rows = args.ruleId ? [...rules, ...retired].filter((r) => r.id === args.ruleId).map((r) => ({ ...r, detail: `说明${r.seq}` })) : args.state === 'retired' ? retired : rules
+    return { rules: rows, inUse: rules.length, retired: retired.length, limit: 20 }
+  }
+  h.replies[find] = (args) => ({ actions: args.query ? [{ id: 'tk_c', codename: '清库' }] : [{ id: 'tk_a', codename: '汇流' }, { id: 'tk_b', codename: '牵线' }] })
+  await openApp()
+}
+const ruleMenu = async (seq: number, item: string) => { await click(`[data-testid="rule-row-${seq}"] [data-testid="rule-more"]`); await click(`[data-testid="rule-menu-${item}"]`) }
+const submit = () => click('[data-testid="rule-save"]')
+const RAW_CODE = /rule_[a-z_]+|undefined|NaN|\[object/
+async function draftRule(text: string) {
+  await click('[data-testid="rules-new"]')
+  await page!.get('[data-testid="rule-line"]').setValue(text)
+  await click('[data-testid="rule-scene-merge_ci"]')
+  await click('[data-testid="rule-source-add"]')
+  await click('[data-testid="rule-source-tk_a"]')
+}
+
+it('守则首屏只读在用的；展开已退役、点编辑、选出处时才各取各的', async () => {
+  await openRules([
+    rule(1, '功能 PR 只跑自动轻量 CI', { scenes: ['merge_ci'], lastInjected: { codename: '汇流', at: '2026-11-05T00:00:00Z' } }),
+    rule(2, '换方案时删净旧代码', { sources: ['汇流', '牵线', '清库'].map((label) => ({ kind: 'action', id: label, label })) }),
+    rule(4, '推送前跑文档门', { flags: [{ flag: 'retire_candidate', idleStreak: 5 }] }),
+  ], [rule(6, '旧的一句', { status: 'retired', mergedInto: 'r1' })])
+  expect(h.calls).toEqual([{ name: rulesList, args: { state: 'in_use' } }])
+  expect(page!.get('[data-testid="rules-usage"]').text()).toBe('3 / 20 条在用')
+  expect(page!.get('[data-testid="rule-row-1"]').text()).toContain('汇流 · 11/5')
+  expect(page!.get('[data-testid="rule-row-2"]').text()).toContain('出处 汇流 及另外 2 处')
+  await click('[data-testid="rules-retired-toggle"]')
+  expect(h.calls.at(-1)).toEqual({ name: rulesList, args: { state: 'retired' } })
+  expect(page!.get('[data-testid="rule-retired-6"]').text()).toContain('已并入 #1')
+  await page!.get('[data-testid="rules-filter"]').setValue('merge_ci')
+  expect(page!.findAll('[data-testid^="rule-row-"]')).toHaveLength(1)
+  await page!.get('[data-testid="rules-filter"]').setValue('')
+
+  await ruleMenu(1, 'edit')
+  expect(h.calls.at(-1)).toEqual({ name: rulesList, args: { ruleId: 'r1' } })
+  expect((page!.get('[data-testid="rule-detail"]').element as HTMLTextAreaElement).value).toBe('说明1')
+  expect(callsOf(find)).toEqual([])
+  await click('[data-testid="rule-source-add"]')
+  expect(callsOf(find)).toEqual([{ name: find, args: { limit: 30 } }])
+  await click('[data-testid="rule-source-tk_b"]')
+  await submit()
+  expect(callsOf('kite_update_rule')[0].args).toMatchObject({ ruleId: 'r1', expectedVersion: 3, detail: '说明1', sources: [{ kind: 'action', id: 'tk_a' }, { kind: 'action', id: 'tk_b', label: '牵线' }] })
+
+  await click('[data-testid="rule-idle-4"]')
+  await click('[data-testid="rule-retire"]')
+  expect(callsOf('kite_retire_rule')[0].args).toEqual({ ruleId: 'r4', expectedVersion: 3 })
+  expect(page!.text()).not.toMatch(RAW_CODE)
+})
+
+it('撞上相近守则：写了理由才能再存；合并进它是改那一条；改写只收起提示。服务端没列候选也找得到', async () => {
+  const old = rule(1, '功能 PR 只跑自动轻量 CI，不手动触发全量', { scenes: ['merge_ci'] })
+  await openRules([old, rule(2, '界面改动先给用户过目', { scenes: ['merge_ci'] })])
+  let listed: Record<string, unknown> = { candidates: [old] }
+  h.replies.kite_write_rule = (args) => { if (!args.distinctFrom) throw refused('rule_conflict', listed); return {} }
+  const text = '功能 PR 只跑轻量 CI，别手动触发全量'
+  await draftRule(text)
+  await submit()
+  expect(page!.get('[data-testid="rule-conflict"]').text()).toContain('和已有的守则说的可能是同一件事')
+  expect(page!.get('[data-testid="rule-save"]').attributes('disabled')).toBeDefined()
+  await click('[data-testid="rule-conflict-distinct"]')
+  await page!.get('[data-testid="rule-conflict-reason"]').setValue('这条管合并，那条管跑')
+  await submit()
+  expect(callsOf('kite_write_rule')[1].args.distinctFrom).toEqual([{ ruleId: 'r1', reason: '这条管合并，那条管跑' }])
+  expect(page!.find('[data-testid="rule-dialog"]').exists()).toBe(false)
+
+  listed = {}
+  await draftRule(text)
+  await submit()
+  expect(page!.findAll('[data-testid="rule-conflict-merge"]').map((x) => x.text())).toEqual(['合并进 #1'])
+  await click('[data-testid="rule-conflict-rewrite"]')
+  expect(page!.find('[data-testid="rule-conflict"]').exists()).toBe(false)
+  expect((page!.get('[data-testid="rule-line"]').element as HTMLInputElement).value).toBe(text)
+  await submit()
+  await click('[data-testid="rule-conflict-merge"]')
+  expect(callsOf('kite_update_rule')[0].args).toMatchObject({ ruleId: 'r1', expectedVersion: 3, scenes: ['merge_ci'] })
+})
+
+it('守则空态、读取失败可重试；写失败只弹浮层、各行不动、不露错误码', async () => {
+  h.errors[rulesList] = refused('rule_store_down')
+  await openRules([])
+  expect(page!.get('[data-testid="rules-failed"]').text()).toContain('守则没读出来，稍后再试')
+  delete h.errors[rulesList]
+  await click('[data-testid="rules-failed"] button')
+  expect(page!.get('[data-testid="rules-empty"]').text()).toBe('还没有守则')
+  page!.unmount()
+  await openRules([rule(1, '一条')])
+  const before = layout()
+  h.errors.kite_retire_rule = refused('rule_something_new')
+  await ruleMenu(1, 'retire')
+  await click('[data-testid="rule-retire"]')
+  expect(shownToasts()).toEqual(['操作没成功，稍后再试'])
+  expect(layout()).toBe(before)
+
+  h.replies[find] = () => ({ actions: [] })
+  await click('[data-testid="rules-new"]')
+  await click('[data-testid="rule-source-add"]')
+  expect(page!.get('[data-testid="rule-source-empty"]').text()).toBe('还没有可选的会话')
+})
+
+it('守则版本冲突：填的留着，说清别处改成了什么，再存用新版本', async () => {
+  const live = rule(1, '一条')
+  await openRules([live])
+  await ruleMenu(1, 'edit')
+  await page!.get('[data-testid="rule-line"]').setValue('我改的')
+  h.errors.kite_update_rule = refused('rule_version_conflict')
+  Object.assign(live, { oneLine: '别处改的', version: 8 })
+  await submit()
+  expect(page!.get('[data-testid="rule-status"]').text()).toBe('刚在别处改过，现在是「别处改的」。核对后再保存')
+  delete h.errors.kite_update_rule
+  await submit()
+  expect(callsOf('kite_update_rule')[1].args).toMatchObject({ expectedVersion: 8, oneLine: '我改的' })
+})
+
+it('守则满 20 条不能新建，超限另有说法', async () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => rule(i + 1, `第 ${i + 1} 条`))
+  await openRules(many(20))
+  expect(page!.get('[data-testid="rules-new"]').attributes('disabled')).toBeDefined()
+  expect(page!.get('[data-testid="rules-usage"]').text()).toBe('已满 20 条，合并或退役几条才能新建')
+  page!.unmount()
+  await openRules(many(22))
+  expect(page!.get('[data-testid="rules-usage"]').text()).toBe('在用 22 条，超过上限 20 条，请合并或退役几条')
 })

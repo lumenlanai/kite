@@ -17,14 +17,12 @@ import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { settingsTabVisible } from '@lumenlanai/kite-web/surface'
 import { pluginSettingsTab, SURFACE, surfaceComponent } from '@lumenlanai/kite-web/surface'
-import { useSettingsUiStore, type SettingsTab } from '../../stores/settingsUi'
+import { DOWNSTREAM_TABS, settingsTabProvided, useSettingsUiStore, type SettingsTab } from '../../stores/settingsUi'
 import { useFleetStore } from '../../stores/fleet'
 import { useAppsStore } from '../../stores/apps'
 import { pluginStatus } from '../plugins/pluginText'
 import { countCustomApprovalModes } from '../../util/approvalSummary'
 import SettingsAppearance from './SettingsAppearance.vue'
-import SettingsDispatchPolicy from './SettingsDispatchPolicy.vue'
-import SettingsRules from './SettingsRules.vue'
 import SettingsApproval from './SettingsApproval.vue'
 import SettingsSayHi from './SettingsSayHi.vue'
 import SettingsNotify from './SettingsNotify.vue'
@@ -104,8 +102,6 @@ const hasPin = ref<boolean | 'error' | null>(null)
 // 记忆：摘要说的是上下文层开没开——事实层一直在，没有可报的开关。
 const memoryContextOn = ref<boolean | 'error' | null>(null)
 const sayHiCount = ref<number | 'error' | null>(null)
-const dispatchTierCount = ref<number | 'error' | null>(null)
-const ruleCount = ref<number | 'error' | null>(null)
 // 应用 / 插件：总数与需要你处理的个数。
 const appSum = ref<{ total: number; need: number } | 'error' | null>(null)
 const pluginSum = ref<{ total: number; need: number } | 'error' | null>(null)
@@ -138,8 +134,6 @@ watch(activeTab, (tab) => mountedTabs.value.add(tab), { immediate: true })
 const reloadKeys = ref<Partial<Record<SettingsTab, number>>>({})
 const failedSummary = computed<Partial<Record<SettingsTab, boolean>>>(() => ({
   sayHi: sayHiCount.value === 'error',
-  dispatchPolicy: dispatchTierCount.value === 'error',
-  rules: ruleCount.value === 'error',
   apps: appSum.value === 'error',
   plugins: pluginSum.value === 'error',
   vault: vaultSum.value === 'error',
@@ -150,8 +144,6 @@ const failedSummary = computed<Partial<Record<SettingsTab, boolean>>>(() => ({
 }))
 function clearSummary(tab: SettingsTab) {
   if (tab === 'sayHi') sayHiCount.value = null
-  else if (tab === 'dispatchPolicy') dispatchTierCount.value = null
-  else if (tab === 'rules') ruleCount.value = null
   else if (tab === 'apps') appSum.value = null
   else if (tab === 'plugins') pluginSum.value = null
   else if (tab === 'vault') vaultSum.value = null
@@ -209,20 +201,8 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
   },
   { key: 'agents', label: t('agentAuth.nav'), summary: t('agentAccess.navSummary') },
   { key: 'appearance', label: t('settings.tab.appearance'), summary: t('settings.tab.appearanceSum') },
-  {
-    key: 'dispatchPolicy',
-    label: t('settings.tab.dispatchPolicy'),
-    summary: summarize<number>('dispatchPolicy', t('settings.tab.dispatchPolicySum'), dispatchTierCount.value, (n) =>
-      n ? t('settings.tab.dispatchPolicySumOn', { n }) : t('settings.tab.dispatchPolicySum'),
-    ),
-  },
-  {
-    key: 'rules',
-    label: t('settings.tab.rules'),
-    summary: summarize<number>('rules', t('settings.tab.rulesSum'), ruleCount.value, (n) =>
-      n ? t('settings.tab.rulesSumOn', { n }) : t('settings.tab.rulesSum'),
-    ),
-  },
+  { key: 'dispatchPolicy', label: t('settings.tab.dispatchPolicy'), summary: t('settings.tab.dispatchPolicySum') },
+  { key: 'rules', label: t('settings.tab.rules'), summary: t('settings.tab.rulesSum') },
   {
     key: 'approval',
     label: t('settings.tab.approval'),
@@ -276,7 +256,7 @@ const caps = useWebCapsStore()
 // 弹框可能比顶栏先出来，由它自己问一次，不等别处。
 if (!caps.answered) void caps.load()
 watch(() => caps.mcpCredentialVault && activeTab.value === 'vault', (gone) => { if (gone) ui.switchTab('plugins') }, { immediate: true })
-const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key) && (i.key !== 'vault' || (caps.answered && !caps.mcpCredentialVault))))
+const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key) && settingsTabProvided(i.key) && (i.key !== 'vault' || (caps.answered && !caps.mcpCredentialVault))))
 </script>
 
 <template>
@@ -318,12 +298,9 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
           <section v-if="mountedTabs.has('appearance')" v-show="activeTab === 'appearance'" class="sd-sec">
             <SettingsAppearance />
           </section>
-          <section v-if="mountedTabs.has('dispatchPolicy')" v-show="activeTab === 'dispatchPolicy'" class="sd-sec">
-            <SettingsDispatchPolicy :key="reloadKeys.dispatchPolicy ?? 0" @summary="dispatchTierCount = $event" />
-          </section>
-          <section v-if="mountedTabs.has('rules')" v-show="activeTab === 'rules'" class="sd-sec">
-            <SettingsRules :key="reloadKeys.rules ?? 0" @summary="ruleCount = $event" />
-          </section>
+          <template v-for="id in DOWNSTREAM_TABS" :key="id">
+            <section v-if="mountedTabs.has(id) && pluginSettingsTab(id)" v-show="activeTab === id" class="sd-sec"><component :is="pluginSettingsTab(id)" /></section>
+          </template>
           <section v-if="mountedTabs.has('approval')" v-show="activeTab === 'approval'" class="sd-sec">
             <SettingsApproval />
           </section>

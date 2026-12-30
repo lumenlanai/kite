@@ -6,7 +6,7 @@ import { errorCode, readTool, ToolError } from '../api'
 import { availability, effortName, modelName, RECOMMENDED, tierDesc, tierName, type Policy, type Tier, type TierReference, type TierValues } from '../dispatch'
 import { locale, t } from '../i18n'
 import grip from '../icons/grip.svg'
-import more from '../icons/more.svg'
+import RowMenu from './RowMenu.vue'
 import TierDialog from './TierDialog.vue'
 
 const props = defineProps<{ app: KiteApp }>()
@@ -52,7 +52,7 @@ function refresh() {
 const settle = () => { if (stale) refresh() }
 onMounted(load)
 onBeforeUnmount(props.app.onChange('fleet', refresh))
-onBeforeUnmount(() => { seq++; closeMenu() })
+onBeforeUnmount(() => { seq++ })
 
 /** 整份写回。冲突时先换成最新的再报错，调用方决定弹框关不关。 */
 async function save(change: (draft: { tiers: TierValues[]; defaultTier: string }) => void, done: string): Promise<unknown> {
@@ -124,50 +124,11 @@ const inUseText = computed(() => {
   return names.length ? t('dispatch.inUse', { names: names.join(locale.value === 'en' ? ', ' : '、') }) : t('dispatch.inUseUnnamed')
 })
 
-// ── 每行的 ⋯ ──
-const menu = ref<{ tier: Tier; style: Record<string, string> } | null>(null)
-let opener: HTMLElement | null = null
-const menuItems = computed(() => {
-  const tier = menu.value?.tier
-  if (!tier) return []
-  return [
-    { id: 'edit', label: t('dispatch.edit'), run: () => { editing.value = { tier, saved: true } } },
-    ...(tier.agent ? [{ id: 'default', label: t(policy.value?.defaultTier === tier.key ? 'dispatch.unsetDefault' : 'dispatch.setDefault'), run: () => { void toggleDefault(tier.key) } }] : []),
-    { id: 'delete', label: t('dispatch.delete'), run: () => { deleting.value = tier } },
-  ]
-})
-const outside = (event: Event) => { if (!(event.target as HTMLElement).closest?.('.dp-menu, .dp-more')) closeMenu() }
-function closeMenu() {
-  menu.value = null
-  removeEventListener('pointerdown', outside, true)
-  removeEventListener('scroll', closeMenu, true)
-  removeEventListener('resize', closeMenu)
-}
-async function openMenu(event: MouseEvent, tier: Tier) {
-  if (menu.value) return closeMenu()
-  opener = event.currentTarget as HTMLElement
-  const box = opener.getBoundingClientRect()
-  const up = innerHeight - box.bottom < 130
-  menu.value = { tier, style: { right: `${document.documentElement.clientWidth - box.right}px`, ...(up ? { bottom: `${innerHeight - box.top + 4}px` } : { top: `${box.bottom + 4}px` }) } }
-  addEventListener('pointerdown', outside, true)
-  addEventListener('scroll', closeMenu, true)
-  addEventListener('resize', closeMenu)
-  await nextTick()
-  root.value?.querySelector<HTMLElement>('.dp-menu button')?.focus()
-}
-function choose(run: () => void) {
-  closeMenu()
-  opener?.focus()
-  run()
-}
-function onMenuKey(event: KeyboardEvent) {
-  const items = [...(event.currentTarget as HTMLElement).querySelectorAll('button')]
-  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
-  if (step) items[(items.indexOf(document.activeElement as HTMLButtonElement) + step + items.length) % items.length].focus()
-  else if (event.key === 'Escape') { closeMenu(); opener?.focus() } else if (event.key === 'Tab') return closeMenu()
-  else return
-  event.preventDefault()
-}
+const menuOf = (tier: Tier) => [
+  { id: 'edit', label: t('dispatch.edit'), run: () => { editing.value = { tier, saved: true } } },
+  ...(tier.agent ? [{ id: 'default', label: t(policy.value?.defaultTier === tier.key ? 'dispatch.unsetDefault' : 'dispatch.setDefault'), run: () => { void toggleDefault(tier.key) } }] : []),
+  { id: 'delete', label: t('dispatch.delete'), bad: true, run: () => { deleting.value = tier } },
+]
 
 // ── 排序：拖动手柄，或焦点在手柄上按上下键 ──
 const dragging = ref('')
@@ -240,7 +201,7 @@ defineExpose({ load })
               <span role="cell" class="dp-avail" :class="{ 'is-bad': availability(tier).bad }" :title="availability(tier).detail || undefined" data-testid="dispatch-avail">{{ availability(tier).text }}</span>
             </template>
             <span v-else role="cell" class="dp-unset">{{ t('dispatch.notConfigured') }}</span>
-            <span role="cell" class="dp-act"><button type="button" class="dp-icon dp-more" aria-haspopup="menu" :aria-expanded="menu?.tier.key === tier.key" :aria-label="t('dispatch.more', { name: tierName(tier) })" data-testid="dispatch-more" @click="openMenu($event, tier)"><i class="k-ico" :style="{ '--src': `url(&quot;${more}&quot;)` }" aria-hidden="true" /></button></span>
+            <span role="cell" class="dp-act"><RowMenu name="dispatch" :label="t('dispatch.more', { name: tierName(tier) })" :items="menuOf(tier)" /></span>
           </div>
         </div>
         <KEmpty v-else class="dp-empty" :title="t('dispatch.empty')">
@@ -256,9 +217,6 @@ defineExpose({ load })
       </div>
     </template>
 
-    <div v-if="menu" class="dp-menu" role="menu" :style="menu.style" @keydown="onMenuKey">
-      <button v-for="item in menuItems" :key="item.id" type="button" role="menuitem" :class="{ 'is-bad': item.id === 'delete' }" :data-testid="`dispatch-menu-${item.id}`" @click="choose(item.run)">{{ item.label }}</button>
-    </div>
     <TierDialog v-if="editing && policy" :app="app" :policy="policy" :tier="editing.tier" :saved="editing.saved" :busy="busy" @close="closeEdit" @save="onSave" />
     <KDialog :open="!!deleting" :title="deleting ? t(inUse ? 'dispatch.inUseTitle' : 'dispatch.deleteTitle', { name: tierName(deleting) }) : ''" :close-label="t('dispatch.close')" @close="closeDelete">
       <p class="dp-line" data-testid="dispatch-delete-text">{{ inUse ? inUseText : t(policy?.defaultTier === deleting?.key ? 'dispatch.deleteLineDefault' : 'dispatch.deleteLine') }}</p>
@@ -300,10 +258,6 @@ defineExpose({ load })
 .dp-fold i { font-style: normal; transition: transform .15s; }
 .dp-fold[aria-expanded='true'] i { transform: rotate(90deg); }
 .dp-rec { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 16px; font-size: 13px; }
-.dp-menu { position: fixed; z-index: 5; display: grid; min-width: 120px; padding: 5px; border: var(--k-bw) solid var(--k-line); border-radius: 10px; background: var(--k-surface); box-shadow: var(--k-shadow-lg); }
-.dp-menu button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 7px; background: none; font-size: 13px; text-align: left; cursor: pointer; }
-.dp-menu button:hover, .dp-menu button:focus-visible { background: var(--k-accent-bg); }
-.dp-menu .is-bad { color: var(--k-bad); }
 .dp-line { margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .dp-fold i { transition: none; } }
 @media (max-width: 760px) {

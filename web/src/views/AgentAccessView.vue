@@ -11,7 +11,7 @@ import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyButton from '../components/CopyButton.vue'
-import RuleDialogShell from '../components/settings/RuleDialogShell.vue'
+import SettingsDialogShell from '../components/settings/SettingsDialogShell.vue'
 import { toastError, toastSuccess } from '../composables/useToast'
 import { useSettingsUiStore } from '../stores/settingsUi'
 import '../components/mcp/mcpSurface.css'
@@ -133,7 +133,7 @@ onMounted(() => { void load(); void releases?.probe() })
    </article>
    </div>
   </template>
-  <RuleDialogShell v-if="creating || token" :title="t(token ? 'agentAuth.createdTitle' : 'agentAuth.newTitle')" :wide="!!token" :busy="busy && !token" testid="agent-dialog" @close="requestClose">
+  <SettingsDialogShell v-if="creating || token" :title="t(token ? 'agentAuth.createdTitle' : 'agentAuth.newTitle')" :wide="!!token" :busy="busy && !token" testid="agent-dialog" @close="requestClose">
    <template v-if="!token">
     <label class="rds-f"><span>{{ t('agentAuth.name') }}</span><input v-model="name" class="rds-input" data-testid="agent-name" maxlength="64" @keydown.enter="!$event.isComposing && create()"></label>
     <div><AgentGrantFields v-model:scopes="scopes" v-model:machines="machines" v-model:days="days" v-model:limited="limited" :requested="grantable" /></div>
@@ -172,14 +172,14 @@ onMounted(() => { void load(); void releases?.probe() })
      <button type="button" class="rds-btn primary" data-testid="agent-generate" :disabled="busy || incomplete" @click="create">{{ t('agentAuth.generate') }}</button>
     </template>
    </template>
-  </RuleDialogShell>
-  <RuleDialogShell v-if="renaming" :title="t('agentAuth.rename')" :busy="busy" testid="agent-rename" @close="busy || (renaming = null)">
+  </SettingsDialogShell>
+  <SettingsDialogShell v-if="renaming" :title="t('agentAuth.rename')" :busy="busy" testid="agent-rename" @close="busy || (renaming = null)">
    <label class="rds-f"><span>{{ t('agentAuth.name') }}</span><input v-model="newName" class="rds-input" maxlength="64" @keydown.enter="!$event.isComposing && rename()"></label>
    <template #foot>
     <button type="button" class="rds-btn" :disabled="busy" @click="renaming = null">{{ t('common.cancel') }}</button>
     <button type="button" class="rds-btn primary" data-testid="agent-rename-save" :disabled="busy || !newName.trim()" @click="rename">{{ t('common.save') }}</button>
    </template>
-  </RuleDialogShell>
+  </SettingsDialogShell>
   <ConfirmDialog :open="!!revoking" danger :busy="busy" data-testid="agent-revoke" :title="t('agentAuth.revokeTitle', { name: revoking?.name ?? '' })" :message="t('agentAuth.revokeConfirm')" :confirm-label="t('agentAuth.revoke')" @cancel="revoking = null" @confirm="revoke" />
   </section>
   <section v-if="surfaceVisible(SURFACE.agentAccessEco) && config.ecosystemMcpUrl" class="eco" data-testid="eco-mcp">

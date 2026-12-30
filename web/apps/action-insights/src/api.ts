@@ -65,7 +65,8 @@ function contentOf<T>(result: ToolResult): T {
 export async function readTool<T>(app: Pick<KiteApp, 'callTool'>, name: string, args: Record<string, unknown>): Promise<T> {
   let result: ToolResult
   try {
-    result = await app.callTool(name, args)
+    // 参数要跨窗口传，界面里的响应式列表传不过去，先转成纯数据。
+    result = await app.callTool(name, JSON.parse(JSON.stringify(args)))
   } catch (error) {
     throw new ToolError(errorCode(error) || 'mcp_tool_failed', error instanceof Error ? error.message : '', (error as { data?: Record<string, unknown> } | null)?.data)
   }
