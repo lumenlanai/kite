@@ -786,7 +786,7 @@ func testInstalledPluginsSurviveRestart(t *testing.T) {
 	daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 	runner := newPluginRunner("fixture-runner-token", t.TempDir())
 	t.Cleanup(func() { _ = runner.host.Close() })
-	app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+	app.addonRunner.Store(&addonRunnerClient{url: "http://127.0.0.1:8790", token: "fixture-runner-token",
 		http: &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
 			reply := httptest.NewRecorder()
 			runner.routes().ServeHTTP(reply, r)

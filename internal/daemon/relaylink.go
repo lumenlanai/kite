@@ -3809,7 +3809,7 @@ func (l *RelayLink) caps() []string {
 	caps := []string{
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
 		wire.CapDaemonRestartPlan, wire.CapUpgradeStateInHeartbeat, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
-		wire.CapFileReadExtract, wire.CapFileTreeWatch, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
+		wire.CapFileTreeWatch, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1, wire.CapWatchV1,
@@ -3822,7 +3822,7 @@ func (l *RelayLink) caps() []string {
 		caps = append(caps, wire.CapConvStoreV1)
 	}
 	if l.addonHost != nil {
-		caps = append(caps, wire.CapAddonHost, wire.CapAddonLocal, wire.CapAddonApp, wire.CapAddonFetch)
+		caps = append(caps, wire.CapAddonHost, wire.CapAddonLocal, wire.CapAddonApp, wire.CapAddonFetch, wire.CapAddonFile)
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)

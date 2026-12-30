@@ -16,10 +16,6 @@ const EXT_KIND: Record<string, FilePreviewKind> = {
   pdf: 'pdf',
   html: 'html',
   htm: 'html',
-  // Office 新格式：daemon 只在请求带 officeKinds 时才回这三种 kind；老格式（doc/xls/ppt）只给下载。
-  docx: 'docx',
-  xlsx: 'xlsx',
-  pptx: 'pptx',
   // 媒体（在线播放）：与 internal/wire/media_preview.go 的表逐行对齐——那边是 relay/daemon 的单一来源，
   // 这边只用于列表图标猜测与「要不要给这次请求更长的等待窗口」，两边多一行少一行都不影响正确性，
   // 但对齐了才不会出现「图标显示可播、点开却说不支持」。

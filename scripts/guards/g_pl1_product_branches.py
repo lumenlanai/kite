@@ -13,7 +13,12 @@ from pathlib import Path
 from scripts.guards.core import Gate, Violation, code_lines, dedupe_keys, tracked_files
 
 NAMES = (r"robin|flicker|deerlight|keytail|beemail|lumi|xunzhi|zhigeng"
-         r"|github|aliyun|cloudflare|volcengine|postmark")
+         r"|github|aliyun|cloudflare|volcengine|postmark"
+         r"|office|docx|pptx|xlsx"
+         r"|feishu|wecom|dingtalk")
+# Only the official pin table and the legacy notification compatibility shim
+# may name these three providers.
+ALLOWED = frozenset({"internal/addonpins/pins.go", "notify/compat_outbound.go"})
 QUOTE = r"""["'`]"""
 # A name alone, or as the prefix of a tool or item id. "delivery" is also an
 # everyday word in error codes, so only the bare name counts.
@@ -23,6 +28,10 @@ BRANCH = re.compile("|".join((
     rf"{LITERAL}\s*[=!]==?",
     rf"\bcase\s+(?:{QUOTE}[^\"'`]*{QUOTE}\s*,\s*)*{LITERAL}",
     rf"\b(?:EqualFold|HasPrefix|startsWith)\s*\([^)\n]*{LITERAL}",
+    # Set/array literal membership is a product branch too, even without an
+    # explicit equality operator: new Set(['docx', ...]) or ['docx'].includes(x).
+    rf"\b(?:new\s+)?Set\s*\(\s*\[[^\]\n]*{LITERAL}[^\]\n]*\]",
+    rf"\[[^\]\n]*{LITERAL}[^\]\n]*\]\s*\.\s*(?:includes|has|indexOf)\s*\(",
 )), re.IGNORECASE)
 
 
@@ -36,7 +45,7 @@ def in_scope(rel: str) -> bool:
 def run(root: Path) -> list[Violation]:
     found = []
     for rel in tracked_files(root):
-        if not in_scope(rel):
+        if not in_scope(rel) or rel in ALLOWED:
             continue
         source = (root / rel).read_text(encoding="utf-8")
         for number, line in enumerate(code_lines(source, Path(rel).suffix), 1):

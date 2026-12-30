@@ -173,7 +173,7 @@ func (s *ptySession) noteSnapshotImages() {
 
 func (l *RelayLink) openConversationImage(req wire.FileReadRequest) (*os.File, string, error) {
 	deny := func() (*os.File, string, error) { return nil, "", errors.New(wire.FileReadErrorFailed) }
-	if l.sup == nil || req.WorkspacePolicy == nil || !filepath.IsAbs(req.RelPath) || req.Extract {
+	if l.sup == nil || req.WorkspacePolicy == nil || !filepath.IsAbs(req.RelPath) {
 		return deny()
 	}
 	l.sup.mu.Lock()

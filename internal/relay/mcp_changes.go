@@ -124,6 +124,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 	if !a.mcpEnabled() {
 		return nil, actionError("mcp_feature_off", "")
 	}
+	if sessiontools.IsNotifyTool(method) {
+		if a.notifyToolsUnavailable() {
+			return nil, actionError("not_available", "")
+		}
+		return a.callNotifyChannelTool(ctx, who, method, raw)
+	}
 	if sessiontools.IsPluginTool(method) {
 		if a.pluginToolUnavailable(method) {
 			return nil, actionError("unknown_tool", "")

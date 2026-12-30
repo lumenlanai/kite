@@ -2,11 +2,16 @@ package relay
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/ext"
 )
 
 // When a connection ends, and the job that renews what can be renewed and
@@ -29,6 +34,13 @@ const (
 	renewSweepRest    = 6 * time.Hour
 	renewBackoffFirst = 5 * time.Minute
 	renewBackoffMax   = 6 * time.Hour
+
+	// Custody is asked about keys ending this soon. One that just lapsed is
+	// looked at often, so a renewal made there takes effect within minutes.
+	custodyRefreshWindow = 30 * 24 * time.Hour
+	custodyRefreshRest   = 6 * time.Hour
+	custodyRecentRest    = 10 * time.Minute
+	custodyRecentlyEnded = 7 * 24 * time.Hour
 )
 
 // connectionDeadline is when the connection ends unless the member acts, 0 when
@@ -75,7 +87,105 @@ func (a *App) sweepConnections(ctx context.Context, now int64) {
 	ctx, cancel := context.WithTimeout(ctx, renewSweepTime)
 	defer cancel()
 	a.renewDueConnections(ctx, now)
+	a.refreshCustodyDeadlines(ctx, now)
 	a.announceExpiring(ctx, now)
+}
+
+// refreshCustodyDeadlines asks the edition's custody when its keys now end: a
+// key renewed there is otherwise unknown here. This is the only periodic
+// question; reading a connection never asks.
+func (a *App) refreshCustodyDeadlines(ctx context.Context, now int64) {
+	vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding)
+	if !ok {
+		return
+	}
+	due, err := a.mcp.store.custodyDue(ctx, now)
+	if err != nil {
+		a.log.Warn("unable to list custody connections", zap.Error(err))
+		return
+	}
+	for _, b := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		a.refreshCustodyDeadline(ctx, vault, b, now)
+	}
+}
+
+func (a *App) refreshCustodyDeadline(ctx context.Context, vault ext.OpsVaultBinding, b mcpBinding, now int64) {
+	service, err := a.mcp.store.getService(ctx, b.ServiceID)
+	if err != nil {
+		return
+	}
+	key := "custody|" + b.ServiceID + "|" + b.Member
+	expires, err := vault.VerifyOpsBinding(ctx, b.Member, b.ServiceID, strings.TrimPrefix(b.CredentialRef, custodyRefPrefix),
+		a.secretCredentialSpec(ctx, service, b.MethodID), service.Auth.ServerKey)
+	gone := errors.Is(err, ext.ErrMCPCredentialGone) || errors.Is(err, ext.ErrOpsCredentialUnusable)
+	if err != nil && !gone {
+		a.deferCustody(ctx, b, now+a.mcp.renewBackoff(key).Milliseconds())
+		a.log.Info("unable to read a custody end date", zap.String("serviceId", b.ServiceID), zap.String("code", mcpFailureCode(err)))
+		return
+	}
+	a.mcp.clearRenewFailures(key)
+	current := opsTimestamp(expires)
+	lapsed := current.Valid && current.Int64 <= now
+	changed, moved := false, false
+	move := func(from, to string, ends sql.NullInt64) error {
+		err := a.mcp.store.transitionBindingCredential(ctx, a.mcp.store.db, b, []string{from}, to, nil, ends, b.CredentialRef)
+		changed, moved = err == nil, err == nil
+		return err
+	}
+	err = nil
+	switch {
+	case gone:
+		current = b.ExpiresAt
+		if b.State == "authorized" {
+			err = move("authorized", "expired", current)
+		}
+	case b.State == "authorized" && lapsed:
+		err = move("authorized", "expired", current)
+	case b.State == "expired":
+		if !lapsed {
+			err = move("expired", "authorized", current)
+		}
+	case current != b.ExpiresAt:
+		err = a.mcp.store.setCustodyExpiry(ctx, a.mcp.store.db, b, current)
+		changed = err == nil
+	}
+	if err != nil {
+		a.log.Warn("unable to record a custody end date", zap.String("serviceId", b.ServiceID), zap.Error(err))
+		return
+	}
+	if moved {
+		// The state moved, so the row has a new version and was marked now.
+		after, err := a.mcpReadBinding(ctx, b.ServiceID, b.Member)
+		if err != nil {
+			return
+		}
+		b.UpdatedAt = after.UpdatedAt
+	}
+	// A lapsed connection is counted from its end date, or from when it was
+	// marked if the date has not passed.
+	passed := current.Valid && current.Int64 <= now
+	lapsedSince := b.UpdatedAt
+	if passed {
+		lapsedSince = current.Int64
+	}
+	next := now + custodyRefreshRest.Milliseconds()
+	if (passed || gone || b.State == "expired" && !changed) && now-lapsedSince < custodyRecentlyEnded.Milliseconds() {
+		next = now + custodyRecentRest.Milliseconds()
+	}
+	a.deferCustody(ctx, b, next)
+	if changed {
+		a.mcp.upstream.dropSession(b.ServiceID, b.Member)
+		a.notifyMCPChanged(ctx, []string{b.Member})
+	}
+}
+
+func (a *App) deferCustody(ctx context.Context, b mcpBinding, next int64) {
+	if err := a.mcp.store.deferRenewal(ctx, b, b.RefreshAttempts, next); err != nil {
+		a.log.Warn("unable to postpone a custody check", zap.String("serviceId", b.ServiceID), zap.Error(err))
+	}
 }
 
 func (a *App) renewDueConnections(ctx context.Context, now int64) {

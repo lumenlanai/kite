@@ -57,7 +57,7 @@ func EcosystemOpsScope(name string) string {
 	case GetOpsOverview, ListOpsResources, ListOpsCalls, GetOpsCall, ListOpsTools, TestOpsConnection, ListPluginCards, SearchPlugins, ListPlugins, GetPlugin, OpenApp, ListOpsCredentials, GetAppData, GetLinkedWork,
 		ListFlows, GetFlow, PreviewFlowRun, GetFlowRun, ListFlowRuns, ListFlowGrants:
 		return "kite:mcp.read"
-	case CallMCPTool, WithdrawDecision, InstallPlugin, UpgradePlugin, SetPluginState, UninstallPlugin, SetPluginConnection, SetAppData,
+	case CallMCPTool, WithdrawDecision, InstallPlugin, UpgradePlugin, SetPluginState, UninstallPlugin, SetPluginConnection, SetFileHandler, SetAppData,
 		SaveFlow, RequestFlowRun, ControlFlowRun:
 		return "kite:mcp.operate"
 	default:

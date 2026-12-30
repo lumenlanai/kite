@@ -555,7 +555,7 @@ const GB = 1024 ** 3
   seedAgentLoopMenus(session)
   // 视觉场景和 README 截图按登记表取各家图标（生产来自 /agents/supported）。
   const showAgentIcons = new URLSearchParams(location.search).get('mockAgentIcons') === '1'
-  if (showAgentIcons || config.mockFleet === 'agentmarks' || config.overviewMock.scene.startsWith('office')) seedAgentMarkLooks()
+  if (showAgentIcons || config.mockFleet === 'agentmarks' || config.overviewMock.scene.startsWith('workspace')) seedAgentMarkLooks()
   // 与生产一致：fleet.snapshot 到达后用它给会话仓对账「运行中 / 挂起」；
   // 不对账的话终端把每个会话都当成没在跑，敲键没有任何反应，调试页上看不到「连不上」的提示。
   session.reconcileFleetSessions(fleet.sessions)

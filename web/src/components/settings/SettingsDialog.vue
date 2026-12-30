@@ -314,7 +314,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
         </nav>
         <!-- 右侧内容：首次点开才挂载（v-if），此后只切显隐（v-show）——编辑态跨 tab 保留，
              填半张 webhook 表单去看别的 tab 再回来不该白填；同时不为没打开过的面板打请求。 -->
-        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'apps' || activeTab === 'plugins' || activeTab === 'vault' }">
+        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'apps' || activeTab === 'plugins' || activeTab === 'vault' || activeTab === 'notify' }">
           <section v-if="mountedTabs.has('appearance')" v-show="activeTab === 'appearance'" class="sd-sec">
             <SettingsAppearance />
           </section>
@@ -330,7 +330,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
           <section v-if="mountedTabs.has('sayHi')" v-show="activeTab === 'sayHi'" class="sd-sec">
             <SettingsSayHi :key="reloadKeys.sayHi ?? 0" @summary="sayHiCount = $event" />
           </section>
-          <section v-if="mountedTabs.has('notify') && settingsTabVisible('notify')" v-show="activeTab === 'notify'" class="sd-sec">
+          <section v-if="mountedTabs.has('notify') && settingsTabVisible('notify')" v-show="activeTab === 'notify'" class="sd-sec sd-fill">
             <SettingsNotify :key="reloadKeys.notify ?? 0" @count="channelCount = $event" />
           </section>
           <section v-if="mountedTabs.has('agents')" v-show="activeTab === 'agents'" class="sd-sec"><component :is="pluginSettingsTab('agents') ?? AgentAccessView" /></section>

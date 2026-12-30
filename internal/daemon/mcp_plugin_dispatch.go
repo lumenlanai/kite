@@ -109,6 +109,9 @@ func (s *mcpServer) dispatchVerifiedTool(ctx context.Context, id json.RawMessage
 	if result, ok := s.plugins.callLocalTool(s, ctx, p.Name, p.Arguments); ok {
 		return s.encode(id, result, nil)
 	}
+	if sessiontools.IsNotifyTool(p.Name) {
+		return s.encode(id, s.callActionTool(ctx, p.Name, p.Arguments), nil)
+	}
 	if sessiontools.IsDossier(p.Name) {
 		return s.encode(id, s.callDossierTool(ctx, p.Name, p.Arguments), nil)
 	}
@@ -195,6 +198,8 @@ func (s *mcpServer) dispatchNamedSessionTool(ctx context.Context, id json.RawMes
 		return s.encode(id, s.callActionTool(ctx, memoryMethodCheckWorkspace, p.Arguments), nil)
 	case toolCheckHost:
 		return s.encode(id, s.callCheckHost(ctx, p.Arguments), nil)
+	case sessiontools.ListNotifyChannels, sessiontools.SetNotifySubscription:
+		return s.encode(id, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	case toolDiagnoseDaemon:
 		return s.encode(id, callDiagnoseDaemon(), nil)
 	case toolAskToShow:

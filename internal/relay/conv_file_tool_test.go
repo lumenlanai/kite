@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,7 +78,14 @@ func TestReadConversationFile(t *testing.T) {
 	p.DSHUser("first", "attachment", 1000, "", "kite", nil, nil)
 	rec := p.Record(convproj.RecordOptions{MachineID: "m-file", EndedAt: 2000, Complete: true})
 	rec.Workspace = "/w"
-	rec.Items[0].Attachments = []wire.ConvAttachment{{Kind: "file", Path: "/w/.kite-uploads/report.docx"}, {Kind: "file", Path: "/outside/private.txt"}, {Kind: "file", Path: "/w/clip.mp4"}, {Kind: "file", Path: "/w/rec.mkv"}, {Kind: "file", Path: "/w/big.mp4"}}
+	rec.Items[0].Attachments = []wire.ConvAttachment{
+		{Kind: "file", Path: "/w/.kite-uploads/report.docx"},
+		{Kind: "file", Path: "/w/notes.txt"},
+		{Kind: "file", Path: "/outside/private.txt"},
+		{Kind: "file", Path: "/w/clip.mp4"},
+		{Kind: "file", Path: "/w/rec.mkv"},
+		{Kind: "file", Path: "/w/big.mp4"},
+	}
 	row := SessionArchive{ID: "arch_file", SessionID: "s-file", AccountID: "file-owner", MachineID: "m-file", Workspace: "/w", Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
 	digest, err := a.putSessionRecord(ctx, row, rec)
 	must(err)
@@ -112,30 +118,37 @@ func TestReadConversationFile(t *testing.T) {
 			t.Fatalf("rejected read sent %d frames", len(frames))
 		}
 	}
-	for _, tc := range []struct{ path, reason string }{{"/outside/private.txt", "outside_workspace"}, {file, "machine_update_required"}} {
-		got, err := call(credential, tc.path, 0)
-		if err != nil || got["reason"] != tc.reason || got["contentType"] != "none" || len(collectDaemonFrames(dc)) != 0 {
-			t.Fatalf("denial: %v %v", got, err)
-		}
+	got, err := call(credential, "/outside/private.txt", 0)
+	if err != nil || got["reason"] != "outside_workspace" || got["contentType"] != "none" || len(collectDaemonFrames(dc)) != 0 {
+		t.Fatalf("outside: %v %v", got, err)
 	}
-	dc.fileReadExtractCap = true
-	text := strings.Repeat("a", 65535) + "文末"
+	// 未装文件处理应用：返回 binary + handler_not_installed，不向电脑发读请求。
+	got, err = call(credential, file, 0)
+	if err != nil || got["contentType"] != "binary" || got["reason"] != "handler_not_installed" || len(collectDaemonFrames(dc)) != 0 {
+		t.Fatalf("handler not installed: %v %v", got, err)
+	}
+	// 文本文件仍走核心读路径；响应不再带 Office 提取字段。
+	text := "文末"
+	for range 65535 {
+		text = "a" + text
+	}
+	notes := "/w/notes.txt"
 	for _, offset := range []int64{0, 65535} {
 		type result struct {
 			got map[string]any
 			err error
 		}
 		done := make(chan result, 1)
-		go func() { v, e := call(credential, file, offset); done <- result{v, e} }()
+		go func() { v, e := call(credential, notes, offset); done <- result{v, e} }()
 		select {
 		case msg := <-dc.send:
 			var req wire.FileReadRequest
-			if msg.json.Type != wire.TypeFileReadRequest || msg.json.Decode(&req) != nil || !req.Extract || !req.OfficeKinds || req.MaxBytes != wire.MaxAttachmentBytes || req.RelPath != ".kite-uploads/report.docx" || req.Root != "/w" || req.PutContentType != "text/plain; charset=utf-8" {
+			if msg.json.Type != wire.TypeFileReadRequest || msg.json.Decode(&req) != nil || req.MaxBytes != wire.MaxAttachmentBytes || req.RelPath != "notes.txt" || req.Root != "/w" {
 				t.Fatalf("read request: %+v", req)
 			}
 			must(store.Put(ctx, fileXferKey(archiveUserID("file-owner"), req.Ref), []byte(text), req.PutContentType))
-			digest := sha256.Sum256([]byte(text))
-			a.onFileReadResponse("m-file", wire.FileReadResponse{ReqID: req.ReqID, Status: "ok", Mode: wire.FileModePresigned, Ref: req.Ref, Name: "report.docx", Size: 1000000, Kind: "docx", Extracted: true, TextSize: int64(len(text)), Digest: hex.EncodeToString(digest[:])})
+			sum := sha256.Sum256([]byte(text))
+			a.onFileReadResponse("m-file", wire.FileReadResponse{ReqID: req.ReqID, Status: "ok", Mode: wire.FileModePresigned, Ref: req.Ref, Name: "notes.txt", Size: int64(len(text)), Digest: hex.EncodeToString(sum[:])})
 		case <-ctx.Done():
 			t.Fatal("no file.read request")
 		}
@@ -145,14 +158,11 @@ func TestReadConversationFile(t *testing.T) {
 			if offset > 0 {
 				want = "文末"
 			}
-			if r.err != nil || r.got["contentType"] != "extracted_text" || r.got["content"] != want || r.got["size"] != float64(1000000) || r.got["truncated"] != (offset == 0) {
+			if r.err != nil || r.got["contentType"] != "text" || r.got["content"] != want || r.got["size"] != float64(len(text)) || r.got["truncated"] != (offset == 0) {
 				t.Fatalf("page metadata/error: size=%v type=%v len=%d err=%v", r.got["size"], r.got["contentType"], len(want), r.err)
 			}
-			if _, has := r.got["pagePlayback"]; has {
-				t.Fatal("非视频不带 pagePlayback")
-			}
 			if offset == 0 && r.got["nextOffset"] != float64(65535) {
-				t.Fatalf("UTF-8 cursor: %v", r.got["nextOffset"])
+				t.Fatalf("cursor: %v", r.got["nextOffset"])
 			}
 		case <-ctx.Done():
 			t.Fatal("file read did not return")
@@ -161,7 +171,6 @@ func TestReadConversationFile(t *testing.T) {
 			t.Fatal("read sent more than one file frame")
 		}
 	}
-	// c_7529db661d25：视频另带 pagePlayback，只按扩展名与大小判断。
 	for _, tc := range []struct {
 		path, want string
 		size       int64
@@ -174,7 +183,7 @@ func TestReadConversationFile(t *testing.T) {
 			if msg.json.Decode(&req) != nil {
 				t.Fatal("decode request")
 			}
-			a.onFileReadResponse("m-file", wire.FileReadResponse{ReqID: req.ReqID, Status: "ok", Name: strings.TrimPrefix(tc.path, "/w/"), Size: tc.size, Kind: "video", Binary: true})
+			a.onFileReadResponse("m-file", wire.FileReadResponse{ReqID: req.ReqID, Status: "ok", Name: "clip", Size: tc.size, Kind: "video", Binary: true})
 		case <-ctx.Done():
 			t.Fatal("no file.read request")
 		}
@@ -183,7 +192,7 @@ func TestReadConversationFile(t *testing.T) {
 		}
 	}
 	a.hub.removeDaemon("m-file", dc)
-	if got, err := call(credential, file, 0); err != nil || got["reason"] != "machine_offline" || len(collectDaemonFrames(dc)) != 0 {
+	if got, err := call(credential, notes, 0); err != nil || got["reason"] != "machine_offline" || len(collectDaemonFrames(dc)) != 0 {
 		t.Fatalf("offline: %v %v", got, err)
 	}
 	found := false

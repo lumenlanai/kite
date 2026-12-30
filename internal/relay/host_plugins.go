@@ -31,6 +31,7 @@ func relayCaps(plugins []ext.RelayPlugin) ext.Caps {
 		caps.PlatformPush = caps.PlatformPush || c.PlatformPush
 		caps.PortTunnel = caps.PortTunnel || c.PortTunnel
 		caps.PlainMigrateOnly = caps.PlainMigrateOnly || c.PlainMigrateOnly
+		caps.NotifyChannelsHidden = caps.NotifyChannelsHidden || c.NotifyChannelsHidden
 	}
 	return caps
 }
@@ -51,6 +52,9 @@ var containerToolNames = sync.OnceValue(func() map[string]bool {
 // pluginToolUnavailable is used by both tools/list and tools/call. The gateway
 // supplies the resolved service when checking a package tool.
 func (a *App) pluginToolUnavailable(name string, service ...mcpService) bool {
+	if sessiontools.IsNotifyTool(name) && a.notifyToolsUnavailable() {
+		return true
+	}
 	if !a.opsEnabled() {
 		prefix, loadErr := a.addonPrefixOf(name)
 		if prefix != "" || len(service) != 0 && service[0].AddonInstallID != "" && (loadErr != nil || service[0].CatalogID != "") {
@@ -637,6 +641,9 @@ func reqOf(c agentCredential) ext.ToolRequest {
 func pluginOnlyToolNames() []string {
 	names := []string{sessiontools.ListTeamPOVRequests, sessiontools.UpdateTeamPOVRequest}
 	for _, tool := range sessiontools.CloudServerTools() {
+		names = append(names, tool.Name)
+	}
+	for _, tool := range sessiontools.NotifyTools() {
 		names = append(names, tool.Name)
 	}
 	return names

@@ -297,11 +297,6 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_service_not_found", ""))
 		return
 	}
-	vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding)
-	if !ok {
-		writeOpsReply(c, nil, mcpFailure("mcp_vault_unreachable", ""))
-		return
-	}
 	key := svc.Auth.ServerKey
 	if key != nil {
 		publicKey, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(input.ServerPublicKey))
@@ -311,17 +306,11 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 		}
 		key.PublicKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(publicKey)))
 	}
-	entry, ok := a.opsCatalogEntryFor(ctx, svc)
-	if !ok {
+	if _, ok := a.opsCatalogEntryFor(ctx, svc); !ok {
 		writeOpsReply(c, nil, mcpFailure("mcp_service_not_found", ""))
 		return
 	}
-	expires, err := vault.VerifyOpsBinding(ctx, actor, id, input.KeytailBindingID, opsCredentialSpec(entry), key)
-	if err != nil {
-		writeOpsReply(c, nil, err)
-		return
-	}
-	err = a.connectOpsReference(ctx, svc, actor, "keytail:"+input.KeytailBindingID, opsTimestamp(expires), input.ReplaceCredential)
+	err = a.connectOpsReference(ctx, svc, actor, input.KeytailBindingID, input.ReplaceCredential)
 	if err == nil {
 		a.mcp.upstream.dropService(id)
 		a.settleOpsConnectCards(ctx, actor, svc.CatalogID)
@@ -329,14 +318,14 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 	writeOpsReply(c, gin.H{"serviceId": id}, err)
 }
 
-// connectOpsReference binds a credential the custody application just verified,
-// and keeps the service's server key with it.
-func (a *App) connectOpsReference(ctx context.Context, svc mcpService, actor, ref string, expires sql.NullInt64, replace bool) error {
+// connectOpsReference binds a custody credential, and keeps the service's server
+// key with it.
+func (a *App) connectOpsReference(ctx context.Context, svc mcpService, actor, ref string, replace bool) error {
 	auth, err := json.Marshal(svc.Auth)
 	if err != nil {
 		return err
 	}
-	err = a.connectSecret(ctx, actor, svc, connectInput{Ref: ref, verified: true, refExpires: expires, replace: &replace,
+	err = a.connectSecret(ctx, actor, svc, connectInput{Ref: ref, serverKey: svc.Auth.ServerKey, replace: &replace,
 		after: func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, "UPDATE mcp_services SET auth_json=?,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=?", auth, mcpNow(), svc.ID)
 			return err

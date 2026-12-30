@@ -147,6 +147,16 @@ func (a *App) DeleteOwnerRuntime(ctx context.Context, actor string) error {
 		}
 		a.mcp.upstream.dropMemberSessions(actor)
 	}
+	if a.notifyChannels != nil {
+		a.notifyChannels.ForgetOwner(actor)
+	}
+	if a.notifySubs != nil {
+		if _, mysqlBacked := a.notifySubs.(*mysqlNotifySubscriptionStore); !mysqlBacked {
+			if err := a.notifySubs.deleteOwner(ctx, actor); err != nil {
+				return err
+			}
+		}
+	}
 	if repo := a.Agents().AgentSayHi(); repo != nil {
 		if err := repo.DeleteAccount(ctx, actor); err != nil {
 			return fmt.Errorf("delete account say-hi data before purge: %w", err)

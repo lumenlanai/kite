@@ -14,6 +14,9 @@ import (
 
 type AuditKind = ext.AuditKind
 
+// AuditNotifySubscriptionSet records notification channel subscription changes.
+const AuditNotifySubscriptionSet AuditKind = "notify.subscription_set"
+
 const (
 	AuditAdminRunRequested           = ext.AuditAdminRunRequested
 	AuditAdminRunStarted             = ext.AuditAdminRunStarted

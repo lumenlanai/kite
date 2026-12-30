@@ -47,7 +47,7 @@ describe('kite-app-ui', () => {
     const init = await app.ready
     const root = document.documentElement
     expect(init.hostContext.theme).toBe('dark')
-    expect([root.getAttribute('data-theme'), root.getAttribute('lang'), root.getAttribute('data-kite-ui')]).toEqual(['dark', 'zh-CN', '0.51.0'])
+    expect([root.getAttribute('data-theme'), root.getAttribute('lang'), root.getAttribute('data-kite-ui')]).toEqual(['dark', 'zh-CN', '0.55.0'])
     expect(root.style.getPropertyValue('--color-text-primary')).toBe('#111111')
     expect(link.notify).toHaveBeenCalledWith(APP_RPC_METHODS.initialized)
     push(APP_RPC_METHODS.hostContextChanged, { theme: 'light', locale: 'en-US', styles: { variables: { '--color-text-primary': '#222222' } }, [ROUTE_KEY]: { path: '/y', query: {} } })
@@ -136,4 +136,47 @@ describe('kite-app-ui', () => {
     channel.port2.close()
     expect(METHODS).toEqual(APP_RPC_METHODS)
   })
+
+  it('端口传输：显式透传 transfer，关闭后拒收旧端口消息', async () => {
+    const channel = new MessageChannel()
+    const transport = new PortTransport(channel.port1)
+    const received: JsonRpcMessage[] = []
+    transport.onmessage = (message) => received.push(message)
+    await transport.start()
+    const incoming = new Promise<MessageEvent>((resolve) => { channel.port2.onmessage = (event) => resolve(event) })
+    const buffer = new ArrayBuffer(4)
+    new Uint8Array(buffer).set([1, 2, 3, 4])
+    await transport.send({ jsonrpc: '2.0', method: METHODS.fileLoad, params: { buffer } }, { transfer: [buffer] })
+    const event = await incoming
+    expect((event.data as { params: { buffer: ArrayBuffer } }).params.buffer.byteLength).toBe(4)
+    expect(buffer.byteLength).toBe(0)
+    await transport.close()
+    // 旧端口关闭后，再往它发的回复不会再交给已摘掉的处理函数。
+    channel.port2.postMessage({ jsonrpc: '2.0', id: 9, result: {} })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(received).toEqual([])
+    channel.port2.close()
+  })
+
+  it('客户端：kite/file.load 经端口收文件，可回 ready/failed 与 openLocal', async () => {
+    const { link, push } = fakeHost()
+    const app = createKiteApp(link)
+    await app.ready
+    const got: { name: string; size: number; text: string }[] = []
+    const stop = app.onFileLoad((file) => {
+      expect(file.maxBytes).toBe(1024)
+      got.push({ name: file.name, size: file.size, text: new TextDecoder().decode(file.buffer) })
+    })
+    const buffer = new TextEncoder().encode('file body').buffer
+    push(METHODS.fileLoad, { name: 'a.xyz', size: buffer.byteLength, maxBytes: 1024, buffer })
+    expect(got).toEqual([{ name: 'a.xyz', size: 9, text: 'file body' }])
+    stop()
+    app.fileReady(); app.fileFailed('corrupt_file')
+    expect(vi.mocked(link.notify)).toHaveBeenCalledWith(METHODS.fileReady, {})
+    expect(vi.mocked(link.notify)).toHaveBeenCalledWith(METHODS.fileFailed, { code: 'corrupt_file' })
+    const local = new TextEncoder().encode('local').buffer
+    await app.openLocal({ view: 'doc', name: 'b.xyz', buffer: local })
+    expect(vi.mocked(link.request)).toHaveBeenLastCalledWith(METHODS.fileOpenLocal, { view: 'doc', name: 'b.xyz', mimeType: undefined, buffer: local }, { transfer: [local] })
+  })
+
 })

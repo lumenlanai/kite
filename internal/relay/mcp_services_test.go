@@ -227,8 +227,10 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM skills")
 		mcpCheck.NoError(t, err)
 		// 安装行与上面两张表成对出现：只删服务行会留下没有服务的安装行，后面的用例列插件时读不到服务而失败。
-		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM addon_installs")
-		mcpCheck.NoError(t, err)
+		for _, table := range []string{"addon_installs", "addon_install_targets", "addon_file_handler_prefs"} {
+			_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM "+table)
+			mcpCheck.NoError(t, err)
+		}
 	})
 	seed := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	box, err := NewSecretBox(seed, seed)
@@ -2208,13 +2210,24 @@ type mcpTestCredentialVault struct {
 }
 
 func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
-	if member != "user-alice" || ref != "fixture-ref" {
+	if member != "user-alice" || ref != "fixture-ref" && ref != "keytail:mb_fixture" {
 		return nil, ext.ErrMCPCredentialGone
 	}
 	if v.err != nil {
 		return nil, v.err
 	}
 	return []byte(cmp.Or(v.secret, "vault-fixture-marker")), nil
+}
+
+func (*mcpTestCredentialVault) VerifyOpsBinding(_ context.Context, member, _, id string, _ ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+	if member != "user-alice" || id != "mb_fixture" {
+		return 0, ext.ErrMCPCredentialGone
+	}
+	return 0, nil
+}
+
+func (*mcpTestCredentialVault) UnbindOps(context.Context, string, string, *ext.OpsServerKey) error {
+	return nil
 }
 
 func TestMCPTenantLimits(t *testing.T) {

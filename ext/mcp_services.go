@@ -154,10 +154,11 @@ type OpsCredentialSupport interface {
 
 // OpsCredentialQuery 三种请求模式：计数（Limit=0，无 ID、无 Cursor）、计数加单条（Limit=0，带 ID）、分页（Limit 1–50，Cursor 可选）。
 type OpsCredentialQuery struct {
-	Service string // 运维目录标识（catalog id）
-	ID      string
-	Cursor  string
-	Limit   int
+	Service        string // the manifest's connect site id
+	CredentialType string // the shape the chosen connection method takes
+	ID             string
+	Cursor         string
+	Limit          int
 }
 
 type OpsCredentialPage struct {

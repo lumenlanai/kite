@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -252,6 +253,11 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	if identity.botRunID != "" {
 		session = opsBotSessionPrefix + identity.botRunID
 	}
+	extractCaller := addonExtractCaller{Member: identity.member, SessionID: session, Machine: machine}
+	if identity.app != nil {
+		extractCaller.AppInstallID = identity.app.installID
+	}
+	ctx = withAddonExtractCaller(ctx, extractCaller)
 	if state.ops {
 		via := identity.via
 		if via == "" {
@@ -374,6 +380,13 @@ func (a *App) mcpServiceError(state *mcpServiceCallState, err error) *wire.MCPSe
 		}
 		d.Next = agenttext.T(locale, "mcp.machine.unavailable."+d.MachineState, agenttext.P{"machine": d.Machine})
 	}
+	if d.Code == "host_outdated" {
+		locale := agenttext.ZH
+		if state.identity.en {
+			locale = agenttext.EN
+		}
+		d.Next = agenttext.T(locale, "mcp.error.host_outdated.next", nil)
+	}
 	return d
 }
 
@@ -483,14 +496,17 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 		}
 		// A computer that cannot run the plugin now refuses the call before any
 		// card or running row exists.
-		if install.RunKind == "machine" {
+		if install.RunKind == "machine" && !(install.multiTarget() && a.addonAnyMachineReady(ctx, install)) {
 			machine := install.RunMachineID.String
+			// A plugin on several computers gets here only when none can take the call.
 			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
 				machineState := "offline"
 				if online {
 					machineState = "outdated"
 				}
 				return a.mcpServiceError(state, mcpError{code: "mcp_machine_unavailable", machineState: machineState, machineName: a.machineDisplayName(machine)})
+			} else if install.multiTarget() {
+				return a.mcpServiceError(state, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 			}
 		}
 	}
@@ -721,6 +737,7 @@ func (a *App) appRereadsOpsCall(ctx context.Context, state *mcpServiceCallState,
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
 	identity, service, tool := state.identity, state.service, state.tool
+	ctx = a.opsCredentialContext(ctx, service, cmp.Or(state.call.ID, newOpsID(time.Now())))
 	credential, b, err := a.credentialFor(ctx, service, identity.member, 0)
 	if err != nil {
 		return nil, a.mcpServiceError(state, err)

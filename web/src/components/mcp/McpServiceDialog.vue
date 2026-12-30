@@ -9,6 +9,7 @@ import { toast, toastError } from '../../composables/useToast'
 import { McpApiError, mcpApi, mcpErrorText, mcpLayersText } from '../../api/mcpServicesApi'
 import type { MCPAuthKind, MCPCertProblem, MCPEgressMachine, MCPServiceCheck, MCPServiceInput, MCPServiceView, MCPToolAccess, MCPToolInput } from '../../api/mcpServices'
 import { formatDate } from '../../util/datetime'
+import { ECO_PRODUCT_CODES } from '../../api/config'
 import type { SettingsFocus } from './mcpLabels'
 import type { MCPSource } from '../../wire/events'
 import { useWebCapsStore } from '../../stores/webCaps'
@@ -57,7 +58,7 @@ const confirmingEgress = ref(false)
 // 「名称」（工具名前缀）没手动改过时，按服务地址的主机名给一个建议，少填一项。
 const nameTouched = ref(false)
 // 跳过：服务端的保留名（与 relay 的保留名、生态产品名同一份）、没有辨识度的通用前缀、常见的二级域。
-const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', 'deerlight', 'robin', 'flicker', 'keytail', 'beemail', 'lumi', 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])
+const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', ...ECO_PRODUCT_CODES, 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])
 function suggestName() {
   if (nameTouched.value || form.name.trim()) return
   let host = ''

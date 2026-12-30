@@ -73,6 +73,8 @@ const (
 	actionCodenameMigrationName = "0149_action_codename_columns.sql"
 	// notifyImportDigestMigrationName 给 notify_import_payloads 加 imported_digest（增量 import）；单条 ADD COLUMN，半途退出后补账。
 	notifyImportDigestMigrationName = "0142_notify_import_digest.sql"
+	// addonNotifySubscriptionsMigrationName 建通知渠道订阅表并给旧外发表加 migrated_install_id；混排，可重入。
+	addonNotifySubscriptionsMigrationName = "0375_addon_notify_subscriptions.sql"
 	// lifecycleRetentionMigrationName 给 lifecycle_actions 建一个普通索引（成功回执保留期清理用）；DDL 自动提交，重入同 0149 的 CREATE INDEX：索引已在就只补账。
 	lifecycleRetentionMigrationName = "0152_lifecycle_success_retention.sql"
 	// actionOverviewMigrationName 建达成条件 / 待办回复 / 幂等键等表并给 agent_task_todos 加五列（行动概览改版 W1）；建表与加列混排，逐句补账。
@@ -654,16 +656,18 @@ func (p *MySQLStore) migrateSequence(ctx context.Context) error {
 			name == actionOverviewMigrationName ||
 			name == agentTasksEndedIndexMigrationName || name == lightActionsMigrationName || name == lightActionWriterMigrationName ||
 			name == notifyImportDigestMigrationName ||
+			name == addonNotifySubscriptionsMigrationName ||
 			name == "0309_audit_via.sql" ||
 			name == "0321_submission_notice_origin.sql" || name == "0324_ssh_servers.sql" ||
 			name == "0326_mcp_services_egress.sql" || name == "0327_mcp_bindings_credential_ref.sql" ||
-			name == "0168_durable_session_and_handoff.sql" || name == "0173_account_deletion.sql" {
+			name == "0168_durable_session_and_handoff.sql" || name == "0173_account_deletion.sql" ||
+			name == "0376_addon_install_targets.sql" {
 			body, err := fs.ReadFile(set, name)
 			if err != nil {
 				return fmt.Errorf("read migration %s: %w", name, err)
 			}
 			// 0149 给在线的 agent_tasks 加列、0154 给在线的 agent_task_todos 加列（INSTANT，只要一瞬的元数据锁）、0188 给在线的 agent_tasks 建索引（建索引本身不堵读写，只在开头与收尾要元数据锁，同样不能无限期等）：DDL 带元数据锁等待上限（默认 5 秒，KITE_RELAY_MIGRATE_DDL_LOCK_WAIT_SECONDS 可调），多试几次（退避 1–5 秒，默认最多 12 次，KITE_RELAY_MIGRATE_DDL_RETRY_ATTEMPTS 可调），不无限期堵住别的查询（照 0142）。
-			if name == "0216_dsh_answer_shown.sql" || name == "0211_delivery_mention_text.sql" || name == "0212_draft_mentions.sql" || name == "0213_staged_expand_mentions.sql" || name == dshRelayMigrationName || name == "0206_dossier_object_rev.sql" || name == "0196_delivery_retention.sql" || name == "0193_session_deliveries.sql" || name == "0194_session_drafts.sql" || name == actionCodenameMigrationName || name == lifecycleRetentionMigrationName || name == actionOverviewMigrationName || name == agentTasksEndedIndexMigrationName || name == lightActionsMigrationName || name == lightActionWriterMigrationName {
+			if name == "0216_dsh_answer_shown.sql" || name == "0211_delivery_mention_text.sql" || name == "0212_draft_mentions.sql" || name == "0213_staged_expand_mentions.sql" || name == dshRelayMigrationName || name == "0206_dossier_object_rev.sql" || name == "0196_delivery_retention.sql" || name == "0193_session_deliveries.sql" || name == "0194_session_drafts.sql" || name == actionCodenameMigrationName || name == lifecycleRetentionMigrationName || name == actionOverviewMigrationName || name == agentTasksEndedIndexMigrationName || name == lightActionsMigrationName || name == lightActionWriterMigrationName || name == addonNotifySubscriptionsMigrationName {
 				p.ddlLockWaitSeconds.Store(migrateDDLLockWaitSeconds())
 			}
 			if name == "0207_storage_maintenance.sql" || name == "0210_storage_files.sql" || name == "0218_storage_snapshot_schedule.sql" || name == "0225_storage_cleanup_poll_indexes.sql" || name == "0226_terminal_inbox_claim_order.sql" || name == "0227_terminal_inbox_heads.sql" {

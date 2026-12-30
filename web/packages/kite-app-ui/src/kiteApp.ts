@@ -6,8 +6,8 @@ import { KITE_APP_UI_VERSION, METHODS, PROTOCOL_VERSION, ROUTE_KEY, type JsonRpc
 export { KITE_APP_UI_VERSION }
 
 export interface HostLink {
-  request(method: string, params?: unknown): Promise<unknown>
-  notify(method: string, params?: unknown): void
+  request(method: string, params?: unknown, options?: { transfer?: Transferable[] }): Promise<unknown>
+  notify(method: string, params?: unknown, options?: { transfer?: Transferable[] }): void
   onNotification(handler: (method: string, params: unknown) => void): void
   close(): void
 }
@@ -23,6 +23,7 @@ export interface HostContext {
   timeZone?: string
   styles?: { variables?: Record<string, string> }
   viewState?: unknown
+  displayMode?: 'fullscreen' | 'inline'
   containerDimensions?: { width?: number; height?: number }
   /** 这个应用看得到的运行里，打开之后有过更新的。只说「第几版了」，内容自己重取。 */
   runs?: RunUpdate[]
@@ -55,6 +56,25 @@ export interface ToolInfo {
   name: string
   description?: string
   inputSchema?: unknown
+}
+
+export interface AppFileLoad {
+  name: string
+  size: number
+  maxBytes: number
+  mimeType?: string
+  buffer: ArrayBuffer
+}
+
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  return value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]'
+}
+
+export interface AppFileLocal {
+  view: string
+  name: string
+  buffer: ArrayBuffer
+  mimeType?: string
 }
 
 /** 能请云鸢打开的界面。flow.card（runId）是自己名下这次运行正在等用户的那张卡，flow.grant（runId）是允许智能体自己开始的弹框，flow.settle（runId）是这次运行停下后只能由用户处理的弹框，运行的 needsUser 为真时才有要处理的；都只负责打开，同意、授权与处理由用户在云鸢里做。 */
@@ -103,7 +123,7 @@ class PortLink implements HostLink {
   private nextId = 1
   private readonly pending = new Map<number | string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
   private readonly handlers: ((method: string, params: unknown) => void)[] = []
-  private readonly queue: JsonRpcMessage[] = []
+  private readonly queue: { message: JsonRpcMessage; options?: { transfer?: Transferable[] } }[] = []
 
   constructor(private readonly parent: Window) {
     void acceptHostPort(window, parent).then((port) => {
@@ -112,20 +132,22 @@ class PortLink implements HostLink {
       transport.onclose = () => this.failAll(new KiteAppError('closed', 'app_unavailable', -32005))
       this.transport = transport
       void transport.start()
-      for (const message of this.queue.splice(0)) void transport.send(message)
+      for (const item of this.queue.splice(0)) {
+        void Promise.resolve(transport.send(item.message, item.options)).catch(() => { /* port closed before flush */ })
+      }
     })
   }
 
-  request(method: string, params?: unknown): Promise<unknown> {
+  request(method: string, params?: unknown, options?: { transfer?: Transferable[] }): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
-      this.post({ jsonrpc: '2.0', id, method, params }, method === METHODS.initialize)
+      this.post({ jsonrpc: '2.0', id, method, params }, method === METHODS.initialize, options)
     })
   }
 
-  notify(method: string, params?: unknown): void {
-    this.post({ jsonrpc: '2.0', method, params }, false)
+  notify(method: string, params?: unknown, options?: { transfer?: Transferable[] }): void {
+    this.post({ jsonrpc: '2.0', method, params }, false, options)
   }
 
   onNotification(handler: (method: string, params: unknown) => void): void {
@@ -136,10 +158,13 @@ class PortLink implements HostLink {
     void this.transport?.close()
   }
 
-  private post(message: JsonRpcMessage, viaWindow: boolean) {
-    if (this.transport) void this.transport.send(message)
-    else if (viaWindow) this.parent.postMessage(message, '*')
-    else this.queue.push(message)
+  private post(message: JsonRpcMessage, viaWindow: boolean, options?: { transfer?: Transferable[] }) {
+    if (this.transport) {
+      void Promise.resolve(this.transport.send(message, options)).catch((error) => {
+        this.failAll(error instanceof Error ? error : new KiteAppError('closed', 'app_unavailable', -32005))
+      })
+    } else if (viaWindow) this.parent.postMessage(message, '*', options?.transfer ?? [])
+    else this.queue.push({ message, options })
   }
 
   private receive(message: JsonRpcMessage) {
@@ -200,6 +225,14 @@ export interface KiteApp {
   hostOpen(target: HostTarget, params?: Record<string, unknown>): Promise<{ changed: boolean }>
   saveState(state: unknown): Promise<void>
   openLink(url: string): Promise<void>
+  /** 宿主交来一个文件：内容经端口零拷贝传来（kite/file.load）。 */
+  onFileLoad(handler: (file: AppFileLoad) => void): () => void
+  /** 文件已渲染完成。 */
+  fileReady(): void
+  /** 文件渲染失败，code 由宿主映射为双语文案。 */
+  fileFailed(code: string): void
+  /** 预览主视图把本地选中的文件交给宿主切到对应格式视图。 */
+  openLocal(file: AppFileLocal): Promise<void>
   close(): void
 }
 
@@ -220,6 +253,7 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     for (const handler of routeHandlers) handler(route)
   }
   const runHandlers = new Set<(runs: RunUpdate[], resync: boolean) => void>()
+  const fileHandlers = new Set<(file: AppFileLoad) => void>()
   const revs = new Map<string, number>()
   let synced = 0
   function takeRuns() {
@@ -230,6 +264,19 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     if (newer.length || resync) for (const handler of runHandlers) handler(newer, resync)
   }
   host.onNotification((method, params) => {
+    if (method === METHODS.fileLoad) {
+      if (!params || typeof params !== 'object') return
+      const raw = params as Partial<AppFileLoad>
+      if (typeof raw.name !== 'string' || !isArrayBuffer(raw.buffer)) return
+      const file: AppFileLoad = {
+        name: raw.name, size: typeof raw.size === 'number' ? raw.size : raw.buffer.byteLength,
+        maxBytes: typeof raw.maxBytes === 'number' ? raw.maxBytes : raw.buffer.byteLength,
+        ...(typeof raw.mimeType === 'string' ? { mimeType: raw.mimeType } : {}),
+        buffer: raw.buffer,
+      }
+      for (const handler of fileHandlers) handler(file)
+      return
+    }
     if (method !== METHODS.hostContextChanged || !params) return
     const patch = params as HostContext
     ctx = { ...ctx, ...patch, styles: { variables: { ...ctx.styles?.variables, ...patch.styles?.variables } } }
@@ -300,6 +347,19 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     },
     async openLink(url) {
       await host.request(METHODS.openLink, { url })
+    },
+    onFileLoad(handler) {
+      fileHandlers.add(handler)
+      return () => fileHandlers.delete(handler)
+    },
+    fileReady() {
+      host.notify(METHODS.fileReady, {})
+    },
+    fileFailed(code) {
+      host.notify(METHODS.fileFailed, { code })
+    },
+    async openLocal(file) {
+      await host.request(METHODS.fileOpenLocal, { view: file.view, name: file.name, mimeType: file.mimeType, buffer: file.buffer }, { transfer: [file.buffer] })
     },
     close: () => host.close(),
   }

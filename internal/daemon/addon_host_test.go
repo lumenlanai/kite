@@ -86,6 +86,16 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	previous := secretEgress.Load()
 	t.Cleanup(func() { secretEgress.Store(previous) })
 	installSecretEgress(guard, nil)
+	synth := "SYNTHETIC-ADDON-FP-424242"
+	entry, err := guard.Add("synth-session", "synth-req", []byte(synth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.DropValue(entry.RequestID)
+	synthFrame, _ := wire.NewFrame(wire.TypeAddonResult, wire.AddonResult{ReqID: "synth", Result: json.RawMessage(`{"content":[{"type":"text","text":"` + synth + `"}]}`)})
+	if masked := secretEgressFrame(synthFrame, secretExitOrdinaryJSON); bytes.Contains(masked.Payload, []byte(synth)) || !bytes.Contains(masked.Payload, []byte(secretguard.Mask)) {
+		t.Fatalf("registered synthetic fingerprint not masked: %s", masked.Payload)
+	}
 	root := t.TempDir()
 	for _, name := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
 		t.Setenv(name, root)
@@ -99,7 +109,8 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	}
 	cache, err := os.UserCacheDir()
 	stale := filepath.Join(cache, "kite-daemon", "plugins", "packages", "package-stale")
-	if err := errors.Join(err, os.MkdirAll(stale, 0o700)); err != nil {
+	staleTmp := filepath.Join(cache, "kite-daemon", "plugins", "tmp", "stale-file")
+	if err := errors.Join(err, os.MkdirAll(stale, 0o700), os.MkdirAll(filepath.Dir(staleTmp), 0o700), os.WriteFile(staleTmp, []byte("x"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	l := &RelayLink{ctx: t.Context(), cfg: &Config{}, secretPool: pool, secretGuard: guard, bootID: "fixture-boot",
@@ -115,6 +126,9 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	host.host = addonhost.New(addonhost.Options{Transport: upstream.transport})
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("leftover package directory survived start: %v", err)
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Fatalf("leftover temp file survived start: %v", err)
 	}
 	host.dir = filepath.Join(root, "plugins")
 	fixturePackage := fmt.Sprintf("%x", sha256.Sum256([]byte("fixture-package")))

@@ -12,6 +12,21 @@ type PluginRunOn struct {
 	Kind        string `json:"kind"` // "remote" | "cloud" | "machine"
 	MachineID   string `json:"machineId,omitempty"`
 	MachineName string `json:"machineName,omitempty"`
+	// MachineIDs and AllMachines ask a file handler to run on several
+	// computers: the named ones, or every one the account owns now and later.
+	MachineIDs  []string `json:"machineIds,omitempty"`
+	AllMachines bool     `json:"allMachines,omitempty"`
+	// Targets reports each of those computers; it is never read on input.
+	Targets []PluginRunTarget `json:"targets,omitempty"`
+}
+
+// PluginRunTarget is one computer of a file handler.
+type PluginRunTarget struct {
+	MachineID      string `json:"machineId"`
+	MachineName    string `json:"machineName,omitempty"`
+	State          string `json:"state"` // waiting|installing|active|disabled|revoked|broken|failed
+	Code           string `json:"code,omitempty"`
+	PendingVersion string `json:"pendingVersion,omitempty"`
 }
 
 type PluginTool struct {
@@ -26,6 +41,8 @@ type PluginPermissions struct {
 	Credentials *PluginCredentials `json:"credentials,omitempty"`
 	Hosts       []string           `json:"hosts"`
 	RunOptions  []string           `json:"runOptions"`
+	// MultiMachine marks a file handler that may run on several computers.
+	MultiMachine bool `json:"multiMachine,omitempty"`
 	// ConnectSite and Connect appear only when the plugin connects an account.
 	ConnectSite *LocalText            `json:"connectSite,omitempty"`
 	Connect     []PluginConnectMethod `json:"connect,omitempty"`
@@ -89,6 +106,7 @@ type PluginDiff struct {
 	Removed            []PluginTool       `json:"removed"`
 	Changed            []PluginRiskChange `json:"changed"`
 	CredentialsChanged bool               `json:"credentialsChanged"`
+	NotifyChanged      bool               `json:"notifyChanged,omitempty"`
 	HostsChanged       []string           `json:"hostsChanged"`
 	ServersChanged     bool               `json:"serversChanged"`
 	Widens             bool               `json:"widens"`
@@ -104,6 +122,10 @@ type PluginDiff struct {
 	// or no longer does. Neither widens: an upgrade allows nothing by itself.
 	PermissionsAdded   []LocalText `json:"permissionsAdded,omitempty"`
 	PermissionsRemoved []LocalText `json:"permissionsRemoved,omitempty"`
+	// FileHandlersAdded and FileHandlersRemoved say what an app opens or
+	// extracts now that it did not before.
+	FileHandlersAdded   []PluginFileHandler `json:"fileHandlersAdded,omitempty"`
+	FileHandlersRemoved []PluginFileHandler `json:"fileHandlersRemoved,omitempty"`
 	// AffectedApps are the asker's apps that would lose a tool to this update.
 	AffectedApps []PluginAffectedApp `json:"affectedApps,omitempty"`
 }
@@ -204,6 +226,7 @@ type PluginView struct {
 	Retryable            bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
 	AutoRetryAt          string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 	App                  *PluginApp        `json:"app,omitempty"`
+	CreatedAtMS          int64             `json:"createdAtMs,omitempty"`
 	Notify               *PluginNotify     `json:"notify,omitempty"`
 	Connection           *PluginConnection `json:"connection,omitempty"`
 	// Dependencies and AppState appear on apps, UsedBy on plugins apps use.
@@ -222,6 +245,8 @@ type PluginApp struct {
 	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
 	// FileHandlers are the file types the app's views open.
 	FileHandlers []PluginFileHandler `json:"fileHandlers,omitempty"`
+	// SelectedExtensions are the file types the member chose this app for.
+	SelectedExtensions []string `json:"selectedExtensions,omitempty"`
 }
 
 // PluginFileHandler names the view that opens files with these extensions.
@@ -243,19 +268,23 @@ type PluginNotify struct {
 // NotifyChannelView is one installed plugin that can deliver notifications,
 // and the member's subscription to it.
 type NotifyChannelView struct {
-	InstallID       string     `json:"installId"`
-	PluginName      string     `json:"pluginName"`
-	Title           LocalText  `json:"title"`
-	IconURL         string     `json:"iconUrl,omitempty"`
-	PluginState     string     `json:"pluginState"`
-	Connected       bool       `json:"connected"`
-	ConnectionLabel *LocalText `json:"connectionLabel,omitempty"`
-	SupportedEvents []string   `json:"supportedEvents"`
-	Enabled         bool       `json:"enabled"`
-	Events          []string   `json:"events"`
-	LastDeliveredAt string     `json:"lastDeliveredAt,omitempty"` // RFC 3339
-	LastErrorCode   string     `json:"lastErrorCode,omitempty"`
-	LastErrorAt     string     `json:"lastErrorAt,omitempty"` // RFC 3339
+	InstallID              string     `json:"installId"`
+	PluginName             string     `json:"pluginName"`
+	Title                  LocalText  `json:"title"`
+	IconURL                string     `json:"iconUrl,omitempty"`
+	PluginState            string     `json:"pluginState"`
+	Connected              bool       `json:"connected"`
+	ConnectionLabel        *LocalText `json:"connectionLabel,omitempty"`
+	SupportedEvents        []string   `json:"supportedEvents"`
+	Enabled                bool       `json:"enabled"`
+	Events                 []string   `json:"events"`
+	LastDeliveredAt        string     `json:"lastDeliveredAt,omitempty"` // RFC 3339
+	LastErrorCode          string     `json:"lastErrorCode,omitempty"`
+	LastErrorAt            string     `json:"lastErrorAt,omitempty"` // RFC 3339
+	SkippedTotal           int64      `json:"skippedTotal,omitempty"`
+	LastSkippedAt          string     `json:"lastSkippedAt,omitempty"` // RFC 3339
+	PendingMigration       bool       `json:"pendingMigration,omitempty"`
+	PendingMigrationReason string     `json:"pendingMigrationReason,omitempty"`
 }
 
 // NotifyChannelList answers GET /v1/notify/channels.
@@ -474,6 +503,8 @@ type AddonResult struct {
 	RetryAfterSec int             `json:"retryAfterSec,omitempty"` // with plugin_unavailable: seconds until a retry can succeed
 	// CredentialRejected: the service answered 401 to a request the host sent.
 	CredentialRejected bool `json:"credentialRejected,omitempty"`
+	// FileSize is the staged input file's size when the call carried one.
+	FileSize int64 `json:"fileSize,omitempty"`
 }
 
 type AddonStop struct {
@@ -556,7 +587,15 @@ type AddonFile struct {
 	MaxBytes     int64  `json:"maxBytes"`
 	SHA256       string `json:"sha256"`
 	Token        string `json:"token,omitempty"`
+	// Local staging for same-machine extraction: the daemon validates the
+	// workspace and works from its own copy without a network hop.
+	Root            string           `json:"root,omitempty"`
+	RelPath         string           `json:"relPath,omitempty"`
+	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 }
+
+// AddonFileMetaKey is the _meta key under which the host names the staged input file.
+const AddonFileMetaKey = "com.lumenlan.kite/file"
 
 // PluginConnectMethod is one way to connect an account. Recipients say who
 // receives the token or key: kind is kite_signs, kite_signs_third_party,
@@ -632,4 +671,10 @@ type PluginConnection struct {
 type PluginLink struct {
 	Label LocalText `json:"label"`
 	URL   string    `json:"url"`
+}
+
+// FileHandlerPreference is the installation a member chose for one extension.
+type FileHandlerPreference struct {
+	Extension string `json:"extension"`
+	InstallID string `json:"installId"`
 }

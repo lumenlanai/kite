@@ -16,6 +16,8 @@ type Caps struct {
 	PortTunnel bool
 	// PlainMigrateOnly：只迁移模式直接执行迁移，不做账本证明。
 	PlainMigrateOnly bool
+	// NotifyChannelsHidden: this edition offers no per-member notification channels.
+	NotifyChannelsHidden bool
 }
 
 // CapsProvider 由插件实现，声明装上它这一版就有的能力；各插件的能力合在一起就是这一版的能力。

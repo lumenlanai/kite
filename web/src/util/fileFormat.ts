@@ -68,12 +68,14 @@ export function isDelimitedFile(name: string): boolean {
 }
 
 /**
- * 点开能不能在网页里预览：富预览分类认得（含 docx / xlsx / pptx），或是文本 / Markdown / 代码、CSV / TSV。
- * 老格式（doc / xls / ppt）、压缩包等其它类型点卡片直接下载。
+ * 点开能不能在网页里预览：核心富预览分类认得，或是文本 / Markdown / 代码、CSV / TSV，
+ * 或带扩展名（打开后按需找能打开它的应用）。
  */
 export function previewable(name: string, format?: string): boolean {
   const f = format ? asFormat(format) : fileFormatOf(name)
-  return filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name)
+  if (filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name)) return true
+  // 任何带扩展名的文件都有预览入口：打开后再按需查目录，给出对应应用的安装引导。
+  return extOf(name) !== ''
 }
 
 /** 能当纯文字直接读的文件（输入框附件卡的文字预览用）：文本 / Markdown / 代码 / 网页源码，以及 csv / tsv。 */
