@@ -6,7 +6,7 @@ import (
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
-func TestL4DaemonNotifyToolsSurface(t *testing.T) {
+func TestDaemonNotifyToolsSurface(t *testing.T) {
 	server := newMCPServer(nil, nil)
 	has := func(tools []mcpTool, name string) bool {
 		for _, tool := range tools {

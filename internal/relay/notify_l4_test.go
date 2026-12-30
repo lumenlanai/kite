@@ -273,7 +273,7 @@ func l4Sub(t *testing.T, app *App, owner, installID string, events ...notify.Out
 func l4Audits(app *App, kind ext.AuditKind) []AuditEntry {
 	return app.audit.Query(AuditQuery{Kind: kind, Limit: 1000})
 }
-func TestL4LegacyRemovalAndCompat(t *testing.T) {
+func TestNotifyLegacyRemovalAndCompat(t *testing.T) {
 	l4Require(t, !(len(notify.AllOutboundEvents) != 4 || !notify.EventAuthzPending.Valid() || !notify.ProviderFeishu.Valid() || notify.ProviderWecom == "" || notify.ProviderDingtalk == ""), "%v", "compat outbound contract broken")
 	cfg := notify.OutboundChannelConfig{Enabled: true, Events: []notify.OutboundEvent{notify.EventMachineOffline}}
 	l4Require(t, cfg.SubscribedTo(notify.EventMachineOffline) && !cfg.SubscribedTo(notify.EventAuthzPending), "%v", "compat subscription helper broken")
@@ -285,7 +285,7 @@ func TestL4LegacyRemovalAndCompat(t *testing.T) {
 	diff := addon.Diff(manifest, &next)
 	l4Require(t, diff.NotifyChanged && diff.Widens() && diff.Wire().NotifyChanged, "%v", "notify manifest diff did not widen")
 }
-func TestL4MigrationCascadeAndOwnerPurge(t *testing.T) {
+func TestNotifyMigrationCascadeAndOwnerPurge(t *testing.T) {
 	pg, ctx := historyTestMySQL(t)
 	ctx = dbpolicytest.FixtureContext(ctx)
 	for i := 0; i < 2; i++ {
@@ -356,7 +356,7 @@ type l4HiddenChannels struct{ frameTestPlugin }
 
 func (l4HiddenChannels) Caps() ext.Caps { return ext.Caps{NotifyChannelsHidden: true} }
 
-func TestL4NotifyRESTMCPAndSoloGate(t *testing.T) {
+func TestNotifyRESTMCPAndSoloGate(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
@@ -447,7 +447,7 @@ func TestL4NotifyRESTMCPAndSoloGate(t *testing.T) {
 	}
 	l4Require(t, unavailable[sessiontools.ListNotifyChannels] && unavailable[sessiontools.SetNotifySubscription], "%v", "solo hello.ack did not hide notify tools")
 }
-func TestL4ChannelHostAndVaultValidation(t *testing.T) {
+func TestNotifyChannelHostAndVaultValidation(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
@@ -579,7 +579,12 @@ func l4RequestWithHeader(router http.Handler, bearer, method, path string, body 
 	sessiontests.HTTP(router, bearer).ServeHTTP(w, req)
 	return w
 }
-func TestL4NotifyDispatcherCore(t *testing.T) {
+func TestNotifyDispatcher(t *testing.T) {
+	t.Run("core", testNotifyDispatchCore)
+	t.Run("security", testNotifyDispatchSecurity)
+}
+
+func testNotifyDispatchCore(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
@@ -700,7 +705,7 @@ func TestL4NotifyDispatcherCore(t *testing.T) {
 		<-waiter.sem
 	}
 }
-func TestL4NotifyDispatcherSecurity(t *testing.T) {
+func testNotifyDispatchSecurity(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
@@ -797,7 +802,12 @@ func TestL4NotifyDispatcherSecurity(t *testing.T) {
 	}
 	l4Require(t, !(addonRunnerURL("http://runner.example") || addonRunnerURL("http://lumenlan-kite-plugins") || !addonRunnerURL("https://runner.example") || !addonRunnerURL("http://127.0.0.1:9000")), "%v", "runner URL policy wrong")
 }
-func TestL4BackfillGroupAndMarkers(t *testing.T) {
+func TestNotifyBackfill(t *testing.T) {
+	t.Run("groups and markers", testNotifyBackfillGroups)
+	t.Run("pinned digests and compat", testNotifyBackfillPinned)
+}
+
+func testNotifyBackfillGroups(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	l4Publish(t, env.app, "feishu")
@@ -914,7 +924,7 @@ func TestL4BackfillGroupAndMarkers(t *testing.T) {
 		t.Fatalf("secret row changed: %v %q %v", marker, secret.String, err)
 	}
 }
-func TestL4BackfillPinnedDigestsAndCompat(t *testing.T) {
+func testNotifyBackfillPinned(t *testing.T) {
 	for _, pin := range addonpins.NotifyOfficial {
 		l4Require(t, len(pin.ReleaseSHA256) == 64, "%s ships without a pinned digest", pin.Name)
 	}
@@ -1115,7 +1125,13 @@ func l4Binding(t *testing.T, env *l4Env, serviceID string) (state, ref string, e
 	return state, r.String, e.Int64, updated
 }
 
-func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
+func TestNotifyCustody(t *testing.T) {
+	t.Run("connect send and renew", testNotifyCustodyRenew)
+	t.Run("external vault", testNotifyExternalVaultCustody)
+	t.Run("deadlines", testNotifyCustodyDeadlines)
+}
+
+func testNotifyCustodyRenew(t *testing.T) {
 	custody := newL4Custody()
 	env := newL4Env(t, custody)
 	runner := l4RunPlugins(env.app)
@@ -1245,7 +1261,12 @@ func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
 	l4Eq(t, skipped(), 2, "total after saving")
 }
 
-func TestNotifyOutboundPause(t *testing.T) {
+func TestNotifyOutboundStop(t *testing.T) {
+	t.Run("deployment pause", testNotifyPause)
+	t.Run("drain decides close result", testNotifyDrain)
+}
+
+func testNotifyPause(t *testing.T) {
 	env := newL4Env(t)
 	runner := l4RunPlugins(env.app)
 	owner := "user-alice"
@@ -1299,7 +1320,7 @@ func TestNotifyOutboundPause(t *testing.T) {
 	l4Require(t, w.Code == 200, "test send after pause: %d %s", w.Code, w.Body)
 }
 
-func TestNotifyDrainDecidesCloseResult(t *testing.T) {
+func testNotifyDrain(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	install, service := l4SeedInstall(t, env.app, owner, "feishu", "active", nil)
@@ -1334,7 +1355,7 @@ func TestNotifyDrainDecidesCloseResult(t *testing.T) {
 		}
 	}
 }
-func TestL4ExternalVaultCustody(t *testing.T) {
+func testNotifyExternalVaultCustody(t *testing.T) {
 	owner := "user-alice"
 	unsupported := newL4Custody()
 	unsupported.taken = map[string]bool{}
@@ -1376,7 +1397,7 @@ func TestL4ExternalVaultCustody(t *testing.T) {
 		}
 	}
 }
-func TestL4T27SweepAllowlistRecipientExpiryAndBatch(t *testing.T) {
+func TestNotifySweepAllowlistRecipientExpiryAndBatch(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	ctx := dbpolicytest.FixtureContext(t.Context())
@@ -1494,7 +1515,7 @@ func TestL4T27SweepAllowlistRecipientExpiryAndBatch(t *testing.T) {
 	}
 	env.app.mcp.store.externalItems = false
 }
-func TestL4DisconnectAndSubscriptionAtomicity(t *testing.T) {
+func TestNotifyDisconnectAndSubscriptionAtomicity(t *testing.T) {
 	env := newL4Env(t)
 	owner := "user-alice"
 	ctx := dbpolicytest.FixtureContext(t.Context())
@@ -1580,7 +1601,7 @@ func insertRawBinding(t *testing.T, env *l4Env, serviceID, member, state string,
 	}
 }
 
-func TestNotifyCustodyDeadlines(t *testing.T) {
+func testNotifyCustodyDeadlines(t *testing.T) {
 	custody := newL4Custody()
 	env := newL4Env(t, custody)
 	owner := "user-alice"
