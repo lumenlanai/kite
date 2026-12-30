@@ -340,6 +340,10 @@ func readBackfillFile(path string, limit int64) ([]byte, error) {
 }
 
 func (a *App) readBackfillRelease(pin addonpins.Pin) (addon.Release, error) {
+	return a.readPinnedRelease(pin, "official")
+}
+
+func (a *App) readPinnedRelease(pin addonpins.Pin, source string) (addon.Release, error) {
 	if (a.cfg.addonDir == "" && a.cfg.addonPreloadDir == "") || !filepath.IsLocal(pin.Name) || filepath.Base(pin.Name) != pin.Name ||
 		!filepath.IsLocal(pin.Version) || filepath.Base(pin.Version) != pin.Version {
 		return addon.Release{}, errors.New("preloaded release directory unavailable")
@@ -369,7 +373,7 @@ func (a *App) readBackfillRelease(pin addonpins.Pin) (addon.Release, error) {
 	if a.addonKeysForTest != nil {
 		keys = a.addonKeysForTest
 	}
-	return addon.VerifyPinnedRelease(body, signature, pin.Name, pin.Version, pin.ReleaseSHA256, keys)
+	return addon.VerifyPinnedRelease(body, signature, pin.Name, pin.Version, pin.ReleaseSHA256, source, keys)
 }
 
 func (a *App) readBackfillPackage(pin addonpins.Pin) (addonCandidate, error) {

@@ -402,8 +402,10 @@ func (a *App) httpAddonCatalog(c *gin.Context) {
 	if !ok {
 		return
 	}
+	refresh := c.Query("refresh") == "true" || c.Query("refresh") == "1"
 	result, err := a.addonCatalogPage(c.Request.Context(), actor, addonCatalogQuery{
 		Query: c.Query("q"), Category: c.Query("category"), Kind: c.Query("kind"), Ext: c.Query("ext"), Cursor: c.Query("cursor"),
+		Refresh: refresh,
 	})
 	addonHTTPResult(c, result, err)
 }
@@ -414,6 +416,9 @@ type addonCatalogQuery struct {
 	Kind     string `json:"kind,omitempty"`
 	Ext      string `json:"ext,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
+	// Refresh rereads the directory first; a successful read is shared for 30
+	// seconds and a failed one for 3 seconds.
+	Refresh bool `json:"refresh,omitempty"`
 }
 
 var addonFileExtension = regexp.MustCompile(`^\.[a-z0-9]{1,12}$`)
@@ -435,9 +440,10 @@ func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCa
 	if !a.opsEnabled() {
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	a.addons.mu.RLock()
-	index := a.addons.catalog.index
-	a.addons.mu.RUnlock()
+	if filter.Refresh {
+		_ = a.readAddonDirectory(ctx)
+	}
+	index, _ := a.addonDirectoryNow()
 	if index == nil {
 		if a.cfg.addonIndexURL == "" {
 			page.Unconfigured = true
