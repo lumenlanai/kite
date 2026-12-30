@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -105,6 +106,19 @@ type AgentTaskHandoff struct {
 	At            time.Time
 }
 
+func bindMemDossier(dossier *memActionDossierStore, tasks AgentTaskStore) {
+	dossier.tasks, _ = tasks.(*memAgentTaskStore)
+	if m, ok := tasks.(*memAgentTaskStore); ok {
+		m.dossier = dossier
+	}
+}
+
+// actionInsightFacts 是 kite_list_action_insights 一页里的衍生字段。
+type actionInsightFacts struct {
+	HasRetroDoc bool
+	ReworkCount int
+}
+
 // AgentTaskStore 是陪同行动的持久边界。
 type AgentTaskStore interface {
 	ListDeviceIDs(ctx context.Context, owner, taskID string) ([]string, error)
@@ -145,6 +159,8 @@ type AgentTaskStore interface {
 	// 多取一行（最多 Limit+1）让调用方知道有没有下一页。
 	ListTasksPage(ctx context.Context, owner string, q AgentTaskPageQuery) ([]AgentTask, error)
 	ListEndedCodenameForRules(ctx context.Context, owner string, limit int) ([]AgentTask, error)
+	// ActionInsightFacts 批量补齐行动洞察列表的衍生字段（≤3 条批量 IN 查询，不逐条 N+1）。
+	ActionInsightFacts(ctx context.Context, owner string, taskIDs []string) (map[string]actionInsightFacts, error)
 	// ListTaskLaunches 无分页截断，供账号档位引用完整性检查使用。
 	ListTaskLaunches(ctx context.Context, owner string) ([]AgentTask, error)
 	// ListUnendedTasks pages across owners for relay reconciliation only.
@@ -194,6 +210,8 @@ type memAgentTaskStore struct {
 	members  map[string]map[string]AgentTaskMember
 	// codenames 是代号占用表（牵线 J1）：key = owner + 规范化代号。
 	codenames map[string]memCodenameRow
+	// dossier 是同一进程内存档存储，用于批量补齐行动洞察衍生字段；MySQL 实现直接查库。
+	dossier *memActionDossierStore
 }
 
 func newMemAgentTaskStore() *memAgentTaskStore {
@@ -327,8 +345,11 @@ func (s *memAgentTaskStore) ListTasksPage(_ context.Context, owner string, q Age
 		if t.Owner != owner || t.DeletedAt != nil || (t.EndedAt != nil) != q.Ended || !matchesActionKind(t, q.Kind) {
 			continue
 		}
-		if q.Ended && q.After != nil {
-			k := agentTaskEndedKey(t)
+		if q.After != nil {
+			k := t.CreatedAt.UnixMicro()
+			if q.Ended {
+				k = agentTaskEndedKey(t)
+			}
 			if k > q.After.Key || (k == q.After.Key && t.ID >= q.After.ID) {
 				continue
 			}
@@ -452,6 +473,43 @@ func (s *memAgentTaskStore) ListHandoffs(_ context.Context, owner, taskID string
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
+}
+
+// ActionInsightFacts 在内存档案存储里批量读取；未接上档案存储时返回空事实。
+func (s *memAgentTaskStore) ActionInsightFacts(_ context.Context, owner string, taskIDs []string) (map[string]actionInsightFacts, error) {
+	out := make(map[string]actionInsightFacts, len(taskIDs))
+	if s.dossier == nil {
+		return out, nil
+	}
+	s.dossier.mu.Lock()
+	defer s.dossier.mu.Unlock()
+	for _, id := range taskIDs {
+		facts := actionInsightFacts{}
+		versions := s.dossier.docs[docKey(id, actionRetroPath)]
+		var last *ActionDoc
+		for i := range versions {
+			if versions[i].Owner == owner && (last == nil || versions[i].Version > last.Version) {
+				last = &versions[i]
+			}
+		}
+		if last != nil {
+			facts.HasRetroDoc = last.State == "" || last.State == "active"
+		}
+		for _, lane := range s.dossier.lanes[id] {
+			if lane.Owner != owner {
+				continue
+			}
+			if lane.Contract != nil {
+				for _, review := range lane.Contract.Reviews {
+					if review.Verdict == "must_fix" {
+						facts.ReworkCount++
+					}
+				}
+			}
+		}
+		out[id] = facts
+	}
 	return out, nil
 }
 
@@ -647,6 +705,82 @@ func (s *mysqlAgentTaskStore) ListTasks(ctx context.Context, owner string, limit
 
 func (s *mysqlAgentTaskStore) ListTasksPage(ctx context.Context, owner string, q AgentTaskPageQuery) ([]AgentTask, error) {
 	return s.listTasksPageCA2(ctx, owner, q)
+}
+
+func (s *mysqlAgentTaskStore) ActionInsightFacts(ctx context.Context, owner string, taskIDs []string) (map[string]actionInsightFacts, error) {
+	out := make(map[string]actionInsightFacts, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	for _, id := range taskIDs {
+		out[id] = actionInsightFacts{}
+	}
+	ph := "?" + strings.Repeat(",?", len(taskIDs)-1)
+	args := make([]any, 0, len(taskIDs)+2)
+	args = append(args, owner)
+	for _, id := range taskIDs {
+		args = append(args, id)
+	}
+	// 1）档案表里复盘文档的最新版本仍为 active（只认最新版本，旧版本被删不算）。
+	docArgs := append(append([]any{}, args...), actionRetroPath)
+	rows, err := s.pg.db.QueryContext(ctx, `SELECT d.task_id FROM agent_task_docs d WHERE d.owner=? AND d.task_id IN (`+ph+`) AND d.path=? AND d.state='active' AND d.version=(SELECT MAX(m.version) FROM agent_task_docs m WHERE m.owner=d.owner AND m.task_id=d.task_id AND m.path=d.path)`, docArgs...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if f, ok := out[id]; ok {
+			f.HasRetroDoc = true
+			out[id] = f
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	// 2）一次读回该页全部分路，在 Go 内存统计 must_fix 返工。
+	rows, err = s.pg.db.QueryContext(ctx, `SELECT task_id, contract_json FROM agent_task_lanes WHERE owner=? AND task_id IN (`+ph+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		var raw sql.NullString
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		f, ok := out[id]
+		if !ok {
+			continue
+		}
+		if raw.Valid {
+			var contract struct {
+				Reviews []struct {
+					Verdict string `json:"verdict"`
+				} `json:"reviews"`
+			}
+			if json.Unmarshal([]byte(raw.String), &contract) == nil {
+				for _, review := range contract.Reviews {
+					if review.Verdict == "must_fix" {
+						f.ReworkCount++
+					}
+				}
+			}
+		}
+		out[id] = f
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return out, nil
 }
 
 func (s *mysqlAgentTaskStore) ListTaskLaunches(ctx context.Context, owner string) ([]AgentTask, error) {

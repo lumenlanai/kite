@@ -124,7 +124,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 				}
 				continue
 			}
-			if !a.teamPolicy().TeamToolHidden(tool.Name) && !a.pluginToolUnavailable(tool.Name) && a.sessionScopeAllowed(id, tool.Name) {
+			if !(id.IsDelegated() && tool.Name == sessiontools.ListActionInsights) && !a.teamPolicy().TeamToolHidden(tool.Name) && !a.pluginToolUnavailable(tool.Name) && a.sessionScopeAllowed(id, tool.Name) {
 				list = append(list, tool)
 			}
 		}
@@ -246,7 +246,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 		}
 		// 写类工具落审计要用的来源（来源 IP / UA）。
 		if !management && (!a.sessionScopeAllowed(id, p.Name) || credential != nil && !a.agentToolPermitted(*credential, p.Name)) {
-			if credential != nil && a.agentToolScope(p.Name) == "" && gate != ext.ToolGateMember {
+			if credential != nil && (a.agentToolScope(p.Name) == "" || p.Name == sessiontools.ListActionInsights) && gate != ext.ToolGateMember {
 				respond(mcpToolErrorResult(errors.New("unknown_tool")))
 				return
 			}
@@ -331,8 +331,8 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			} else if id.IsDelegated() && (p.Name == sessiontools.CreateActionDraft || p.Name == sessiontools.LaunchAction) {
 				appCredential := agentCredential(a.delegatedPolicy.ActionCaller(id))
 				result, callErr = a.agentDossierTool(callCtx, appCredential, p.Name, p.Arguments)
-			} else if p.Name == sessiontools.GetUsageReport {
-				result, callErr = a.agentDossierTool(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments)
+			} else if p.Name == sessiontools.GetUsageReport || p.Name == sessiontools.ListActionInsights {
+				result, callErr = a.userDossierRead(callCtx, id, p.Name, p.Arguments)
 			} else if sessiontools.IsContainer(p.Name) {
 				result, callErr = a.containerProduct.CallTool(callCtx, ext.AgentCaller{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments, bearerToken(c.Request))
 			} else if sessiontools.IsAgentKey(p.Name) {
@@ -502,6 +502,7 @@ func (catalog relayToolCatalog) userSessionTools() []sessiontools.Tool {
 	}
 	tools = append(tools, sessiontools.PlanTools()...)
 	tools = append(tools, usageReportTools()...)
+	tools = append(tools, sessiontools.ActionInsightTools()...)
 	return append(tools, workbenchTools()...)
 }
 
@@ -609,4 +610,11 @@ func validMCPTraceparent(value string) string {
 		}
 	}
 	return value
+}
+
+func (a *App) userDossierRead(ctx context.Context, id Identity, name string, raw json.RawMessage) (any, error) {
+	if name == sessiontools.ListActionInsights && id.IsDelegated() {
+		return nil, errors.New("scope_denied")
+	}
+	return a.agentDossierTool(ctx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, name, raw)
 }

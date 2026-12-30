@@ -26,6 +26,7 @@ const (
 	RetriageIntake           = "kite_retriage_intake"
 	FindAction               = "kite_find_action"
 	GetActionResumePack      = "kite_get_action_resume_pack"
+	ListActionInsights       = "kite_list_action_insights"
 	ListActionFiles          = "kite_list_action_files"
 	ListActionLog            = "kite_list_action_log"
 	ReadActionDoc            = "kite_read_action_doc"
@@ -98,7 +99,7 @@ var dossierToolMethods = map[string]string{
 	SubmitForReview: "kite_submit_for_review", DecideSubmission: "kite_decide_submission",
 	RecordIntake: "kite_record_intake", TriageIntake: "kite_triage_intake", RetriageIntake: "kite_retriage_intake", GetActionDigest: "kite_get_action_digest",
 	BindActionProject: "kite_bind_action_project", UnbindActionProject: "kite_unbind_action_project", AddActionCriteriaRefs: "kite_add_action_criteria_refs", RemoveActionCriterionRef: "kite_remove_action_criterion_ref", ListActionProjects: "kite_list_action_projects", DispatchLane: "kite_dispatch_lane",
-	FindAction: MethodFindAction, GetActionResumePack: MethodGetActionResumePack, ReadActionDoc: MethodReadActionDoc, ListActionFiles: "kite_list_action_files", ListActionLog: "kite_list_action_log",
+	FindAction: MethodFindAction, GetActionResumePack: MethodGetActionResumePack, ReadActionDoc: MethodReadActionDoc, ListActionInsights: ListActionInsights, ListActionFiles: "kite_list_action_files", ListActionLog: "kite_list_action_log",
 	CreateActionDraft: MethodCreateActionDraft, UpdateActionDossier: MethodUpdateActionDossier, PutActionDoc: MethodPutActionDoc,
 	AppendActionLog: MethodAppendActionLog, LaunchAction: MethodLaunchAction, ResumeAction: MethodResumeAction,
 	AdoptActionMembers: MethodAdoptActionMembers, RenameAction: MethodRenameAction,
@@ -134,7 +135,7 @@ func DossierToolForMethod(method string) string {
 // IsDossier 判断是不是本组工具；IsDossierRead 判断其中只读的四件。
 func IsDossier(name string) bool { return DossierMethod(name) != "" }
 func IsDossierRead(name string) bool {
-	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetUsageReport || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
+	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionInsights || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetUsageReport || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
 }
 
 // DossierContentMaxBytes 是 put_action_doc 的 content 上限；更大的文件只有会话内本地 MCP 能用 localPath。
@@ -496,6 +497,27 @@ func DossierTools() []Tool {
 		}
 	}
 	return ArgumentTools(append(tools, StorageTools()...))
+}
+
+// ActionInsightTools 是独立的只读行动洞察列表工具：只接用户会话 / direct MCP 与应用权限桥，
+// 绝不并入 DossierTools 或 LoopTools(true)，避免暴露给远程凭据面。
+func ActionInsightTools() []Tool {
+	return []Tool{{
+		Name:        ListActionInsights,
+		Annotations: ReadOnly(),
+		Description: agenttext.T(agenttext.ZH, "tool.list_action_insights.desc", nil),
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"state": map[string]any{"type": "string", "enum": []string{"ended", "open"}, "description": agenttext.T(agenttext.ZH, "tool.list_action_insights.state", nil)},
+				"kind":  map[string]any{"type": "string", "enum": []string{"codename"}, "description": agenttext.T(agenttext.ZH, "tool.list_action_insights.kind", nil)},
+				"after": map[string]any{"type": "string", "maxLength": 1024, "description": agenttext.T(agenttext.ZH, "tool.list_action_insights.after", nil)},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": agenttext.T(agenttext.ZH, "tool.list_action_insights.limit", nil)},
+			},
+			"required":             []string{},
+			"additionalProperties": false,
+		},
+	}}
 }
 
 // LaneSchema 是 start_session 的 lane 参数：派出的任务对话挂到代号行动的哪一路。

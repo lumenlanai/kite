@@ -1520,5 +1520,10 @@
   "flow.agent.next.flow_grant_unavailable": "不能设为自动开始。请求运行后等用户确认。",
   "flow.agent.next.flow_not_found": "没有这个流程或运行。用 kite_list_flows 或 kite_list_flow_runs 核对编号。",
   "flow.agent.next.idempotency_conflict": "这个幂等键已经用过。重试同一次请求要用原来的参数；新请求换一个幂等键。",
-  "flow.agent.next.flow_unavailable": "这里暂时不能使用发布流程。把情况告诉用户。"
+  "flow.agent.next.flow_unavailable": "这里暂时不能使用发布流程。把情况告诉用户。",
+  "tool.list_action_insights.desc": "列出本人有代号的行动（按时间由新到旧，游标分页），带回是否已有复盘原文、成员分路数与返工轮次。state 省略或 ended = 已结束（按结束时间排）；open = 进行中（按创建时间排）。kind 固定 codename。limit 默认 20、最多 50；下一页把返回的 nextAfter 原样填回 after。只读。",
+  "tool.list_action_insights.state": "ended 已结束（默认）/ open 进行中。",
+  "tool.list_action_insights.kind": "固定为 codename。",
+  "tool.list_action_insights.after": "上一页返回的 nextAfter；不传从头开始。",
+  "tool.list_action_insights.limit": "每页条数，默认 20，最多 50。"
 }

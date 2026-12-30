@@ -440,12 +440,57 @@ func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view stri
 	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "app.call_undeclared", Actor: actor, Target: app.installID, Result: "denied", Detail: string(detail)})
 }
 
+// appCallPermission picks which permission a call is judged by. It refuses
+// nothing: the caller's permission check runs after the arguments are checked.
+// A tool opened by one permission needs no lookup. A tool opened by several
+// (kite_list_action_files) is arbitrated from the manifest and the live grants,
+// preferring action_insights; with only action_files allowed it stays on the
+// linked-work path.
+func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, permissions []string) (string, error) {
+	if len(permissions) == 1 {
+		return permissions[0], nil
+	}
+	install, err := a.addons.getInstall(ctx, app.installID)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return "", err
+	}
+	asked := askedPermissions(manifest)
+	declared := slices.DeleteFunc(slices.Clone(permissions), func(permission string) bool {
+		return !slices.Contains(asked, permission)
+	})
+	if len(declared) == 0 {
+		return permissions[0], nil
+	}
+	for _, preferred := range []string{"action_insights", "action_files"} {
+		if !slices.Contains(declared, preferred) {
+			continue
+		}
+		allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, preferred)
+		if err != nil {
+			return "", err
+		}
+		if allowed {
+			return preferred, nil
+		}
+	}
+	// Nothing is allowed yet: ask for the first declared one, in table order.
+	return declared[0], nil
+}
+
 func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
 	who := mcpCaller{member: actor, attended: true, via: "app", app: app, en: a.accountAgentLocale(actor) == agenttext.EN}
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	if permission, gated := appToolPermission(name); gated && app != nil {
+	if permissions := appToolPermissions(name); len(permissions) > 0 && app != nil {
+		permission, err := a.appCallPermission(ctx, actor, app, permissions)
+		if err != nil {
+			return nil, err
+		}
 		if !appOpsPermission(permission) {
 			return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
 		}

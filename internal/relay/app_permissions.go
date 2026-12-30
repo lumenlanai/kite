@@ -52,6 +52,8 @@ type appPermission struct {
 var appPermissionTable = []appPermission{
 	{id: "conversations", tools: []string{sessiontools.GetLinkedWork, sessiontools.ReadConversation}},
 	{id: "action_files", tools: []string{sessiontools.ListActionFiles}},
+	{id: "action_insights", tools: []string{sessiontools.ListActionInsights, sessiontools.FindAction, sessiontools.GetActionRetroFacts,
+		sessiontools.GetUsageReport, sessiontools.ReadActionDoc, sessiontools.ListActionFiles, sessiontools.ListActionLog}},
 	{id: "ops_view", tools: []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources,
 		sessiontools.ListOpsTools, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsCredentials,
 		sessiontools.ListPluginCards, sessiontools.ListPlugins, "kite_list_servers", "kite_get_server"}},
@@ -71,14 +73,17 @@ func appPermissionNeeds(id string) []string {
 	return []string{id}
 }
 
-// appToolPermission returns the permission that opens a tool.
-func appToolPermission(tool string) (string, bool) {
+// appToolPermissions returns every permission that opens a tool. A tool may be
+// opened by more than one permission (kite_list_action_files: action_files and
+// action_insights); callers arbitrate from the live grants.
+func appToolPermissions(tool string) []string {
+	var out []string
 	for _, permission := range appPermissionTable {
 		if slices.Contains(permission.tools, tool) {
-			return permission.id, true
+			out = append(out, permission.id)
 		}
 	}
-	return "", false
+	return out
 }
 
 type appGrant struct {
@@ -158,6 +163,9 @@ func askedPermissions(manifest *addon.Manifest) []string {
 // call a tool that needs the user's permission. The arguments are checked
 // first and what is linked last, by the tool itself.
 func (a *App) callAppPermissionTool(ctx context.Context, actor string, app *appIdentity, name, permission string, raw json.RawMessage) (any, error) {
+	if permission == "action_insights" {
+		return a.callAppActionInsights(ctx, actor, app, name, raw)
+	}
 	allowed := func() error { return a.checkAppPermission(ctx, actor, app, name, permission) }
 	if name != sessiontools.GetLinkedWork {
 		return a.appReadCall(ctx, actor, app.installID, name, raw, allowed)

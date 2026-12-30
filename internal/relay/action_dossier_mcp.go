@@ -116,6 +116,10 @@ func (a *App) dossierActorOf(c agentCredential) dossierActor {
 
 // dossierMCPError 把服务层错误落成稳定码：已知形态带上下一步提示；不是「码」形态的（带内部细节的）一律收成 request_unavailable。
 func (a *App) dossierMCPError(err error) error {
+	var failure mcpError
+	if errors.As(err, &failure) {
+		return err
+	}
 	var full dossierFullError
 	if errors.As(err, &full) {
 		return dossierFullMCPHint(full)
@@ -417,6 +421,8 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 			}
 		}
 		return pack, nil
+	case sessiontools.ListActionInsights:
+		return a.listActionInsights(ctx, c, raw)
 	case sessiontools.ListActionFiles:
 		var p struct {
 			dossierTarget
