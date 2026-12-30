@@ -1,3 +1,4 @@
+// compat: T-48 下游改用云电脑应用后删除本文件里取自 ../api/containers、containersMock、containersUiMock 的重导出，退役版本见过渡台账。
 export const loadConfig = () => import('../api/config')
 export const loadContainers = () => import('../api/containers')
 export const loadNotifyAuthority = () => import('../api/notifyAuthority')

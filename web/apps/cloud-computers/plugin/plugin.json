@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cloud-computers",
+  "version": "1.0.0",
+  "description": "See and control your cloud computers",
+  "author": { "name": "Lumenlan" },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.6",
+      "toolPrefix": "cloudcomputers",
+      "displayName": { "zh": "云电脑", "en": "Cloud computers" },
+      "description": { "zh": "查看你的云电脑，开机、关机、改名、导出和删除", "en": "See your cloud computers, and start, shut down, rename, export or delete them" },
+      "category": "other",
+      "hosts": [],
+      "tools": {},
+      "app": {
+        "entry": "main",
+        "nav": { "default": "hidden" },
+        "uses": [],
+        "permissions": ["container_manage"],
+        "views": [
+          {
+            "name": "main",
+            "file": "com.lumenlan.kite/ui/main.html",
+            "title": { "zh": "云电脑", "en": "Cloud computers" }
+          }
+        ]
+      }
+    }
+  }
+}
