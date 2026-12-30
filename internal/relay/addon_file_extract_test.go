@@ -17,32 +17,11 @@ import (
 
 func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
 	app, _, daemon := setupMCP(t)
-	platform := runtime.GOOS + "-" + runtime.GOARCH
-	daemon.addonHost = &wire.AddonHostHello{Platform: platform, RecipientPK: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}
-	daemon.addonBootID, daemon.addonFileCap, daemon.mcpServicesCap = "boot-fixture", true, true
-	tools := `{"extract_text":{"server":"reader","risk":"read","label":{"en":"Extract","zh":"提取"}}}`
-	servers := `{"reader":{"type":"stdio","command":"./bin/server"}}`
-	appDecl := `,"app":{"entry":"main","uses":["extract_text"],"permissions":["conversations","action_files"],"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}},{"name":"doc","file":"com.lumenlan.kite/ui/doc.html","title":{"en":"Doc","zh":"文档"}}],"fileHandlers":[{"view":"doc","extensions":[".xyz",".docx"],"maxBytes":64,"extractTool":"extract_text"}]}`
-	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>main</p>"), "com.lumenlan.kite/ui/doc.html": []byte("<!doctype html><p>doc</p>")}
-	origin := serveAddonFixture(t, app, "1.0.0", `,"description":{"en":"Reader","zh":"读取器"}`, nil, addonFixtureOptions{name: "reader", prefix: "reader", protocol: "1.5", tools: tools, servers: servers, platform: platform, native: "bin", app: appDecl, views: views, zhName: "读取器", enName: "Reader", assets: map[string][]byte{"skills/reader/SKILL.md": []byte("# Reader")}})
-	runOn := wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}
-	preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin, RunOn: runOn, IdempotencyKey: "reader"})
-	mustNoErr(t, err)
-	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, RunOn: runOn, IdempotencyKey: "reader"})
-	mustNoErr(t, err)
-	if installed.Plugin == nil {
-		t.Fatal("reader install missing plugin")
-	}
-	installID := installed.Plugin.InstallID
+	installID := installReader(t, app, daemon, wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"})
 	install, err := app.addons.getInstall(t.Context(), installID)
 	mustNoErr(t, err)
 	manifest, err := install.manifest()
 	mustNoErr(t, err)
-	var prepare wire.AddonPrepare
-	mustNoErr(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
-	app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256, Tools: map[string]json.RawMessage{"reader": json.RawMessage(`{"tools":[{"name":"extract_text","inputSchema":{"type":"object"}}]}`)}})
-	awaitAddonActive(t, app, installID)
-	drain(daemon)
 	app.archiveStore = &conversationFileStore{&localArchiveStore{base: t.TempDir()}}
 	repo := newMemArchiveRepo()
 	app.archiveRepo = repo
@@ -77,7 +56,9 @@ func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
 	if matches, err := app.addonFileHandlerMatches(ctx, "user-alice", "report.xyz", true); err != nil || len(matches) != 0 {
 		t.Fatalf("disabled candidate: %v %+v", err, matches)
 	}
-	_, err = app.addons.db.ExecContext(ctx, "UPDATE addon_installs SET state='active', run_machine_id='m-other' WHERE id=?", installID)
+	_, err = app.addons.db.ExecContext(ctx, "UPDATE addon_installs SET state='active' WHERE id=?", installID)
+	mustNoErr(t, err)
+	_, err = app.addons.db.ExecContext(ctx, "UPDATE addon_install_targets SET machine_id='m-other' WHERE install_id=?", installID)
 	mustNoErr(t, err)
 	docxArgs, _ := json.Marshal(map[string]any{"sessionId": "s-extract", "path": "/w/.kite-uploads/report.docx", "offset": 0})
 	if v, err := app.readConversationFile(ctx, "user-alice", docxArgs); err != nil || v.(conversationFileRead).Reason != "handler_not_installed" {
@@ -86,12 +67,12 @@ func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
 	if frames := collectDaemonFrames(daemon); len(frames) != 0 {
 		t.Fatalf("other-machine handler reached daemon: %d", len(frames))
 	}
-	_, err = app.addons.db.ExecContext(ctx, "UPDATE addon_installs SET run_machine_id='m-mcp-fixture' WHERE id=?", installID)
+	_, err = app.addons.db.ExecContext(ctx, "UPDATE addon_install_targets SET machine_id='m-mcp-fixture' WHERE install_id=?", installID)
 	mustNoErr(t, err)
 	for _, path := range []string{"/w/.kite-uploads/secret.env", "/w/.kite-uploads/readme.md"} {
 		badArgs, _ := json.Marshal(map[string]any{"source": "session_file", "sessionId": "s-extract", "path": path})
 		dBad := addonDispatch{install: install, manifest: manifest, definition: manifest.Tools["extract_text"], tool: "extract_text", call: opsCall{ID: "call_bad", Member: "user-alice"}, args: badArgs}
-		if _, matched, err := app.prepareAddonToolFile(withAddonExtractCaller(ctx, addonExtractCaller{Member: "user-alice"}), dBad); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
+		if _, matched, err := app.prepareAddonToolFile(withAddonExtractCaller(ctx, addonExtractCaller{Member: "user-alice"}), &dBad); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
 			t.Fatalf("undeclared extension %s: matched=%v err=%v", path, matched, err)
 		}
 	}
@@ -155,7 +136,7 @@ func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
 	}
 	other := d
 	other.call.Member, other.file = "user-bob", nil
-	if _, _, err := app.prepareAddonToolFile(withAddonExtractCaller(ctx, addonExtractCaller{Member: "user-bob"}), other); mcpFailureCode(err) != "forbidden" {
+	if _, _, err := app.prepareAddonToolFile(withAddonExtractCaller(ctx, addonExtractCaller{Member: "user-bob"}), &other); mcpFailureCode(err) != "forbidden" {
 		t.Fatalf("cross-owner extract: %v", err)
 	}
 	if frames := collectDaemonFrames(daemon); len(frames) != 0 {
@@ -175,7 +156,7 @@ func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
 		t.Helper()
 		mustNoErr(t, app.setAppPermissions(ctx, "user-alice", installID, choices))
 		ad := addonDispatch{install: install, manifest: manifest, definition: manifest.Tools["extract_text"], tool: "extract_text", call: opsCall{ID: "call_app_neg", Member: "user-alice", AppInstallID: installID}, args: json.RawMessage(args)}
-		file, matched, err := app.prepareAddonToolFile(appCtx, ad)
+		file, matched, err := app.prepareAddonToolFile(appCtx, &ad)
 		if !matched || file != nil || mcpFailureCode(err) != "forbidden" {
 			t.Fatalf("app extract %s: file=%+v matched=%v err=%v", args, file, matched, err)
 		}
@@ -204,7 +185,7 @@ func TestAddonFileExtractSessionLocalAndPathB(t *testing.T) {
 		t.Helper()
 		args, _ := json.Marshal(map[string]any{"source": source, "sessionId": session, "actionId": action, "path": path, "version": 0})
 		md := addonDispatch{install: install, manifest: multi, definition: multi.Tools["extract_text"], tool: "extract_text", call: opsCall{ID: "call_multi", Member: "user-alice", SessionID: session}, args: args}
-		return app.prepareAddonToolFile(caller, md)
+		return app.prepareAddonToolFile(caller, &md)
 	}
 	for ext, want := range limits {
 		if f, matched, err := tryPrepare("action_file", "报告/a"+ext, "", task.ID); err != nil || !matched || f == nil || f.MaxBytes != want {
@@ -274,7 +255,8 @@ func TestCloudAddonFileStageCallIDMatchesInvoke(t *testing.T) {
 			args: json.RawMessage(`{"source":"action_file","actionId":"tk_cloud_extract","path":"` + path + `","version":0}`),
 			meta: map[string]any{"com.lumenlan.kite/callId": callID}, timeout: 30}
 	}
-	if _, matched, err := app.prepareAddonToolFile(caller, mk("ops-bad", "报告/notes.md")); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
+	bad := mk("ops-bad", "报告/notes.md")
+	if _, matched, err := app.prepareAddonToolFile(caller, &bad); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
 		t.Fatalf("action-file .md extension should be rejected: %v %v", matched, err)
 	}
 	attempt := app.dispatchAddonTool(caller, mk("ops-call", "报告/a.xyz"), mcpCredential{}, mcpBinding{})
@@ -325,4 +307,42 @@ func awaitAddonInvokeOrResult(t *testing.T, daemon *wsConn, done <-chan addonRea
 		return invoke
 	}
 	return wire.AddonInvoke{}
+}
+
+// readerHost makes a fixture daemon able to run plugins and take files.
+func readerHost(daemon *wsConn, platform string) {
+	daemon.addonHost = &wire.AddonHostHello{Platform: platform, RecipientPK: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}
+	daemon.addonBootID, daemon.addonFileCap, daemon.mcpServicesCap = "boot-fixture", true, true
+}
+
+func readerReady(prepare wire.AddonPrepare, tool string) wire.AddonReady {
+	return wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version, PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256,
+		Tools: map[string]json.RawMessage{"reader": json.RawMessage(`{"tools":[{"name":"` + tool + `","inputSchema":{"type":"object"}}]}`)}}
+}
+
+// installReader installs the file handler fixture on the computers runOn names
+// and lets m-mcp-fixture finish preparing.
+func installReader(t *testing.T, app *App, daemon *wsConn, runOn wire.PluginRunOn) string {
+	t.Helper()
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	readerHost(daemon, platform)
+	tools := `{"extract_text":{"server":"reader","risk":"read","label":{"en":"Extract","zh":"提取"}}}`
+	servers := `{"reader":{"type":"stdio","command":"./bin/server"}}`
+	appDecl := `,"app":{"entry":"main","uses":["extract_text"],"permissions":["conversations","action_files"],"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}},{"name":"doc","file":"com.lumenlan.kite/ui/doc.html","title":{"en":"Doc","zh":"文档"}}],"fileHandlers":[{"view":"doc","extensions":[".xyz",".docx"],"maxBytes":64,"extractTool":"extract_text"}]}`
+	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>main</p>"), "com.lumenlan.kite/ui/doc.html": []byte("<!doctype html><p>doc</p>")}
+	origin := serveAddonFixture(t, app, "1.0.0", `,"description":{"en":"Reader","zh":"读取器"}`, nil, addonFixtureOptions{name: "reader", prefix: "reader", protocol: "1.5", tools: tools, servers: servers, platform: platform, native: "bin", app: appDecl, views: views, zhName: "读取器", enName: "Reader", assets: map[string][]byte{"skills/reader/SKILL.md": []byte("# Reader")}})
+	preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin, RunOn: runOn, IdempotencyKey: "reader"})
+	mustNoErr(t, err)
+	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash, RunOn: runOn, IdempotencyKey: "reader"})
+	mustNoErr(t, err)
+	if installed.Plugin == nil {
+		t.Fatal("reader install missing plugin")
+	}
+	installID := installed.Plugin.InstallID
+	var prepare wire.AddonPrepare
+	mustNoErr(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+	app.recordAddonPrepareReady("m-mcp-fixture", daemon, readerReady(prepare, "extract_text"))
+	awaitAddonActive(t, app, installID)
+	drain(daemon)
+	return installID
 }

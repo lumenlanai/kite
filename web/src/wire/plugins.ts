@@ -10,6 +10,19 @@ export interface PluginRunOn {
   kind: 'remote' | 'cloud' | 'machine'
   machineId?: string
   machineName?: string
+  /** 处理文件的应用可以装在多台电脑上：指定几台，或全部（含以后接入的）。 */
+  machineIds?: string[]
+  allMachines?: boolean
+  /** 各台电脑的状态，只读。 */
+  targets?: PluginRunTarget[]
+}
+
+export interface PluginRunTarget {
+  machineId: string
+  machineName?: string
+  state: 'waiting' | 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
+  code?: string
+  pendingVersion?: string
 }
 
 export interface PluginTool {
@@ -24,6 +37,8 @@ export interface PluginPermissions {
   credentials?: PluginCredentials
   hosts: string[]
   runOptions: string[]
+  /** 处理文件的应用：可以装在多台电脑上。 */
+  multiMachine?: boolean
   /** 只有声明了连接账号的插件才有这两项。 */
   connectSite?: LocalText
   connect?: PluginConnectMethod[]
@@ -168,6 +183,8 @@ export interface PluginApp {
   needsMachine?: string
   /** 这个应用的视图能打开哪些类型的文件。 */
   fileHandlers?: PluginFileHandler[]
+  /** 账号为这个应用选定的扩展名。 */
+  selectedExtensions?: string[]
 }
 
 export interface PluginFileHandler {
@@ -228,6 +245,7 @@ export interface PluginView {
   state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
   code?: string
   runOn: PluginRunOn
+  createdAtMs?: number
   /** 从哪台电脑的文件夹装的：文件只在那台电脑上。 */
   fromMachineId?: string
   serviceId?: string

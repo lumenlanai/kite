@@ -194,7 +194,7 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 		out.State = "failed"
 	case install.State == "disabled" || install.State == "active" && at.service.State == "disabled":
 		out.State = "disabled"
-	case install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String):
+	case install.RunKind == "machine" && !a.addonAnyMachineReady(ctx, install):
 		out.State = "machine_offline"
 	default:
 		connected, err := a.dependencyConnected(ctx, index, at)

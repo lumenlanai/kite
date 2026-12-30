@@ -110,6 +110,9 @@ type addonDispatch struct {
 	fileOffset      int64
 	fileResultLimit int
 	invokeReqID     string
+	// targetMachineID is the computer this call goes to when the plugin runs
+	// on several; the row's run_machine_id only names the primary one.
+	targetMachineID string
 }
 
 // addonAttempt is how one sending went. refused means the service did not
@@ -128,7 +131,7 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 		return addonAttempt{err: err}
 	}
 	if d.file == nil {
-		file, matched, err := a.prepareAddonToolFile(ctx, d)
+		file, matched, err := a.prepareAddonToolFile(ctx, &d)
 		if err != nil {
 			return addonAttempt{err: err}
 		}
@@ -138,6 +141,16 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 				d.fileOffset = in.Offset
 			}
 		}
+	}
+	if d.install.multiTarget() {
+		if d.targetMachineID == "" {
+			target, err := a.resolveAddonTarget(ctx, d.install, "", d.file != nil)
+			if err != nil {
+				return addonAttempt{err: err}
+			}
+			d.targetMachineID = target
+		}
+		d.install.RunMachineID = mcpNullableString(d.targetMachineID) // this copy only
 	}
 	var out addonAttempt
 	var content json.RawMessage

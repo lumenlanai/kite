@@ -223,7 +223,7 @@ func (a *App) readConversationFileHandler(ctx context.Context, owner string, s S
 	}
 	var local *addonFileHandlerMatch
 	for i := range matches {
-		if matches[i].install.RunKind == "machine" && matches[i].install.RunMachineID.String == s.MachineID {
+		if a.addonRunsOn(ctx, matches[i].install, s.MachineID) {
 			local = &matches[i]
 			break
 		}
@@ -239,6 +239,10 @@ func (a *App) readConversationFileHandler(ctx context.Context, owner string, s S
 	if conn, online := a.hub.DaemonConn(s.MachineID); !online || conn.addonHost == nil || !conn.addonFileCap {
 		out.Reason, out.Presence = "host_outdated", wire.ConvFileUnknown
 		return out, true, nil
+	}
+	target := ""
+	if local.install.multiTarget() {
+		target, local.install.RunMachineID = s.MachineID, mcpNullableString(s.MachineID)
 	}
 	policy, code := a.fileGuardPolicy(owner, s.MachineID, s.Workspace, "file.read")
 	if code != "" {
@@ -268,7 +272,7 @@ func (a *App) readConversationFileHandler(ctx context.Context, owner string, s S
 		"offset": offset, "limit": limit,
 	})
 	extracted, err := a.invokeAddonExtract(ctx, addonExtractRequest{
-		Owner: owner, Install: local.install, Manifest: local.manifest, Handler: local.handler,
+		Owner: owner, Install: local.install, Target: target, Manifest: local.manifest, Handler: local.handler,
 		Args: args, File: file, CallID: callID, SessionID: sessionID, Offset: offset, Limit: limit,
 		English: a.accountAgentLocale(owner) == "en",
 	})

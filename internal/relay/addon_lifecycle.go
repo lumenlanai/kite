@@ -63,6 +63,8 @@ type addonInstallInput struct {
 	// choices are the app permissions the person picked in the web install
 	// dialog. Unexported: an agent's arguments and a frozen card cannot hold it.
 	choices map[string]string
+	// machines are the targets of a file handler, resolved at install time.
+	machines []string
 }
 
 type addonCandidate struct {
@@ -169,6 +171,7 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 	frozen, _ := json.Marshal(c.Release)
 	contents, _ := json.Marshal(c.Manifest)
 	permissions := manifest.Permissions(addonRunOptions(c))
+	permissions.MultiMachine = addonMultiCapable(manifest)
 	permissions.App = appPermissionViews(manifest, nil)
 	return wire.PluginInstallPreview{
 		InspectID: base64.RawURLEncoding.EncodeToString(locator), Listing: listing,
@@ -236,6 +239,16 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	if runOn.Kind == "" && len(options) == 1 && options[0] == "remote" {
 		runOn.Kind = "remote"
+	}
+	if runOn.Kind == "machine" && slices.Contains(options, "machine") {
+		machines, err := a.addonRunMachines(actor, runOn, candidate.Manifest, source, scope, candidate.Origin)
+		if err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		runOn.MachineID = machines[0]
+		if addonMultiCapable(candidate.Manifest) {
+			input.machines = machines
+		}
 	}
 	if !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
@@ -319,7 +332,10 @@ func (a *App) installCandidate(ctx context.Context, who mcpCaller, input addonIn
 		ManifestSHA256: candidate.Release.ManifestSHA256, ManifestJSON: manifestJSON, ArtifactsJSON: artifacts,
 		RunKind: runOn.Kind, RunMachineID: mcpNullableString(runOn.MachineID), State: "installing", InstalledBy: actor,
 		CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli(), AppViewsJSON: candidate.appViewsJSON(),
-		PrepareID: mcpNullableString(newOpsID(now)[3:]),
+		PrepareID: mcpNullableString(newOpsID(now)[3:]), RunAllMachines: runOn.Kind == "machine" && runOn.AllMachines,
+	}
+	if install.multiTarget() {
+		install.PrepareID = sql.NullString{}
 	}
 	service := mcpService{
 		ID: serviceID, AddonInstallID: id, Name: install.ToolPrefix, DisplayName: addOnLabel(candidate.Manifest.DisplayName),
@@ -376,6 +392,11 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 		if err := insertMCPService(ctx, tx, service, nil); err != nil {
 			return "", err
 		}
+		for _, machine := range input.machines {
+			if err := saveAddonTarget(ctx, tx, newAddonTarget(install, machine)); err != nil {
+				return "", err
+			}
+		}
 		if candidate.Skill != "" {
 			err := insertMCPSkill(ctx, tx, mcpSkill{
 				ID: "skill_" + newOpsID(time.Now())[3:], Name: install.Name, AddonInstallID: install.ID, Scope: install.Scope, ScopeID: install.ScopeID,
@@ -420,7 +441,7 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 	result := wire.PluginInstallResult{Status: "installed", Plugin: &view,
 		Permissions: a.appPermissionAsk(ctx, who, install, candidate.Manifest)}
 	// What runs locally is prepared without waiting for the account.
-	if install.PrepareID.Valid {
+	if install.PrepareID.Valid || install.multiTarget() {
 		go a.prepareAddon(a.backgroundParent(), install, service, candidate.Manifest)
 	}
 	if candidate.Manifest.TakesConnection() {
@@ -525,14 +546,28 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		Cards:       make([]wire.PluginCard, 0, len(manifest.Cards)),
 		Editable:    a.mcpScopePolicy().MCPAdmin(ctx, actor, ext.MCPScopeKind(install.Scope), install.ScopeID),
 	}
+	view.Permissions.MultiMachine = addonMultiCapable(manifest) && install.Scope == "user"
 	if install.PendingVersion.Valid && install.awaitsAccount() {
 		view.Code = "" // an update is under way; the code is back if it fails
 	}
 	if manifest.Icon != nil {
 		view.IconSHA256 = manifest.Icon.SHA256
 	}
+	view.CreatedAtMS = install.CreatedAtMS
 	if install.RunMachineID.String != "" {
 		view.RunOn.MachineName = a.machineDisplayName(install.RunMachineID.String)
+	}
+	if install.multiTarget() {
+		view.RunOn.AllMachines = install.RunAllMachines
+		targets, err := a.addonTargets(ctx, install.ID)
+		if err != nil {
+			a.log.Warn("unable to list the computers of a plugin", zap.String("install", install.ID), zap.Error(err))
+		}
+		for _, t := range targets {
+			view.RunOn.MachineIDs = append(view.RunOn.MachineIDs, t.MachineID)
+			view.RunOn.Targets = append(view.RunOn.Targets, wire.PluginRunTarget{MachineID: t.MachineID,
+				MachineName: a.machineDisplayName(t.MachineID), State: t.State, Code: t.Code.String, PendingVersion: t.PendingVersion.String})
+		}
 	}
 	if manifest.App != nil {
 		app := &wire.PluginApp{
@@ -551,6 +586,17 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 			app.FileHandlers = append(app.FileHandlers, wire.PluginFileHandler{
 				View: handler.View, Extensions: slices.Clone(handler.Extensions), MaxBytes: handler.MaxBytes, ExtractTool: handler.ExtractTool,
 			})
+		}
+		if len(app.FileHandlers) > 0 {
+			choices, err := a.fileHandlerChoices(ctx, actor)
+			if err != nil {
+				a.log.Warn("unable to read file handler choices", zap.Error(err))
+			}
+			for _, ext := range slices.Sorted(maps.Keys(choices)) {
+				if choices[ext] == install.ID {
+					app.SelectedExtensions = append(app.SelectedExtensions, ext)
+				}
+			}
 		}
 		if machine := addonLocalMachine(install.Origin); machine != "" {
 			app.NeedsMachine = a.machineDisplayName(machine)
@@ -586,6 +632,9 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		view.Retryable = true
 		next, scheduled := a.addons.retryAt(install.ID)
 		waiting := install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String)
+		if install.multiTarget() {
+			next, scheduled = a.addons.retryAt(install.ID + "/" + install.RunMachineID.String)
+		}
 		if scheduled && !waiting && addonAutoRetry(install.Code.String) {
 			view.AutoRetryAt = next.UTC().Format(time.RFC3339)
 		}
@@ -734,6 +783,10 @@ func (a *App) prepareAddon(parent context.Context, install addonInstall, service
 			return
 		}
 	}
+	if install.multiTarget() {
+		a.dispatchAddonTargets(ctx, install.ID, nil)
+		return
+	}
 	if install.RunKind == "machine" {
 		if err := a.sendMachineAddonPrepare(install); err != nil {
 			a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
@@ -762,9 +815,18 @@ func addonRetryAfter(err error) int {
 }
 
 func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest, local map[string]json.RawMessage) {
+	a.finishAddonPrepareWith(ctx, install, service, manifest, local, nil)
+}
+
+func (a *App) finishAddonPrepareWith(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest,
+	local map[string]json.RawMessage, hooks *addonFinishHooks) {
+	fail := func(code string) { a.failAddonPrepare(ctx, install, install.Version, code) }
+	if hooks != nil {
+		fail = hooks.fail
+	}
 	catalog, err := a.collectAddonTools(ctx, install, service, manifest, local)
 	if err != nil {
-		a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+		fail(opsFailureCode(err))
 		return
 	}
 	previous := install.UpdatedAtMS
@@ -775,11 +837,16 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 	// A version that waited for a new connection keeps the member's settings.
 	prior, err := a.mcp.store.listTools(ctx, service.ID)
 	if err != nil {
-		a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+		fail(opsFailureCode(err))
 		return
 	}
 	keepToolSettings(catalog.tools, prior, false)
 	err = a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+		if hooks != nil {
+			if err := hooks.commit(tx, install); err != nil {
+				return err
+			}
+		}
 		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", catalog.tools)
 	})
 	if err != nil {
@@ -1303,7 +1370,14 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		return wire.PluginView{}, addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
 	}
 	prior := install
+	if addonMultiCapable(manifest) && (install.RunKind == "machine" && (runOn == nil || runOn.Kind == "machine") ||
+		runOn != nil && runOn.Kind == "machine") {
+		return a.setAddonTargetsState(ctx, actor, install, service, manifest, state, runOn)
+	}
 	move := runOn != nil && (runOn.Kind != install.RunKind || runOn.MachineID != install.RunMachineID.String)
+	if runOn != nil && (runOn.AllMachines || len(runOn.MachineIDs) > 1) {
+		return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+	}
 	if move {
 		options := addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})
 		if state != "active" || !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
@@ -1317,6 +1391,7 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 			return wire.PluginView{}, err
 		}
 		install.RunKind, install.RunMachineID = runOn.Kind, mcpNullableString(runOn.MachineID)
+		install.RunAllMachines = false
 	} else if runOn != nil && runOn.Kind == "machine" && runOn.MachineID == "" {
 		return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
@@ -1345,7 +1420,7 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 			return wire.PluginView{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
 	case "disabled":
-		if install.State != "active" && install.State != "disabled" {
+		if install.State != "active" && install.State != "disabled" && install.Code.String != addonWaitingMachine {
 			return wire.PluginView{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
 		install.State = "disabled"
@@ -1360,7 +1435,17 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		linked = "enabled"
 	}
 	var withdrawn []opsCall
+	var left []string
 	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+		if move && prior.multiTarget() {
+			var err error
+			if left, err = targetMachinesTx(ctx, tx, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM addon_install_targets WHERE install_id=?", id); err != nil {
+				return err
+			}
+		}
 		if err := setAddonLinkedState(ctx, tx, service.ID, id, linked); err != nil || install.State != "disabled" {
 			return err
 		}
@@ -1375,9 +1460,11 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		a.addons.clearRetry(id)
 	}
 	if move || install.State == "disabled" {
-		a.addons.pendingUpgrades.Delete(prior.PrepareID.String)
 		// A moved install leaves nothing behind on its old holder.
 		a.stopAddon(prior, "", move)
+		for _, machine := range left {
+			a.stopAddonOn(machine, wire.AddonStop{InstallID: id, Remove: true})
+		}
 		a.mcp.upstream.dropService(service.ID)
 	}
 	if install.State == "installing" {
@@ -1484,7 +1571,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 	}
 	var calls []opsCall
 	err = a.removeWithGrants(ctx, service, func(unmoved func(*sql.Tx) error) error {
-		err := a.addons.deleteInstall(ctx, install, func(tx *sql.Tx) error {
+		machines, err := a.addons.deleteInstall(ctx, install, func(tx *sql.Tx) error {
 			if err := lockAddonService(ctx, tx, service.ID, install.ID); err != nil {
 				return err
 			}
@@ -1507,8 +1594,13 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 			return err
 		}
 		a.addons.clearRetry(install.ID)
-		a.addons.pendingUpgrades.Delete(install.PrepareID.String)
 		a.stopAddon(install, "", true)
+		for _, machine := range machines {
+			a.addons.clearRetry(install.ID + "/" + machine)
+			if machine != install.RunMachineID.String {
+				a.stopAddonOn(machine, wire.AddonStop{InstallID: install.ID, Remove: true})
+			}
+		}
 		if machine := addonLocalMachine(install.Origin); machine != "" {
 			a.syncAddonLocalKeepForMachine(a.backgroundParent(), machine)
 		}
@@ -1557,11 +1649,25 @@ func (a *App) revokeAddonInstall(ctx context.Context, install addonInstall) {
 	previous := install.UpdatedAtMS
 	install.State, install.Code, install.UpdatedAtMS = "revoked", mcpNullableString("plugin_revoked"), mcpNow()
 	install.PendingVersion, install.PendingSinceMS, install.PrepareID = sql.NullString{}, sql.NullInt64{}, sql.NullString{}
+	var machines []string
 	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE addon_install_targets SET state='revoked', code=NULL, prepare_id=NULL,
+			prepare_started_at_ms=NULL, pending_version=NULL WHERE install_id=?`, install.ID); err != nil {
+			return err
+		}
+		var err error
+		if machines, err = targetMachinesTx(ctx, tx, install.ID); err != nil {
+			return err
+		}
 		return setAddonLinkedState(ctx, tx, service.ID, install.ID, "disabled")
 	}); err == nil {
 		a.addons.clearRetry(install.ID)
 		a.stopAddon(install, "", false)
+		for _, machine := range machines {
+			if machine != install.RunMachineID.String {
+				a.stopAddonOn(machine, wire.AddonStop{InstallID: install.ID})
+			}
+		}
 		a.mcp.upstream.dropService(service.ID)
 		a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 	}
@@ -1636,11 +1742,25 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	}
 	install.PendingSinceMS = sql.NullInt64{Int64: now.UnixMilli(), Valid: true}
 	install.PrepareID = mcpNullableString(newOpsID(now)[3:])
-	// Known before the row says an update is pending, so a reconnect in between
-	// does not take it for one nobody is preparing.
-	a.addons.pendingUpgrades.Store(install.PrepareID.String, candidate)
-	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
-		a.addons.pendingUpgrades.Delete(install.PrepareID.String)
+	if install.multiTarget() {
+		// With no computer to prepare it, the installed version stays as it is.
+		machines, err := a.eligibleAddonMachines(ctx, install, false)
+		if err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		if len(machines) == 0 {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+		}
+		install.PrepareID = sql.NullString{}
+	}
+	if install.PendingCandidateJSON, err = encodeAddonCandidate(candidate); err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	a.cacheAddonIcon(ctx, candidate)
+	// The view bodies are stored by content now; the row only names them.
+	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+		return storeAddonViews(ctx, tx, install, candidate, now.UnixMilli())
+	}); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
 	go a.prepareAddonUpgrade(a.backgroundParent(), install, service, candidate)
@@ -1652,9 +1772,9 @@ func (a *App) prepareAddonUpgrade(parent context.Context, previous addonInstall,
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	next := addonUpgradeInstall(previous, candidate)
-	if previous.RunKind != "machine" {
-		// A computer answers later; everything else is settled on return.
-		defer a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
+	if previous.RunKind == "cloud" {
+		a.addons.cloudPreparing.Store(previous.PrepareID.String, struct{}{})
+		defer a.addons.cloudPreparing.Delete(previous.PrepareID.String)
 	}
 	if next.Source != "third_party" {
 		revoked, err := a.addonReleaseRevoked(ctx, next.Name, next.Version)
@@ -1667,10 +1787,12 @@ func (a *App) prepareAddonUpgrade(parent context.Context, previous addonInstall,
 			return
 		}
 	}
+	if previous.multiTarget() {
+		a.dispatchAddonTargets(ctx, previous.ID, nil)
+		return
+	}
 	if previous.RunKind == "machine" {
-		a.addons.pendingUpgrades.Store(previous.PrepareID.String, candidate)
 		if err := a.sendMachineAddonPrepare(next); err != nil {
-			a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
 			a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
 		}
 		return
@@ -1698,11 +1820,27 @@ func addonUpgradeInstall(previous addonInstall, candidate addonCandidate) addonI
 	return next
 }
 
+// addonFinishHooks lets one computer of several settle an installation:
+// its failure stays its own and its target commits with the installation.
+type addonFinishHooks struct {
+	fail   func(code string)
+	commit func(tx *sql.Tx, next addonInstall) error
+}
+
 func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, service mcpService, candidate addonCandidate, local map[string]json.RawMessage) {
+	a.finishAddonUpgradeWith(ctx, previous, service, candidate, local, nil)
+}
+
+func (a *App) finishAddonUpgradeWith(ctx context.Context, previous addonInstall, service mcpService, candidate addonCandidate,
+	local map[string]json.RawMessage, hooks *addonFinishHooks) {
+	fail := func(version, code string) { a.failAddonPrepare(ctx, previous, version, code) }
+	if hooks != nil {
+		fail = func(_, code string) { hooks.fail(code) }
+	}
 	next := addonUpgradeInstall(previous, candidate)
 	// Before anything is read with a credential.
 	if err := a.recordAgreedRecipients(ctx, previous, service); err != nil {
-		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
+		fail(next.Version, opsFailureCode(err))
 		return
 	}
 	service = addonServiceOf(service, next, candidate.Manifest)
@@ -1724,7 +1862,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 		waiting, catalog, err = true, addonToolCatalog{}, nil
 	}
 	if err != nil {
-		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
+		fail(next.Version, opsFailureCode(err))
 		return
 	}
 	next.UpdatedAtMS = mcpNow()
@@ -1740,7 +1878,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 	next.storeToolCatalog(candidate.Manifest, catalog)
 	prior, err := a.mcp.store.listTools(ctx, service.ID)
 	if err != nil {
-		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
+		fail(next.Version, opsFailureCode(err))
 		return
 	}
 	prefixChanged := previous.ToolPrefix != next.ToolPrefix
@@ -1761,7 +1899,7 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 			err = a.addons.claim(newKey, addon.PrefixConflict{InstallID: next.ID, ServiceID: service.ID})
 		}
 		if err != nil {
-			a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(addonLoadProblem(err)))
+			fail(next.Version, opsFailureCode(addonLoadProblem(err)))
 			return
 		}
 	}
@@ -1773,6 +1911,16 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 		state := "enabled"
 		if next.State != "active" {
 			state = "disabled"
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM addon_file_handler_prefs WHERE install_id=? AND ext NOT IN ("+
+			mcpSQLSlots(len(manifestExtensions(candidate.Manifest))+1)+")", append([]any{next.ID, ""},
+			manifestExtensions(candidate.Manifest)...)...); err != nil {
+			return err
+		}
+		if hooks != nil {
+			if err := hooks.commit(tx, next); err != nil {
+				return err
+			}
 		}
 		if err := updateAddonServiceManifest(ctx, tx, service); err != nil {
 			return err
@@ -1793,16 +1941,18 @@ func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, ser
 		if mcpDuplicate(err) {
 			code = "plugin_prefix_taken"
 		}
-		a.failAddonPrepare(ctx, previous, next.Version, code)
+		fail(next.Version, code)
 		return
 	}
-	a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
 	if prefixChanged {
 		a.addons.release(addonPrefixKey{scope: previous.Scope, scopeID: previous.ScopeID, prefix: previous.ToolPrefix}, previous.ID)
 	}
 	a.mcp.upstream.dropService(service.ID)
 	a.notifyMCPChanged(ctx, []string{next.InstalledBy})
 	a.askAfterUpgrade(ctx, previous, next, candidate.Manifest)
+	if hooks != nil {
+		return // each computer drops its old package as it reaches the new one
+	}
 	parent := a.backgroundParent()
 	a.addonInvokes.waitForPackage(parent, previous.ID, previous.Version, installPackageSHA(previous, a.addonPlatform(previous)))
 	a.stopAddon(previous, previous.Version, false)
@@ -1834,7 +1984,9 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 	if a.addons.db == nil {
 		return
 	}
-	cutoff := now.Add(-10 * time.Minute).UnixMilli()
+	a.startAddonTargets(ctx)
+	a.sweepAddonTargets(ctx, now)
+	cutoff := now.Add(-addonTargetTimeout).UnixMilli()
 	installs, err := a.addons.listTimedOut(ctx, cutoff)
 	if err != nil {
 		a.log.Warn("unable to check pending plugin preparations", zap.Error(err))
@@ -1844,11 +1996,10 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 		previous := install.UpdatedAtMS
 		install.UpdatedAtMS = now.UnixMilli()
 		version := install.Version
-		prepareID := install.PrepareID.String
 		stopping, stop := install, true
 		if install.PendingSinceMS.Valid && install.PendingSinceMS.Int64 <= cutoff {
 			version = install.PendingVersion.String
-			stopping, stop = a.failedAddonCandidate(install, prepareID)
+			stopping, stop = a.failedAddonCandidate(install)
 			install.PendingVersion = sql.NullString{}
 			install.PendingSinceMS = sql.NullInt64{}
 			if !install.awaitsAccount() {
@@ -1866,7 +2017,6 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 					a.settleAddonConnectCards(ctx, install, service)
 				}
 			}
-			a.addons.pendingUpgrades.Delete(prepareID)
 			if stop {
 				a.stopAddon(stopping, version, false)
 			}
@@ -1903,6 +2053,7 @@ func (a *App) retryRecoverableAddons(ctx context.Context, now time.Time) {
 		return
 	}
 	cloudReady := a.checkAddonRunner(ctx, now)
+	a.retryAddonTargets(ctx, now)
 	installs, err := a.addons.listRecoverable(ctx, 100)
 	if err != nil {
 		a.log.Warn("unable to list recoverable plugins", zap.Error(err))
@@ -1912,6 +2063,9 @@ func (a *App) retryRecoverableAddons(ctx context.Context, now time.Time) {
 	for _, install := range installs {
 		if started == addonRetryBatch {
 			return
+		}
+		if install.multiTarget() {
+			continue // each of its computers retries on its own
 		}
 		if next, scheduled := a.addons.retryAt(install.ID); scheduled && now.Before(next) {
 			continue

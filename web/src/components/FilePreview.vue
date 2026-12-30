@@ -483,8 +483,11 @@ async function load() {
       await loadBodyPage(generation, true)
       return
     }
-    if (!props.groupFile && !apps.loaded) {
-      await apps.load()
+    if (!props.groupFile) {
+      const waits = apps.loaded ? [] : [apps.load()]
+      // 只有轮到应用处理的类型才读选定的处理器。
+      if (!coreHandles(props.name)) waits.push(apps.loadPreferences())
+      if (waits.length) await Promise.all(waits)
       if (generation !== loadGeneration) return
     }
     const handlerEntry = activeHandlerEntry.value

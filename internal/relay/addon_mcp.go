@@ -25,6 +25,8 @@ const (
 	addonUninstallOp = "kite.uninstall_plugin"
 	// 断开账号与卸载走同一种确认卡，确认人是账号本人。
 	addonDisconnectOp = "kite.disconnect_plugin"
+	// 选定应用等于允许它读这类文件，总是由本人确认。
+	addonFileHandlerOp = "kite.set_file_handler"
 )
 
 type addonChangeInput struct {
@@ -33,6 +35,8 @@ type addonChangeInput struct {
 	Version   string            `json:"version,omitempty"`
 	Reason    string            `json:"reason"`
 	RunOn     *wire.PluginRunOn `json:"runOn,omitempty"`
+	Extension string            `json:"extension,omitempty"`
+	Selected  *bool             `json:"selected,omitempty"`
 }
 
 type addonFrozenChange struct {
@@ -47,7 +51,7 @@ type addonFrozenChange struct {
 
 func isAddonOperation(tool string) bool {
 	switch tool {
-	case addonInstallOp, addonUpgradeOp, addonSetStateOp, addonUninstallOp, addonDisconnectOp:
+	case addonInstallOp, addonUpgradeOp, addonSetStateOp, addonUninstallOp, addonDisconnectOp, addonFileHandlerOp:
 		return true
 	default:
 		return false
@@ -165,7 +169,7 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 		return result, err
 	case sessiontools.SetPluginConnection:
 		return a.setPluginConnectionTool(ctx, who, raw)
-	case sessiontools.UpgradePlugin, sessiontools.SetPluginState, sessiontools.UninstallPlugin:
+	case sessiontools.UpgradePlugin, sessiontools.SetPluginState, sessiontools.UninstallPlugin, sessiontools.SetFileHandler:
 		var in addonChangeInput
 		if decodeActionArguments(raw, &in) != nil || in.InstallID == "" || strings.TrimSpace(in.Reason) == "" {
 			return nil, addonProblem{Code: "mcp_input_invalid", Field: "reason"}
@@ -248,6 +252,15 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if input.RunOn.Kind == "" && slices.Contains(runOptions, "remote") {
 		input.RunOn.Kind = "remote"
 	}
+	if input.RunOn.Kind == "machine" && slices.Contains(runOptions, "machine") &&
+		(input.RunOn.AllMachines || len(input.RunOn.MachineIDs) > 0) {
+		machines, err := a.addonRunMachines(who.member, input.RunOn, candidate.Manifest,
+			wire.PluginSource(candidate.Release.Source), scope, candidate.Origin)
+		if err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		input.RunOn.MachineID = machines[0]
+	}
 	if !slices.Contains(runOptions, input.RunOn.Kind) ||
 		(input.RunOn.Kind == "machine") != (input.RunOn.MachineID != "") {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
@@ -309,6 +322,9 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 			return a.askAddonChange(ctx, who, service, addonSetStateOp, change.Reason,
 				addonFrozenChange{Change: &change, UpdatedAt: service.UpdatedAt})
 		}
+	}
+	if method == sessiontools.SetFileHandler {
+		return a.openFileHandlerChange(ctx, who, change)
 	}
 	if kind := addonCustomKind(change.InstallID); kind != "" {
 		switch method {
@@ -386,6 +402,23 @@ func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string,
 	return a.askAddonChange(ctx, who, service, op, change.Reason, frozen)
 }
 
+func (a *App) openFileHandlerChange(ctx context.Context, who mcpCaller, change addonChangeInput) (any, error) {
+	if change.Selected == nil {
+		return nil, addonProblem{Code: "mcp_input_invalid", Field: "selected"}
+	}
+	install, ext, err := a.fileHandlerChoice(ctx, who.member, change.InstallID, change.Extension, *change.Selected)
+	if err != nil {
+		return nil, err
+	}
+	service, err := a.addonService(ctx, install.ID)
+	if err != nil {
+		return nil, err
+	}
+	change.Extension = ext
+	return a.askAddonChange(ctx, who, service, addonFileHandlerOp, change.Reason,
+		addonFrozenChange{Change: &change, UpdatedAt: install.UpdatedAtMS})
+}
+
 func (a *App) askAddonChange(ctx context.Context, who mcpCaller, service mcpService, op, reason string, frozen addonFrozenChange) (any, error) {
 	call, ids, err := a.openAddonDecision(ctx, who, service, op, reason, "", frozen)
 	if err != nil {
@@ -423,18 +456,27 @@ func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpS
 
 func addonOpsPreview(call opsCall, service mcpService, args json.RawMessage, reason string) opsStoredPreview {
 	keys := map[string]string{
-		addonInstallOp:    "plugin.approval.install",
-		addonUpgradeOp:    "plugin.approval.upgrade",
-		addonSetStateOp:   "plugin.approval.state",
-		addonUninstallOp:  "plugin.approval.uninstall",
-		addonDisconnectOp: "plugin.approval.disconnect",
+		addonInstallOp:     "plugin.approval.install",
+		addonUpgradeOp:     "plugin.approval.upgrade",
+		addonSetStateOp:    "plugin.approval.state",
+		addonUninstallOp:   "plugin.approval.uninstall",
+		addonDisconnectOp:  "plugin.approval.disconnect",
+		addonFileHandlerOp: "plugin.approval.file_handler",
 	}
-	text := func(locale agenttext.Locale) string {
-		return agenttext.T(locale, keys[call.Tool], agenttext.P{"plugin": service.nameFor(locale)})
-	}
-	summary := wire.LocalText{ZH: text(agenttext.ZH), EN: text(agenttext.EN)}
 	var frozen addonFrozenChange
 	_ = json.Unmarshal(args, &frozen)
+	key, params := keys[call.Tool], agenttext.P{}
+	if change := frozen.Change; change != nil && call.Tool == addonFileHandlerOp {
+		params["ext"] = change.Extension
+		if change.Selected != nil && !*change.Selected {
+			key = "plugin.approval.file_handler_off"
+		}
+	}
+	text := func(locale agenttext.Locale) string {
+		params["plugin"] = service.nameFor(locale)
+		return agenttext.T(locale, key, params)
+	}
+	summary := wire.LocalText{ZH: text(agenttext.ZH), EN: text(agenttext.EN)}
 	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: dependencyLines(frozen),
 		Reason: reason, PreviewHash: ext.OpsPreviewHash(call.Tool, args, nil)}, VendorFields: args}
 }
@@ -560,6 +602,12 @@ func (a *App) applyAddonChange(ctx context.Context, actor, op string, frozen add
 			a.addons.clearRetry(change.InstallID)
 		}
 		return a.setAddonState(ctx, actor, change.InstallID, change.State, change.RunOn)
+	case addonFileHandlerOp:
+		if change.Selected == nil {
+			return nil, addonProblem{Code: "plugin_preview_stale"}
+		}
+		err := a.setFileHandlerSelected(ctx, actor, change.InstallID, change.Extension, *change.Selected)
+		return gin.H{"installId": change.InstallID, "extension": change.Extension, "selected": *change.Selected}, err
 	case addonDisconnectOp:
 		return a.applyDisconnect(ctx, actor, change.InstallID, agenttext.ZH)
 	case addonUninstallOp:

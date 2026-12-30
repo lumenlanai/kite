@@ -657,7 +657,8 @@ func (p *MySQLStore) migrateSequence(ctx context.Context) error {
 			name == "0309_audit_via.sql" ||
 			name == "0321_submission_notice_origin.sql" || name == "0324_ssh_servers.sql" ||
 			name == "0326_mcp_services_egress.sql" || name == "0327_mcp_bindings_credential_ref.sql" ||
-			name == "0168_durable_session_and_handoff.sql" || name == "0173_account_deletion.sql" {
+			name == "0168_durable_session_and_handoff.sql" || name == "0173_account_deletion.sql" ||
+			name == "0376_addon_install_targets.sql" {
 			body, err := fs.ReadFile(set, name)
 			if err != nil {
 				return fmt.Errorf("read migration %s: %w", name, err)

@@ -64,6 +64,7 @@ func (a *App) reapZombie(id, actor, reason string) bool {
 	}
 	a.queueMachineOfflineRecovery(actor, id, true)
 	a.registry.Remove(id) // 删 registry 行（web 据 broadcastFleet 看到消失）
+	a.dropRemovedMachineTargets(id)
 	a.audit.Log(AuditEntry{
 		Kind:      AuditMachineRemove,
 		MachineID: id,

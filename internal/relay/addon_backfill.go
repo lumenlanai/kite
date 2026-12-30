@@ -257,7 +257,6 @@ func (a *App) syncBackfilledInstall(parent context.Context, id, installID string
 	a.log.Info("Reconciled a migrated operations connection", zap.String("serviceId", service.ID), zap.String("installId", install.ID))
 	if next.State == "disabled" {
 		a.addons.clearRetry(install.ID)
-		a.addons.pendingUpgrades.Delete(prior.PrepareID.String)
 		a.stopAddon(prior, "", false)
 		a.mcp.upstream.dropService(service.ID)
 	}

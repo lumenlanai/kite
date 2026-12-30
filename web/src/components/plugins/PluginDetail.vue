@@ -19,7 +19,7 @@ import { withInstalledState, type DepAct } from './dependency'
 import PluginCards from './PluginCards.vue'
 import PluginDependencyRows from './PluginDependencyRows.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
+import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, targetText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
 import { useSettingsUiStore } from '../../stores/settingsUi'
@@ -197,6 +197,9 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div>
           <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
+          <ul v-if="p.runOn.targets?.length" class="pd-targets" data-testid="plugin-targets">
+            <li v-for="x in p.runOn.targets" :key="x.machineId" :data-state="x.state"><span>{{ x.machineName }}</span><span>{{ targetText(x) }}</span></li>
+          </ul>
           <button v-if="(p.source !== 'third_party' || awayFromFolder(p)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
         </div>
         <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
@@ -207,6 +210,8 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 
 <style scoped>
 .pd { display: flex; flex-direction: column; padding: 26px 0 28px; }
+.pd-targets { grid-column: 1 / -1; margin: 6px 0 0; padding: 0; max-height: 180px; overflow-y: auto; list-style: none; }
+.pd-targets li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 12.5px; color: var(--ink-2); }
 .pd-card { margin-top: 18px; padding: 12px 14px; background: var(--paper); }
 .pd-card-t { margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
 .pd-card-t small { margin-left: 8px; color: var(--ink-faint); font-size: 12px; font-weight: 400; }

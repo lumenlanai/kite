@@ -277,7 +277,12 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).setState(id, state, runOn)
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
-  /** 显式选择/撤销这个安装实例作为某扩展名的自动提取处理器。 */
+  /** 各扩展名选定的处理器。 */
+  async fileHandlerPreferences(): Promise<{ extension: string; installId: string }[]> {
+    if (mocked()) return []
+    return (await call<{ preferences: { extension: string; installId: string }[] }>('GET', '/plugins/file-handler-preferences')).preferences
+  },
+  /** 选定 / 取消这个安装实例作为某扩展名的处理器。 */
   async setFileHandlerPreference(id: string, extension: string, selected: boolean): Promise<{ ok: boolean }> {
     if (mocked()) return { ok: true }
     return call('POST', `/plugins/${enc(id)}:set-file-handler`, { extension, selected })

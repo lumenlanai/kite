@@ -1,14 +1,20 @@
 <script setup lang="ts">
-// 「在哪里运行」：两张可选卡（在云端 / 在我的电脑上）+ 选电脑。安装确认与详情里「更改」共用。
-// 不在线的电脑列出但不可选，并写明原因。选中的是电脑的编号（接口按编号，名字只用于显示）。
+// 「在哪里运行」：可选卡 + 选电脑。安装确认与详情里「更改」共用。选中的是电脑的编号（接口按编号，名字只用于显示）。
+// 只装一台时，不在线的电脑列出但不可选；处理文件的应用（multi）可以勾几台或选全部，离线的也能选，上线后自动装。
 import { computed } from 'vue'
 import type { PluginMachine } from '../../api/plugins'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import { pt } from './pluginText'
 
-const props = defineProps<{ options: ('cloud' | 'machine')[]; machines: PluginMachine[] }>()
-const kind = defineModel<'cloud' | 'machine'>('kind', { required: true })
+export type RunChoice = 'cloud' | 'machine' | 'all'
+const props = defineProps<{ options: RunChoice[]; machines: PluginMachine[]; multi?: boolean }>()
+const kind = defineModel<RunChoice>('kind', { required: true })
 const machine = defineModel<string>('machine', { required: true })
+const picked = defineModel<string[]>('picked', { default: () => [] })
+const title = (r: RunChoice) => pt(props.multi ? `plugins.confirm.multi.${r}` : `plugins.confirm.run.${r as 'cloud' | 'machine'}`)
+function toggle(id: string) {
+  picked.value = picked.value.includes(id) ? picked.value.filter((x) => x !== id) : [...picked.value, id]
+}
 const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ value: m.id, label: m.name, sub: m.online ? undefined : pt('plugins.run.offline'), disabled: !m.online })))
 </script>
 
@@ -20,10 +26,16 @@ const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ va
         @click="kind = r"
       >
         <span class="prp-radio" aria-hidden="true"></span>
-        <span class="prp-txt"><b>{{ pt(`plugins.confirm.run.${r}`) }}</b><span>{{ pt(`plugins.confirm.run.${r}Line`) }}</span></span>
+        <span class="prp-txt"><b>{{ title(r) }}</b><span v-if="!multi && r !== 'all'">{{ pt(`plugins.confirm.run.${r}Line`) }}</span></span>
       </button>
     </div>
-    <div v-if="kind === 'machine'" class="prp-machine">
+    <div v-if="kind === 'machine' && multi" class="prp-list" data-testid="plugin-run-machines">
+      <label v-for="m in machines" :key="m.id" class="prp-pick">
+        <input type="checkbox" :checked="picked.includes(m.id)" @change="toggle(m.id)" />
+        <span>{{ m.name }}</span><small v-if="!m.online">{{ pt('plugins.run.offline') }}</small>
+      </label>
+    </div>
+    <div v-else-if="kind === 'machine'" class="prp-machine">
       <KSelect v-model="machine" :options="machineOptions" :label="pt('plugins.confirm.machine')" testid="plugin-run-machine" />
       <p class="prp-note">{{ pt('plugins.confirm.machineHint') }}</p>
     </div>
@@ -41,6 +53,10 @@ const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ va
 .prp-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .prp-txt b { font-size: 13px; font-weight: 600; }
 .prp-txt span { font-size: 12px; color: var(--ink-2); }
+.prp-list { margin-top: 10px; max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.prp-pick { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; font-size: 13px; cursor: pointer; }
+.prp-pick + .prp-pick { border-top: 1px solid var(--line-2); }
+.prp-pick small { margin-left: auto; color: var(--ink-faint); font-size: 12px; }
 .prp-machine { margin-top: 10px; max-width: 300px; }
 .prp-note { margin: 6px 0 0; font-size: 12px; color: var(--ink-faint); line-height: 1.6; }
 </style>

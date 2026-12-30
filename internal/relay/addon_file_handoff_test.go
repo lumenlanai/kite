@@ -322,18 +322,18 @@ func TestAddonExtractToolGuards(t *testing.T) {
 	d := addonDispatch{install: addonInstall{ID: "ad_1", Source: "official", InstalledBy: "user-alice"}, manifest: manifest, definition: manifest.Tools["extract"], tool: "extract",
 		args: json.RawMessage(`{"source":"action_file","actionId":"tk_x","path":"报告/a.xyz","version":1}`), call: opsCall{ID: "call_1"}}
 	ctx := withAddonExtractCaller(t.Context(), addonExtractCaller{Member: "user-alice"})
-	if _, matched, err := a.prepareAddonToolFile(t.Context(), d); !matched || mcpFailureCode(err) != "forbidden" {
+	if _, matched, err := a.prepareAddonToolFile(t.Context(), &d); !matched || mcpFailureCode(err) != "forbidden" {
 		t.Fatalf("anonymous extract: %v %v", matched, err)
 	}
-	if _, matched, err := a.prepareAddonToolFile(ctx, d); !matched || mcpFailureCode(err) != "forbidden" {
+	if _, matched, err := a.prepareAddonToolFile(ctx, &d); !matched || mcpFailureCode(err) != "forbidden" {
 		t.Fatalf("missing action: %v %v", matched, err)
 	}
-	if _, matched, err := a.prepareAddonToolFile(withAddonExtractCaller(t.Context(), addonExtractCaller{Member: "user-alice", AppInstallID: "ad_app"}), d); !matched || mcpFailureCode(err) != "forbidden" {
+	if _, matched, err := a.prepareAddonToolFile(withAddonExtractCaller(t.Context(), addonExtractCaller{Member: "user-alice", AppInstallID: "ad_app"}), &d); !matched || mcpFailureCode(err) != "forbidden" {
 		t.Fatalf("app extract: %v %v", matched, err)
 	}
 	bad := d
 	bad.args = json.RawMessage(`{"source":"other","path":"x"}`)
-	if _, matched, err := a.prepareAddonToolFile(ctx, bad); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
+	if _, matched, err := a.prepareAddonToolFile(ctx, &bad); !matched || mcpFailureCode(err) != "mcp_input_invalid" {
 		t.Fatalf("bad args: %v %v", matched, err)
 	}
 	m, limits := multiExtractManifest(t)

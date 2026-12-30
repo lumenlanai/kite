@@ -87,11 +87,23 @@ describe('FilePreview 文件处理应用扩展槽', () => {
       w.unmount(); send.mockRestore()
     }
   })
-  it('目录失败显示重试而不当作未命中', async () => {
+  it('目录失败显示重试（并排可下载）而不当作未命中', async () => {
     useAppsStore().setPlugins([]); vi.mocked(previewAppForExt).mockResolvedValue(null); vi.mocked(previewCatalogFailed).mockReturnValue(true); serve()
     const w = mountView('book.docx', { AppFileView: StubView })
     await vi.waitFor(() => expect(w.find('[data-testid="preview-fallback-retry"]').exists()).toBe(true), { timeout: 3000 })
     expect(send).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="preview-fallback-download"]').classes()).toContain('ghost')
+  })
+  it('处理器选择以账号保存的为准，没选时官方应用优先', async () => {
+    const other = { ...(pluginView() as object), installId: 'ad_other', name: 'other', source: 'third_party' }
+    vi.spyOn(pluginsApi, 'list').mockResolvedValue([other, pluginView()] as never)
+    const prefs = vi.spyOn(pluginsApi, 'fileHandlerPreferences').mockResolvedValue([])
+    const apps = useAppsStore()
+    await apps.load(true)
+    expect(apps.handlerForExt('docx')?.app.installId).toBe('ad_viewer')
+    prefs.mockResolvedValue([{ extension: '.docx', installId: 'ad_other' }])
+    await apps.load(true); await flushPromises()
+    expect(apps.handlerForExt('docx')?.app.installId).toBe('ad_other')
   })
   it('已安装但停用：引导启用而不是重复安装', async () => {
     const apps = useAppsStore(); apps.setPlugins([pluginView(undefined, 'disabled')])

@@ -96,6 +96,15 @@ func (a *App) addonReportMatches(install addonInstall, version, expected, receiv
 func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.AddonReady) {
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), time.Minute)
 	defer cancel()
+	if a.addons.db == nil || !a.hub.isCurrentDaemon(machine, conn) {
+		return
+	}
+	if _, found, err := a.addonTargetOn(ctx, ready.InstallID, machine); err != nil || found {
+		if found && conn.addonHost != nil {
+			a.addonTargetReady(ctx, conn, machine, ready)
+		}
+		return
+	}
 	install, ok := a.addonPrepareFromMachine(ctx, machine, conn, ready.InstallID, ready.PrepareID, ready.Version)
 	if !ok {
 		return
@@ -105,7 +114,7 @@ func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.A
 		return
 	}
 	if install.PendingVersion.Valid {
-		value, ok := a.addons.pendingUpgrades.Load(ready.PrepareID)
+		value, ok := install.pendingCandidate()
 		if !ok || !a.addonReportMatches(install, ready.Version, addonPackageSHA(value.Release.Artifacts, conn.addonHost.Platform), ready.PackageSha256) {
 			return
 		}
@@ -126,13 +135,22 @@ func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.A
 func (a *App) recordAddonPrepareFailure(machine string, conn *wsConn, failed wire.AddonFailed) {
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 5*time.Second)
 	defer cancel()
+	if a.addons.db == nil || !a.hub.isCurrentDaemon(machine, conn) {
+		return
+	}
+	if _, found, err := a.addonTargetOn(ctx, failed.InstallID, machine); err != nil || found {
+		if found && failed.PrepareID != "" {
+			a.failAddonTarget(ctx, failed.InstallID, machine, failed.PrepareID, addonHostPrepareCode(failed.Code), failed.RetryAfterSec)
+		}
+		return
+	}
 	install, ok := a.addonPrepareFromMachine(ctx, machine, conn, failed.InstallID, failed.PrepareID, failed.Version)
 	if !ok {
 		return
 	}
 	expected := installPackageSHA(install, conn.addonHost.Platform)
 	if install.PendingVersion.Valid {
-		value, ok := a.addons.pendingUpgrades.Load(failed.PrepareID)
+		value, ok := install.pendingCandidate()
 		if !ok {
 			return
 		}
@@ -169,7 +187,7 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 	stopping, stop := install, true
 	recorded := code
 	if install.PendingVersion.Valid && install.PendingVersion.String == version {
-		stopping, stop = a.failedAddonCandidate(install, prepareID)
+		stopping, stop = a.failedAddonCandidate(install)
 		install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
 		if install.awaitsAccount() {
 			recorded = install.Code.String // the installed version still waits
@@ -191,7 +209,6 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 		}
 		return
 	}
-	a.addons.pendingUpgrades.Delete(prepareID)
 	if install.State == "failed" && addonAutoRetry(code) {
 		a.addons.noteRetryFailure(install.ID, retryAfterSec, time.Now())
 	}
@@ -210,8 +227,8 @@ func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, v
 // failedAddonCandidate is what a failed update leaves to stop: the install as
 // the candidate would have made it. Nothing is stopped when the candidate is
 // gone or is the package still in use; a later inventory clears leftovers.
-func (a *App) failedAddonCandidate(install addonInstall, prepareID string) (addonInstall, bool) {
-	candidate, ok := a.addons.pendingUpgrades.Load(prepareID)
+func (a *App) failedAddonCandidate(install addonInstall) (addonInstall, bool) {
+	candidate, ok := install.pendingCandidate()
 	if !ok {
 		return addonInstall{}, false
 	}
@@ -242,6 +259,8 @@ func (a *App) reconcileMachineAddons(machine string, conn *wsConn, inv wire.Addo
 	}
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 20*time.Second)
 	defer cancel()
+	a.startAddonTargets(ctx)
+	a.ensureAllMachineTargets(ctx, machine)
 	a.reconcileAddonHolder(ctx, addonHolder{
 		machine: machine, platform: conn.addonHost.Platform, realtime: true,
 		current: func() bool { return a.hub.isCurrentDaemon(machine, conn) },
@@ -297,10 +316,20 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		}
 		delete(reported, install.ID)
 		versions := held[install.ID]
+		if !cloud && install.RunKind == "machine" {
+			target, found, err := a.addonTargetOn(ctx, install.ID, holder.machine)
+			if err != nil {
+				continue
+			}
+			if found {
+				a.reconcileAddonTarget(ctx, holder, install, target, versions)
+				continue
+			}
+		}
 		currentPackage := installPackageSHA(install, holder.platform)
 		pendingPackage := ""
 		if install.PendingVersion.Valid {
-			if value, ok := a.addons.pendingUpgrades.Load(install.PrepareID.String); ok {
+			if value, ok := install.pendingCandidate(); ok {
 				pendingPackage = addonPackageSHA(value.Release.Artifacts, holder.platform)
 			}
 		}
@@ -337,7 +366,7 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		case cloud && !holder.realtime:
 			// Periodic runner checks only stop leftovers: preparations to the
 			// runner are synchronous and may be in flight right now.
-		case cloud && install.PendingVersion.Valid && pendingPackage != "":
+		case cloud && a.addonCloudPreparing(install.PrepareID.String):
 			// The request to the runner is under way and records its own result.
 		case install.PendingVersion.Valid:
 			a.resumeAddonUpgrade(ctx, install)
@@ -355,6 +384,11 @@ func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv 
 		}
 		holder.stop(wire.AddonStop{InstallID: id, Remove: true})
 	}
+}
+
+func (a *App) addonCloudPreparing(prepareID string) bool {
+	_, ok := a.addons.cloudPreparing.Load(prepareID)
+	return ok
 }
 
 // reprepareAddon prepares the current version again under a new prepareId.
@@ -376,15 +410,14 @@ func (a *App) reprepareAddon(ctx context.Context, install addonInstall) {
 	}
 }
 
-// resumeAddonUpgrade resends a pending upgrade under a new prepareId, or ends
-// it as prepare_timeout when this relay no longer knows the candidate.
+// resumeAddonUpgrade resends a pending upgrade under a new prepareId from the
+// candidate its row keeps, or ends it as prepare_timeout when there is none.
 func (a *App) resumeAddonUpgrade(ctx context.Context, install addonInstall) {
 	service, err := a.addonService(ctx, install.ID)
 	if err != nil {
 		return
 	}
-	oldPrepare := install.PrepareID.String
-	value, ok := a.addons.pendingUpgrades.Load(oldPrepare)
+	value, ok := install.pendingCandidate()
 	if !ok {
 		a.failAddonPrepare(ctx, install, install.PendingVersion.String, "prepare_timeout")
 		return
@@ -396,7 +429,6 @@ func (a *App) resumeAddonUpgrade(ctx context.Context, install addonInstall) {
 		install.Code = sql.NullString{}
 	}
 	if a.addons.updateInstall(ctx, install, previous, nil) == nil {
-		a.addons.pendingUpgrades.Delete(oldPrepare)
 		go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value)
 	}
 }

@@ -63,8 +63,8 @@ const text = computed(() => {
       return t('preview.state.failed')
   }
 })
-// 文件已不在、电脑离线：下载同样取不到，不放下载；取不到 / 超时：给重试。
-const canDownload = computed(() => !!props.download && !props.message && ['failed', 'tooLarge', 'unsupported', 'uninstalled', 'unsafe', 'encrypted', 'timeout', 'hostOutdated'].includes(props.state))
+// 文件已不在、电脑离线：下载同样取不到，不放下载；可以重试时重试是主按钮，下载并排作次按钮。
+const canDownload = computed(() => !!props.download && !props.message && ['failed', 'tooLarge', 'unsupported', 'uninstalled', 'unsafe', 'encrypted', 'timeout', 'hostOutdated', 'retry'].includes(props.state))
 const canRetry = computed(() => props.state === 'retry' && !props.message)
 </script>
 
@@ -78,8 +78,11 @@ const canRetry = computed(() => props.state === 'retry' && !props.message)
       <button type="button" class="pfc-btn" data-testid="preview-fallback-install" :disabled="installing" @click="emit('install')">{{ installing ? t(enable ? 'preview.app.enabling' : 'preview.app.installing') : t(enable ? 'preview.app.enable' : 'preview.app.install') }}</button>
       <button v-if="canDownload" type="button" class="pfc-btn ghost" data-testid="preview-fallback-download" @click="download?.()">{{ t('preview.download') }}</button>
     </div>
+    <div v-else-if="canRetry" class="pfc-btns">
+      <button type="button" class="pfc-btn" data-testid="preview-fallback-retry" @click="emit('retry')">{{ t('preview.retry') }}</button>
+      <button v-if="canDownload" type="button" class="pfc-btn ghost" data-testid="preview-fallback-download" @click="download?.()">{{ t('preview.download') }}</button>
+    </div>
     <button v-else-if="canDownload" type="button" class="pfc-btn" data-testid="preview-fallback-download" @click="download?.()">{{ t('preview.download') }}</button>
-    <button v-else-if="canRetry" type="button" class="pfc-btn" data-testid="preview-fallback-retry" @click="emit('retry')">{{ t('preview.retry') }}</button>
   </div>
 </template>
 

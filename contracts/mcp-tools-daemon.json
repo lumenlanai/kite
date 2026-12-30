@@ -746,6 +746,9 @@
       "name": "kite_set_ops_policy"
     },
     {
+      "name": "kite_set_file_handler"
+    },
+    {
       "name": "kite_set_plugin_connection"
     },
     {

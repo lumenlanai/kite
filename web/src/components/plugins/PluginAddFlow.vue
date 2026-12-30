@@ -17,7 +17,7 @@ import type { DepAct, DepRun } from './dependency'
 import PluginDependencyRows from './PluginDependencyRows.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
-import PluginRunPicker from './PluginRunPicker.vue'
+import PluginRunPicker, { type RunChoice } from './PluginRunPicker.vue'
 import { looksLikeInstallUrl } from './usePluginCatalog'
 import { canAuthorize, dropConnectWindow, firstMethod, holdConnectWindow } from './connectWindow'
 import { countText, failureText, pt, recipientLines, siteText } from './pluginText'
@@ -35,7 +35,8 @@ const busy = ref(false)
 const failed = ref('')
 const machines = ref<PluginMachine[]>([])
 const preview = ref<PluginInstallPreview | null>(null)
-const runKind = ref<'cloud' | 'machine'>('cloud')
+const runKind = ref<RunChoice>('cloud')
+const picked = ref<string[]>([])
 /** 选中的电脑编号（接口按编号，名字只用于显示）。 */
 const machine = ref('')
 const policy = ref<OpsPolicy | null>(null)
@@ -58,7 +59,14 @@ onMounted(async () => {
 })
 
 /** 这个插件让你选运行位置的方式：只有一种「远程」（或没得选）时不显示；有云端 / 电脑两种时可选。 */
-const runOptions = computed<('cloud' | 'machine')[]>(() => (preview.value?.permissions.runOptions ?? []).filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine'))
+const multi = computed(() => !!preview.value?.permissions.multiMachine)
+const runOptions = computed<RunChoice[]>(() => {
+  const o: RunChoice[] = (preview.value?.permissions.runOptions ?? []).filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine')
+  if (!multi.value || !o.includes('machine')) return o
+  // 「所有电脑」只给官方应用；多机应用把电脑排在云端前面。
+  const computers: RunChoice[] = preview.value?.listing.source === 'official' ? ['all', 'machine'] : ['machine']
+  return [...computers, ...o.filter((k) => k === 'cloud')]
+})
 /** 第三方插件在哪里运行、拿不拿得到你填的内容，照它声明的接收方说；授权交给对方服务的，去处写在下面「连接账号」里。 */
 const thirdLine = computed(() => {
   const kinds = connect.value.flatMap((m) => m.recipients.map((r) => r.kind))
@@ -111,7 +119,8 @@ async function openConfirm(input: PluginInspectInput) {
     if (my !== readSeq) return
     preview.value = pv
     const opts = pv.permissions.runOptions.filter((k) => k === 'cloud' || k === 'machine')
-    runKind.value = opts.includes('cloud') ? 'cloud' : 'machine'
+    runKind.value = pv.permissions.multiMachine && opts.includes('machine') ? (pv.listing.source === 'official' ? 'all' : 'machine') : opts.includes('cloud') ? 'cloud' : 'machine'
+    picked.value = []
     machine.value = machines.value.find((m) => m.online)?.id ?? ''
     policy.value = defaultPolicy()
     choices.value = {}
@@ -138,6 +147,8 @@ const title = computed(() => (step.value === 'confirm' && preview.value ? pt('pl
 
 function runOn(): PluginRunOn {
   if (!runOptions.value.length) return { kind: 'remote' }
+  if (runKind.value === 'all') return { kind: 'machine', allMachines: true }
+  if (runKind.value === 'machine' && multi.value) return { kind: 'machine', machineIds: picked.value }
   if (runKind.value === 'machine') return { kind: 'machine', machineId: machine.value, machineName: machines.value.find((m) => m.id === machine.value)?.name }
   return { kind: 'cloud' }
 }
@@ -232,7 +243,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
 
       <section v-if="runOptions.length">
         <p class="wb-sec">{{ pt('plugins.confirm.where') }}</p>
-        <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" :options="runOptions" :machines="machines" />
+        <PluginRunPicker v-model:kind="runKind" v-model:machine="machine" v-model:picked="picked" :multi="multi" :options="runOptions" :machines="machines" />
       </section>
 
       <section v-if="deps.length" data-testid="plugin-confirm-uses">
@@ -270,7 +281,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
 
   <PluginFoot>
     <span v-if="hint" class="pf-msg" :class="{ bad: failed }" :role="failed ? 'alert' : 'status'" :title="hint" data-testid="plugin-install-hint">{{ hint }}</span>
-    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || !!blocker || left > 0 || (runKind === 'machine' && runOptions.length > 0 && !machine)" data-testid="plugin-install" @click="install">{{ installLabel }}</button>
+    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || !!blocker || left > 0 || (runKind === 'machine' && runOptions.length > 0 && (multi ? !picked.length : !machine))" data-testid="plugin-install" @click="install">{{ installLabel }}</button>
     <button v-else type="button" class="primary" :disabled="busy || !url.trim()" data-testid="plugin-read" @click="readUrl">{{ pt('plugins.add.url.read') }}</button>
   </PluginFoot>
 </template>

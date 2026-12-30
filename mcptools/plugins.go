@@ -11,6 +11,7 @@ const (
 	SetPluginState  = "kite_set_plugin_state"
 	UninstallPlugin = "kite_uninstall_plugin"
 	OpenApp         = "kite_open_app"
+	SetFileHandler  = "kite_set_file_handler"
 
 	SetPluginConnection = "kite_set_plugin_connection"
 
@@ -22,7 +23,7 @@ const (
 
 func IsPluginChange(name string) bool {
 	switch name {
-	case InstallPlugin, UpgradePlugin, SetPluginState, UninstallPlugin, SetPluginConnection:
+	case InstallPlugin, UpgradePlugin, SetPluginState, UninstallPlugin, SetPluginConnection, SetFileHandler:
 		return true
 	default:
 		return false
@@ -38,7 +39,8 @@ func PluginTools() []Tool {
 	str := map[string]any{"type": "string"}
 	scope := map[string]any{"type": "string", "enum": []string{"user", "team", "org"}}
 	runOn := map[string]any{"type": "object", "required": []string{"kind"}, "additionalProperties": false,
-		"properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"remote", "cloud", "machine"}}, "machineId": str}}
+		"properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"remote", "cloud", "machine"}}, "machineId": str,
+			"machineIds": map[string]any{"type": "array", "items": str}, "allMachines": map[string]any{"type": "boolean"}}}
 	tool := func(name, textKey string, fields map[string]any, required ...string) Tool {
 		schema := map[string]any{"type": "object", "additionalProperties": false, "properties": fields}
 		if len(required) > 0 {
@@ -70,6 +72,8 @@ func PluginTools() []Tool {
 		tool(SetPluginConnection, "tool.set_plugin_connection.desc", map[string]any{"installId": str,
 			"action":   map[string]any{"type": "string", "enum": []string{"connect", "cancel", "disconnect"}},
 			"methodId": str, "credentialId": str, "reason": str, "idempotencyKey": str}, "installId", "action", "reason"),
+		tool(SetFileHandler, "tool.set_file_handler.desc", map[string]any{"installId": str, "extension": str,
+			"selected": map[string]any{"type": "boolean"}, "reason": str}, "installId", "extension", "selected", "reason"),
 		tool(OpenApp, "tool.open_app.desc", map[string]any{
 			"name": str, "path": str, "query": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 		}, "name"),

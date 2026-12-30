@@ -1,6 +1,7 @@
 // 插件页的文案拼装：状态、来源、运行位置一律在这里按界面语言查表，组件不写死。
 // 一概念一叫法：插件、官方 / 云端自带 / 第三方 / 自建 · 服务 / 自建 · 说明、运行在、会访问、它能做什么。
 // wire 字段 → 界面状态的规则只写在这一处（pluginStatus / railMeta）与 pluginMenu.ts（pluginTodo）。
+import type { PluginRunTarget } from '../../wire/plugins'
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'
@@ -151,9 +152,17 @@ export function sourceText(p: Pick<PluginView, 'kind' | 'source'>): string {
   return pt(`plugins.source.${p.source}`)
 }
 
+/** 某台电脑上的状态。 */
+export function targetText(x: PluginRunTarget): string {
+  if (x.code === 'machine_outdated') return pt('plugins.target.outdated')
+  return pt(`plugins.target.${x.state === 'broken' ? 'failed' : x.state}`)
+}
+
 export function runOnText(p: PluginView): string {
   if (p.kind === 'custom_guide') return ''
   if (p.kind === 'custom_tools') return p.runOn.kind === 'machine' ? pt('plugins.egress.machine', { name: p.runOn.machineName ?? '' }) : pt('plugins.egress.cloud')
+  if (p.runOn.allMachines) return pt('plugins.runOn.all')
+  if (p.runOn.targets?.length) return p.runOn.targets.map((x) => x.machineName).filter(Boolean).join(pt('plugins.runOn.sep'))
   if (p.runOn.kind === 'machine') return pt('plugins.runOn.machine', { name: p.runOn.machineName ?? '' })
   return pt('plugins.runOn.cloud')
 }

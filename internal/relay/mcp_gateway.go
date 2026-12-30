@@ -495,9 +495,10 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 		}
 		// A computer that cannot run the plugin now refuses the call before any
 		// card or running row exists.
-		if install.RunKind == "machine" {
+		if install.RunKind == "machine" && !(install.multiTarget() && a.addonAnyMachineReady(ctx, install)) {
 			machine := install.RunMachineID.String
-			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
+			// A plugin on several computers gets here only when none can take the call.
+			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil || install.multiTarget() {
 				machineState := "offline"
 				if online {
 					machineState = "outdated"

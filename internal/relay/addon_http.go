@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,6 +27,7 @@ import (
 func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.GET("/plugins", a.httpListAddons)
 	web.GET("/plugins/catalog", a.httpAddonCatalog)
+	web.GET("/plugins/file-handler-preferences", a.httpFileHandlerPreferences)
 	web.GET("/plugins/icons/:sha256", a.httpAddonIcon)
 	web.POST("/plugins/inspect", a.httpInspectAddon)
 	web.POST("/plugins", a.httpInstallAddon)
@@ -754,47 +756,28 @@ func (a *App) httpAddonPackage(c *gin.Context) {
 	c.Data(http.StatusOK, "application/zip", body)
 }
 
+func (a *App) httpFileHandlerPreferences(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if !ok {
+		return
+	}
+	choices, err := a.fileHandlerChoices(c.Request.Context(), actor)
+	preferences := make([]wire.FileHandlerPreference, 0, len(choices))
+	for _, ext := range slices.Sorted(maps.Keys(choices)) {
+		preferences = append(preferences, wire.FileHandlerPreference{Extension: ext, InstallID: choices[ext]})
+	}
+	addonHTTPResult(c, gin.H{"preferences": preferences}, err)
+}
+
 func (a *App) httpSetFileHandlerPreference(c *gin.Context, actor, installID string) {
-	ctx := c.Request.Context()
 	var input struct {
 		Extension string `json:"extension"`
-		Ext       string `json:"ext"`
 		Selected  *bool  `json:"selected"`
 	}
 	if decodeStrictJSONBody(c, 4096, &input) != nil || input.Selected == nil {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
 		return
 	}
-	ext := strings.ToLower(strings.TrimSpace(firstNonEmpty(input.Extension, input.Ext)))
-	if !strings.HasPrefix(ext, ".") || len(ext) < 2 {
-		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "extension"})
-		return
-	}
-	install, _, manifest, err := a.getAddon(ctx, actor, installID, false)
-	if err != nil {
-		addonHTTPResult(c, nil, err)
-		return
-	}
-	if install.Scope != "user" || install.ScopeID != actor {
-		addonHTTPResult(c, nil, addonProblem{Code: "forbidden"})
-		return
-	}
-	ok := false
-	if manifest != nil && manifest.App != nil {
-		for _, handler := range manifest.App.FileHandlers {
-			if handler.ExtractTool != "" && addonHandlerMatchesExt(handler, ext) {
-				ok = true
-				break
-			}
-		}
-	}
-	if !ok {
-		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "extension"})
-		return
-	}
-	if err := a.setFileHandlerSelected(ctx, actor, installID, ext, *input.Selected); err != nil {
-		addonHTTPResult(c, nil, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	err := a.setFileHandlerSelected(c.Request.Context(), actor, installID, input.Extension, *input.Selected)
+	addonHTTPResult(c, gin.H{"ok": true}, err)
 }

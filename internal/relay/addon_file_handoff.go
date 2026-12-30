@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,42 +49,91 @@ type addonFileHandlerMatch struct {
 	selected bool
 }
 
-const fileHandlerPrefView = "~file-handler"
+// normalizeFileExtension accepts 2 to 16 bytes: a dot and [a-z0-9+_-].
+func normalizeFileExtension(ext string) (string, bool) {
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if len(ext) < 2 || len(ext) > 16 || ext[0] != '.' || strings.Trim(ext[1:], "abcdefghijklmnopqrstuvwxyz0123456789+_-") != "" {
+		return "", false
+	}
+	return ext, true
+}
 
-// fileHandlerSelected reports whether the member explicitly chose this install
-// for the extension. The choice lives in the install's reserved app state and
-// can be revoked by clearing it.
-func (a *App) fileHandlerSelected(ctx context.Context, owner, installID, ext string) bool {
-	if a.addons.db == nil || owner == "" || installID == "" || ext == "" {
-		return false
+// manifestExtensions lists the file extensions a package opens.
+func manifestExtensions(manifest *addon.Manifest) []any {
+	var out []any
+	if manifest != nil && manifest.App != nil {
+		for _, handler := range manifest.App.FileHandlers {
+			for _, ext := range handler.Extensions {
+				out = append(out, strings.ToLower(ext))
+			}
+		}
 	}
-	body, err := a.addons.getAppState(ctx, owner, installID, fileHandlerPrefView)
-	if err != nil {
-		return false
+	return out
+}
+
+// fileHandlerChoices maps each extension the member chose to an install.
+func (a *App) fileHandlerChoices(ctx context.Context, owner string) (map[string]string, error) {
+	out := make(map[string]string)
+	if a.addons.db == nil || owner == "" {
+		return out, nil
 	}
-	var prefs map[string]bool
-	return json.Unmarshal(body, &prefs) == nil && prefs[strings.ToLower(ext)]
+	rows, err := a.addons.db.QueryContext(ctx, "SELECT ext, install_id FROM addon_file_handler_prefs WHERE owner=? ORDER BY ext", owner)
+	pairs, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) ([2]string, error) {
+		var pair [2]string
+		return pair, row.Scan(&pair[0], &pair[1])
+	})
+	for _, pair := range pairs {
+		out[pair[0]] = pair[1]
+	}
+	return out, err
+}
+
+// fileHandlerChoice checks a requested choice. Choosing needs an active
+// installation that opens the extension; undoing only needs it to be one's own.
+func (a *App) fileHandlerChoice(ctx context.Context, owner, installID, ext string, selected bool) (addonInstall, string, error) {
+	ext, ok := normalizeFileExtension(ext)
+	if !ok {
+		return addonInstall{}, "", addonProblem{Code: "mcp_input_invalid", Field: "extension"}
+	}
+	install, err := a.addons.getInstall(ctx, installID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (install.Scope != "user" || install.ScopeID != owner) {
+		return install, ext, addonProblem{Code: "not_found"}
+	}
+	if err != nil || !selected {
+		return install, ext, err
+	}
+	manifest, err := install.manifest()
+	if err != nil || install.State != "active" || !slices.Contains(manifestExtensions(manifest), any(ext)) {
+		return install, ext, addonProblem{Code: "mcp_input_invalid", Field: "extension"}
+	}
+	return install, ext, nil
 }
 
 func (a *App) setFileHandlerSelected(ctx context.Context, owner, installID, ext string, selected bool) error {
-	ext = strings.ToLower(ext)
-	if ext == "" || owner == "" || installID == "" {
-		return addonProblem{Code: "mcp_input_invalid", Field: "extension"}
+	_, ext, err := a.fileHandlerChoice(ctx, owner, installID, ext, selected)
+	if err != nil {
+		return err
 	}
-	return a.addons.updateAppState(ctx, owner, installID, fileHandlerPrefView, time.Now(), func(body []byte) ([]byte, error) {
-		prefs := map[string]bool{}
-		if len(body) > 0 {
-			if json.Unmarshal(body, &prefs) != nil {
-				prefs = map[string]bool{}
-			}
-		}
-		if selected {
-			prefs[ext] = true
-		} else {
-			delete(prefs, ext)
-		}
-		return json.Marshal(prefs)
-	})
+	if !selected {
+		_, err = a.addons.db.ExecContext(ctx, "DELETE FROM addon_file_handler_prefs WHERE owner=? AND ext=? AND install_id=?",
+			owner, ext, installID)
+		return err
+	}
+	// The installation row is locked so an uninstall cannot leave a choice behind.
+	tx, err := a.addons.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockAddonInstallForUpdate(ctx, tx, installID); err != nil {
+		return addonProblem{Code: "not_found"}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO addon_file_handler_prefs (owner, ext, install_id, updated_at_ms) VALUES (?,?,?,?)
+		ON DUPLICATE KEY UPDATE install_id=VALUES(install_id), updated_at_ms=VALUES(updated_at_ms)`,
+		owner, ext, installID, mcpNow()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func addonFileExt(name string) string {
@@ -120,10 +171,14 @@ func (a *App) addonFileHandlerMatches(ctx context.Context, owner, name string, e
 		return nil, err
 	}
 	ext := addonFileExt(name)
+	choices, err := a.fileHandlerChoices(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
 	var out []addonFileHandlerMatch
 	for _, install := range installs {
 		official := install.Source == "official" || install.Source == "builtin"
-		selected := a.fileHandlerSelected(ctx, owner, install.ID, ext)
+		selected := choices[ext] == install.ID
 		if !official && !selected {
 			continue
 		}
@@ -506,19 +561,20 @@ func parseAddonExtractArgs(raw json.RawMessage) (addonExtractArgs, error) {
 	return in, nil
 }
 
-func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.AddonFile, bool, error) {
+func (a *App) prepareAddonToolFile(ctx context.Context, d *addonDispatch) (*wire.AddonFile, bool, error) {
 	if !addonManifestHasExtractTool(d.manifest, d.tool) {
 		return nil, false, nil
+	}
+	caller := addonExtractCallerOf(ctx, *d)
+	// Applications never receive file bodies through extraction: linked files
+	// and conversations grant metadata/limited views, not arbitrary text. Their
+	// arguments are not even read.
+	if caller.AppInstallID != "" || caller.Member == "" {
+		return nil, true, addonProblem{Code: "forbidden"}
 	}
 	in, err := parseAddonExtractArgs(d.args)
 	if err != nil {
 		return nil, true, err
-	}
-	caller := addonExtractCallerOf(ctx, d)
-	// Applications never receive file bodies through extraction: linked files
-	// and conversations grant metadata/limited views, not arbitrary text.
-	if caller.AppInstallID != "" || caller.Member == "" {
-		return nil, true, addonProblem{Code: "forbidden"}
 	}
 	if d.definition.Server != "" {
 		if server, exists := d.manifest.Servers[d.definition.Server]; exists && server.URL != "" {
@@ -559,7 +615,15 @@ func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.
 	if callID == "" {
 		callID = d.call.ID
 	}
-	file, err := a.prepareAddonFileForHost(ctx, caller.Member, d.install, handler, callID, src)
+	install := d.install
+	if install.multiTarget() {
+		target, err := a.resolveAddonTarget(ctx, install, src.SourceMachine, true)
+		if err != nil {
+			return nil, true, err
+		}
+		d.targetMachineID, install.RunMachineID = target, mcpNullableString(target)
+	}
+	file, err := a.prepareAddonFileForHost(ctx, caller.Member, install, handler, callID, src)
 	if err != nil {
 		return nil, true, err
 	}
@@ -571,6 +635,7 @@ func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.
 type addonExtractRequest struct {
 	Owner     string
 	Install   addonInstall
+	Target    string // the computer, when the plugin runs on several
 	Manifest  *addon.Manifest
 	Handler   addon.AppFileHandler
 	Args      json.RawMessage
@@ -630,6 +695,7 @@ func (a *App) invokeAddonExtract(ctx context.Context, req addonExtractRequest) (
 		timeout: timeout, en: req.English, file: req.File, fileHandler: true,
 		fileSize: &fileSize, fileOffset: req.Offset, invokeReqID: callID,
 		fileResultLimit: addonExtractResultMaxBytes - conversationFileEnvelopeReserve,
+		targetMachineID: req.Target,
 	}
 	attempt := a.dispatchAddonTool(ctx, d, mcpCredential{}, mcpBinding{})
 	if attempt.err != nil {
