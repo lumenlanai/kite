@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -21,9 +23,10 @@ import (
 // appNews.mu is a layer-6 leaf lock: it guards the in-memory queue only and is
 // never held across a database read, a network write or another lock.
 const (
-	appNewsSenders    = 4
-	appNewsQueueLimit = 2048
-	appNewsTimeout    = 3 * time.Second
+	appNewsSenders     = 4
+	appNewsQueueLimit  = 2048
+	appNewsMissedBurst = 4
+	appNewsTimeout     = 3 * time.Second
 )
 
 // appNewsTopics is the permission set that may know about each topic.
@@ -46,7 +49,7 @@ type appNews struct {
 	mu      sync.Mutex
 	items   map[string]*appNewsItem // queued or being sent
 	queue   []string
-	missed  map[string]bool // owners with at least one dropped change
+	missed  map[string]string // owners with a dropped change -> its last valid topic
 	senders int
 	wg      sync.WaitGroup
 }
@@ -66,9 +69,15 @@ func (a *App) announceFleetChange(owner, machineID string) {
 	if a == nil || machineID == "" {
 		return
 	}
-	if owner == "" && a.authn != nil {
-		if who, ok, err := lookupMachineOwner(a.authn, machineID); err == nil && ok {
-			owner = who
+	if owner == "" {
+		// No listener means nobody can receive the frame; resolve nothing.
+		if !a.appEventAnyListener() {
+			return
+		}
+		if a.authn != nil {
+			if who, ok, err := lookupMachineOwner(a.authn, machineID); err == nil && ok {
+				owner = who
+			}
 		}
 	}
 	if owner != "" {
@@ -84,23 +93,18 @@ func (a *App) announceAppEvent(owner, topic, id string) {
 	}
 	n := &a.appNews
 	key := appNewsKey(owner, topic, id)
-	start := false
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	if item, known := n.items[key]; known {
 		// Merged while waiting; only a change arriving during send asks for
 		// one more send so the later state is not lost.
 		if item.sending {
 			item.again = true
 		}
-		n.mu.Unlock()
 		return
 	}
 	if len(n.queue) >= appNewsQueueLimit {
-		if n.missed == nil {
-			n.missed = map[string]bool{}
-		}
-		n.missed[owner] = true
-		n.mu.Unlock()
+		noteAppNewsMissedLocked(n, owner, topic)
 		return
 	}
 	if n.items == nil {
@@ -110,10 +114,6 @@ func (a *App) announceAppEvent(owner, topic, id string) {
 	n.queue = append(n.queue, key)
 	if n.senders < appNewsSenders {
 		n.senders++
-		start = true
-	}
-	n.mu.Unlock()
-	if start {
 		n.wg.Go(func() { a.sendAppNews(a.backgroundParent()) })
 	}
 }
@@ -126,31 +126,44 @@ func (a *App) startAppNewsSender() {
 	}
 	n := &a.appNews
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.senders >= appNewsSenders {
-		n.mu.Unlock()
 		return
 	}
 	n.senders++
-	n.mu.Unlock()
 	n.wg.Go(func() { a.sendAppNews(a.backgroundParent()) })
 }
 
+func noteAppNewsMissedLocked(n *appNews, owner, topic string) {
+	if n.missed == nil {
+		n.missed = map[string]string{}
+	}
+	n.missed[owner] = topic
+}
+
 // sendAppNews drains missed owners and the queue; it ends when both are empty
-// or the context ends.
+// or the context ends. Each sender sends at most appNewsMissedBurst missed
+// notices in a row before taking a regular queued event, so one owner can
+// overflow repeatedly without starving another owner's queued event.
 func (a *App) sendAppNews(ctx context.Context) {
 	n := &a.appNews
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	missedInRow := 0
 	for ctx.Err() == nil {
-		if owner, ok := popAppNewsMissedLocked(n); ok {
-			n.mu.Unlock()
-			a.publishAppEventMissed(ctx, owner)
-			n.mu.Lock()
-			continue
+		if missedInRow < appNewsMissedBurst || len(n.queue) == 0 {
+			if owner, topic, ok := popAppNewsMissedLocked(n); ok {
+				missedInRow++
+				n.mu.Unlock()
+				a.publishAppEventMissed(ctx, owner, topic)
+				n.mu.Lock()
+				continue
+			}
 		}
 		if len(n.queue) == 0 {
 			break
 		}
+		missedInRow = 0
 		key := n.queue[0]
 		n.queue = n.queue[1:]
 		item := n.items[key]
@@ -163,6 +176,11 @@ func (a *App) sendAppNews(ctx context.Context) {
 		n.mu.Lock()
 		if item.again && ctx.Err() == nil {
 			item.sending, item.again = false, false
+			if len(n.queue) >= appNewsQueueLimit {
+				delete(n.items, key)
+				noteAppNewsMissedLocked(n, item.owner, item.topic)
+				continue
+			}
 			n.queue = append(n.queue, key)
 			continue
 		}
@@ -171,12 +189,12 @@ func (a *App) sendAppNews(ctx context.Context) {
 	n.senders--
 }
 
-func popAppNewsMissedLocked(n *appNews) (string, bool) {
-	for owner := range n.missed {
+func popAppNewsMissedLocked(n *appNews) (string, string, bool) {
+	for owner, topic := range n.missed {
 		delete(n.missed, owner)
-		return owner, true
+		return owner, topic, true
 	}
-	return "", false
+	return "", "", false
 }
 
 // appEventListening reports whether owner has a web or app connection that
@@ -187,6 +205,21 @@ func (a *App) appEventListening(owner string) bool {
 	}
 	for _, c := range a.hub.snapshotWebs() {
 		if appEventConnAllowed(c, owner) {
+			return true
+		}
+	}
+	return false
+}
+
+// appEventAnyListener reports whether any web or app connection declared
+// CapAppEventsV1. It keeps owner lookups out of trigger paths when no
+// connection could receive the frame anyway.
+func (a *App) appEventAnyListener() bool {
+	if a.hub == nil {
+		return false
+	}
+	for _, c := range a.hub.snapshotWebs() {
+		if c.appEventsCap && (c.userWeb || c.decisionApp) {
 			return true
 		}
 	}
@@ -224,7 +257,10 @@ func (a *App) publishAppEvent(ctx context.Context, owner, topic, id string) {
 
 // publishAppEventMissed tells every allowed application of owner that a
 // change was dropped and all topics should be read again.
-func (a *App) publishAppEventMissed(ctx context.Context, owner string) {
+func (a *App) publishAppEventMissed(ctx context.Context, owner, topic string) {
+	if appNewsTopics[topic] == nil {
+		return
+	}
 	if !a.appEventListening(owner) {
 		return
 	}
@@ -238,7 +274,7 @@ func (a *App) publishAppEventMissed(ctx context.Context, owner string) {
 	if len(installs) == 0 {
 		return
 	}
-	frame, err := wire.NewFrame(wire.TypeAppEvent, wire.AppEvent{Installs: installs, Missed: true})
+	frame, err := wire.NewFrame(wire.TypeAppEvent, wire.AppEvent{Topic: topic, Installs: installs, Missed: true})
 	if err != nil {
 		return
 	}
@@ -246,13 +282,32 @@ func (a *App) publishAppEventMissed(ctx context.Context, owner string) {
 }
 
 // appInstallsAllowed lists the owner's installed applications that are allowed
-// to see a change of one of permissions. Every call reads the current grants.
+// to see a change of one of permissions. Every call reads the current grants
+// once per install and skips installs whose manifest asks for none of the
+// permissions.
 func (a *App) appInstallsAllowed(ctx context.Context, owner string, permissions []string) ([]string, error) {
-	return a.appInstallsMatching(ctx, owner, func(install addonInstall) (bool, error) {
+	return a.appInstallsMatching(ctx, owner, func(install addonInstall, manifest *addon.Manifest) (bool, error) {
+		asked := askedPermissions(manifest)
+		var wanted []string
 		for _, permission := range permissions {
-			allowed, err := a.appPermissionAllowed(ctx, owner, install.ID, permission)
-			if err != nil {
-				return false, err
+			if slices.Contains(asked, permission) {
+				wanted = append(wanted, permission)
+			}
+		}
+		if len(wanted) == 0 {
+			return false, nil
+		}
+		grants, err := a.appGrants(ctx, owner, install.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, permission := range wanted {
+			allowed := true
+			for _, need := range appPermissionNeeds(permission) {
+				if grants[need].State != wire.PluginPermissionAllowed {
+					allowed = false
+					break
+				}
 			}
 			if allowed {
 				return true, nil
@@ -263,10 +318,10 @@ func (a *App) appInstallsAllowed(ctx context.Context, owner string, permissions 
 }
 
 // appInstallsMatching walks the scopes visible to owner and collects the
-// visible app installs accepted by allow. Both flowRunInstalls and app events
-// use this so the two share one rule for scope, service visibility and live
-// authorization.
-func (a *App) appInstallsMatching(ctx context.Context, owner string, allow func(addonInstall) (bool, error)) ([]string, error) {
+// active, visible app installs accepted by allow. Both flowRunInstalls and app
+// events use this so the two share one rule for scope, service visibility,
+// revocation and live authorization.
+func (a *App) appInstallsMatching(ctx context.Context, owner string, allow func(addonInstall, *addon.Manifest) (bool, error)) ([]string, error) {
 	if a.addons.db == nil || a.mcp == nil {
 		return nil, nil
 	}
@@ -285,18 +340,28 @@ func (a *App) appInstallsMatching(ctx context.Context, owner string, allow func(
 			return nil, err
 		}
 		for _, install := range installs {
+			if install.State != "active" {
+				continue
+			}
 			manifest, err := install.manifest()
 			if err != nil || manifest.App == nil {
 				continue
 			}
 			service, err := a.mcp.store.serviceForAddon(ctx, install.ID)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && !mcpServiceVisible(service, owner, policy) {
+			if errors.Is(err, sql.ErrNoRows) || err == nil && (!mcpServiceVisible(service, owner, policy) || service.State == "disabled") {
 				continue
 			}
 			if err != nil {
 				return nil, err
 			}
-			sees, err := allow(install)
+			revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
+			if err != nil {
+				return nil, err
+			}
+			if revoked {
+				continue
+			}
+			sees, err := allow(install, manifest)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

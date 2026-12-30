@@ -294,6 +294,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	if closePG != nil {
 		r.onClose(closePG)
 	}
+	r.onClose(func() { app.appNews.wg.Wait() })
 	// Closers run last first: the child runner stops after deliveries drain.
 	runnerLife, stopRunner := context.WithCancel(context.WithoutCancel(ctx))
 	app.runnerLife = runnerLife

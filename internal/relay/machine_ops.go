@@ -429,16 +429,18 @@ func (a *App) applyMachineSettings(actor, id string, req machineSettingsReq, ori
 		resp["scope"] = plan.after
 	}
 	a.broadcastFleet()
+	owner := actor
+	if plan.scopeChange || plan.before.DefaultAgent != plan.after.DefaultAgent {
+		if o, found, err := lookupMachineOwner(a.authn, id); err == nil && found && o != "" {
+			owner = o
+		}
+	}
 	if plan.scopeChange {
-		a.announceFleetChange(actor, id)
+		a.announceFleetChange(owner, id)
 	}
 	// [汇流 DC-5b · V2-1] 默认智能体变了：目标是这台电脑、仍在等的智能体类授权卡逐张重推（卡上的参考值跟着变）。
 	// 网页与 MCP 的机器设置写入都落到这个函数，不另挂钩子。
 	if plan.before.DefaultAgent != plan.after.DefaultAgent {
-		owner := actor
-		if o, found, err := lookupMachineOwner(a.authn, id); err == nil && found && o != "" {
-			owner = o
-		}
 		a.refreshAccessDecisionsForMachine(owner, id)
 	}
 	return machineApplyResult{Resp: resp}

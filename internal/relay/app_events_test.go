@@ -36,6 +36,37 @@ func setAppEventPermission(t *testing.T, router *gin.Engine, installID, permissi
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 }
 
+func setAppEventState(t *testing.T, router *gin.Engine, installID, state string) {
+	t.Helper()
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/plugins/"+installID+":set-state",
+		gin.H{"state": state})
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+}
+
+func revokeAppEventRelease(t *testing.T, app *App, installID string) {
+	t.Helper()
+	install, err := app.addons.getInstall(t.Context(), installID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{
+		Name: install.Name, Version: install.Version, SeenAtMS: mcpNow(),
+	}))
+	t.Cleanup(func() {
+		_, _ = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name=? AND version=?", install.Name, install.Version)
+	})
+}
+
+func revokeAppEventInstall(t *testing.T, app *App, installID string) {
+	t.Helper()
+	_, err := app.addons.db.ExecContext(t.Context(), "UPDATE addon_installs SET state='revoked' WHERE id=?", installID)
+	mcpCheck.NoError(t, err)
+}
+
+func disableAppEventService(t *testing.T, app *App, installID string) {
+	t.Helper()
+	_, err := app.addons.db.ExecContext(t.Context(), "UPDATE mcp_services SET state='disabled' WHERE addon_install_id=?", installID)
+	mcpCheck.NoError(t, err)
+}
+
 func dialAppEventWS(t *testing.T, server *httptest.Server, token string, caps ...string) *daemonFrameLog {
 	t.Helper()
 	q := url.Values{}
@@ -118,11 +149,20 @@ func TestAppEventReachesAllowedApps(t *testing.T) {
 	a := installAppEventFixture(t, app, router, "eventa", `["debug_manage"]`)
 	b := installAppEventFixture(t, app, router, "eventb", `["debug_manage","container_manage","action_manage","action_insights"]`)
 	_ = installAppEventFixture(t, app, router, "eventc", `["debug_manage"]`) // never allowed
+	disabled := installAppEventFixture(t, app, router, "eventd", `["debug_manage"]`)
+	versionRevoked := installAppEventFixture(t, app, router, "evente", `["debug_manage"]`)
+	installRevoked := installAppEventFixture(t, app, router, "eventf", `["debug_manage"]`)
+	serviceDisabled := installAppEventFixture(t, app, router, "eventg", `["debug_manage"]`)
 	for _, choice := range []struct{ id, permission string }{
 		{a, "debug_manage"}, {b, "debug_manage"}, {b, "container_manage"}, {b, "action_manage"}, {b, "action_insights"},
+		{disabled, "debug_manage"}, {versionRevoked, "debug_manage"}, {installRevoked, "debug_manage"}, {serviceDisabled, "debug_manage"},
 	} {
 		setAppEventPermission(t, router, choice.id, choice.permission, "allow")
 	}
+	setAppEventState(t, router, disabled, "disabled")
+	revokeAppEventRelease(t, app, versionRevoked)
+	revokeAppEventInstall(t, app, installRevoked)
+	disableAppEventService(t, app, serviceDisabled)
 	alice := dialAppEventWS(t, server, "alice", wire.CapAppEventsV1)
 	aliceOld := dialAppEventWS(t, server, "alice")
 	bob := dialAppEventWS(t, server, "bob", wire.CapAppEventsV1)
@@ -130,7 +170,8 @@ func TestAppEventReachesAllowedApps(t *testing.T) {
 	waitAppEventWS(t, app, "user-alice", false)
 	waitAppEventWS(t, app, "user-bob", true)
 
-	// Every topic maps to its permissions, and only allowed installs are named.
+	// Every topic maps to its permissions; only active, enabled, unrevoked
+	// installs with a live grant are named.
 	debugFrame := expectAppEvent(t, app, alice, "debug", "t-1", []string{a, b})
 	var raw map[string]json.RawMessage
 	mcpCheck.NoError(t, json.Unmarshal(debugFrame.Payload, &raw))
@@ -145,14 +186,48 @@ func TestAppEventReachesAllowedApps(t *testing.T) {
 	expectAppEvent(t, app, alice, "decision", "d-1", []string{b})
 	expectAppEvent(t, app, alice, "fleet", "m-1", []string{a, b})
 
+	// The missed frame uses the same filter and carries the dropped topic.
+	app.publishAppEventMissed(t.Context(), "user-alice", "debug")
+	missedFrame := alice.wait(t, func(f wire.Frame) bool {
+		if f.Type != wire.TypeAppEvent {
+			return false
+		}
+		var event wire.AppEvent
+		return f.Decode(&event) == nil && event.Missed
+	}, 5*time.Second)
+	var missed wire.AppEvent
+	mcpCheck.NoError(t, missedFrame.Decode(&missed))
+	mcpCheck.Equal(t, "debug", missed.Topic)
+	mcpCheck.ElementsMatch(t, []string{a, b}, missed.Installs)
+	var missedRaw map[string]json.RawMessage
+	mcpCheck.NoError(t, json.Unmarshal(missedFrame.Payload, &missedRaw))
+	mcpCheck.Len(t, missedRaw, 3)
+	for key := range missedRaw {
+		mcpCheck.True(t, allowed[key], key)
+	}
+	mcpCheck.Equal(t, `"debug"`, string(missedRaw["topic"]))
+
 	// Another member and a connection that did not declare the capability get nothing.
 	time.Sleep(100 * time.Millisecond)
 	mcpCheck.Len(t, appEventFramesOf(bob), 0)
 	mcpCheck.Len(t, appEventFramesOf(aliceOld), 0)
 
-	// Taking the permission back removes the install from the very next event.
+	// Taking the permission back removes the install from the very next event
+	// and from missed.
 	setAppEventPermission(t, router, a, "debug_manage", "deny")
 	expectAppEvent(t, app, alice, "debug", "t-2", []string{b})
+	app.publishAppEventMissed(t.Context(), "user-alice", "debug")
+	missedAgain := alice.wait(t, func(f wire.Frame) bool {
+		if f.Type != wire.TypeAppEvent {
+			return false
+		}
+		var event wire.AppEvent
+		return f.Decode(&event) == nil && event.Missed
+	}, 5*time.Second)
+	var missed2 wire.AppEvent
+	mcpCheck.NoError(t, missedAgain.Decode(&missed2))
+	mcpCheck.Equal(t, "debug", missed2.Topic)
+	mcpCheck.Equal(t, []string{b}, missed2.Installs)
 	mcpCheck.Len(t, appEventFramesOf(bob), 0)
 	mcpCheck.Len(t, appEventFramesOf(aliceOld), 0)
 }
@@ -162,7 +237,13 @@ func TestAppEventOverflowAsksForReload(t *testing.T) {
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	install := installAppEventFixture(t, app, router, "evento", `["debug_manage"]`)
-	setAppEventPermission(t, router, install, "debug_manage", "allow")
+	disabled := installAppEventFixture(t, app, router, "eventp", `["debug_manage"]`)
+	versionRevoked := installAppEventFixture(t, app, router, "eventq", `["debug_manage"]`)
+	for _, id := range []string{install, disabled, versionRevoked} {
+		setAppEventPermission(t, router, id, "debug_manage", "allow")
+	}
+	setAppEventState(t, router, disabled, "disabled")
+	revokeAppEventRelease(t, app, versionRevoked)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	app.backgroundCtx = ctx
@@ -211,7 +292,7 @@ func TestAppEventOverflowAsksForReload(t *testing.T) {
 	}
 	n.mu.Lock()
 	mcpCheck.Equal(t, appNewsQueueLimit, len(n.queue))
-	mcpCheck.True(t, n.missed["user-alice"])
+	mcpCheck.Equal(t, "debug", n.missed["user-alice"])
 	n.senders = 0
 	n.mu.Unlock()
 	app.startAppNewsSender()
@@ -225,7 +306,12 @@ func TestAppEventOverflowAsksForReload(t *testing.T) {
 	var missed wire.AppEvent
 	mcpCheck.NoError(t, missedFrame.Decode(&missed))
 	mcpCheck.True(t, missed.Missed)
+	mcpCheck.Equal(t, "debug", missed.Topic)
 	mcpCheck.Equal(t, []string{install}, missed.Installs)
+	var missedRaw map[string]json.RawMessage
+	mcpCheck.NoError(t, json.Unmarshal(missedFrame.Payload, &missedRaw))
+	mcpCheck.Equal(t, `"debug"`, string(missedRaw["topic"]))
+	mcpCheck.Len(t, missedRaw, 3)
 	cancel()
 	waitAppNews(t, app)
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -165,7 +166,7 @@ func (a *App) flowRunEvent(ctx context.Context, runID string) (wire.FlowRunEvent
 // of this application, by the same rule reading it follows. An application that
 // is not available to the member is left out; a read that fails is an error.
 func (a *App) flowRunInstalls(ctx context.Context, owner, app string) ([]string, error) {
-	return a.appInstallsMatching(ctx, owner, func(install addonInstall) (bool, error) {
+	return a.appInstallsMatching(ctx, owner, func(install addonInstall, _ *addon.Manifest) (bool, error) {
 		if install.Name == app {
 			return true, nil
 		}
