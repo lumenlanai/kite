@@ -42,7 +42,7 @@ description: 只读查阅行动复盘原文、结构化复盘事实和跨行动�
 
 ### `kite_read_action_doc`
 
-按固定版本分段读档案文本。入参用 `actionId` 或 `codename`，加 `path`、可选 `version`、`offset`、`limit`。行动洞察桥接单页最多 20000 字符，二进制文件与不存在/无权的行动分别返回 `doc_binary_unsupported`、`doc_not_found`、`action_not_found`。返回 `path`、`version`、`text`、`offset`、`returned`、`totalRunes`、`truncated`、`nextOffset?`；继续读下一页时原样带回返回的 `version` 和 `nextOffset`。
+按固定版本分段读档案文本。入参用 `actionId` 或 `codename`，加 `path`、可选 `version`、`offset`、`limit`。行动洞察桥接单页最多 20000 字符，二进制文件返回 `doc_binary_unsupported`，文件不存在返回 `doc_not_found`，行动不存在或无权查看返回 `action_not_found`。返回 `path`、`version`、`text`、`offset`、`returned`、`totalRunes`、`truncated`、`nextOffset?`；继续读下一页时原样带回返回的 `version` 和 `nextOffset`。
 
 ### `kite_list_action_files`
 

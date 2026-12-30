@@ -4,8 +4,6 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
-const rawHtmlTag = /<\/?(?:script|style|img|image|video|audio|iframe|object|embed|svg|link|meta|source|track|form|input|button|textarea|select|option|a|div|span|p|br|hr|table|thead|tbody|tr|td|th|pre|code|blockquote|ul|ol|li|h[1-6])\b(?=\s|\/?>)[^>]*>/gi
-
 function inline(text: string): string {
   const code: string[] = []
   let value = text.replace(/`([^`]+)`/g, (_, body: string) => {
@@ -15,7 +13,6 @@ function inline(text: string): string {
   value = value
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(rawHtmlTag, '')
   // 全量转义后再插入固定标签；code span 用占位符隔离，避免 * 与 < > 破坏代码或泛型文本。
   let escaped = escapeHtml(value)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -23,6 +20,19 @@ function inline(text: string): string {
   escaped = escaped.replace(/\u0000K(\d+)\u0000/g, (_, index: string) => code[Number(index)] ?? '')
   return escaped
 }
+
+// 按 | 切单元格；行内代码里的 | 与转义的 \| 不算分隔。
+function tableCells(line: string): string[] {
+  const body = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+  const cells = ['']
+  for (const token of body.match(/`[^`]*`|\\\||\||[^`|\\]+|./g) ?? []) {
+    if (token === '|') cells.push('')
+    else cells[cells.length - 1] += token.replace(/\\\|/g, '|')
+  }
+  return cells.map((cell) => cell.trim())
+}
+
+const tableDivider = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
 
 export function renderMarkdown(source: string): string {
   const lines = (source ?? '').replace(/\r\n?/g, '\n').split('\n')
@@ -40,7 +50,8 @@ export function renderMarkdown(source: string): string {
     out.push(`</${list}>`)
     list = null
   }
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
     if (code) {
       if (/^\s*```/.test(line)) {
         out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`)
@@ -54,6 +65,20 @@ export function renderMarkdown(source: string): string {
       flushParagraph()
       closeList()
       code = []
+      continue
+    }
+    const divider = lines[i + 1] ?? ''
+    if (line.includes('|') && divider.includes('|') && tableDivider.test(divider)) {
+      flushParagraph()
+      closeList()
+      const head = tableCells(line)
+      const body: string[] = []
+      for (i += 2; i < lines.length && lines[i].includes('|'); i++) {
+        const cells = tableCells(lines[i])
+        body.push(`<tr>${head.map((_, col) => `<td>${inline(cells[col] ?? '')}</td>`).join('')}</tr>`)
+      }
+      i--
+      out.push(`<table><thead><tr>${head.map((cell) => `<th>${inline(cell)}</th>`).join('')}</tr></thead><tbody>${body.join('')}</tbody></table>`)
       continue
     }
     const heading = line.match(/^\s*(#{1,6})\s+(.*)$/)

@@ -52,7 +52,7 @@ export interface RetroFacts {
   decisions?: unknown[]
   ci?: RetroCI[]
   rules?: unknown
-  toolFailures?: unknown[]
+  toolFailures?: { count?: number }[]
   toolFailuresStatus?: string
   costUsd?: number | null
   reportedCostUsd?: number

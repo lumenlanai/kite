@@ -116,7 +116,6 @@ func bindMemDossier(dossier *memActionDossierStore, tasks AgentTaskStore) {
 // actionInsightFacts 是 kite_list_action_insights 一页里的衍生字段。
 type actionInsightFacts struct {
 	HasRetroDoc bool
-	MemberCount int
 	ReworkCount int
 }
 
@@ -497,14 +496,9 @@ func (s *memAgentTaskStore) ActionInsightFacts(_ context.Context, owner string, 
 		if last != nil {
 			facts.HasRetroDoc = last.State == "" || last.State == "active"
 		}
-		seen := map[string]bool{}
 		for _, lane := range s.dossier.lanes[id] {
 			if lane.Owner != owner {
 				continue
-			}
-			if !seen[lane.LaneKey] {
-				seen[lane.LaneKey] = true
-				facts.MemberCount++
 			}
 			if lane.Contract != nil {
 				for _, review := range lane.Contract.Reviews {
@@ -749,31 +743,21 @@ func (s *mysqlAgentTaskStore) ActionInsightFacts(ctx context.Context, owner stri
 		return nil, err
 	}
 	rows.Close()
-	// 2）一次读回该页全部成员分路：去重 lane_key 计成员/分路数，并在 Go 内存统计 must_fix 返工。
-	rows, err = s.pg.db.QueryContext(ctx, `SELECT task_id, lane_key, contract_json FROM agent_task_lanes WHERE owner=? AND task_id IN (`+ph+`)`, args...)
+	// 2）一次读回该页全部分路，在 Go 内存统计 must_fix 返工。
+	rows, err = s.pg.db.QueryContext(ctx, `SELECT task_id, contract_json FROM agent_task_lanes WHERE owner=? AND task_id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
-	seenLanes := make(map[string]map[string]bool, len(taskIDs))
 	for rows.Next() {
-		var id, laneKey string
+		var id string
 		var raw sql.NullString
-		if err := rows.Scan(&id, &laneKey, &raw); err != nil {
+		if err := rows.Scan(&id, &raw); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		f, ok := out[id]
 		if !ok {
 			continue
-		}
-		seen := seenLanes[id]
-		if seen == nil {
-			seen = map[string]bool{}
-			seenLanes[id] = seen
-		}
-		if !seen[laneKey] {
-			seen[laneKey] = true
-			f.MemberCount++
 		}
 		if raw.Valid {
 			var contract struct {

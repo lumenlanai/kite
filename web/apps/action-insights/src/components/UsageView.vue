@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { KButton, KEmpty, KFailed, KTable, type KiteApp, type KTableColumn } from '../../../../packages/kite-app-ui/src'
+import { KButton, KEmpty, KFailed, KTable, toast, type KiteApp, type KTableColumn } from '../../../../packages/kite-app-ui/src'
 import { errorCode, readTool } from '../api'
 import { locale, t } from '../i18n'
 import { formatUsd, friendlyModel, safeGroupText, unpricedNames } from '../format'
@@ -16,6 +16,12 @@ const report = ref<UsageReport | null>(null)
 const loading = ref(false)
 const failed = ref(false)
 const denied = ref(false)
+const nextCursor = ref('')
+const loadingMore = ref(false)
+// 续页失败后停掉触底自动续取，改由表尾按钮重试。
+const moreFailed = ref(false)
+// 首屏锁定的查询条件：续页原样复用，只多带游标。
+let query: Record<string, unknown> = {}
 let seq = 0
 
 const ranges = computed(() => [
@@ -34,20 +40,48 @@ async function load() {
   loading.value = true
   failed.value = false
   denied.value = false
+  report.value = null
+  nextCursor.value = ''
+  loadingMore.value = false
+  moreFailed.value = false
   const to = new Date()
   const from = new Date(to.getTime() - rangeDays.value * 24 * 60 * 60 * 1000)
+  query = { from: from.toISOString(), to: to.toISOString(), groupBy: [dim.value], limit: 50 }
   try {
-    const result = await readTool<UsageReport>(props.app, 'kite_get_usage_report', {
-      from: from.toISOString(), to: to.toISOString(), groupBy: [dim.value], limit: 50,
-    })
+    const result = await readTool<UsageReport>(props.app, 'kite_get_usage_report', query)
     if (mine !== seq) return
     report.value = result
+    nextCursor.value = result.nextCursor ?? ''
   } catch (error) {
     if (mine !== seq) return
     if (errorCode(error) === 'app_permission_required') denied.value = true
     else failed.value = true
   } finally {
     if (mine === seq) loading.value = false
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value || !nextCursor.value || !report.value) return
+  const mine = seq
+  loadingMore.value = true
+  moreFailed.value = false
+  try {
+    const result = await readTool<UsageReport>(props.app, 'kite_get_usage_report', { ...query, cursor: nextCursor.value })
+    if (mine !== seq) return
+    const loaded = report.value.rows ?? []
+    const seen = new Set(loaded.map((row) => JSON.stringify(row)))
+    report.value = { ...report.value, rows: [...loaded, ...(result.rows ?? []).filter((row) => !seen.has(JSON.stringify(row)))] }
+    nextCursor.value = result.nextCursor ?? ''
+  } catch (error) {
+    if (mine !== seq) return
+    if (errorCode(error) === 'app_permission_required') denied.value = true
+    else {
+      moreFailed.value = true
+      toast(t('actionInsights.err.more'), { tone: 'warn' })
+    }
+  } finally {
+    if (mine === seq) loadingMore.value = false
   }
 }
 
@@ -156,7 +190,10 @@ onMounted(() => { void load() })
         </div>
       </div>
       <div v-if="unpriced.length" class="ai-unpriced" role="status" data-testid="usage-unpriced">{{ unpricedText }}</div>
-      <KTable :columns="columns" :rows="rowData" row-key="key" :data-testid="'ai-usage-table'">
+      <KTable
+        :columns="columns" :rows="rowData" row-key="key" :data-testid="'ai-usage-table'"
+        :has-more="!!nextCursor && !moreFailed" :loading="loadingMore" @more="loadMore"
+      >
         <template #empty>{{ loading && !report ? t('actionInsights.loading') : t('actionInsights.usage.empty') }}</template>
         <template #cell-group="{ row }">{{ row.label }}</template>
         <template #cell-cost="{ row }">
@@ -167,12 +204,17 @@ onMounted(() => { void load() })
         </template>
         <template #cell-tokens="{ row }">{{ row.tokenValue }}</template>
         <template #cell-calls="{ row }">{{ row.callValue }}</template>
+        <template v-if="nextCursor" #foot>
+          <button type="button" class="k-link" data-testid="ai-usage-more" :disabled="loadingMore" @click="loadMore">{{ t('actionInsights.list.more') }}</button>
+        </template>
       </KTable>
     </template>
   </section>
 </template>
 
 <style scoped>
+.k-link { min-height: 28px; padding: 2px 6px; border: 0; background: none; color: var(--k-accent); font: inherit; font-size: 13px; cursor: pointer; }
+.k-link:disabled { opacity: .5; cursor: default; }
 .ai-usage { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 12px 16px 14px; gap: 10px; }
 .ai-usage-head { flex: none; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
 .ai-control-group { display: inline-flex; align-items: center; gap: 6px; color: var(--k-text-3); font-size: 12.5px; }

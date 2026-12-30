@@ -67,7 +67,9 @@ func actionInsightTaskKey(t AgentTask, state string) int64 {
 }
 
 // listActionInsights 是 kite_list_action_insights 的只读实现：固定 kind=codename，
-// 按 ended=(history_at,id) / open=(created_at,id) 双游标分页；衍生字段走 store 批量查询（每页总查询 ≤ 4）。
+// 按 ended=(history_at,id) / open=(created_at,id) 双游标分页；衍生字段走批量查询，不逐条读。
+// 不限机器时每页最多 4 条查询（ListTasksPage、档案、分路、成员）；受限凭据按机器过滤，
+// 最多扫 5 批（每批列表 + 成员）再加档案、分路、成员，上限 13 条。
 func (a *App) listActionInsights(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p struct {
 		State *string `json:"state"`
@@ -172,6 +174,10 @@ func (a *App) listActionInsights(ctx context.Context, c agentCredential, raw jso
 	if err != nil {
 		return nil, mcpFailure("request_unavailable", "")
 	}
+	members, err := a.tasks.ListMembersForTasks(ctx, c.Owner, ids)
+	if err != nil {
+		return nil, mcpFailure("request_unavailable", "")
+	}
 	out := actionInsightPage{Actions: make([]actionInsightItem, 0, len(page))}
 	for _, t := range page {
 		f := facts[t.ID]
@@ -179,10 +185,17 @@ func (a *App) listActionInsights(ctx context.Context, c agentCredential, raw jso
 		if title == "" {
 			title = t.Codename
 		}
+		// 与复盘事实（详情页）同一套成员视图、同一口径：只数成员对话，不数主持与分路。
+		memberCount := 0
+		for _, m := range a.taskMemberViewsFrom(t, members[t.ID], a.taskSessions(t.ID)) {
+			if m.Role == "member" {
+				memberCount++
+			}
+		}
 		out.Actions = append(out.Actions, actionInsightItem{
 			ActionID: t.ID, Codename: t.Codename, Title: title, State: t.codenameState(), Kind: "codename",
 			CreatedAt: t.CreatedAt, EndedAt: t.EndedAt,
-			HasRetroDoc: f.HasRetroDoc, MemberCount: f.MemberCount, ReworkCount: f.ReworkCount,
+			HasRetroDoc: f.HasRetroDoc, MemberCount: memberCount, ReworkCount: f.ReworkCount,
 		})
 	}
 	if nextAfter == "" && hasMore && len(page) > 0 {

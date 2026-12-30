@@ -2,8 +2,11 @@
 import { afterEach, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createKiteApp, KiteAppError, type HostLink } from '../../../packages/kite-app-ui/src'
+import { dismissToast, toastItems } from '../../../packages/kite-app-ui/src/toast'
 import App from './App.vue'
+import { formatUsd } from './format'
 import { setLocale } from './i18n'
+import { renderMarkdown } from './markdown'
 import type { ActionListPage, ActionSummary, RetroFacts, UsageReport } from './types'
 
 type Call = { name: string; args: Record<string, unknown> }
@@ -55,10 +58,10 @@ function fakeHost(): HostLink {
 
 function retroFacts(over: Partial<RetroFacts> = {}): RetroFacts {
   return {
-    actionId: 'tk_a1', codename: '拆分一批', memberCount: 6, laneCount: 7, sessionCount: 8,
-    lanes: [{ laneKey: 'L6', reworkRounds: 1, deliverables: [{}, {}], reviews: [{}] }],
+    actionId: 'tk_a1', codename: '拆分一批', memberCount: 6, laneCount: 7, sessionCount: 7,
+    lanes: Array.from({ length: 7 }, (_, i) => ({ laneKey: `L${i + 1}`, reworkRounds: i ? 0 : 1, deliverables: i ? [] : [{}, {}], reviews: i ? [] : [{}] })),
     ci: [{ repo: 'acme/kite', status: 'ok', runs: 9, failures: 1 }],
-    toolFailures: [{}, {}], files: [], decisions: [], ...over,
+    toolFailures: [{ count: 50 }], files: [], decisions: [], ...over,
   }
 }
 
@@ -86,7 +89,7 @@ async function openApp() {
   return page
 }
 const callsOf = (name: string) => h.calls.filter((c) => c.name === name)
-afterEach(() => { page?.unmount(); page = undefined; h.calls = []; h.opens = []; h.replies = {}; h.errors = {}; h.openChanged = false; setLocale('zh') })
+afterEach(() => { toastItems.value.forEach((item) => dismissToast(item.id)); page?.unmount(); page = undefined; h.calls = []; h.opens = []; h.replies = {}; h.errors = {}; h.openChanged = false; setLocale('zh') })
 
 it('首屏只发一次已结束列表，零预取；切进行中只发对应 state', async () => {
   await openApp()
@@ -119,7 +122,11 @@ it('点选行动才拉复盘事实与原文；缺复盘原文显示友好空态�
   expect(h.calls.map((c) => c.name).slice(1).sort()).toEqual(['kite_get_action_retro_facts', 'kite_read_action_doc'])
   expect(callsOf('kite_read_action_doc')[0].args).toEqual({ actionId: 'tk_a1', path: '报告/复盘.md' })
   const text = page!.get('[data-testid="ai-retro"]').text()
+  expect(page!.get('[data-testid="ai-action"]').text()).toContain('6 成员')
   expect(text).toContain('6 成员')
+  expect(text).toContain('7 分路')
+  expect(text).toContain('工具失败 50')
+  expect(text).toContain('2 交付')
   expect(text).toContain('CI 9 次（失败 1）')
   expect(text).not.toContain('全部通过')
   expect(page!.get('[data-testid="ai-doc-missing"]').text()).toContain('没有留下复盘原文')
@@ -138,7 +145,7 @@ it('复盘 Markdown 阻断原始 HTML、外链图片与媒体资源', async () =
   expect(md.find('script').exists()).toBe(false)
   expect(md.html()).not.toContain('<img')
   expect(md.html()).not.toContain('<script')
-  expect(md.html()).not.toContain('evil.test')
+  expect(md.find('[src], [href]').exists()).toBe(false)
   expect(md.html()).toContain('<strong>通过</strong>')
   expect(md.text()).toContain('Array<string, number>')
   expect(md.text()).toContain('1 < 2')
@@ -412,4 +419,125 @@ it('openSettings 收到 changed=true 后自动刷新列表并更新已挂载费�
   await flushPromises()
   expect(callsOf('kite_list_action_insights')).toHaveLength(2)
   expect(h.opens).toEqual([{ target: 'app.permissions' }])
+})
+
+const failure = () => new KiteAppError('failed', 'mcp_tool_failed', -32008)
+const toasts = () => page!.findAll('[data-testid="k-toast"]').map((x) => x.text())
+async function openUsage() {
+  await openApp()
+  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await flushPromises()
+}
+
+it('费用按游标续页并复用首屏时间范围；失败保留已加载行；切范围清空游标', async () => {
+  const row = (name: string) => ({ group: { action: name }, costUsd: 1, tokens: {}, calls: 1 })
+  let broken = true
+  h.replies.kite_get_usage_report = (args) => {
+    if (args.cursor && broken) throw failure()
+    const base = usage(args)
+    if (args.cursor) return { ...base, rows: [row('甲'), row('乙')] }
+    return { ...base, rows: [row('甲')], nextCursor: '50' }
+  }
+  await openUsage()
+  const rows = () => page!.findAll('[data-testid="ai-usage-table"] [data-testid="k-table-row"]')
+  const more = () => page!.find('[data-testid="ai-usage-more"]')
+  await more().trigger('click')
+  await flushPromises()
+  expect(rows()).toHaveLength(1)
+  expect(toasts()).toEqual(['没能加载更多，请重试'])
+  broken = false
+  await more().trigger('click')
+  await flushPromises()
+  expect(rows()).toHaveLength(2)
+  expect(more().exists()).toBe(false)
+  const calls = callsOf('kite_get_usage_report')
+  expect(calls.at(-1)!.args).toEqual({ ...calls[0].args, cursor: '50' })
+  await page!.get('[data-testid="ai-range-7"]').trigger('click')
+  await flushPromises()
+  expect(callsOf('kite_get_usage_report').at(-1)!.args).not.toHaveProperty('cursor')
+  expect(rows()).toHaveLength(1)
+})
+
+it('行动动态显示类别名与运维结果，不露类别码和原始字段', async () => {
+  const at = '2026-12-29T08:00:00Z'
+  const ops = JSON.stringify({ callId: 'call_secret', member: 's_member', serviceId: 'svc_secret', tool: 'restart_server', risk: 'write', status: 'succeeded', code: '' })
+  h.replies.kite_list_action_log = () => ({ items: [
+    { id: 1, kind: 'ops_call', body: ops, at },
+    { id: 2, kind: 'ops_call', body: '{broken callId', at },
+    { id: 3, kind: 'dossier_revision', body: '更新档案', at },
+    { id: 4, kind: 'dispatch', body: '派给成员', at },
+  ] })
+  await openApp()
+  await page!.get('[data-testid="ai-action"]').trigger('click')
+  await flushPromises()
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="log"]').trigger('click')
+  await flushPromises()
+  const log = page!.get('[data-testid="ai-log"]')
+  for (const want of ['运维操作已完成', '有一次运维操作', '记录', '派出']) expect(log.text()).toContain(want)
+  for (const raw of ['callId', 'call_secret', 'svc_secret', 's_member', 'restart_server', 'ops_call', 'dossier_revision', 'dispatch']) {
+    expect(log.html()).not.toContain(raw)
+  }
+})
+
+it('列表续页失败保留已有行并轻提示；搜索无结果另有空态', async () => {
+  h.replies.kite_list_action_insights = (args) => {
+    if (args.after) throw failure()
+    return { actions: [action('tk_a1', '拆分一批')], nextAfter: 'cur1' }
+  }
+  await openApp()
+  await page!.get('[data-testid="ai-load-more"]').trigger('click')
+  await flushPromises()
+  expect(page!.findAll('[data-testid="ai-action"]')).toHaveLength(1)
+  expect(page!.find('[data-testid="ai-list-retry"]').exists()).toBe(false)
+  expect(toasts()).toEqual(['没能加载更多，请重试'])
+  await page!.get('[data-testid="ai-search"]').setValue('不存在')
+  expect(page!.get('[data-testid="ai-list-empty"]').text()).toBe('没有匹配的行动')
+})
+
+it('档案文件、复盘原文、更早动态续页失败都保留已有内容', async () => {
+  h.replies.kite_list_action_files = (args) => {
+    if (args.after) throw failure()
+    return { files: [{ name: 'a.md', path: 'a.md', version: 1 }], nextAfter: 'c1' }
+  }
+  h.replies.kite_read_action_doc = (args) => {
+    if (args.offset) throw failure()
+    return { path: '报告/复盘.md', version: 1, text: '前半段', truncated: true, nextOffset: 3 }
+  }
+  h.replies.kite_list_action_log = (args) => {
+    if (args.after !== undefined) throw failure()
+    return { items: [{ id: 9, kind: 'note', body: '最新记录', at: '2026-12-29T08:00:00Z' }], earlier: true }
+  }
+  await openApp()
+  await page!.get('[data-testid="ai-action"]').trigger('click')
+  await flushPromises()
+  await page!.get('[data-testid="ai-doc-more"]').trigger('click')
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-markdown"]').text()).toBe('前半段')
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="files"]').trigger('click')
+  await flushPromises()
+  await page!.get('[data-testid="ai-files-more"]').trigger('click')
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-files"]').text()).toContain('a.md')
+  await page!.find('[data-testid="ai-detail"] .k-tab[data-key="log"]').trigger('click')
+  await flushPromises()
+  await page!.get('[data-testid="ai-log-earlier"]').trigger('click')
+  await flushPromises()
+  expect(page!.get('[data-testid="ai-log"]').text()).toContain('最新记录')
+  expect(toasts()).toHaveLength(3)
+})
+
+it('没有权限时左栏不显示空态', async () => {
+  h.errors.kite_list_action_insights = new KiteAppError('denied', 'app_permission_required', -32010)
+  await openApp()
+  expect(page!.find('[data-testid="ai-list-empty"]').exists()).toBe(false)
+})
+
+it('Markdown 保留泛型写法并渲染表格', () => {
+  const html = renderMarkdown('返回 Promise<Object> 与 Array<Link>\n\n| 项 | 值 |\n|---|:-:|\n| `a|b` | <img src=x> |\n\n之后')
+  expect(html).toContain('Promise&lt;Object&gt; 与 Array&lt;Link&gt;')
+  expect(html).toContain('<table><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td><code>a|b</code></td><td>&lt;img src=x&gt;</td></tr></tbody></table><p>之后</p>')
+})
+
+it('极小金额显示 <$0.01，零与缺省仍如实', () => {
+  expect([formatUsd(0.004), formatUsd(0), formatUsd(null)]).toEqual(['<$0.01', '$0.00', '—'])
 })

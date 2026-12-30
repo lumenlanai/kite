@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { KEmpty, KFailed, KTable, KTabs, KTag, type KiteApp, type KTableColumn } from '../../../../packages/kite-app-ui/src'
+import { KEmpty, KFailed, KTable, KTabs, KTag, toast, type KiteApp, type KTableColumn } from '../../../../packages/kite-app-ui/src'
 import { errorCode, readTool, ToolError } from '../api'
 import { t } from '../i18n'
 import { formatBytes, formatTime, friendlyState } from '../format'
 import { renderMarkdown } from '../markdown'
+import { logBodyText, logKindText } from '../log'
 import type { ActionFile, ActionFilesPage, ActionFolder, ActionLogPage, ActionSummary, DocSlice, RetroFacts } from '../types'
 
 const props = defineProps<{ app: KiteApp; action: ActionSummary | null }>()
@@ -22,6 +23,7 @@ const filesState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 const filesDir = ref('')
 const filesLoadingMore = ref(false)
 const filesDenied = ref(false)
+const filesMoreFailed = ref(false)
 const logPage = ref<ActionLogPage | null>(null)
 const logState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 const logDenied = ref(false)
@@ -51,6 +53,7 @@ function reset() {
   filesDir.value = ''
   filesLoadingMore.value = false
   filesDenied.value = false
+  filesMoreFailed.value = false
   filesSeq += 1
   logPage.value = null
   logState.value = 'idle'
@@ -60,6 +63,10 @@ function reset() {
   logEarlierLoading.value = false
   logTailFirstId.value = 0
   sub.value = 'retro'
+}
+
+function moreFailedToast() {
+  toast(t('actionInsights.err.more'), { tone: 'warn' })
 }
 
 function failureCode(error: unknown): string {
@@ -105,7 +112,11 @@ async function loadDoc(mine: number, offset?: number, version?: number) {
     }
     docState.value = 'ready'
   } catch (error) {
-    if (mine !== token || continuation) return
+    if (mine !== token) return
+    if (continuation) {
+      moreFailedToast()
+      return
+    }
     if (failureCode(error) === 'doc_not_found') {
       docState.value = 'missing'
       return
@@ -135,6 +146,7 @@ function mergeByPath<T extends { path: string }>(left: T[] | undefined, right: T
 async function loadFiles(mine: number, dir = '', after = '') {
   if (!props.action) return
   const req = ++filesSeq
+  filesMoreFailed.value = false
   if (!after) {
     filesState.value = 'loading'
     filesLoadingMore.value = false
@@ -163,6 +175,9 @@ async function loadFiles(mine: number, dir = '', after = '') {
     if (failureCode(error) === 'app_permission_required') {
       filesDenied.value = true
       filesState.value = 'ready'
+    } else if (after) {
+      filesMoreFailed.value = true
+      moreFailedToast()
     } else {
       filesState.value = 'failed'
     }
@@ -215,6 +230,8 @@ async function loadLog(mine: number, after?: number) {
       }
     } else if (failureCode(error) === 'app_permission_required') {
       logDenied.value = true
+    } else {
+      moreFailedToast()
     }
   } finally {
     if (mine === token) logEarlierLoading.value = false
@@ -291,6 +308,7 @@ const ciTotals = computed(() => {
   if (!readable.length) return null
   return { runs: readable.reduce((sum, item) => sum + (item.runs ?? 0), 0), failures: readable.reduce((sum, item) => sum + (item.failures ?? 0), 0) }
 })
+const toolFailureTotal = computed(() => (facts.value?.toolFailures ?? []).reduce((sum, item) => sum + (item.count ?? 1), 0))
 const markdownHtml = computed(() => renderMarkdown(doc.value?.text ?? ''))
 const factsPermission = computed(() => factsCode.value === 'app_permission_required')
 
@@ -324,7 +342,7 @@ watch(() => props.action?.actionId, () => { loadAction() }, { immediate: true })
             <span>{{ t('actionInsights.retro.lane', { n: laneCount }) }}</span>
             <span>{{ t('actionInsights.retro.rework', { n: reworkTotal }) }}</span>
             <span v-if="ciTotals" data-testid="ai-ci-runs">{{ t('actionInsights.ci.runs', { runs: ciTotals.runs, failures: ciTotals.failures }) }}</span>
-            <span v-if="facts.toolFailures?.length">{{ t('actionInsights.retro.toolFailures', { n: facts.toolFailures.length }) }}</span>
+            <span v-if="toolFailureTotal">{{ t('actionInsights.retro.toolFailures', { n: toolFailureTotal }) }}</span>
           </div>
           <ul v-if="facts.ci?.length" class="ai-ci-list" data-testid="ai-ci-list">
             <li v-for="(ci, i) in facts.ci" :key="i">
@@ -337,7 +355,7 @@ watch(() => props.action?.actionId, () => { loadAction() }, { immediate: true })
             <div v-for="lane in facts.lanes" :key="lane.laneKey" class="ai-lane-row">
               <b>{{ lane.laneKey }}</b>
               <span>{{ t('actionInsights.retro.rework', { n: lane.reworkRounds ?? 0 }) }}</span>
-              <span v-if="lane.deliverables?.length"> · {{ lane.deliverables.length }}</span>
+              <span v-if="lane.deliverables?.length"> · {{ t('actionInsights.retro.deliverables', { n: lane.deliverables.length }) }}</span>
             </div>
           </div>
         </template>
@@ -365,7 +383,7 @@ watch(() => props.action?.actionId, () => { loadAction() }, { immediate: true })
         <KTable
           v-else
           :columns="fileColumns" :rows="fileRows" :row-key="'key'" clickable
-          :has-more="!!filesPage?.nextAfter" :loading="filesLoadingMore"
+          :has-more="!!filesPage?.nextAfter && !filesMoreFailed" :loading="filesLoadingMore"
           data-testid="ai-files-table" @more="moreFiles" @row-click="clickFileRow"
         >
           <template #empty>{{ filesState === 'loading' ? t('actionInsights.loading') : t('actionInsights.files.empty') }}</template>
@@ -374,6 +392,9 @@ watch(() => props.action?.actionId, () => { loadAction() }, { immediate: true })
           </template>
           <template #cell-bytes="{ row }">{{ formatBytes(row.bytes) }}</template>
           <template #cell-updatedAt="{ row }">{{ formatTime(row.updatedAt) }}</template>
+          <template v-if="filesPage?.nextAfter" #foot>
+            <button type="button" class="k-link" data-testid="ai-files-more" :disabled="filesLoadingMore" @click="moreFiles">{{ t('actionInsights.list.more') }}</button>
+          </template>
         </KTable>
       </template>
     </div>
@@ -385,7 +406,8 @@ watch(() => props.action?.actionId, () => { loadAction() }, { immediate: true })
       <KTable v-else :columns="logColumns" :rows="logRows" :row-key="'id'">
         <template #empty>{{ logState === 'loading' ? t('actionInsights.loading') : t('actionInsights.log.empty') }}</template>
         <template #cell-at="{ row }">{{ formatTime(row.at) }}</template>
-        <template #cell-body="{ row }">{{ row.body }}</template>
+        <template #cell-kind="{ row }">{{ logKindText(row.kind) }}</template>
+        <template #cell-body="{ row }">{{ logBodyText(row.kind, row.body) }}</template>
         <template #foot>
           <button v-if="logEarlierMore" type="button" class="k-link" data-testid="ai-log-earlier" :disabled="logEarlierLoading" @click="clickLoadEarlier">{{ t('actionInsights.log.earlier') }}</button>
         </template>

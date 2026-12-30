@@ -12,6 +12,7 @@ const props = defineProps<{
   loadingMore: boolean
   hasMore: boolean
   failed: boolean
+  denied: boolean
 }>()
 const emit = defineEmits<{
   select: [action: ActionSummary]
@@ -56,7 +57,7 @@ function onScroll() {
         <button type="button" class="k-link" data-testid="ai-list-retry" @click="emit('retry')">{{ t('actionInsights.retry') }}</button>
       </div>
       <div v-else-if="loading && !actions.length" class="ai-list-state">{{ t('actionInsights.loading') }}</div>
-      <div v-else-if="!filtered.length" class="ai-list-state" data-testid="ai-list-empty">{{ t('actionInsights.list.empty') }}</div>
+      <div v-else-if="!filtered.length && !denied" class="ai-list-state" data-testid="ai-list-empty">{{ query.trim() ? t('actionInsights.list.noMatch') : t('actionInsights.list.empty') }}</div>
       <button
         v-for="action in filtered" :key="action.actionId" type="button" class="ai-action"
         :class="{ 'is-on': action.actionId === selectedId }" :data-action-state="action.state"

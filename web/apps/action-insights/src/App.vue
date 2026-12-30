@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { KEmpty, KMain, KMainHead, KShell, KTabs, type KiteApp } from '../../../packages/kite-app-ui/src'
+import { KEmpty, KMain, KMainHead, KShell, KTabs, KToast, toast, type KiteApp } from '../../../packages/kite-app-ui/src'
 import { errorCode, readTool } from './api'
 import { setLocale, t } from './i18n'
 import ActionListPane from './components/ActionListPane.vue'
@@ -56,7 +56,8 @@ async function loadList(reset: boolean) {
   } catch (error) {
     if (mine !== listSeq) return
     if (errorCode(error) === 'app_permission_required') permissionDenied.value = true
-    else failed.value = true
+    else if (reset) failed.value = true
+    else toast(t('actionInsights.err.more'), { tone: 'warn' })
   } finally {
     if (mine === listSeq) {
       loading.value = false
@@ -108,7 +109,7 @@ onMounted(() => { void loadList(true) })
     <KShell>
       <ActionListPane
         :actions="actions" :selected-id="selectedId" :state="state" :loading="loading"
-        :loading-more="loadingMore" :has-more="!!after" :failed="failed"
+        :loading-more="loadingMore" :has-more="!!after" :failed="failed" :denied="permissionDenied"
         @select="pickAction" @state="changeState" @more="loadList(false)" @retry="loadList(true)"
       />
       <KMain>
@@ -129,6 +130,7 @@ onMounted(() => { void loadList(true) })
         <UsageView v-if="usageMounted" v-show="topTab === 'usage'" :app="app" :refresh-key="usageRefresh" @open-settings="openSettings" />
       </KMain>
     </KShell>
+    <KToast />
   </div>
 </template>
 

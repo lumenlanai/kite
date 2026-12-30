@@ -3,6 +3,7 @@ import type { ActionSummary, UnpricedModel } from './types'
 
 export function formatUsd(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return t('actionInsights.usage.unknownValue')
+  if (value > 0 && value < 0.01) return '<$0.01'
   return `$${value.toFixed(2)}`
 }
 

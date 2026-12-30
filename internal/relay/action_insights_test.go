@@ -112,6 +112,34 @@ func TestActionInsightsListRemoteIsolationCursorsAndFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// 7 条分路、6 个成员对话（另有主持）：列表与详情都按成员对话计，显示 6。
+	for i := 2; i < 7; i++ {
+		if _, err := a.dossier.UpsertLane(t.Context(), ActionLane{Owner: owner, TaskID: factID, LaneKey: string(rune('A' + i)), Title: "路", Status: laneStatusDone, UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, role := range []string{taskRoleMain, "member", "member", "member", "member", "member", "member"} {
+		if err := a.tasks.SaveMember(t.Context(), AgentTaskMember{TaskID: factID, Owner: owner, SessionID: fmt.Sprintf("s-fact-%d", i), Role: role, StartedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	factTask, ok, err := a.tasks.GetTask(t.Context(), factID)
+	if err != nil || !ok {
+		t.Fatalf("fact task: %v %v", ok, err)
+	}
+	detail, err := a.taskMemberViews(t.Context(), factTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailMembers := 0
+	for _, m := range detail {
+		if m.Role == "member" {
+			detailMembers++
+		}
+	}
+	if detailMembers != 6 {
+		t.Fatalf("detail member count %d", detailMembers)
+	}
 	if !containsInsightTool(a.userSessionTools(), sessiontools.ListActionInsights) {
 		t.Fatal("user session tools miss kite_list_action_insights")
 	}
@@ -146,7 +174,7 @@ func TestActionInsightsListRemoteIsolationCursorsAndFacts(t *testing.T) {
 			t.Fatalf("ended item: %+v", item)
 		}
 		seen[item.ActionID] = true
-		if item.ActionID == factID && (!item.HasRetroDoc || item.MemberCount != 2 || item.ReworkCount != 3) {
+		if item.ActionID == factID && (!item.HasRetroDoc || item.MemberCount != detailMembers || item.ReworkCount != 3) {
 			t.Fatalf("facts mismatch: %+v", item)
 		}
 	}
@@ -308,7 +336,7 @@ func TestActionInsightsPermissionArbitrationAndBridge(t *testing.T) {
 	if usage.PriceVersion == "" {
 		t.Fatalf("usage report missing priceVersion: %+v", usage)
 	}
-	if bad := appInsightCall(t, alice, ins, "kite_get_usage_report", gin.H{"from": now.Add(-24 * time.Hour).Format(time.RFC3339), "to": now.Format(time.RFC3339), "groupBy": []string{"model"}, "limit": 50, "days": 30}); bad.Status != "failed" {
+	if bad := appInsightCall(t, alice, ins, "kite_get_usage_report", gin.H{"from": now.Add(-24 * time.Hour).Format(time.RFC3339), "to": now.Format(time.RFC3339), "groupBy": []string{"model"}, "limit": 50, "days": 30}); bad.Status != "failed" || bad.Code != "mcp_input_invalid" {
 		t.Fatalf("usage accepted days: %+v", bad)
 	}
 	doc := appInsightDone[docSlice](t, appInsightCall(t, alice, ins, "kite_read_action_doc", gin.H{"actionId": taskID, "path": actionRetroPath}), "read doc")
