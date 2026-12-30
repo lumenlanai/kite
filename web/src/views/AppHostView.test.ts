@@ -452,7 +452,7 @@ describe('应用宿主', () => {
     useAppsStore().setPlugins([plugin({ source: 'third_party', ...opsAllowed('allowed') }), cloud('ask')])
     expect((await ask('ops.policy')).error?.code).toBe(-32602)
     // 改权限在云鸢自己的弹框里做，应用只知道有没有改
-    vi.spyOn(pluginsApi, 'get').mockRejectedValue(new Error('offline'))
+    vi.spyOn(pluginsApi, 'get').mockResolvedValue(cloud('ask'))
     const setPolicy = vi.spyOn(pluginsApi, 'setPolicy').mockResolvedValue(cloud('off'))
     const change = send('ops.policy', { serviceId: 'svc_a' })
     await settle(() => q('app-policy-dialog'))

@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import Topbar from './Topbar.vue'
+import AppNavDialog from './AppNavDialog.vue'
+import { pluginsApi } from '../api/plugins'
+import { useAppsStore } from '../stores/apps'
+import { useUiModeStore } from '../stores/uiMode'
+
+const app = (name: string) => ({
+  installId: `ad_${name}`, name, kind: 'package', state: 'active', displayName: { zh: name, en: name }, source: 'builtin',
+  app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: `/apps/${name}` },
+}) as never
+
+let wrapper: VueWrapper | undefined
+let resize: (() => void)[] = []
+const set = (el: Element, key: string, value: number) => Object.defineProperty(el, key, { configurable: true, value })
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  resize = []
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(cb: () => void) { resize.push(cb) }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+  useUiModeStore().appNav = { order: [], hidden: [], home: '' }
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+async function mountTopbar() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/', component: { template: '<div />' } }, { path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+  })
+  await router.push('/')
+  await router.isReady()
+  wrapper = mount(Topbar, { attachTo: document.body, global: { plugins: [router] } })
+  await flushPromises()
+  await nextTick()
+  return { nav: wrapper.find('nav.nav-tabs').element as HTMLElement, router }
+}
+
+async function measure(nav: HTMLElement, width: number, linkWidth = 60) {
+  set(nav, 'clientWidth', width)
+  for (const a of nav.querySelectorAll<HTMLElement>(':scope > a')) set(a, 'offsetWidth', linkWidth)
+  for (const cb of resize) cb()
+  await flushPromises()
+  await nextTick()
+  await flushPromises()
+}
+
+it('宽屏无溢出：应用区末渲染 nav-apps-adjust，点击打开 AppNavDialog', async () => {
+  useAppsStore().setPlugins(['a', 'b', 'c'].map(app))
+  const { nav } = await mountTopbar()
+  // 3 * (60 + 2) = 186，宽屏 400 留 40 仍放得下。
+  await measure(nav, 400)
+  const button = document.querySelector<HTMLElement>('[data-testid="nav-apps-adjust"]')
+  expect(button).not.toBeNull()
+  expect(document.querySelector<HTMLElement>('.nav-more')!.style.display).toBe('none')
+  expect(document.querySelector('[data-testid="app-nav-dialog"]')).toBeNull()
+  button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await flushPromises()
+  expect(document.querySelector('[data-testid="app-nav-dialog"]')).not.toBeNull()
+})
+
+it('窄屏有溢出：独立按钮撤掉、调整入口收进「更多」的 nav-more-adjust；只有按钮实际渲染时才预留 40px', async () => {
+  useAppsStore().setPlugins(['a', 'b', 'c', 'd', 'e'].map(app))
+  const { nav } = await mountTopbar()
+  const total = 5 * 62 // 310
+  // 宽度只多 20：不留 40 就放不下 → 判溢出，至少收一格，独立按钮不渲染、更多菜单有调整入口。
+  await measure(nav, total + 20)
+  expect(document.querySelector('[data-testid="nav-apps-adjust"]')).toBeNull()
+  expect(nav.querySelectorAll('a:not(.nav-hidden)').length).toBeLessThan(5)
+  expect(document.querySelector<HTMLElement>('.nav-more')!.style.display).not.toBe('none')
+  document.querySelector<HTMLElement>('[data-testid="nav-more"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await flushPromises()
+  const adjust = document.querySelector<HTMLElement>('[data-testid="nav-more-adjust"]')
+  expect(adjust).not.toBeNull()
+  adjust!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await flushPromises()
+  expect(document.querySelector('[data-testid="app-nav-dialog"]')).not.toBeNull()
+  // 关掉弹框；多 38 仍不够放按钮和分隔线，回到宽屏（多 40）：全部显示，独立按钮回来。
+  document.querySelector<HTMLElement>('[data-testid="app-nav-dialog"] .and-acts button')!.click()
+  await flushPromises()
+  expect(document.querySelector('[data-testid="app-nav-dialog"]')).toBeNull()
+  await measure(nav, total + 38)
+  expect(document.querySelector('[data-testid="nav-apps-adjust"]')).toBeNull()
+  await measure(nav, total + 40)
+  expect(nav.querySelectorAll('a.nav-hidden').length).toBe(0)
+  expect(document.querySelector('[data-testid="nav-apps-adjust"]')).not.toBeNull()
+})
+
+it('首屏直接打开调整顶栏：appsStore 未加载时自动拉 kind=app 并在读完后初始化可用应用', async () => {
+  const list = vi.spyOn(pluginsApi, 'list').mockResolvedValue([app('a'), app('b')] as never)
+  const store = useAppsStore()
+  expect(store.loaded).toBe(false)
+  wrapper = mount(AppNavDialog, { attachTo: document.body })
+  await flushPromises()
+  expect(list).toHaveBeenCalledWith({ kind: 'app' })
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="app-nav-row-a"]')).not.toBeNull())
+  expect(document.querySelector('[data-testid="app-nav-row-b"]')).not.toBeNull()
+  expect(store.loaded).toBe(true)
+  vi.restoreAllMocks()
+})

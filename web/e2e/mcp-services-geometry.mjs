@@ -122,6 +122,13 @@ const INTERNAL = /__|MCP|Skill|mcp_|ad_|skill_/
 const PANE = '[data-testid="settings-plugins"]'
 const tabAt = (page, n) => page.click(`[data-testid="plugins-tabs"] [role="tab"] >> nth=${n}`)
 /** 可见的 aria-modal 计数（G4）。 */
+/** 插件页默认停在「已下载」；要看目录时切到「全部」。 */
+const showAll = async (page) => {
+  await tabAt(page, 0)
+  await page.waitForSelector('[data-testid="plugins-find-results"] .pvo-item', { timeout: 20_000 })
+}
+/** 「全部」的分页结果。 */
+const FOUND = '[data-testid="plugins-find-results"] .pvo-item'
 const modalCount = (page) => page.evaluate(() => [...document.querySelectorAll('[aria-modal="true"]')].filter((e) => typeof e.checkVisibility !== 'function' || e.checkVisibility()).length)
 /** 滚动体与吸顶元素（G7）：设置内容区 .sd-pane 及其子孙里，真正会滚的，和 position: sticky 的。 */
 const scrollers = (page) => page.evaluate(() => {
@@ -145,36 +152,40 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     await open(page, urlOf())
     const base0 = await modalCount(page) // G4 的基准：设置弹框自己那一层
     check(base0 >= 1, `${tag} G4 基准：设置弹框没有 aria-modal（${base0}）`)
+    check((await page.getAttribute('[data-testid="plugins-overview"]', 'data-tab')) === 'installed', `${tag} 插件页默认不在「已下载」`)
+    // 第一页一出现就量：滚动哨兵会接着取下一页，追加前后这几项不许挪位。
+    await tabAt(page, 0)
+    await page.waitForSelector(FOUND, { timeout: 20_000 })
+    const seen = await rects(page, FOUND)
+    await settle(page)
+    // —— G9 分页：取下一页后已显示各项的 top / height 不变（新项只追加在末尾） ——
+    at(`${tag} G9`)
+    check(seen.length >= 2, `${tag} G1 「全部」第一页只有 ${seen.length} 项`)
+    await page.evaluate(() => { const s = document.querySelector('[data-testid="plugins-overview"]'); s.scrollTop = s.scrollHeight })
+    const more = await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length > n, [FOUND, seen.length], { timeout: 8000 }).then(() => true, () => false)
+    check(more, `${tag} G9 「全部」滚到底没有取到下一页`)
+    await page.evaluate(() => { document.querySelector('[data-testid="plugins-overview"]').scrollTop = 0 })
+    await settle(page)
+    const grown = await rects(page, FOUND)
+    check(sameRects(seen, grown.slice(0, seen.length)), `${tag} G9 取下一页后已显示的 ${seen.length} 项里有位置或尺寸变了：${rectDiff(seen, grown.slice(0, seen.length))}`)
     await wrapCheck(page, PANE, `${tag} G5 列表页「全部」`)
     check(!INTERNAL.test(await visibleText(page)), `${tag} G6 「全部」露出内部名`)
 
     // —— G7 列表页：只有 plugins-overview 一个滚动体；.sd-pane 本身不滚；没有吸顶元素 ——
     let sc = await scrollers(page)
     check(sc.paneOverflow <= 1, `${tag} G7 .sd-pane 本身在滚（${sc.paneOverflow}）`)
-    check(sc.scrollers.length === 1 && sc.scrollers[0] === 'plugins-overview', `${tag} G7 列表页滚动体不是只有 plugins-overview：${JSON.stringify(sc.scrollers)}`)
+    // 「全部」分页：结果装得下时没有可滚的元素；要滚时只能是 plugins-overview。
+    check(sc.scrollers.length <= 1 && sc.scrollers.every((x) => x === 'plugins-overview'), `${tag} G7 「全部」的滚动体不是 plugins-overview：${JSON.stringify(sc.scrollers)}`)
     check(sc.sticky.length === 0, `${tag} G7 列表页有吸顶元素：${JSON.stringify(sc.sticky)}`)
     check((await primaries(page)) <= 1, `${tag} G2 列表页主操作多于一个`)
 
-    // —— G9 分节「显示更多」：已显示各项的 top / height 不变（新项只追加在这一节末尾） ——
-    at(`${tag} G9`)
-    const ITEMS = '[data-testid="plugins-sec-ops"] .pvo-item'
-    // 先把「显示更多」滚进视野再量：点击时不再自己滚动，前后的位置才可比
-    await page.locator('[data-testid="plugins-more-ops"]').scrollIntoViewIfNeeded().catch(() => undefined)
-    await settle(page)
-    const seen = await rects(page, ITEMS)
-    check(seen.length >= 2, `${tag} G1 「全部」第一节只有 ${seen.length} 行`)
-    if (await page.locator('[data-testid="plugins-more-ops"]').count()) {
-      await page.click('[data-testid="plugins-more-ops"]')
-      await page.waitForFunction((n) => document.querySelectorAll('[data-testid="plugins-sec-ops"] .pvo-item').length > n, seen.length, { timeout: 8000 })
-      await settle(page)
-      const grown = await rects(page, ITEMS)
-      check(sameRects(seen, grown.slice(0, seen.length)), `${tag} G9 「显示更多」后已显示的 ${seen.length} 项里有位置或尺寸变了`)
-    } else check(false, `${tag} G9 示例数据里「运维」一节没有「显示更多」`)
     // 搜索：输入时标题行、页签与搜索框位置不变；搜索结果滚到底取下一页前后，已显示各项不变
     const HEAD = '.pvo-head, [data-testid="plugins-tabs"], .pvo-search'
     const h0 = await rects(page, HEAD)
     await page.fill('[data-testid="plugins-search"]', 'e')
-    await page.waitForSelector('[data-testid="plugins-find-results"]', { timeout: 8000 })
+    // 浏览与搜索共用一个结果区：等搜索词生效、新结果读完再量。
+    await page.waitForTimeout(1000)
+    await page.waitForSelector(FOUND, { timeout: 8000 })
     await settle(page)
     check(sameRects(h0, await rects(page, HEAD)), `${tag} G9 输入搜索词时标题行 / 页签 / 搜索框的位置变了`)
     const res = await rects(page, '[data-testid="plugins-find-results"] .pvo-item')
@@ -184,7 +195,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
       await page.evaluate(() => { const s = document.querySelector('[data-testid="plugins-overview"]'); s.scrollTop = 0 })
       await settle(page)
       const res2 = await rects(page, '[data-testid="plugins-find-results"] .pvo-item')
-      check(sameRects(res, res2.slice(0, res.length)), `${tag} G9 搜索结果取下一页后已显示的 ${res.length} 项里有位置或尺寸变了`)
+      check(sameRects(res, res2.slice(0, res.length)), `${tag} G9 搜索结果取下一页后已显示的 ${res.length} 项里有位置或尺寸变了：${rectDiff(res, res2.slice(0, res.length))}`)
     }
     await page.fill('[data-testid="plugins-search"]', '')
     await page.waitForTimeout(500)
@@ -279,7 +290,9 @@ at('G1')
 try {
   const page = await newPage({ width: 1440, height: 900 })
   await open(page, urlOf())
-  const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid="plugins-sec-ops"] .pvo-item')].filter((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight }).length)
+  await showAll(page)
+  await settle(page)
+  const rows = await page.evaluate(() => [...document.querySelectorAll('[data-testid="plugins-find-results"] .pvo-item')].filter((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight }).length)
   check(rows >= 2, `[1440×900] G1 列表页首屏只有 ${rows} 行`)
   await tabAt(page, 1)
   await page.click('[data-testid="plugins-row-ad_aliyun"]')
@@ -299,6 +312,7 @@ for (const vp of [{ width: 1920, height: 1000 }, { width: 1024, height: 768 }, N
     await open(page, urlOf())
     for (const view of ['全部', '已下载', '详情']) {
       stage = `${tag} G10 ${view}`
+      if (view === '全部') await showAll(page)
       if (view === '已下载') await tabAt(page, 1)
       if (view === '详情') { await page.click('[data-testid="plugins-row-ad_postmark"]'); await page.waitForSelector('[data-testid="plugin-detail"]') }
       await settle(page)
@@ -336,10 +350,13 @@ for (const scheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: scheme })
     await page.goto(urlOf(), { waitUntil: 'load' })
     await page.waitForSelector(READY, { state: 'attached', timeout: 60_000 })
+    await tabAt(page, 0)
     await page.waitForSelector('[data-testid="plugins-find-postmark"]', { timeout: 20_000 })
     const gotLoading = await page.waitForSelector('.ptl[data-icon="loading"]', { state: 'attached', timeout: 4000 }).then(() => true, () => false)
     const ALL = '[data-testid="plugins-overview"] .pvo-item'
     const loading = gotLoading ? await rects(page, ALL) : null
+    // 取图失败的那一项在后面的页里。
+    await page.waitForSelector('[data-testid="plugins-find-robin"]', { timeout: 20_000 })
     await page.waitForFunction(() => !document.querySelector('.ptl[data-icon="loading"]'), null, { timeout: 8000 })
     await settle(page)
     const done = await rects(page, ALL)

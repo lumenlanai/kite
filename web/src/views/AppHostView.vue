@@ -12,7 +12,7 @@ import { useAppsStore } from '../stores/apps'
 import { useDecisionsStore } from '../stores/decisions'
 import { useTerminalDockStore } from '../stores/terminalDock'
 import { useThemeStore } from '../stores/theme'
-import { pluginsLink } from '../components/plugins/pluginsLink'
+import { appsLink, pluginsLink } from '../components/plugins/pluginsLink'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AppConfirmLayer from '../apps/AppConfirmLayer.vue'
 import AppHostDialogs from '../apps/AppHostDialogs.vue'
@@ -348,7 +348,7 @@ const notice = computed(() => {
   switch (block.value) {
     case 'disabled': return { text: t('apps.state.disabled'), go: t('apps.state.disabled.go'), run: plugin }
     case 'ask': return { text: t('apps.state.ask', { app: a?.title ?? '' }), go: t('apps.state.ask.go'), run: () => { asking.value = true } }
-    case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(pluginsLink({}, here())) }
+    case 'missing': return { text: t('apps.state.missing'), go: t('apps.state.missing.go'), run: () => void router.push(appsLink({}, here())) }
     case 'broken': return { text: t('apps.state.broken'), go: t('apps.state.broken.go'), run: plugin }
     case 'offline': return { text: t('apps.state.offline', { machine: machine.value }), go: t('apps.reopen'), run: reopen }
     case 'oldMachine': return { text: t('apps.state.oldMachine', { machine: machine.value }), go: t('apps.state.oldMachine.go'), run: () => void router.push('/devices') }

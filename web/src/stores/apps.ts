@@ -40,27 +40,59 @@ function entryOf(p: PluginView): AppEntry | null {
 export const useAppsStore = defineStore('apps', () => {
   const plugins = ref<PluginView[] | null>(null)
   const loaded = ref(false)
+  /** 真正读到过列表：读失败时的空表不算。 */
+  const known = ref(false)
   let loading: Promise<void> | null = null
+  let queuedForce = false
+  /** 每次本地更新（setPlugins / replacePlugin）都推进代际：更早发出的 load 返回时不能盖掉它。 */
+  let generation = 0
 
-  /** 读一次插件列表；读不到也算「已读过」（顶栏不出应用、首页走默认），回到页面后再读。 */
+  async function fetchOnce() {
+    const mine = generation
+    try {
+      const list = await pluginsApi.list({ kind: 'app' })
+      if (mine === generation) { plugins.value = list; known.value = true }
+    } catch {
+      if (mine === generation) plugins.value ??= []
+    } finally {
+      loaded.value = true
+    }
+  }
+
+  /** 读一次插件列表；读不到也算「已读过」（顶栏不出应用、首页走默认），回到页面后再读。
+   *  在途时收到强刷只排队一次后续重取；旧请求的代际落后于本地更新时丢弃结果。 */
   function load(force = false): Promise<void> {
-    if (loading) return loading
+    if (loading) {
+      if (force) queuedForce = true
+      return loading
+    }
     if (loaded.value && !force) return Promise.resolve()
-    loading = pluginsApi.list().then(
-      (list) => { plugins.value = list },
-      () => { plugins.value ??= [] },
-    ).finally(() => { loaded.value = true; loading = null })
-    return loading
+    const run = (async () => {
+      let again = true
+      while (again) {
+        queuedForce = false
+        await fetchOnce()
+        again = queuedForce
+      }
+    })()
+    const owned = run.finally(() => { if (loading === owned) loading = null })
+    loading = owned
+    return owned
   }
   /** 插件页读到新列表（安装、停用、卸载、升级）时同步过来。 */
   function setPlugins(list: PluginView[]) {
+    generation++
     plugins.value = list
     loaded.value = true
+    known.value = true
   }
 
   /** 只换其中一项（刚改过权限的应用）。 */
   function replacePlugin(p: PluginView) {
-    if (plugins.value) plugins.value = plugins.value.map((x) => (x.installId === p.installId ? p : x))
+    if (!plugins.value) return
+    if (!plugins.value.some((x) => x.installId === p.installId)) return
+    generation++
+    plugins.value = plugins.value.map((x) => (x.installId === p.installId ? p : x))
   }
 
   const apps = computed(() => (plugins.value ?? []).map(entryOf).filter((a): a is AppEntry => !!a))
@@ -103,5 +135,5 @@ export const useAppsStore = defineStore('apps', () => {
     return { ...p, home: name }
   }
 
-  return { plugins, loaded, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
+  return { plugins, loaded, known, load, saveNav, navWithShown, navWithHome, setPlugins, replacePlugin, apps, ordered, navApps, homeApp, byName, byInstall, isShown, prefs }
 })

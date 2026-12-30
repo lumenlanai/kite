@@ -42,6 +42,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'knowledge', kind: 'page', entry: { via: 'nav' } },
   { key: 'automations', kind: 'page', entry: { via: 'nav' }, note: '自动化：顶栏紧跟「会话」；通知与「等你决定」里的自动化确认卡用 ?automation=&run= 落到某一次运行' },
   { key: 'app', kind: 'page', entry: { via: 'nav' }, note: '应用页 /apps/{名字}/…：顶栏上的应用（含自带的「运维」），界面在沙箱框架里；顶栏显示、顺序与首页是账号偏好' },
+  { key: 'apps', kind: 'page', entry: { via: 'link' }, note: '应用管理独立页：复用设置「应用」页签的目录 / 已下载 / 详情视图，顶栏调整与全页入口或设置里「全页打开」进入' },
   { key: 'trust', kind: 'page', entry: { via: 'nav' } },
   { key: 'audit', kind: 'page', entry: { via: 'link' }, note: '窄屏整页；桌面落到 /trust?section=audit' },
   { key: 'debug', kind: 'page', entry: { via: 'link' } },

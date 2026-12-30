@@ -8,3 +8,7 @@
 import type { InjectionKey, Ref } from 'vue'
 
 export const settingsFootSlot: InjectionKey<Ref<HTMLElement | null>> = Symbol('settingsFootSlot')
+
+/** 由 SettingsPlugins 注入自己所属的 mode：apps 与 plugins 两栏用 v-show 常驻，底栏动作必须只属于当前页签。 */
+export type PluginFootMode = 'app' | 'plugin'
+export const pluginFootMode: InjectionKey<PluginFootMode> = Symbol('pluginFootMode')

@@ -20,6 +20,8 @@ export type SettingsTab =
   | 'sayHi'
   | 'notify'
   | 'agents'
+  // 应用：带界面的插件（顶栏、首页、设置入口与 /apps 共用一份管理视图）。
+  | 'apps'
   // 插件：智能体能用的能力与说明（插件包、自建服务、自建说明），原「智能体接入」里的 MCP 服务、Skills 两个页签并到这里。
   | 'plugins'
   // 保险箱：存好的密钥与授权（云鸢自己保管时才有）。
@@ -37,6 +39,7 @@ const TABS: SettingsTab[] = [
   'approval',
   'sayHi',
   'notify',
+  'apps',
   'plugins',
   'vault',
   'agents',
@@ -57,6 +60,11 @@ export const useSettingsUiStore = defineStore('settingsUi', () => {
   const open = ref(false)
   const present = ref(false)
   const activeTab = ref<SettingsTab>('appearance')
+  // App.vue 正在承接带 settings 的一次性深链（可能要异步确认旧插件深链是不是应用）：期间页签里的深链读取先让路。
+  let intentDepth = 0
+  const intentPending = ref(false)
+  function beginSettingsIntent() { intentDepth++; intentPending.value = true }
+  function endSettingsIntent() { intentDepth = Math.max(0, intentDepth - 1); intentPending.value = intentDepth > 0 }
   // 弹框从哪长出来、关掉后焦点回到哪：由触发它的按钮决定；没有按钮的入口（深链等）为空 = 屏幕中央。
   const origin = ref<DialogOrigin | null>(null)
   const trigger = shallowRef<HTMLElement | null>(null)
@@ -86,5 +94,5 @@ export const useSettingsUiStore = defineStore('settingsUi', () => {
     if (settingsTabVisible(tab)) activeTab.value = tab
   }
 
-  return { open, present, activeTab, origin, trigger, openAt, close, settle, switchTab }
+  return { open, present, activeTab, intentPending, beginSettingsIntent, endSettingsIntent, origin, trigger, openAt, close, settle, switchTab }
 })
