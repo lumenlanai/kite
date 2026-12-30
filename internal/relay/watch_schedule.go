@@ -195,6 +195,11 @@ func (w *watchService) fireTimer(ctx context.Context, id string) bool {
 
 // fireTimerRow 按读到的那一行去触发：CAS 条件认得当时的状态、次数和下次时刻，读到之后被取消或被别人触发过就落空。
 func (w *watchService) fireTimerRow(ctx context.Context, t timerRow) bool {
+	// 归属人停用期间不触发、不扣次数、不推进下次时间；一次查库失败也不能误伤，
+	// 保持原样等下一轮扫描，重新启用后过期定时器只补一次。
+	if w.a.hasTeamPolicy() && !w.a.teamPolicy().TeamMemberActive(ctx, t.Owner) {
+		return false
+	}
 	now := w.st.nowMs()
 	k := t.Fired + 1
 	state, next, ended := timerActive, t.NextAt, any(nil)

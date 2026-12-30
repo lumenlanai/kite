@@ -256,6 +256,8 @@ type Machines interface {
 	ActiveOwnedIDs(actor string) (map[string]struct{}, error)
 	// Send 把一帧发给机器上的 daemon；对方不在线时返回 false。
 	Send(machineID string, f wire.Frame) bool
+	// DisconnectDaemon 主动关闭某机器当前的 daemon 连接，只断连接、不吊销凭据。
+	DisconnectDaemon(machineID string) bool
 	Online(machineID string) bool
 	BroadcastFleet()
 	LockLifecycle(machineIDs ...string) (unlock func())

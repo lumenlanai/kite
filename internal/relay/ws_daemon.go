@@ -415,7 +415,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
-	if botsEnabled() {
+	if a.botsEnabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapBotsV1)
 	}
 	if conn.eventAckCap {

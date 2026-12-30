@@ -394,7 +394,7 @@ func (a *App) wakeRetries(ctx context.Context, now time.Time) error {
 }
 
 func (a *App) botsOnLeaderStart(ctx context.Context) error {
-	if a.bots == nil || !botsEnabled() {
+	if a.bots == nil || !a.botsEnabled() {
 		return nil
 	}
 	now := a.botNow()

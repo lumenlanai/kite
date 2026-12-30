@@ -36,7 +36,7 @@ func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpS
 		if err != nil {
 			return mcpSessionIdentity{}, err
 		}
-		if !botsEnabled() {
+		if !a.botsEnabled() {
 			return mcpSessionIdentity{}, mcpFailure("mcp_feature_off", "")
 		}
 		bot, err := a.bots.get(ctx, caller.owner, caller.botID)

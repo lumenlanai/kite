@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,11 +96,30 @@ func newObjectStorage(store ext.ObjectStore, bucket string) *objectStorage {
 	s := &objectStorage{store: store, key: "kite/sys/health/" + rand.Text()}
 	if store != nil {
 		s.view.Backend = store.Backend()
-		if s.view.Backend == "s3" {
+		// 插件提供的对象存储可以自带桶名（可选接口）；有就以它为准，供 kite_get_object_storage 展示。
+		if named, ok := store.(interface{ Bucket() string }); ok {
+			bucket = named.Bucket()
+			s.view.Bucket = bucket
+		} else if s.view.Backend == "s3" {
 			s.view.Bucket = bucket
 		}
 	}
 	return s
+}
+
+// probeObjectStorageAtStartup 做启动探测。ObjectStoreOptional 只容忍探测失败
+// （存储暂不可达）：记警告后继续启动，gr.objects.probe 周期重试；打开存储本身的配置错误
+// 已在 newObjectStore 返回，不在这里放行。
+func (a *App) probeObjectStorageAtStartup(ctx context.Context, log *zap.Logger) error {
+	if err := a.groupObjects.probe(ctx); err != nil {
+		if !a.caps.ObjectStoreOptional {
+			return fmt.Errorf("object storage probe: %w", err)
+		}
+		if log != nil {
+			log.Warn("kite-relay: 对象存储启动探测失败，继续启动；恢复后由周期探测自动变为可用", zap.Error(err))
+		}
+	}
+	return nil
 }
 
 func (s *objectStorage) probe(ctx context.Context) error {

@@ -16,11 +16,18 @@ import (
 
 type readyzObjectStore struct {
 	ext.ObjectStore
-	data []byte
-	err  error
+	data            []byte
+	err             error
+	backend, bucket string
 }
 
-func (*readyzObjectStore) Backend() string { return "memory" }
+func (s *readyzObjectStore) Backend() string {
+	if s.backend == "" {
+		return "memory"
+	}
+	return s.backend
+}
+func (s *readyzObjectStore) Bucket() string { return s.bucket }
 
 func (s *readyzObjectStore) Put(_ context.Context, _ string, data []byte, _ string) error {
 	s.data = data

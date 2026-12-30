@@ -31,6 +31,8 @@ func relayCaps(plugins []ext.RelayPlugin) ext.Caps {
 		caps.PlatformPush = caps.PlatformPush || c.PlatformPush
 		caps.PortTunnel = caps.PortTunnel || c.PortTunnel
 		caps.PlainMigrateOnly = caps.PlainMigrateOnly || c.PlainMigrateOnly
+		caps.DisableBots = caps.DisableBots || c.DisableBots
+		caps.ObjectStoreOptional = caps.ObjectStoreOptional || c.ObjectStoreOptional
 	}
 	return caps
 }
@@ -115,6 +117,7 @@ func (cfg *Config) registerPluginConfigKeys(plugin ext.RelayPlugin) {
 
 // startRelayPlugins binds the selected instances before starting them in installation order.
 func (a *App) startRelayPlugins(installed []ext.RelayPlugin) {
+	a.catalog.disableBots = a.caps.DisableBots
 	for _, p := range installed {
 		if provider, ok := p.(ext.EditionServicePreparer); ok {
 			provider.PrepareEditionServices(a)

@@ -57,6 +57,10 @@ func (h hostMachines) SendHeadlessFrame(owner, machineID string, frame wire.Fram
 	return h.a.sendHeadlessFrame(owner, machineID, frame)
 }
 
+func (h hostMachines) DisconnectDaemon(machineID string) bool {
+	return h.a.hub.CloseDaemon(machineID)
+}
+
 func (h hostMachines) IsRestartTool(name string) bool {
 	return isRestartTool(name)
 }

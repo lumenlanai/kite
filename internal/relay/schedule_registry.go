@@ -57,6 +57,10 @@ func newRelaySchedule(a *App, leader func() bool) *schedule.Scheduler {
 			item.group(a, s)
 		} else {
 			spec, run := item.build(a)
+			if spec.Name == "gr.bots.tick" && !a.botsEnabled() {
+				delete(a.scheduleBinders, spec.Name)
+				continue
+			}
 			h, err := s.Register(spec, run)
 			if err != nil {
 				panic(err)

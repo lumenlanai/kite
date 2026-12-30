@@ -202,6 +202,10 @@ func (w *watchService) sendWake(ctx context.Context, wk wakeRow, acceptedAt time
 	a := w.a
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	// 归属人停用期间保持待投、不结案；重新启用后由补投任务按同一送达编号补投。
+	if a.hasTeamPolicy() && !a.teamPolicy().TeamMemberActive(ctx, wk.Owner) {
+		return
+	}
 	if a.deliveries == nil {
 		return
 	}

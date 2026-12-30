@@ -68,7 +68,7 @@ func (a *App) removeBotMember(ctx context.Context, owner, groupID, id string) er
 }
 
 func (a *App) groupBotMentions(tx *groupTransaction, author groupMember, mentions []string, message groupMessage) ([]botRunRow, error) {
-	if a.bots == nil || !botsEnabled() || author.Kind == "bot" {
+	if a.bots == nil || !a.botsEnabled() || author.Kind == "bot" {
 		return nil, nil
 	}
 	var bots []string

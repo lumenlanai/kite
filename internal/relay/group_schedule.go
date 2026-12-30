@@ -378,14 +378,15 @@ func (a *App) groupDispatchAsk(ctx context.Context, owner, id string, candidate 
 	if ask.ID != candidate.ID || ask.State != "created" {
 		return
 	}
-	text, err := a.groupDigestText(ctx, g, ask)
-	if err != nil {
-		return
-	}
 	state, reason := "sent", ""
 	origin := &wire.DeliveryOrigin{Kind: wire.OriginGroup}
 	staged := false
-	if !sessionMessageValid(text) {
+	if a.hasTeamPolicy() && !a.teamPolicy().TeamMemberActive(ctx, owner) {
+		// 归属人停用期间不派问，按现有失败路径结束这一问。
+		state, reason = "failed", "member_disabled"
+	} else if text, derr := a.groupDigestText(ctx, g, ask); derr != nil {
+		return
+	} else if !sessionMessageValid(text) {
 		state, reason = "failed", "invalid_input"
 	} else {
 		var result stagedq.Outcome
