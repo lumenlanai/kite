@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { installTestAuth } from '../../test/auth.fixture'
 import ProjectPlansDocs from './ProjectPlansDocs.vue'
 
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock('vue-router', async (orig) => ({ ...(await orig<object>()), useRoute: () => ({ query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
 afterEach(() => vi.unstubAllGlobals())
 
 const PAGE = 30
