@@ -1268,7 +1268,7 @@ func (a *App) refreshServiceCatalog(ctx context.Context, s mcpService, actor str
 	if s.AddonInstallID != "" {
 		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
 	}
-	credential, b, err := a.credentialFor(withMCPEgressActor(ctx, actor, "oauth"), s, actor, 0)
+	credential, b, err := a.credentialFor(a.opsCredentialContext(withMCPEgressActor(ctx, actor, "oauth"), s, newOpsID(time.Now())), s, actor, 0)
 	if err != nil {
 		var code mcpError
 		if errors.As(err, &code) && (code.code == "mcp_binding_required" || code.code == "mcp_binding_expired") {

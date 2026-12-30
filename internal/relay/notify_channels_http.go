@@ -552,6 +552,7 @@ func (a *App) httpTestNotifyChannel(c *gin.Context) {
 		}
 		// A channel that is not connected, or paused sending, is not a failed delivery.
 		if status, body := notifyChannelErrorStatus(err); status == http.StatusConflict || status == http.StatusServiceUnavailable {
+			body["ok"], body["errorCode"] = false, body["code"]
 			c.JSON(status, body)
 			return
 		}

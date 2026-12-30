@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -721,6 +722,7 @@ func (a *App) appRereadsOpsCall(ctx context.Context, state *mcpServiceCallState,
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
 	identity, service, tool := state.identity, state.service, state.tool
+	ctx = a.opsCredentialContext(ctx, service, cmp.Or(state.call.ID, newOpsID(time.Now())))
 	credential, b, err := a.credentialFor(ctx, service, identity.member, 0)
 	if err != nil {
 		return nil, a.mcpServiceError(state, err)

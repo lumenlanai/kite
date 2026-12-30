@@ -86,25 +86,6 @@ func (c addonCandidate) appViewsJSON() json.RawMessage {
 
 var addonToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
 
-func addonRunOptions(candidate addonCandidate) []string {
-	for _, server := range candidate.Manifest.Servers {
-		if server.Command != "" {
-			switch {
-			case candidate.Release.Source == "builtin":
-				// Built-in plugins run only as remote services (A9).
-				return []string{}
-			case candidate.Manifest.Notify != nil:
-				return []string{"cloud"}
-			case candidate.Release.Source == "third_party":
-				return []string{"machine"}
-			default:
-				return []string{"machine", "cloud"}
-			}
-		}
-	}
-	return []string{"remote"}
-}
-
 func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstallInput) (wire.PluginInstallPreview, error) {
 	if !a.opsEnabled() {
 		return wire.PluginInstallPreview{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}

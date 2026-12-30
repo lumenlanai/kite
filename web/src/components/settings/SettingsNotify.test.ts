@@ -12,6 +12,8 @@ vi.mock('../../api/notifyChannels', async (orig) => ({
   ...(await orig<object>()), listNotifyChannels: vi.fn(), patchNotifyChannel: vi.fn(), testNotifyChannel: vi.fn(), confirmNotifyDuplicates: vi.fn(),
 }))
 
+vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
+
 const lt = (zh: string, en = zh) => ({ zh, en })
 const channel = (over: Partial<NotifyChannel> = {}): NotifyChannel => ({
   installId: 'nc_1', pluginName: 'notifier', title: lt('团队通知', 'Team notify'), pluginState: 'active', connected: true,
@@ -117,4 +119,21 @@ it('已连接但关闭优先显示 off，空列表可去插件页，重复项可
   expect($('[data-testid="notify-empty"]')!.textContent).toContain(t('notify.channels.empty'))
   await click('[data-testid="notify-install-plugin"]')
   expect(router.currentRoute.value.query.settings).toBe('plugins')
+})
+
+it('有未发送的通知才显示累计条数', async () => {
+  await mountNotify(listing([channel({ installId: 'a', skippedTotal: 3 }), channel({ installId: 'b', skippedTotal: 0 })]))
+  const rows = $$('[data-testid="notify-channel-row"]')
+  expect(rows[0]!.querySelector('[data-testid="notify-skipped-total"]')!.textContent).toBe(t('notify.channels.skippedTotal', { n: 3 }))
+  expect(rows[1]!.querySelector('[data-testid="notify-skipped-total"]')).toBeNull()
+})
+
+it('发送暂停时测试按钮说明原因', async () => {
+  const { testNotifyChannel: real } = await vi.importActual<typeof import('../../api/notifyChannels')>('../../api/notifyChannels')
+  vi.mocked(testNotifyChannel).mockImplementationOnce(real)
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: false, code: 'notify_paused', errorCode: 'notify_paused' }), { status: 503 })))
+  await mountNotify(listing([channel()]))
+  await click('[data-testid="notify-test"]')
+  expect(toasts()).toContain(t('notify.channels.err.paused'))
+  vi.unstubAllGlobals()
 })

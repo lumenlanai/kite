@@ -392,7 +392,12 @@ func (a *App) writeConnection(ctx context.Context, target connectTarget, read mc
 			if write.Ref != "" && current.Stored == "authorized" && current.CredentialRef == write.Ref {
 				// The key may have been renewed in custody since. updated_at
 				// is the connection's version, so it stays.
-				return a.mcp.store.setCustodyExpiry(ctx, tx, current, write.ExpiresAt)
+				// The row is locked, so no write means it already said this.
+				err := a.mcp.store.setCustodyExpiry(ctx, tx, current, write.ExpiresAt)
+				if errors.Is(err, errBindingStateChanged) {
+					return nil
+				}
+				return err
 			}
 			replaceable := current.Stored == "authorized" || current.Stored == "expired"
 			// A row whose item was deleted has no state: nothing is connected.
@@ -517,7 +522,7 @@ func (a *App) probeConnectHealth(ctx context.Context, target connectTarget, cred
 	name := a.healthTool(ctx, target.service, target.manifest)
 	call := opsCall{ID: newOpsID(time.Now()), Member: target.actor, Risk: "read", Via: "internal"}
 	ctx = context.WithValue(ctx, addonTimeLimitKey{}, connectHealthSeconds)
-	_, err := a.executeAddonTool(a.opsCredentialContext(ctx, target.service, call.ID), call, target.service,
+	_, err := a.executeAddonTool(a.secretCredentialContext(ctx, target.service, target.method.ID, call.ID), call, target.service,
 		mcpCatalogTool{Name: name, Risk: "read", ReadOnly: true}, nil, false, credential, mcpBinding{}, nil)
 	var problem addonProblem
 	switch {

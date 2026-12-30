@@ -127,28 +127,41 @@ func (a *App) refreshCustodyDeadline(ctx context.Context, vault ext.OpsVaultBind
 	}
 	a.mcp.clearRenewFailures(key)
 	current := opsTimestamp(expires)
-	changed, version := false, b.UpdatedAt
+	lapsed := current.Valid && current.Int64 <= now
+	changed, moved := false, false
+	move := func(from, to string, ends sql.NullInt64) error {
+		err := a.mcp.store.transitionBindingCredential(ctx, a.mcp.store.db, b, []string{from}, to, nil, ends, b.CredentialRef)
+		changed, moved = err == nil, err == nil
+		return err
+	}
+	err = nil
 	switch {
 	case gone:
-		if b.State == "authorized" {
-			// markExpired keeps the reference; its answer is for callers of a tool.
-			_ = a.markExpired(ctx, b)
-			version = 0
-		}
 		current = b.ExpiresAt
-	case b.State == "expired":
-		if current.Valid && current.Int64 <= now {
-			break
+		if b.State == "authorized" {
+			err = move("authorized", "expired", current)
 		}
-		err = a.mcp.store.transitionBindingCredential(ctx, a.mcp.store.db, b, []string{"expired"}, "authorized", nil, current, b.CredentialRef)
-		changed, version = err == nil, 0
+	case b.State == "authorized" && lapsed:
+		err = move("authorized", "expired", current)
+	case b.State == "expired":
+		if !lapsed {
+			err = move("expired", "authorized", current)
+		}
 	case current != b.ExpiresAt:
 		err = a.mcp.store.setCustodyExpiry(ctx, a.mcp.store.db, b, current)
 		changed = err == nil
 	}
-	if err != nil && !gone {
+	if err != nil {
 		a.log.Warn("unable to record a custody end date", zap.String("serviceId", b.ServiceID), zap.Error(err))
 		return
+	}
+	if moved {
+		// The state moved, so the row has a new version and was marked now.
+		after, err := a.mcpReadBinding(ctx, b.ServiceID, b.Member)
+		if err != nil {
+			return
+		}
+		b.UpdatedAt = after.UpdatedAt
 	}
 	// A lapsed connection is counted from its end date, or from when it was
 	// marked if the date has not passed.
@@ -160,14 +173,6 @@ func (a *App) refreshCustodyDeadline(ctx context.Context, vault ext.OpsVaultBind
 	next := now + custodyRefreshRest.Milliseconds()
 	if (passed || gone || b.State == "expired" && !changed) && now-lapsedSince < custodyRecentlyEnded.Milliseconds() {
 		next = now + custodyRecentRest.Milliseconds()
-	}
-	if version == 0 {
-		// The state moved, so the row has a new version.
-		after, err := a.mcpReadBinding(ctx, b.ServiceID, b.Member)
-		if err != nil {
-			return
-		}
-		b.UpdatedAt = after.UpdatedAt
 	}
 	a.deferCustody(ctx, b, next)
 	if changed {

@@ -210,7 +210,7 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 		if len(ref) > 255 || strings.TrimSpace(ref) != ref {
 			return mcpFailure("mcp_input_invalid", "credentialRef")
 		}
-		credential, err = a.useMCPCredential(ctx, member, ref, s.ID)
+		credential, err = a.useMCPCredential(a.opsCredentialContext(ctx, s, newOpsID(time.Now())), member, ref, s.ID)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			return mcpFailure("mcp_credential_not_found", "credentialRef")
 		}
@@ -515,13 +515,14 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 // releaseContext is where every read of a custody key passes: the shape comes
 // from the method the connection was made with, the call id from the caller.
 func (a *App) releaseContext(ctx context.Context, b mcpBinding) context.Context {
+	use, _ := ext.OpsCredentialUseOf(ctx)
+	if use.CallID == "" {
+		// Callers name the call; custody refuses a read without one.
+		return ctx
+	}
 	service, err := a.mcp.store.getService(ctx, b.ServiceID)
 	if err != nil {
 		return ctx
-	}
-	use, _ := ext.OpsCredentialUseOf(ctx)
-	if use.CallID == "" {
-		use.CallID = newOpsID(time.Now())
 	}
 	return a.secretCredentialContext(ctx, service, b.MethodID, use.CallID)
 }

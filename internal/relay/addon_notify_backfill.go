@@ -607,16 +607,11 @@ func (a *App) markNotifyBackfillRowsTx(ctx context.Context, tx *sql.Tx, rows []n
 }
 
 func (a *App) notifyBackfillExistingHostReady(install addonInstall) bool {
-	switch install.RunKind {
-	case "cloud":
-		runner := a.addonRunner.Load()
-		return runner != nil && addonRunnerURL(runner.url)
-	case "machine":
-		id := install.RunMachineID.String
-		return id != "" && a.addonMachineReady(id)
-	default:
+	if install.RunKind != "cloud" {
 		return false
 	}
+	runner := a.addonRunner.Load()
+	return runner != nil && addonRunnerURL(runner.url)
 }
 
 func (a *App) notifyBackfillInstalledManifest(ctx context.Context, existing addonInstall, pin addonpins.Pin, candidate addonCandidate, row notifyBackfillRow, webhook string, hasSecret bool) (*addon.Manifest, addon.ConnectMethod, bool, error) {

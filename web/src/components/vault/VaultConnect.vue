@@ -82,7 +82,7 @@ async function onBound(r: { outcome: string; bindingId?: string; credentialId?: 
   frame.value = 'closed'
   // 框只带回编号，名称另问一次（只有名称，没有内容）。
   if (r.name || !r.credentialId) return
-  const got = await mcpApi.opsCredentialCounts(service.value, r.credentialId, undefined, props.method.id).catch(() => null)
+  const got = await mcpApi.opsCredentialCounts(props.plugin.name, r.credentialId, undefined, props.method.id).catch(() => null)
   if (got?.item && picked.value?.bindingId === r.bindingId) picked.value = { bindingId: r.bindingId, name: got.item.name }
 }
 

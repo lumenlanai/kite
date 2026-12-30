@@ -653,7 +653,11 @@ func (a *App) startAddonRunner(ctx context.Context) {
 		_ = os.RemoveAll(temporary)
 		return
 	}
-	cmd := exec.CommandContext(ctx, binary, "plugin-runner")
+	life := ctx
+	if a.runnerLife != nil {
+		life = a.runnerLife
+	}
+	cmd := exec.CommandContext(life, binary, "plugin-runner")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	cmd.Env = []string{"KITE_ADDON_DIR=" + a.cfg.addonDir, "KITE_ADDON_RUNNER_LISTEN=" + address,

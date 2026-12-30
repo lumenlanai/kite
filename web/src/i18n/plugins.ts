@@ -907,6 +907,6 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'notify.channels.err.notConnected': 'This channel isn’t connected. Connect its account first.',
   'notify.channels.err.rateLimited': 'Too many attempts. Try again shortly.',
   'notify.channels.err.delivery': 'Sending failed. Check the channel connection and try again.',
-  'notify.channels.err.paused': 'Notification sending is paused. Try again later',
+  'notify.channels.err.paused': 'Notification sending is paused. Try again later.',
   'notify.channels.skippedTotal': '{n} not sent in total',
 }

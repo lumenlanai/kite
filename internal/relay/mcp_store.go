@@ -575,9 +575,9 @@ func (s mcpStore) transitionBindingCredential(ctx context.Context, q mcpSQLWrite
 // setCustodyExpiry records the end date custody reports without changing the
 // connection's version, and lets the new date be announced again.
 func (s mcpStore) setCustodyExpiry(ctx context.Context, q mcpSQLWriter, b mcpBinding, expires sql.NullInt64) error {
-	_, err := q.ExecContext(ctx, `UPDATE mcp_bindings SET expires_at_ms=?,expiry_notified_ms=NULL,renew_after_ms=NULL
+	result, err := q.ExecContext(ctx, `UPDATE mcp_bindings SET expires_at_ms=?,expiry_notified_ms=NULL,renew_after_ms=NULL
 		WHERE service_id=? AND member=? AND updated_at_ms=?`, expires, b.ServiceID, b.Member, b.UpdatedAt)
-	return err
+	return mcpRequireWrite(result, err)
 }
 
 func (s mcpStore) upsertRevoked(ctx context.Context, q mcpSQLWriter, id, member, by string) error {

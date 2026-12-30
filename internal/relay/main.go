@@ -294,6 +294,10 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	if closePG != nil {
 		r.onClose(closePG)
 	}
+	// Closers run last first: the child runner stops after deliveries drain.
+	runnerLife, stopRunner := context.WithCancel(context.WithoutCancel(ctx))
+	app.runnerLife = runnerLife
+	r.onClose(stopRunner)
 	r.onClose(func() { r.drainNotifications(app.notifyChannels, log, 10*time.Second) })
 	r.onClose(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
