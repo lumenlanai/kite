@@ -5,8 +5,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
 import { limitFrames } from '../apps/frameLimit'
-import { announceFlowRun } from '../apps/flowRuns'
-import { announceAppEvent } from '../apps/appEvents'
+import { announceAppEvent, announceFlowRun } from '../apps/flowRuns'
 import { startContainer, stopContainer } from '../api/containers'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { locale } from '../i18n'
@@ -639,7 +638,7 @@ describe('应用宿主：事件、确认层、落地页、开机', () => {
   const perm = (...ids: string[]) => ({ permissions: { tools: [], hosts: [], runOptions: [], app: ids.map((id) => ({ id, state: 'allowed' })) } })
   const contexts = (inbox: Rpc[]) => inbox.filter((m) => m.method === 'ui/notifications/host-context-changed').map((m) => m.params!)
   const send = (app: { port: MessagePort }, id: number, target: string, params: Record<string, unknown> = {}) => app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/host.open', params: { target, ...params } })
-  afterEach(() => { locale.value = 'zh'; installPluginHooks([]); for (const it of [...useToasts().value]) dismissToast(it.id) })
+  afterEach(() => { locale.value = 'zh'; installPluginHooks([]); for (const it of [...useToasts().items.value]) dismissToast(it.id) })
 
   it('事件只转给名单里的应用，编号随下发清空、多于 20 个就全部重读；断线重连后五类各加一', async () => {
     const { win } = await open()
@@ -757,9 +756,9 @@ describe('应用宿主：事件、确认层、落地页、开机', () => {
     await open()
     const before = document.querySelector('.ah')!.innerHTML
     useAppsStore().setPlugins([plugin({ version: '1.2.0' })])
-    await settle(() => useToasts().value.some((it) => it.message === '「运维」已更新'))
+    await settle(() => useToasts().items.value.some((it) => it.message === '「运维」已更新'))
     expect(document.querySelector('.ah')!.innerHTML).toBe(before)
-    dismissToast(useToasts().value[0]!.id)
+    dismissToast(useToasts().items.value[0]!.id)
     await nextTick()
     expect(document.querySelector('.ah')!.innerHTML).toBe(before)
   })
@@ -804,7 +803,7 @@ describe('应用宿主：事件、确认层、落地页、开机', () => {
     start.mockRejectedValueOnce(new ContainerError('nope', 500))
     send(app, 23, 'container.start', { id: 'c1' })
     expect((await app.reply(23)).result).toEqual({ changed: false })
-    expect(useToasts().value.filter((it) => it.kind === 'error').length).toBe(1)
+    expect(useToasts().items.value.filter((it) => it.kind === 'error').length).toBe(1)
     send(app, 24, 'container.start', { id: 'not-mine' })
     expect((await app.reply(24)).result).toEqual({ changed: false })
     expect(start).toHaveBeenCalledTimes(2)

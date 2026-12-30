@@ -94,9 +94,9 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     check(await onTop('.decisions .primary') || size === 'desktop' && await page.locator('.decisions .primary').scrollIntoViewIfNeeded().then(() => onTop('.decisions .primary')), `${tag} 授权页「允许」按钮看不到或被遮挡`)
     await noOverflow('授权页')
     // 窄屏的跨电脑授权卡：放不下就整个按钮换行，每个按钮的字都在一行里，不伸出卡片。
-    if (size === 'phone') for (const access of ['shell', 'attach']) {
-      await page.goto(`${base}/?dialog=waiting&mock=1&access=${access}`)
-      const card = page.locator('.dc').filter({ has: page.locator(T('access-reject')) }).first()
+    if (size === 'phone') for (const [access, id] of [['shell', 'az_shell'], ['attach', 'at_attach']]) {
+      await page.goto(`${base}/?dialog=waiting&dialogFocus=decision:${id}&mock=1&access=${access}`)
+      const card = page.locator(`${T('waiting-deck-top')} [data-decision-id="${id}"]`)
       await card.waitFor()
       await page.waitForTimeout(400)
       const buttons = await card.evaluate((el) => {

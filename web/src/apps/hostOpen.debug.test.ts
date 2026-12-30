@@ -57,11 +57,11 @@ beforeEach(() => {
 })
 afterEach(() => {
   wrapper?.unmount()
-  for (const it of [...useToasts().value]) dismissToast(it.id)
+  for (const it of [...useToasts().items.value]) dismissToast(it.id)
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
-const say = () => useToasts().value.map((it) => it.message)
+const say = () => useToasts().items.value.map((it) => it.message)
 
 it('收到消息当下就开窗，领到票再跳转；新窗够不着云鸢，回包里没有地址', async () => {
   const win = window_()

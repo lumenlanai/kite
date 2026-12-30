@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { onAppEvent } from '../apps/appEvents'
+import { onAppEvent } from '../apps/flowRuns'
 import { installTestAuth } from '../test/auth.fixture'
 import { config } from './config'
 import { KiteSocket } from './ws'

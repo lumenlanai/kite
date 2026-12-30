@@ -26,9 +26,9 @@ import { createAppBridge, type AppBridge, type BridgeStatus, type ConfirmOutcome
 import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
-import { appChanges, onAppEvent } from '../apps/appEvents'
+import { appChanges } from '../apps/appEvents'
 import { pageNeedsUpdate, visibleAppPages } from '../apps/appPages'
-import { appRuns, onFlowRun } from '../apps/flowRuns'
+import { appRuns, onAppEvent, onFlowRun } from '../apps/flowRuns'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
 import { lt } from '../util/opsFormat'
 import { approvalAsk } from '../util/approvalCard'
@@ -133,7 +133,7 @@ function teardown() {
 }
 
 /** 装着的这一版还没有地址里这一页。 */
-const outdated = computed(() => !!app.value && pageNeedsUpdate(app.value.name, `/${rest.value}`, app.value.plugin.version))
+const outdated = computed(() => !!app.value && pageNeedsUpdate(app.value.name, `/${rest.value}`, app.value.plugin.version ?? ''))
 /** 应用目录读不读得到；没有设置目录不算读不到。refresh：先重新读一次目录。 */
 const catalogReadable = (refresh = false) => pluginsApi.catalog({ kind: 'app', q: name.value, ...(refresh ? { refresh } : {}) }).then(() => true, () => false)
 
