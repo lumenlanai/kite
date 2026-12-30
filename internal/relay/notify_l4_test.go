@@ -1119,15 +1119,14 @@ func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
 		{"dingtalk", "webhook_plain", "webhook_url", "https://oapi.dingtalk.com/robot/send?access_token=p", "mb_dingplain"},
 		{"wecom", "webhook_url", "webhook_url", "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc", "mb_wecom"},
 	}
-	installs := map[string]addonInstall{}
-	services := map[string]mcpService{}
+	var install addonInstall
+	var service mcpService
 	for _, tc := range cases {
-		// One plugin of each kind is installed at a time.
-		if prior, ok := installs[tc.provider]; ok {
-			l4OK(t, env.app.uninstallAddon(t.Context(), owner, prior.ID, "web"))
+		// One channel at a time: an event goes to every subscribed one.
+		if install.ID != "" {
+			l4OK(t, env.app.uninstallAddon(t.Context(), owner, install.ID, "web"))
 		}
-		install, service := l4SeedInstall(t, env.app, owner, tc.provider, "active", nil)
-		installs[tc.provider], services[tc.provider] = install, service
+		install, service = l4SeedInstall(t, env.app, owner, tc.provider, "active", nil)
 		id := strings.TrimPrefix(tc.ref, custodyRefPrefix)
 		fields := map[string]string{"webhook_url": tc.url}
 		if tc.kind == "webhook_signed" {
@@ -1155,7 +1154,6 @@ func TestNotifyCustodyConnectSendAndRenew(t *testing.T) {
 	}
 
 	// A key of another shape, or one bound to another service, connects nothing.
-	install, service := installs["wecom"], services["wecom"]
 	custody.add("mb_wrongshape", owner, "webhook_signed", map[string]string{"webhook_url": cases[4].url, "secret": "x"})
 	custody.add("mb_elsewhere", owner, "webhook_url", map[string]string{"webhook_url": cases[4].url})
 	custody.change("mb_elsewhere", func(k *l4Key) { k.service = "mcp_another" })
