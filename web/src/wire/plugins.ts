@@ -50,6 +50,7 @@ export interface PluginPermissions {
 /** 应用申请看的一样东西，以及本人的选择。 */
 export interface PluginAppPermission {
   id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs' | 'action_insights'
+    | 'debug_manage' | 'container_manage' | 'dispatch_policy_manage' | 'rules_manage' | 'action_manage' | 'action_files_manage'
   name: LocalText
   detail: LocalText
   state: 'pending' | 'allowed' | 'denied'
@@ -182,6 +183,10 @@ export interface PluginApp {
   /** 清单里列出的、这个应用能打开的其它应用。 */
   canOpen?: string[]
   needsMachine?: string
+  /** 清单 app.layout（协议 1.6）；缺省 standard。 */
+  layout?: 'standard' | 'workspace'
+  /** 清单 app.placement（协议 1.6）：能承接的主入口。 */
+  placement?: 'actions'[]
   /** 这个应用的视图能打开哪些类型的文件。 */
   fileHandlers?: PluginFileHandler[]
   /** 账号为这个应用选定的扩展名。 */

@@ -557,11 +557,15 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		app := &wire.PluginApp{
 			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
 			Uses: append([]string{}, manifest.App.Uses...), Opens: "/apps/" + install.Name,
-			CanOpen: manifest.App.Opens,
-			Views:   make([]wire.PluginAppView, 0, len(manifest.App.Views)),
+			CanOpen: manifest.App.Opens, Layout: manifest.App.Layout,
+			Placement: slices.Clone(manifest.App.Placement),
+			Views:     make([]wire.PluginAppView, 0, len(manifest.App.Views)),
 		}
 		if app.NavDefault == "" {
 			app.NavDefault = "shown"
+		}
+		if app.Layout == "" {
+			app.Layout = "standard"
 		}
 		for _, item := range manifest.App.Views {
 			app.Views = append(app.Views, wire.PluginAppView{Name: item.Name, Title: wire.LocalText(item.Title)})

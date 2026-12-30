@@ -4,6 +4,22 @@ import "encoding/json"
 
 // 应用底座契约：界面文件、一次性票、应用调用、私有存储与顶栏偏好。
 
+// TypeAppEvent announces that something an application reads has changed.
+// The frame carries no business content; the application reads it again.
+const TypeAppEvent Type = "app.event"
+
+// CapAppEventsV1 is declared by a web connection that receives app.event.
+const CapAppEventsV1 = "app.events.v1"
+
+// AppEvent says which topic changed. Installs names the installs that may know
+// about it; ID is empty when the whole topic should be read again.
+type AppEvent struct {
+	Topic    string   `json:"topic"`              // debug | container | action | decision | fleet
+	ID       string   `json:"id,omitempty"`       // the one that changed; empty means read the whole topic
+	Installs []string `json:"installs,omitempty"` // installs allowed to know about this change
+	Missed   bool     `json:"missed,omitempty"`   // a change was missed; read every topic again
+}
+
 type AppViewTicket struct {
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expiresAt"`
@@ -237,6 +253,7 @@ const (
 	AppErrCallExpired           = "ops_call_expired"
 	AppErrToolFailed            = "mcp_tool_failed"
 	AppErrCallInProgress        = "app_call_in_progress"
+	AppErrCallUnknown           = "app_call_unknown"
 	AppErrRateLimited           = "app_rate_limited"
 	AppErrNotFound              = "app_not_found"
 	AppErrDisabled              = "app_disabled"

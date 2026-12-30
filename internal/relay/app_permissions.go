@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/textx"
@@ -63,6 +64,108 @@ var appPermissionTable = []appPermission{
 }
 
 func appOpsPermission(id string) bool { return id == "ops_view" || id == "ops_act" }
+
+// AuditAppWrite records every application write call, including cards and
+// denials. Detail carries install, permission and class, never arguments.
+const AuditAppWrite AuditKind = "app.write"
+
+// appWriteClass decides how an application write is confirmed.
+type appWriteClass string
+
+const (
+	appWriteDirect  appWriteClass = "direct"   // signed apps write directly; third-party apps get a card
+	appWriteCard    appWriteClass = "card"     // always an application app_action card
+	appWriteOwnCard appWriteClass = "own_card" // the tool makes its own consent card when needed
+	appWriteOwnAsk  appWriteClass = "own_ask"  // the tool files a pending decision and returns at once
+)
+
+// appWrite is one write tool registered in appWriteTable. A tool that changes
+// plugins, permissions or grants never enters the table.
+type appWrite struct {
+	class appWriteClass
+	run   func(*App, context.Context, appWriteCall) (any, error)
+	// card builds the application card face. Required for every class except
+	// own_ask.
+	card func(*App, context.Context, appWriteCall) (appCardFace, error)
+}
+
+// appWriteCall is one application write handed to a registered tool.
+type appWriteCall struct {
+	actor string
+	app   *appIdentity
+	tool  string
+	args  json.RawMessage
+	key   string // digest of install ID and request idempotency key, at most 80 chars
+}
+
+// appCardFace is what an application app_action card shows.
+type appCardFace struct {
+	Variant, Subject string
+	Facts            []ext.DecisionApprovalFact
+	Irreversible     bool
+}
+
+// appWriteTable holds every core tool an application may write through. It
+// starts empty on purpose: each backend route registers its own tools from its
+// own file with appWriteRegister, avoiding one shared registration list.
+var appWriteTable = map[string]appWrite{}
+
+// appWriteRegister adds one write tool to appWriteTable. It panics on a
+// duplicate so two routes cannot silently replace each other.
+func appWriteRegister(tool string, entry appWrite) {
+	if _, exists := appWriteTable[tool]; exists {
+		panic("duplicate app write tool: " + tool)
+	}
+	appWriteTable[tool] = entry
+}
+
+// appWriteRegisterAll adds several write tools registered by one route file.
+func appWriteRegisterAll(entries map[string]appWrite) {
+	for tool, entry := range entries {
+		appWriteRegister(tool, entry)
+	}
+}
+
+// approvalAppAction is the decision kind of an application action card.
+const approvalAppAction = "app_action"
+
+// app_action card variant codes, frozen by design for the host wording and the
+// backend routes that build card faces.
+const (
+	appActionContainerCreate  = "container_create"
+	appActionContainerStart   = "container_start"
+	appActionContainerStop    = "container_stop"
+	appActionContainerRestart = "container_restart"
+	appActionContainerRemove  = "container_remove"
+	appActionContainerRename  = "container_rename"
+	appActionContainerExport  = "container_export"
+	appActionContainerRestore = "container_restore"
+	appActionDebugRenew       = "debug_renew"
+	appActionDebugClose       = "debug_close"
+	appActionDebugDismiss     = "debug_dismiss"
+	appActionDispatchPolicy   = "dispatch_policy"
+	appActionRuleWrite        = "rule_write"
+	appActionRuleUpdate       = "rule_update"
+	appActionRuleMerge        = "rule_merge"
+	appActionRuleRetire       = "rule_retire"
+	appActionRuleRestore      = "rule_restore"
+	appActionActionDraft      = "action_draft"
+	appActionActionRename     = "action_rename"
+	appActionTodoState        = "todo_state"
+	appActionTodoReply        = "todo_reply"
+	appActionDependencyAdd    = "dependency_add"
+	appActionDependencyRemove = "dependency_remove"
+	appActionActionUpdate     = "action_update"
+	appActionActionLimits     = "action_limits"
+	appActionFilePut          = "file_put"
+	appActionFileRestore      = "file_restore"
+)
+
+// New approval fact codes frozen for application cards.
+const (
+	approvalFactFileList     = "fileList"
+	approvalFactFileListMore = "fileListMore"
+)
 
 // appPermissionNeeds is what has to be allowed for a permission to count:
 // changing a service starts from seeing it.

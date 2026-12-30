@@ -36,7 +36,8 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 	body := []byte(`{"plugins":[` + release("unmarked", "1.4", "") + "," + release("listed-twice", "1.4", "") + `],
 		"protocolReleases":{"1.5":[` + release("viewer", "1.5", `,"app":true,"fileExtensions":[".abc"]`) + "," +
 		release("channel", "1.5", `,"app":false,"notifyEvents":["authz_pending"]`) + "," +
-		release("listed-twice", "1.5", "") + "," + release("future", "1.6", "") + `]}}`)
+		release("listed-twice", "1.5", "") + "," + release("future", "1.7", "") + `],
+		"1.6":[` + release("current", "1.6", `,"app":true,"fileExtensions":[".def"],"notifyEvents":["delegation_done"]`) + `]}}`)
 	client := &http.Client{Transport: directory(func(path string) []byte {
 		if !strings.HasSuffix(path, ".sig") {
 			return body
@@ -57,8 +58,14 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 		}
 		seen = append(seen, fmt.Sprint(r.Name, " ", app, " ", r.FileExtensions, r.NotifyEvents))
 	}
-	want := "unmarked unsaid [] []|viewer true [.abc] []|channel false [] [authz_pending]"
+	want := "unmarked unsaid [] []|viewer true [.abc] []|channel false [] [authz_pending]|current true [.def] [delegation_done]"
 	if got := strings.Join(seen, "|"); got != want {
 		t.Fatalf("releases = %s", got)
+	}
+	if current, ok := index.Release("current", "1.0.0"); !ok || current.Protocol != "1.6" {
+		t.Fatalf("1.6 slot release = %+v, %v", current, ok)
+	}
+	if _, ok := index.Release("future", "1.0.0"); ok {
+		t.Fatal("1.7 release must stay unsupported")
 	}
 }

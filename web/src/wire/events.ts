@@ -7,7 +7,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 // web 只认这套 schema；各家 agent 的差异在 daemon 侧 adapter 被抹平。
 
 import type { Cleanup } from '../api/storageTypes'
-import type { ApprovalFact, ApprovalKind, DecisionBrief } from './decisionCard'
+import type { ApprovalFact, ApprovalKind, DecisionApprovalApp, DecisionBrief } from './decisionCard'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
 import type { ModelCatalogOption, ModelGroup } from './modelKey'
 import type { BackgroundTask } from './events-watch'
@@ -266,6 +266,8 @@ export type WireType =
   | 'workflow.updated'
   // 发布或验收环境的一次运行有更新（relay → web，只推给 owner）：FlowRunEvent，内容一律重取。
   | 'flow.run'
+  // 应用读的内容变了（relay → web）：AppEvent，不带业务内容，应用按主题重读。
+  | 'app.event'
   // 接管其他机（relay → web）：agent 主动请求接入待审批（红点乐观 +1）/ 接入被收回·到期·断开（拆 PiP）。
   | 'attach.pending-new'
   | 'attach.closed'
@@ -2115,6 +2117,10 @@ export interface DecisionApproval {
   to?: number
   /** defaults_widen：申请的审批方式（不改时没有）。 */
   mode?: 'ask' | 'auto'
+  /** app_action：来自哪个应用。 */
+  app?: DecisionApprovalApp
+  /** 不可撤回（删除类）。 */
+  irreversible?: boolean
   /** 答复之后的结局：status=failed 的卡留在「等你决定」；retryable 为真时给「重试」。 */
   // status 另有 unknown（没能确认是否生效，可重试）；attempt 是第几次执行，网页按它合并回执与推送、旧的不覆盖新的（裁定 #25）。
   outcome?: { status: string; code?: string; sessionId?: string; retryable?: boolean; at?: string; attempt?: number }

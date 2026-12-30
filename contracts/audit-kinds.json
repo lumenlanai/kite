@@ -22,6 +22,7 @@
     "app.call_undeclared",
     "app.data_set",
     "app.permission_set",
+    "app.write",
     "archive.clear",
     "attach.close",
     "attach.control",
