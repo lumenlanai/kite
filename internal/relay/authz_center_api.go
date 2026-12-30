@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -415,6 +416,8 @@ func authzActionLabel(action string) string {
 		return "跨机写文件"
 	case wire.RemoteActionFileRead:
 		return "跨机读文件"
+	case wire.RemoteActionDebugPage:
+		return agenttext.T(agenttext.ZH, "notify.event.authz.action.debug_page", nil)
 	default:
 		return action
 	}

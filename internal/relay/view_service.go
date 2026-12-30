@@ -296,6 +296,18 @@ type viewOpenErr struct {
 
 func (e *viewOpenErr) Error() string { return e.Code }
 
+// viewOpenBy 把打开来源译成审计 Detail 里的 by：网页本人、委托应用、会话里的智能体。
+func viewOpenBy(via string) string {
+	switch via {
+	case viewViaDelegate:
+		return "app"
+	case viewViaMCP:
+		return "agent"
+	default:
+		return "user"
+	}
+}
+
 const (
 	viewCodeNotFound    = "not_found"
 	viewCodeGone        = "view.gone"
@@ -391,12 +403,13 @@ func (a *App) openView(ctx context.Context, in viewOpenIn) (*viewOpenOut, *viewO
 			return nil, &viewOpenErr{Status: http.StatusConflict, Code: viewCodeBusy}
 		}
 		done, _, _ := a.views.Get(ctx, in.Actor, in.ViewID)
-		detail := fmt.Sprintf("tunnel=%s ttl=%s ask=%s", rec.ID, a.cfg.TunnelTTL, snap.ID)
+		tunnelDetail := fmt.Sprintf("tunnel=%s ttl=%s", rec.ID, a.cfg.TunnelTTL)
 		if reused {
-			detail = fmt.Sprintf("tunnel=%s reuse until=%s ask=%s", rec.ID, rec.ExpiresAt.UTC().Format(time.RFC3339), snap.ID)
+			tunnelDetail = fmt.Sprintf("tunnel=%s reuse until=%s", rec.ID, rec.ExpiresAt.UTC().Format(time.RFC3339))
 		}
+		detail := fmt.Sprintf("%s ask=%s by=%s", tunnelDetail, snap.ID, viewOpenBy(in.Via))
 		if in.Via == viewViaDelegate {
-			detail = "source=delegate app=" + in.DelegateAppID + " ask=" + snap.ID + " " + strings.TrimSuffix(detail, " ask="+snap.ID)
+			detail = "source=delegate app=" + in.DelegateAppID + " ask=" + snap.ID + " " + tunnelDetail + " by=" + viewOpenBy(in.Via)
 		}
 		a.audit.Log(AuditEntry{
 			Kind: AuditDebugTunnelOpen, MachineID: snap.MachineID, Actor: in.Actor,
@@ -435,9 +448,9 @@ func (a *App) reenterView(ctx context.Context, in viewOpenIn, view AgentView) (*
 }
 
 func (a *App) auditReenter(in viewOpenIn, view AgentView, rec *tunnelRecord) {
-	detail := fmt.Sprintf("tunnel=%s reenter ask=%s", rec.ID, view.ID)
+	detail := fmt.Sprintf("tunnel=%s reenter ask=%s by=%s", rec.ID, view.ID, viewOpenBy(in.Via))
 	if in.Via == viewViaDelegate {
-		detail = "source=delegate app=" + in.DelegateAppID + " ask=" + view.ID + " tunnel=" + rec.ID + " reenter"
+		detail = "source=delegate app=" + in.DelegateAppID + " ask=" + view.ID + " tunnel=" + rec.ID + " reenter by=" + viewOpenBy(in.Via)
 	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditDebugTunnelOpen, MachineID: view.MachineID, Actor: in.Actor,
@@ -449,7 +462,9 @@ func (a *App) auditReenter(in viewOpenIn, view AgentView, rec *tunnelRecord) {
 func (a *App) viewOpenPrecheck(in viewOpenIn, view AgentView) *viewOpenErr {
 	denied := func(status int, code, detail string) *viewOpenErr {
 		if in.Via == viewViaDelegate {
-			detail = "delegate:" + strings.TrimPrefix(detail, "open:") + " app=" + in.DelegateAppID + " ask=" + view.ID
+			detail = "delegate:" + strings.TrimPrefix(detail, "open:") + " app=" + in.DelegateAppID + " ask=" + view.ID + " by=" + viewOpenBy(in.Via)
+		} else {
+			detail = detail + " by=" + viewOpenBy(in.Via)
 		}
 		a.audit.Log(AuditEntry{
 			Kind: AuditDebugTunnelDenied, MachineID: view.MachineID, Actor: in.Actor,
@@ -515,7 +530,11 @@ func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, b
 
 // skipView 用户本人「不用看了」。调用方须已确认是用户本人的非委托身份。
 func (a *App) skipView(ctx context.Context, actor, id string) (ViewOpResult, error) {
-	res, err := a.views.Skip(ctx, actor, id, viewViaWeb)
+	return a.skipViewAs(ctx, actor, id, viewViaWeb)
+}
+
+func (a *App) skipViewAs(ctx context.Context, actor, id, via string) (ViewOpResult, error) {
+	res, err := a.views.Skip(ctx, actor, id, via)
 	if err != nil {
 		return res, err
 	}

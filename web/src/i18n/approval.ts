@@ -91,6 +91,7 @@ export const approvalZh = {
 
   // ── 统一发卡：事实词表 ──
   'approval.fact.machine': '电脑：{name}',
+  'approval.fact.port': '端口：{port}',
   'approval.fact.container': '容器：{name}',
   'approval.fact.agent': '智能体：{name}',
   'approval.fact.model': '模型：{name}',
@@ -249,6 +250,7 @@ export const approvalEn: Record<keyof typeof approvalZh, string> = {
   'approval.done.machine_restart': 'Approved. The restart is scheduled.',
 
   'approval.fact.machine': 'Computer: {name}',
+  'approval.fact.port': 'Port: {port}',
   'approval.fact.container': 'Container: {name}',
   'approval.fact.agent': 'Agent: {name}',
   'approval.fact.model': 'Model: {name}',

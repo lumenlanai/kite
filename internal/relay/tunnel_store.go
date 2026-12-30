@@ -64,6 +64,21 @@ type tunnelRecord struct {
 	// LastSeen 是最近一次有人真的通过这条隧道访问页面的时刻。隧道开着只说明有人点过一次
 	// 「打开」，不说明此刻有人在看（新窗口被拦、标签页关了、换了台设备）。
 	LastSeen time.Time `json:"-"`
+	// openedFor 是「哪一来源被允许打开了这一页」：来源（会话所在电脑 / 凭据或应用编号）、
+	// 目标电脑与端口。同来源在这一页关闭或到期前进入、检查、续期不再重复问跨电脑授权。
+	// 只存在内存里，随隧道关闭 / 到期一起消失。
+	openedFor debugOpenedFor `json:"-"`
+}
+
+// debugOpenedFor 记一次被放行打开的来源、电脑与端口。
+type debugOpenedFor struct {
+	Origin    string
+	MachineID string
+	Port      int
+}
+
+func (o debugOpenedFor) matches(origin, machineID string, port int) bool {
+	return o.Origin != "" && o.Origin == origin && o.MachineID == machineID && o.Port == port
 }
 
 // tunnelMeta 是开隧道时随手登记的几样「给人看的」信息。
@@ -532,6 +547,22 @@ func splitHostPort(hostport string) (string, string, error) {
 	}
 	i := strings.LastIndex(hostport, ":")
 	return hostport[:i], hostport[i+1:], nil
+}
+
+// SetOpenedFor 记下这条隧道是被哪一来源、哪台电脑、哪个端口放行打开的。
+// 只有仍然有效的隧道能记；不复活已过期 / 已关闭的页面。
+func (s *tunnelStore) SetOpenedFor(id, origin, machineID string, port int) bool {
+	if origin == "" || machineID == "" || port <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.byID[id]
+	if !ok || rec.expired(s.now()) || rec.MachineID != machineID || int(rec.Port) != port {
+		return false
+	}
+	rec.openedFor = debugOpenedFor{Origin: origin, MachineID: machineID, Port: port}
+	return true
 }
 
 // Touch 记一次真实访问（代理请求 / 进入）。
