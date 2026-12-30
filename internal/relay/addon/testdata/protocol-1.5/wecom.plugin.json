@@ -1,0 +1,92 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "wecom",
+  "version": "1.0.0",
+  "description": "Send Kite notifications and messages to a WeCom group bot webhook",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.5",
+      "toolPrefix": "wecom",
+      "displayName": {
+        "zh": "企业微信群机器人",
+        "en": "WeCom Group Bot"
+      },
+      "description": {
+        "zh": "向企业微信群机器人发送事件提醒与消息",
+        "en": "Send event alerts and messages to a WeCom group bot"
+      },
+      "category": "other",
+      "hosts": [
+        "qyapi.weixin.qq.com"
+      ],
+      "tools": {
+        "send_message": {
+          "server": "wecom",
+          "risk": "write",
+          "confirmWrite": true,
+          "label": {
+            "zh": "发送企业微信群消息",
+            "en": "Send WeCom group message"
+          }
+        },
+        "test_webhook": {
+          "server": "wecom",
+          "risk": "write",
+          "confirmWrite": true,
+          "label": {
+            "zh": "测试企业微信机器人连接",
+            "en": "Test WeCom bot webhook"
+          }
+        }
+      },
+      "notify": {
+        "sendTool": "send_message",
+        "testTool": "test_webhook",
+        "events": [
+          "authz_pending",
+          "delegation_done",
+          "delegation_failed",
+          "machine_offline"
+        ]
+      },
+      "connect": {
+        "site": {
+          "id": "wecom",
+          "name": {
+            "zh": "企业微信",
+            "en": "WeCom"
+          }
+        },
+        "methods": [
+          {
+            "id": "webhook_url",
+            "type": "secret",
+            "label": {
+              "zh": "Webhook 地址",
+              "en": "Webhook URL"
+            },
+            "credentialType": "webhook_url",
+            "fields": [
+              {
+                "key": "webhook_url",
+                "vaultField": "webhook_url",
+                "label": {
+                  "zh": "Webhook 地址",
+                  "en": "Webhook URL"
+                },
+                "secret": true
+              }
+            ],
+            "delivery": {
+              "mode": "handoff"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

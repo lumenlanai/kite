@@ -164,13 +164,18 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	}
 	web.GET("/features", a.getFeatures)
 	a.registerGroupRoutes(web)
-	a.registerBotRoutes(web)
+	if a.botsEnabled() {
+		a.registerBotRoutes(web)
+	}
 	// Gin's file wildcard also serves the reserved content endpoint.
 	r.GET("/v1/groups/:id/files/*path", a.cors(), nosniff(), a.auditContext(), a.agentMCPAuth(), a.getGroupFile)
 	a.registerMCPRoutes(web)
 	a.registerOpsRoutes(web)
 	a.registerFlowRoutes(web)
 	a.registerAddonRoutes(r, web)
+	if !a.notifyChannelsDisabled() {
+		a.registerNotifyChannelRoutes(web)
+	}
 	a.registerAppRoutes(r, web)
 	if a.personalVault() != nil {
 		vault := r.Group("/v1/agent-keys", personalVaultNoStore)
@@ -1399,6 +1404,7 @@ func (a *App) deleteMachine(c *gin.Context) {
 	// 1) 凭证已由 purge 的 credential mutation 门 durable 吊销并打 removed；只有
 	// 成功后才会走到这里。2) 删机群注册表记录（web 据 broadcastFleet 看到该机消失）。
 	registryRemoved := a.registry.Remove(id)
+	a.dropRemovedMachineTargets(id)
 	a.upgradeScheduler.forget(id)
 	// 「没有凭证可吊销」不等于「没有移除」。
 	//

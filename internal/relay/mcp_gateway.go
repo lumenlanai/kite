@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -43,7 +44,7 @@ func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpS
 		if err != nil {
 			return mcpSessionIdentity{}, err
 		}
-		if !botsEnabled() {
+		if !a.botsEnabled() {
 			return mcpSessionIdentity{}, mcpFailure("mcp_feature_off", "")
 		}
 		bot, err := a.bots.get(ctx, caller.owner, caller.botID)
@@ -252,6 +253,11 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	if identity.botRunID != "" {
 		session = opsBotSessionPrefix + identity.botRunID
 	}
+	extractCaller := addonExtractCaller{Member: identity.member, SessionID: session, Machine: machine}
+	if identity.app != nil {
+		extractCaller.AppInstallID = identity.app.installID
+	}
+	ctx = withAddonExtractCaller(ctx, extractCaller)
 	if state.ops {
 		via := identity.via
 		if via == "" {
@@ -374,6 +380,13 @@ func (a *App) mcpServiceError(state *mcpServiceCallState, err error) *wire.MCPSe
 		}
 		d.Next = agenttext.T(locale, "mcp.machine.unavailable."+d.MachineState, agenttext.P{"machine": d.Machine})
 	}
+	if d.Code == "host_outdated" {
+		locale := agenttext.ZH
+		if state.identity.en {
+			locale = agenttext.EN
+		}
+		d.Next = agenttext.T(locale, "mcp.error.host_outdated.next", nil)
+	}
 	return d
 }
 
@@ -483,14 +496,17 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 		}
 		// A computer that cannot run the plugin now refuses the call before any
 		// card or running row exists.
-		if install.RunKind == "machine" {
+		if install.RunKind == "machine" && !(install.multiTarget() && a.addonAnyMachineReady(ctx, install)) {
 			machine := install.RunMachineID.String
+			// A plugin on several computers gets here only when none can take the call.
 			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
 				machineState := "offline"
 				if online {
 					machineState = "outdated"
 				}
 				return a.mcpServiceError(state, mcpError{code: "mcp_machine_unavailable", machineState: machineState, machineName: a.machineDisplayName(machine)})
+			} else if install.multiTarget() {
+				return a.mcpServiceError(state, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 			}
 		}
 	}
@@ -721,6 +737,7 @@ func (a *App) appRereadsOpsCall(ctx context.Context, state *mcpServiceCallState,
 
 func (a *App) runMCPServiceUpstreamCall(ctx context.Context, state *mcpServiceCallState, args json.RawMessage) (json.RawMessage, *wire.MCPServicesDenied) {
 	identity, service, tool := state.identity, state.service, state.tool
+	ctx = a.opsCredentialContext(ctx, service, cmp.Or(state.call.ID, newOpsID(time.Now())))
 	credential, b, err := a.credentialFor(ctx, service, identity.member, 0)
 	if err != nil {
 		return nil, a.mcpServiceError(state, err)
@@ -766,7 +783,19 @@ func mcpFailureCode(err error) string {
 	return "mcp_upstream_error"
 }
 
-func (a *App) mcpBindingURL(service string) string {
+// addonBindingURL is the web app's deep link to one installed plugin's sign-in.
+func (a *App) addonBindingURL(installID string) string {
+	link := strings.TrimRight(a.cfg.WebAppBaseURL, "/") + "/?settings=plugins&plugin=" + url.QueryEscape(installID) + "&open=signin"
+	if u, err := url.Parse(link); err != nil || !mcpHTTPURL(u) {
+		return ""
+	}
+	return link
+}
+
+func (a *App) mcpBindingURL(s mcpService) string {
+	if s.AddonInstallID != "" {
+		return a.addonBindingURL(s.AddonInstallID)
+	}
 	if a.cfg.WebAppBaseURL == "" {
 		return ""
 	}
@@ -774,7 +803,7 @@ func (a *App) mcpBindingURL(service string) string {
 	if err != nil || !mcpHTTPURL(base) {
 		return ""
 	}
-	base.RawQuery = url.Values{"mcp": {service}}.Encode()
+	base.RawQuery = url.Values{"mcp": {s.ID}}.Encode()
 	return base.String()
 }
 
@@ -786,7 +815,7 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 	}
 	switch code {
 	case "mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone":
-		d.BindURL = a.mcpBindingURL(s.ID)
+		d.BindURL = a.mcpBindingURL(s)
 		next := "mcp.binding.next"
 		if s.AddonInstallID != "" {
 			next = "mcp.binding.plugin.next"

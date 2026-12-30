@@ -78,6 +78,8 @@ Kite 把行动和会话的读写能力做成了 MCP 工具（见 `mcptools/`）�
 
 插件页列出的插件来自插件目录：在 relay 上设 `KITE_ADDON_INDEX_URL`，默认地址就是 [`internal/relay/.env.example`](internal/relay/.env.example) 里那一行。relay 启动时、之后每 6 小时以及检查更新时经 HTTPS 读取目录与签名，安装或更新插件时下载目录里指向的插件包，不发送账号或对话内容。可改成别的目录；留空即关闭。此前部署的站点升级后要自己加上这一项并重启 relay。
 
+停止或升级 `kite-relay` 时，它最多需要 60 秒把正在发送的群机器人通知发完：容器部署设 `stop_grace_period: 60s`（或 `docker stop -t 60`），systemd 设 `TimeoutStopSec=60`。退出码非 0 表示有通知没发完。需要暂时停发群机器人通知时，设 `KITE_RELAY_NOTIFY_OUTBOUND_PAUSED=1` 并重启。
+
 已接入的电脑会自动更新：在 relay 上把 `KITE_RELAY_DAEMON_VERSION` 设为要用的版本、`KITE_RELAY_DAEMON_AUTOUPDATE=1`，以后改版本号并重启 relay，电脑就会在空闲时更新到新版本，不用逐台重新接入。自己编译的电脑端程序不会自动更新。具体见 [deployments/agent-setup.md](deployments/agent-setup.md) 第 4 节。
 
 ## 构建与测试

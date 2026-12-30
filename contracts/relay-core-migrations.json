@@ -1323,5 +1323,20 @@
     "set": "core",
     "name": "0374_ops_app_permissions.sql",
     "sha256": "0396400dbce8bc793ccb1772f5e47c44038eb8897c55f3bdaeb182f8238b23fe"
+  },
+  {
+    "set": "core",
+    "name": "0375_addon_notify_subscriptions.sql",
+    "sha256": "3230bca8f2e56d0144a6d73522ed73d55a430711ed50392e67288b045f42f203"
+  },
+  {
+    "set": "core",
+    "name": "0376_addon_install_targets.sql",
+    "sha256": "fd2b67d1abe09a3e09f696ec0ade7da839ca74aa67c660815563697561117e23"
+  },
+  {
+    "set": "core",
+    "name": "0377_addon_file_handler_prefs.sql",
+    "sha256": "5cb9f57833c4bed4b84d41d1966c760ae35bd93354f2b9f6a80b695e8090fcb8"
   }
 ]

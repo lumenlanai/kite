@@ -21,6 +21,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/secrethpke"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -172,7 +173,7 @@ func newHostFetchRig(t *testing.T, app *App, router *gin.Engine, daemon *wsConn,
 		options.platform, input.RunOn.MachineID = "linux-amd64", "m-mcp-fixture"
 		origin = serveAddonFixture(t, app, "1.0.0", local, nil, options)
 	case "cloud":
-		app.addonRunner.Store(&addonRunnerClient{url: "http://runner.invalid", token: "fixture-runner-token",
+		app.addonRunner.Store(&addonRunnerClient{url: "http://127.0.0.1:8790", token: "fixture-runner-token",
 			http: &http.Client{Transport: opsTestTransport(r.runner)}})
 		options.platform = runtime.GOOS + "-" + runtime.GOARCH
 		serveSignedAddonFixture(t, app, "official", "1.0.0", local, options)
@@ -533,6 +534,13 @@ func testUpgradeRecipients(t *testing.T) {
 	}
 	refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "moved_read"})
 	mcpCheck.Contains(t, string(refused.Data)+refused.Message, "请到云鸢的「设置 · 插件」连接账号")
+	var denied wire.MCPServicesDenied
+	mcpCheck.NoError(t, json.Unmarshal(refused.Detail, &denied))
+	mcpCheck.Equal(t, "https://kite.example/?settings=plugins&plugin="+moved.InstallID+"&open=signin", denied.BindURL)
+	linked := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetMCPBindingLink, map[string]string{"serviceId": moved.ServiceID})
+	var link struct{ URL string }
+	mcpCheck.NoError(t, json.Unmarshal(linked.Data, &link))
+	mcpCheck.Equal(t, denied.BindURL, link.URL)
 	mcpCheck.Equal(t, 0, upstream.requestsTo("moved.example"))
 	connect("alice", moved, "agreed-again")
 	awaitAddonActive(t, app, moved.InstallID)

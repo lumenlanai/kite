@@ -1,0 +1,124 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dingtalk",
+  "version": "1.0.0",
+  "description": "Send Kite notifications and messages to a DingTalk group bot webhook",
+  "author": {
+    "name": "Lumenlan"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.lumenlan.kite": {
+      "protocol": "1.5",
+      "toolPrefix": "dingtalk",
+      "displayName": {
+        "zh": "钉钉群机器人",
+        "en": "DingTalk Group Bot"
+      },
+      "description": {
+        "zh": "向钉钉自定义群机器人发送事件提醒与消息",
+        "en": "Send event alerts and messages to a DingTalk custom group bot"
+      },
+      "category": "other",
+      "hosts": [
+        "oapi.dingtalk.com"
+      ],
+      "tools": {
+        "send_message": {
+          "server": "dingtalk",
+          "risk": "write",
+          "confirmWrite": true,
+          "label": {
+            "zh": "发送钉钉群消息",
+            "en": "Send DingTalk group message"
+          }
+        },
+        "test_webhook": {
+          "server": "dingtalk",
+          "risk": "write",
+          "confirmWrite": true,
+          "label": {
+            "zh": "测试钉钉机器人连接",
+            "en": "Test DingTalk bot webhook"
+          }
+        }
+      },
+      "notify": {
+        "sendTool": "send_message",
+        "testTool": "test_webhook",
+        "events": [
+          "authz_pending",
+          "delegation_done",
+          "delegation_failed",
+          "machine_offline"
+        ]
+      },
+      "connect": {
+        "site": {
+          "id": "dingtalk",
+          "name": {
+            "zh": "钉钉",
+            "en": "DingTalk"
+          }
+        },
+        "methods": [
+          {
+            "id": "webhook_signed",
+            "type": "secret",
+            "label": {
+              "zh": "Webhook 地址 + 加签密钥",
+              "en": "Webhook URL + signing secret"
+            },
+            "credentialType": "webhook_signed",
+            "fields": [
+              {
+                "key": "webhook_url",
+                "vaultField": "webhook_url",
+                "label": {
+                  "zh": "Webhook 地址",
+                  "en": "Webhook URL"
+                },
+                "secret": true
+              },
+              {
+                "key": "secret",
+                "vaultField": "secret",
+                "label": {
+                  "zh": "加签密钥",
+                  "en": "Signing secret"
+                },
+                "secret": true
+              }
+            ],
+            "delivery": {
+              "mode": "handoff"
+            }
+          },
+          {
+            "id": "webhook_plain",
+            "type": "secret",
+            "label": {
+              "zh": "仅 Webhook 地址",
+              "en": "Webhook URL only"
+            },
+            "credentialType": "webhook_url",
+            "fields": [
+              {
+                "key": "webhook_url",
+                "vaultField": "webhook_url",
+                "label": {
+                  "zh": "Webhook 地址",
+                  "en": "Webhook URL"
+                },
+                "secret": true
+              }
+            ],
+            "delivery": {
+              "mode": "handoff"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -154,15 +154,21 @@ func (a *App) custodyRefuses(ctx context.Context, manifest *addon.Manifest, meth
 	if a.mcpCredentialVault() == nil || manifest.Connect == nil {
 		return false
 	}
-	if method.CredentialType != "api_token" && method.CredentialType != "access_key" {
+	webhook := method.CredentialType == "webhook_url" || method.CredentialType == "webhook_signed"
+	if method.CredentialType != "api_token" && method.CredentialType != "access_key" && !webhook {
 		return true
 	}
 	custody := installedProvider[ext.OpsCredentialSupport](a.plugins, nil)
 	if custody == nil {
-		return false
+		// Old custody has no capability negotiation; a webhook key must never
+		// fall back to local storage or silently pretend to be supported.
+		return webhook
 	}
 	site, _ := manifest.ConnectSite()
 	taken, known := custody.TakesOpsCredential(ctx, site.ID, method.CredentialType)
+	if webhook {
+		return !known || !taken
+	}
 	return known && !taken
 }
 

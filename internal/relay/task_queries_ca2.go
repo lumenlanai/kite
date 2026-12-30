@@ -20,8 +20,11 @@ func (s *mysqlAgentTaskStore) listTasksPageCA2(ctx context.Context, owner string
 	filter := actionKindPredicate(q.Kind)
 	filtered := func(query string) string { return strings.Replace(query, " ORDER BY", filter+" ORDER BY", 1) }
 	switch {
-	case !q.Ended:
+	case !q.Ended && q.After == nil:
 		return s.scanTasksCA2(ctx, filtered(agentTasksOpenSQL), owner, false, owner, limit+1)
+	case !q.Ended:
+		at := time.UnixMicro(q.After.Key).UTC()
+		return s.scanTasksCA2(ctx, filtered(agentTasksOpenAfterSQL), owner, false, owner, at, at, q.After.ID, limit+1)
 	case q.After == nil:
 		return s.scanTasksCA2(ctx, filtered(agentTasksEndedSQL), owner, false, owner, limit+1)
 	default:
@@ -41,6 +44,7 @@ func (s *mysqlAgentTaskStore) listUnendedTasksCA2(ctx context.Context, afterID s
 const (
 	// 没结束的行动是少数：走 (owner, ended_at) 的「ended_at IS NULL」，再按建立时间排（行数少，文件排序可以接受）。
 	agentTasksOpenSQL       = `SELECT ` + agentTaskColumns + ` FROM agent_tasks WHERE owner=? AND deleted_at IS NULL AND ended_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?`
+	agentTasksOpenAfterSQL  = `SELECT ` + agentTaskColumns + ` FROM agent_tasks WHERE owner=? AND deleted_at IS NULL AND ended_at IS NULL AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`
 	agentTasksEndedSQL      = `SELECT ` + agentTaskColumns + ` FROM agent_tasks WHERE owner=? AND deleted_at IS NULL AND ended_at IS NOT NULL ORDER BY COALESCE(history_at, ended_at) DESC, id DESC LIMIT ?`
 	agentTasksEndedAfterSQL = `SELECT ` + agentTaskColumns + ` FROM agent_tasks WHERE owner=? AND deleted_at IS NULL AND ended_at IS NOT NULL AND (COALESCE(history_at, ended_at) < ? OR (COALESCE(history_at, ended_at) = ? AND id < ?)) ORDER BY COALESCE(history_at, ended_at) DESC, id DESC LIMIT ?`
 )

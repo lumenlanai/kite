@@ -53,7 +53,7 @@ func (a *App) opsCardLines(ctx context.Context, call opsCall, service mcpService
 	var about string
 	if definition.Subject != nil {
 		text, err := a.readOpsSubject(ctx, call, service, manifest, definition, arguments, active)
-		if code := opsFailureCode(err); code == "mcp_binding_expired" || code == "credential_rejected" {
+		if code := opsFailureCode(err); code == "mcp_binding_expired" || code == "mcp_credential_gone" || code == "credential_rejected" {
 			return nil, err
 		}
 		if shown := opsCardText(text, active.credential, opsSubjectRunes); shown != "" {

@@ -2,7 +2,7 @@ package sessiontools
 
 // RelayOptionalTool reports whether the relay can disable a static tool.
 func RelayOptionalTool(name string) bool {
-	if IsSSHServerTool(name) || CloudServerToolScope(name) != "" || IsContainer(name) || IsDesktop(name) {
+	if IsSSHServerTool(name) || CloudServerToolScope(name) != "" || IsContainer(name) || IsDesktop(name) || IsNotifyTool(name) {
 		return true
 	}
 	switch name {

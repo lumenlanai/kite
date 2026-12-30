@@ -11,6 +11,7 @@ import type { OpsRisk } from '../wire/events'
 import { AppApiError, type appsApi } from '../api/apps'
 import { isHostReservedQuery } from '../router/hostQuery'
 import type { FlowRunEvent } from '../wire/flows'
+import type { PluginFileHandler } from '../wire/plugins'
 
 export type BridgeStatus = 'ready' | 'left' | 'no_response'
 export type ConfirmOutcome = 'settled' | 'deferred'
@@ -40,6 +41,13 @@ interface BridgeOptions {
   tools: () => { name: string; description: string }[]
   /** 宿主画浮层确认卡，用户处理（或「稍后」）后返回。 */
   confirm: (decision: OpsNeedsConfirmation) => Promise<ConfirmOutcome>
+  /** 文件预览内联模式：只允许 UI 初始化、文件消息、外链与尺寸通知。 */
+  displayMode?: 'fullscreen' | 'inline'
+  /** 同一应用包声明的文件处理器，用于校验 kite/file.openLocal。 */
+  fileHandlers?: PluginFileHandler[]
+  onFileReady?: () => void
+  onFileFailed?: (code: string) => void
+  onOpenLocal?: (file: { view: string; name: string; mimeType?: string; buffer: ArrayBuffer }) => void | Promise<void>
   navigate: (path: string, query: Record<string, string>, replace: boolean) => void
   /** 退回应用里的上一处；没有上一处时换成给出的地址，不多出一条历史，也不离开应用。 */
   back: (path: string, query: Record<string, string>) => void
@@ -59,6 +67,8 @@ interface BridgeOptions {
 export interface AppBridge {
   /** 主题、语言、窗口尺寸、路由变化时再发一次 hostContext。 */
   pushContext: () => void
+  /** 经专属端口把文件交给视图（ArrayBuffer 零拷贝转移）。 */
+  loadFile: (file: { name: string; size: number; maxBytes: number; mimeType?: string; bytes: Uint8Array | ArrayBuffer }) => void
   /** 收尾：关端口、摘监听、丢挂起结果。 */
   dispose: () => void
 }
@@ -135,7 +145,11 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     o.onStatus(next)
   }
 
-  const post = (message: unknown) => { if (!closed) port?.postMessage(message) }
+  const post = (message: unknown, transfer?: Transferable[]) => {
+    if (closed || !port) return
+    if (transfer && transfer.length > 0) port.postMessage(message, transfer)
+    else port.postMessage(message)
+  }
   const reply = (id: number | string, result: unknown) => post({ jsonrpc: '2.0', id, result })
   const fail = (id: number | string, rpcCode: number, code: string, message: string, extra: Record<string, unknown> = {}) =>
     post({ jsonrpc: '2.0', id, error: { code: rpcCode, message, data: { code, ...extra } } })
@@ -146,13 +160,18 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
       theme: c.theme,
       locale: c.locale,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      displayMode: 'fullscreen',
-      availableDisplayModes: ['fullscreen'],
+      displayMode: o.displayMode ?? 'fullscreen',
+      availableDisplayModes: [o.displayMode ?? 'fullscreen'],
       platform: 'web',
       containerDimensions: c.size,
       styles: { variables: c.variables },
       ...(canSaveState && viewState !== undefined ? { viewState } : {}),
       'com.lumenlan.kite/route': c.route,
+      'com.lumenlan.kite/view': o.view,
+      ...(o.fileHandlers ? { 'com.lumenlan.kite/fileHandlers': o.fileHandlers.map((handler) => ({
+        view: handler.view, extensions: [...handler.extensions], maxBytes: handler.maxBytes,
+        ...(handler.extractTool ? { extractTool: handler.extractTool } : {}),
+      })) } : {}),
       ...(c.terminals ? { 'com.lumenlan.kite/terminals': c.terminals } : {}),
       ...(c.runs ? { runs: c.runs } : {}),
       ...(c.runsSync ? { runsSync: c.runsSync } : {}),
@@ -160,16 +179,20 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
   }
 
   async function initialize(id: number | string) {
+    const inline = o.displayMode === 'inline'
     let viewState: unknown = null
-    try {
-      viewState = (await o.api.getState(o.installId, o.view)).state ?? null
-      canSaveState = true
-    } catch {
-      // 读私有存储失败：不宣告 viewState 能力，免得应用覆盖它没看见的状态。
+    if (!inline) {
+      try {
+        viewState = (await o.api.getState(o.installId, o.view)).state ?? null
+        canSaveState = true
+      } catch {
+        // 读私有存储失败：不宣告 viewState 能力，免得应用覆盖它没看见的状态。
+      }
     }
     if (closed) return
-    const capabilities: Record<string, unknown> = { serverTools: {}, openLinks: {}, logging: {} }
-    if (canSaveState) capabilities.viewState = { maxBytes: 65536 }
+    const capabilities: Record<string, unknown> = inline
+      ? { openLinks: {}, logging: {} }
+      : { serverTools: {}, openLinks: {}, logging: {}, ...(canSaveState ? { viewState: { maxBytes: 65536 } } : {}) }
     reply(id, {
       protocolVersion: '2026-01-26',
       hostInfo: { name: 'kite', version: o.hostVersion },
@@ -184,8 +207,13 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (m?.jsonrpc !== '2.0' || m.method !== APP_RPC_METHODS.initialize || m.id === undefined) return
     initReceived = true
     const channel = new MessageChannel()
-    port = channel.port1
-    port.onmessage = (e: MessageEvent) => void onPortMessage(e.data as Rpc)
+    const boundPort = channel.port1
+    port = boundPort
+    boundPort.onmessage = (e: MessageEvent) => {
+      // 旧端口关闭后即使还有排队消息也不受理。
+      if (closed || port !== boundPort) return
+      void onPortMessage(e.data as Rpc)
+    }
     // 窗口上唯一一条消息：不带任何数据，只转移端口（目标只能写 "*"）。
     frame.contentWindow?.postMessage({ jsonrpc: '2.0', method: APP_RPC_METHODS.port }, '*', [channel.port2])
     timers.push(setTimeout(() => { if (!initialized) shut('no_response') }, o.handshakeTimeoutMs ?? 10_000))
@@ -208,8 +236,22 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (!initialized) return
     const id = m.id
     const params = m.params ?? {}
+    const inline = o.displayMode === 'inline'
     if (id === undefined) {
+      if (m.method === APP_RPC_METHODS.fileReady) { o.onFileReady?.(); return }
+      if (m.method === APP_RPC_METHODS.fileFailed) {
+        o.onFileFailed?.(typeof params.code === 'string' ? params.code : '')
+        return
+      }
+      if (inline && m.method !== APP_RPC_METHODS.initialized && m.method !== APP_RPC_METHODS.sizeChanged &&
+        m.method !== APP_RPC_METHODS.logMessage) return
       if (m.method === APP_RPC_METHODS.logMessage && import.meta.env.DEV) console.debug('[app]', params)
+      return
+    }
+    const inlineAllowed = m.method === APP_RPC_METHODS.openLink || m.method === APP_RPC_METHODS.fileReady ||
+      m.method === APP_RPC_METHODS.fileFailed
+    if (inline && !inlineAllowed) {
+      fail(id, APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
       return
     }
     try {
@@ -221,6 +263,12 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
         case APP_RPC_METHODS.navigate: o.navigate(...placeOf(params), params.replace === true); reply(id, {}); return
         case APP_RPC_METHODS.back: o.back(...placeOf(params.fallback)); reply(id, {}); return
         case APP_RPC_METHODS.hostOpen: reply(id, await hostOpen(params)); return
+        case APP_RPC_METHODS.fileReady: reply(id, {}); o.onFileReady?.(); return
+        case APP_RPC_METHODS.fileFailed:
+          reply(id, {})
+          o.onFileFailed?.(typeof params.code === 'string' ? params.code : '')
+          return
+        case APP_RPC_METHODS.fileOpenLocal: reply(id, await openLocal(params)); return
         default: fail(id, -32601, 'method_not_found', o.errorText('method_not_found'))
       }
     } catch (e) {
@@ -309,6 +357,30 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     return {}
   }
 
+  async function openLocal(params: Record<string, unknown>) {
+    // Only the application's main view may hand the host a local file, and
+    // only for a view the same package declares for this extension.
+    if (o.view !== 'main') throw new RpcFailure(APP_RPC_CODES.notAllowed, APP_ERROR_CODES.notAllowed, o.errorText(APP_ERROR_CODES.notAllowed))
+    const view = typeof params.view === 'string' ? params.view : ''
+    const name = typeof params.name === 'string' ? params.name : ''
+    const buffer = params.buffer
+    if (!view || !name || !(buffer instanceof ArrayBuffer) && Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]') throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    const arrayBuffer = buffer as ArrayBuffer
+    const base = name.split(/[\\/]/).pop() ?? ''
+    const dot = base.lastIndexOf('.')
+    const ext = dot > 0 ? base.slice(dot).toLowerCase() : ''
+    const handler = (o.fileHandlers ?? []).find((item) => item.view === view && ext !== '' && item.extensions.some((e) => e.toLowerCase() === ext))
+    if (!handler || view === o.view || !ext) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
+    const limit = Math.min(handler.maxBytes, 50 << 20)
+    if (arrayBuffer.byteLength > limit) throw new RpcFailure(-32602, APP_ERROR_CODES.stateTooLarge, o.errorText(APP_ERROR_CODES.stateTooLarge))
+    if (!o.onOpenLocal) throw new RpcFailure(APP_RPC_CODES.unavailable, APP_ERROR_CODES.unavailable, o.errorText(APP_ERROR_CODES.unavailable))
+    await o.onOpenLocal({
+      view, name, buffer: arrayBuffer,
+      ...(typeof params.mimeType === 'string' ? { mimeType: params.mimeType } : {}),
+    })
+    return {}
+  }
+
   /** 应用要去的地方：路径不干净、带了宿主保留的参数，都整次拒绝。 */
   function placeOf(to: unknown): [string, Record<string, string>] {
     const { path: raw, query: asked } = (to ?? {}) as Record<string, unknown>
@@ -343,6 +415,16 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     pushContext() {
       if (closed || !initialized) return
       post({ jsonrpc: '2.0', method: APP_RPC_METHODS.hostContextChanged, params: contextPayload() })
+    },
+    loadFile(file) {
+      if (closed || !port) return
+      const bytes = Object.prototype.toString.call(file.bytes) === '[object ArrayBuffer]' ? new Uint8Array(file.bytes as ArrayBuffer) : file.bytes as Uint8Array
+      // 精确切片后转移：视图拿到的是独立的一份，宿主保留原件随时重发。
+      const copy = bytes.slice().buffer
+      post({ jsonrpc: '2.0', method: APP_RPC_METHODS.fileLoad, params: {
+        name: file.name, size: file.size, maxBytes: file.maxBytes,
+        ...(file.mimeType ? { mimeType: file.mimeType } : {}), buffer: copy,
+      } }, [copy])
     },
     dispose() {
       frame.removeEventListener('load', onFrameLoad)

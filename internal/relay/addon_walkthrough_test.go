@@ -30,10 +30,21 @@ import (
 type walkthroughCredentialVault struct{ frameTestPlugin }
 
 func (walkthroughCredentialVault) UseMCPCredential(_ context.Context, member, ref, service string) ([]byte, error) {
-	if member != "user-alice" || ref != "fixture-ref" || service != addonServiceID(member, "walkthrough") {
+	if member != "user-alice" || ref != "keytail:mb_fixture" || service != addonServiceID(member, "walkthrough") {
 		return nil, ext.ErrMCPCredentialGone
 	}
 	return []byte(`{"v":2,"fields":{"token":"mosaic-vault-fixture"}}`), nil
+}
+
+func (walkthroughCredentialVault) VerifyOpsBinding(_ context.Context, _, _, id string, _ ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+	if id != "mb_fixture" {
+		return 0, ext.ErrMCPCredentialGone
+	}
+	return 0, nil
+}
+
+func (walkthroughCredentialVault) UnbindOps(context.Context, string, string, *ext.OpsServerKey) error {
+	return nil
 }
 
 // C24 drives the package lifecycle through the session's MCP tools.
@@ -98,9 +109,9 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 	app.sweepAddonPreparations(t.Context(), time.Now().Add(61*time.Minute))
 	mcpCheck.Equal(t, int32(0), requests.Load())
 	bind := "/v1/mcp/services/" + serviceID + "/binding/token"
-	badBind := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "c_prod"})
+	badBind := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "mb_other"})
 	mcpCheck.Contains(t, badBind.Body.String(), "mcp_credential_not_found")
-	bound := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "fixture-ref"})
+	bound := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "mb_fixture"})
 	mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String(), "fixture requests", requests.Load())
 	mcpCheck.True(t, requests.Load() > 0, "binding did not probe the mock upstream")
 	awaitAddonActive(t, app, id)
@@ -1005,7 +1016,7 @@ func testFlowWalkthrough(t *testing.T) {
 		"mcp.json": shipped["mcp.json"], "skills/peek/SKILL.md": []byte("# Peek\n")}
 	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>app</p>")}
 	for name, assets := range map[string]map[string][]byte{"release": shipped, "peek": peek} {
-		serveSignedAddonFixture(t, app, "official", "1.0.1", "", addonFixtureOptions{name: name, protocol: "1.4", views: views, assets: assets})
+		serveSignedAddonFixture(t, app, "official", "1.0.2", "", addonFixtureOptions{name: name, protocol: "1.4", views: views, assets: assets})
 		_, err := installByName(t, app, name, "walk-"+name)
 		mcpCheck.NoError(t, err)
 		awaitNamedAddon(t, app, "user-alice", name)
@@ -1252,7 +1263,7 @@ func testFlowWalkthrough(t *testing.T) {
 	mcpCheck.NotContains(t, appCall("release", sessiontools.SaveFlow, save), `"status":"done"`)
 	greedy := bytes.ReplaceAll(shipped["plugin.json"], []byte(`"release"`), []byte(`"greedy"`))
 	greedy = bytes.Replace(greedy, []byte(`"kite:kite_list_flows",`), []byte(`"kite:kite_list_flows","kite:kite_save_flow",`), 1)
-	serveSignedAddonFixture(t, app, "official", "1.0.1", "", addonFixtureOptions{name: "greedy", protocol: "1.4", views: views,
+	serveSignedAddonFixture(t, app, "official", "1.0.2", "", addonFixtureOptions{name: "greedy", protocol: "1.4", views: views,
 		assets: map[string][]byte{"plugin.json": greedy, "mcp.json": shipped["mcp.json"], "skills/greedy/SKILL.md": []byte("# Greedy\n")}})
 	_, err := installByName(t, app, "greedy", "walk-greedy")
 	mcpCheck.True(t, err != nil && strings.Contains(err.Error(), "plugin_app_uses_forbidden"), err)

@@ -10,6 +10,19 @@ export interface PluginRunOn {
   kind: 'remote' | 'cloud' | 'machine'
   machineId?: string
   machineName?: string
+  /** 处理文件的应用可以装在多台电脑上：指定几台，或全部（含以后接入的）。 */
+  machineIds?: string[]
+  allMachines?: boolean
+  /** 各台电脑的状态，只读。 */
+  targets?: PluginRunTarget[]
+}
+
+export interface PluginRunTarget {
+  machineId: string
+  machineName?: string
+  state: 'waiting' | 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
+  code?: string
+  pendingVersion?: string
 }
 
 export interface PluginTool {
@@ -24,6 +37,8 @@ export interface PluginPermissions {
   credentials?: PluginCredentials
   hosts: string[]
   runOptions: string[]
+  /** 处理文件的应用：可以装在多台电脑上。 */
+  multiMachine?: boolean
   /** 只有声明了连接账号的插件才有这两项。 */
   connectSite?: LocalText
   connect?: PluginConnectMethod[]
@@ -34,7 +49,7 @@ export interface PluginPermissions {
 
 /** 应用申请看的一样东西，以及本人的选择。 */
 export interface PluginAppPermission {
-  id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs'
+  id: 'conversations' | 'action_files' | 'ops_view' | 'ops_act' | 'flow_runs' | 'action_insights'
   name: LocalText
   detail: LocalText
   state: 'pending' | 'allowed' | 'denied'
@@ -80,6 +95,7 @@ export interface PluginDiff {
   removed: PluginTool[]
   changed: PluginRiskChange[]
   credentialsChanged: boolean
+  notifyChanged?: boolean
   hostsChanged: string[]
   serversChanged: boolean
   widens: boolean
@@ -94,6 +110,9 @@ export interface PluginDiff {
   permissionsRemoved?: LocalText[]
   /** 更新后会缺能力的应用（只算请求者自己能看到的）。 */
   affectedApps?: PluginAffectedApp[]
+  /** 新打开或提取的文件类型 / 不再打开或提取的。 */
+  fileHandlersAdded?: PluginFileHandler[]
+  fileHandlersRemoved?: PluginFileHandler[]
 }
 
 /** 卸载的结果；keptPlugins 是应用用到、仍然装着的插件。 */
@@ -163,6 +182,56 @@ export interface PluginApp {
   /** 清单里列出的、这个应用能打开的其它应用。 */
   canOpen?: string[]
   needsMachine?: string
+  /** 这个应用的视图能打开哪些类型的文件。 */
+  fileHandlers?: PluginFileHandler[]
+  /** 账号为这个应用选定的扩展名。 */
+  selectedExtensions?: string[]
+}
+
+export interface PluginFileHandler {
+  view: string
+  extensions: string[]
+  maxBytes: number
+  /** 清单里的局部名。 */
+  extractTool?: string
+}
+
+export type NotifyEvent = 'authz_pending' | 'delegation_done' | 'delegation_failed' | 'machine_offline'
+
+/** 插件能投递通知；工具名是清单里的局部名。 */
+export interface PluginNotify {
+  sendTool: string
+  testTool: string
+  events: NotifyEvent[]
+}
+
+/** 一个能投递通知的已装插件，以及本人的订阅。 */
+export interface NotifyChannelView {
+  installId: string
+  pluginName: string
+  title: LocalText
+  iconUrl?: string
+  pluginState: PluginView['state']
+  connected: boolean
+  connectionLabel?: LocalText
+  supportedEvents: NotifyEvent[]
+  enabled: boolean
+  events: NotifyEvent[]
+  lastDeliveredAt?: string
+  lastErrorCode?: string
+  lastErrorAt?: string
+  skippedTotal?: number
+  lastSkippedAt?: string
+  pendingMigration?: boolean
+  pendingMigrationReason?: string
+}
+
+/** GET /v1/notify/channels */
+export interface NotifyChannelList {
+  channels: NotifyChannelView[]
+  /** 没有带过来的旧渠道数。 */
+  skippedDuplicates: number
+  catalogHasNotify: boolean
 }
 
 export interface PluginView {
@@ -181,6 +250,7 @@ export interface PluginView {
   state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
   code?: string
   runOn: PluginRunOn
+  createdAtMs?: number
   /** 从哪台电脑的文件夹装的：文件只在那台电脑上。 */
   fromMachineId?: string
   serviceId?: string
@@ -203,6 +273,7 @@ export interface PluginView {
   retryable?: boolean
   autoRetryAt?: string
   app?: PluginApp
+  notify?: PluginNotify
   connection?: PluginConnection
   /** dependencies、appState 只在应用上有；usedBy 只在被应用用到的插件上有。 */
   dependencies?: PluginDependency[]
@@ -249,6 +320,8 @@ export interface PluginListing {
   source: PluginSource
   installId?: string
   app?: boolean
+  fileExtensions?: string[]
+  notifyEvents?: NotifyEvent[]
   dependencies?: PluginDependencyRef[]
 }
 

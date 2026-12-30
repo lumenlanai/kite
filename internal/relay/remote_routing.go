@@ -428,7 +428,7 @@ func (a *App) dispatchRemoteWrite(w remoteWriteReq) {
 			a.onAccessPendingCreated(owner, accessCommandRef(pending.ID))
 			// 外发扇出：除站内红点，再出站推到 owner 配的群机器人 webhook（异步、失败仅 warn，
 			// 不阻断本授权流程）。带上下文 + 深链回控制台过操作密码门批——不做群内一键批。
-			a.outbound.DispatchAuthzPending(owner, pending)
+			a.notifyChannels.DispatchAuthzPending(owner, pending)
 		}
 		// 真异步 park-等审批：**不再秒回 op_password_required 让 agent 当失败**——挂起本次请求、
 		// 限时等审批（发起 daemon 的 awaitRemoteResponse 继续阻塞）。批准→重跑本闸放行；拒绝→回 rejected 终态；

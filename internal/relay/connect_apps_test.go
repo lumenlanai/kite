@@ -149,7 +149,7 @@ func TestConnectAppRegistration(t *testing.T) {
 // Which custody key a connection uses, still answered after it was refused.
 func testConnectionCredential(t *testing.T) {
 	t.Helper()
-	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-lookup-fixture"}}
+	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "key-lookup-fixture"}, secret: `{"v":2,"fields":{"token":"vault-fixture-marker"}}`}
 	app, router, _ := setupMCP(t, keyLookupVault{vault})
 	options := signInFixture("vaultkey")
 	options.category = "" // an ops plugin would expect another credential shape
@@ -164,7 +164,7 @@ func testConnectionCredential(t *testing.T) {
 		return reply.Body.String()
 	}
 	get("alice", http.StatusNotFound) // nothing connected yet
-	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, path+"secret", gin.H{"methodId": "token", "credentialRef": "fixture-ref"})
+	reply := relaytestHTTP(router, "alice").Request(http.MethodPost, path+"secret", gin.H{"methodId": "token", "credentialRef": "mb_fixture"})
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	awaitAddonActive(t, app, plugin.InstallID)
 	mcpCheck.JSONEq(t, `{"credentialId":"cred-fixture","name":"Deploy key","needsAllow":false}`, get("alice", http.StatusOK))

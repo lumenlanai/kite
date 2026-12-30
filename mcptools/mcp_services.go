@@ -104,7 +104,7 @@ func mcpScopeChangeSchema() map[string]any {
 // MCPManagementSurfaceTools returns the service and Skill tools offered over HTTP MCP.
 func MCPManagementSurfaceTools() []Tool {
 	var tools []Tool
-	for _, tool := range MCPServiceTools() {
+	for _, tool := range append(MCPServiceTools(), NotifyTools()...) {
 		if IsMCPManagementSurface(tool.Name) {
 			tools = append(tools, tool)
 		}
@@ -117,7 +117,7 @@ func IsMCPManagementSurface(name string) bool {
 	case ReadSkill, GetMCPServiceChange, GetSkillChange, PreviewMCPServiceChange, PreviewSkillChange, CallMCPTool:
 		return true
 	default:
-		return IsOps(name) || IsPluginTool(name) || IsFlow(name)
+		return IsOps(name) || IsPluginTool(name) || IsFlow(name) || IsNotifyTool(name)
 	}
 }
 
@@ -127,10 +127,10 @@ func IsMCPServiceRead(name string) bool {
 		GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCredentials, GetOpsCall, TestOpsConnection, ListPluginCards:
 		return true
 	default:
-		return IsPluginTool(name) && !IsPluginChange(name) && name != SetAppData || IsFlow(name) && !IsFlowChange(name)
+		return IsPluginTool(name) && !IsPluginChange(name) && name != SetAppData || IsFlow(name) && !IsFlowChange(name) || name == ListNotifyChannels
 	}
 }
 
 func IsMCPServicePreview(name string) bool {
-	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == SetOpsPolicy || name == SetAppData || IsPluginChange(name) || IsFlowChange(name)
+	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == SetOpsPolicy || name == SetAppData || IsPluginChange(name) || IsFlowChange(name) || name == SetNotifySubscription
 }

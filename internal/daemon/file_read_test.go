@@ -1,27 +1,29 @@
 package daemon
 
 import (
-	"archive/zip"
 	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/daemon/daemontest/assertions"
-	"github.com/lumenlanai/kite/internal/officetext"
 	"github.com/lumenlanai/kite/wire"
 )
+
+// want 是断言：失败落在调用行（t.Helper），不为每条断言铺三行。
+var want = assertions.Want
 
 func TestHandleFileRead(t *testing.T) {
 	must := func(err error) {
 		t.Helper()
-		want(t, err == nil, "%v", err)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	root := t.TempDir()
 	var uploaded []byte
@@ -33,87 +35,66 @@ func TestHandleFileRead(t *testing.T) {
 	}))
 	defer server.Close()
 	link := &RelayLink{log: zap.NewNop(), http: server.Client()}
-	read := func(name string, office, extract bool, max int64) wire.FileReadResponse {
+	read := func(name string, max, raw int64) wire.FileReadResponse {
 		t.Helper()
 		puts, uploaded = 0, nil
-		return link.handleFileRead(wire.FileReadRequest{ReqID: "read", Root: root, RelPath: name, Mode: wire.FileModePresigned, Ref: "slot", PutURL: server.URL, OfficeKinds: office, Extract: extract, MaxBytes: max})
-	}
-	for _, name := range []string{"drawing.docx", "Tables.xlsx", "shapes.pptx"} {
-		data, err := os.ReadFile(filepath.Join("../officetext/testdata", name))
-		must(err)
-		must(os.WriteFile(filepath.Join(root, name), data, 0600))
-		t.Run(name, func(t *testing.T) {
-			got := read(name, true, false, 0)
-			kind, mime := wire.PreviewKindOf(name)
-			if got.Status != "ok" || got.Kind != kind || got.MimeType != mime || puts != 1 || !bytes.Equal(uploaded, data) {
-				t.Fatalf("Office read: %+v puts=%d bytes=%d", got, puts, len(uploaded))
-			}
-			got = read(name, false, false, 0)
-			if got.Status != "ok" || !got.Binary || got.Kind != "" || puts != 0 {
-				t.Fatalf("legacy: %+v puts=%d", got, puts)
-			}
-			got = read(name, true, false, int64(len(data)-1))
-			if got.Error != "file_transfer_too_large" || puts != 0 {
-				t.Fatalf("oversize: %+v puts=%d", got, puts)
-			}
-			got = read(name, true, true, 0)
-			text := string(uploaded)
-			if got.Status != "ok" || !got.Extracted || got.TextSize != int64(len(uploaded)) || got.Size != int64(len(data)) || puts != 1 || text == "" {
-				t.Fatalf("extract: %+v puts=%d", got, puts)
-			}
-			if name == "drawing.docx" && !strings.Contains(text, "МОНИТОРИНГ СМИ") {
-				t.Fatalf("docx body: %.200s", text)
-			}
-			if name == "Tables.xlsx" && (strings.Count(text, "## 工作表：") != 12 || !strings.Contains(text, "\t")) {
-				t.Fatalf("xlsx sheets: %.200s", text)
-			}
-			if name == "shapes.pptx" && (strings.Count(text, "## 第 ") != 6 || strings.Index(text, "## 第 1 页") >= strings.Index(text, "## 第 2 页")) {
-				t.Fatalf("slide order: %.200s", text)
-			}
-		})
-	}
-	if got := read("missing.txt", false, false, 0); got.Error != "file_not_found" || puts != 0 {
-		t.Fatalf("missing: %+v puts=%d", got, puts)
-	}
-	if got := read("../private.txt", false, false, 0); got.Error != "file_read_failed" || puts != 0 {
-		t.Fatalf("sandbox: %+v puts=%d", got, puts)
+		return link.handleFileRead(wire.FileReadRequest{ReqID: "read", Root: root, RelPath: name, Mode: wire.FileModePresigned, Ref: "slot", PutURL: server.URL, MaxBytes: max, RawMaxBytes: raw})
 	}
 	must(os.WriteFile(filepath.Join(root, "plain.txt"), []byte("文本原文\n"), 0600))
-	if got := read("plain.txt", true, true, 0); got.Status != "ok" || got.Extracted || string(uploaded) != "文本原文\n" || puts != 1 {
+	if got := read("plain.txt", 0, 0); got.Status != "ok" || got.Binary || string(uploaded) != "文本原文\n" || puts != 1 {
 		t.Fatalf("plain: %+v puts=%d", got, puts)
 	}
-	must(os.WriteFile(filepath.Join(root, "image.png"), []byte("image"), 0600))
-	if got := read("image.png", true, true, 0); got.Status != "ok" || got.Kind != "image" || puts != 0 {
-		t.Fatalf("unsupported: %+v puts=%d", got, puts)
+	must(os.WriteFile(filepath.Join(root, "blob.bin"), []byte("a\x00b"), 0600))
+	if got := read("blob.bin", 0, 0); got.Status != "ok" || !got.Binary || puts != 0 {
+		t.Fatalf("binary without raw: %+v puts=%d", got, puts)
 	}
-	for _, bomb := range []bool{false, true} {
-		var buf bytes.Buffer
-		z := zip.NewWriter(&buf)
-		w, err := z.Create("word/document.xml")
-		must(err)
-		if bomb {
-			chunk := bytes.Repeat([]byte(" "), 1<<20)
-			for range 51 {
-				if _, err = w.Write(chunk); err != nil {
-					t.Fatal(err)
-				}
-			}
-		} else {
-			if _, err = w.Write([]byte("<broken>")); err != nil {
-				t.Fatal(err)
-			}
-		}
-		must(z.Close())
-		must(os.WriteFile(filepath.Join(root, "invalid.docx"), buf.Bytes(), 0600))
-		result, _ := officetext.Extract(bytes.NewReader(buf.Bytes()), int64(buf.Len()), "docx")
-		if result.BytesRead > officetext.MaxTotalBytes {
-			t.Fatalf("decompression exceeded budget: %d", result.BytesRead)
-		}
-		if got := read("invalid.docx", true, true, 0); got.Error != "file_read_failed" || puts != 0 {
-			t.Fatalf("invalid bomb=%v: %+v puts=%d", bomb, got, puts)
-		}
+	if got := read("missing.txt", 0, 0); got.Error != wire.FileReadErrorNotFound || puts != 0 {
+		t.Fatalf("missing: %+v puts=%d", got, puts)
+	}
+	if got := read("../private.txt", 0, 0); got.Error != wire.FileReadErrorFailed || puts != 0 {
+		t.Fatalf("sandbox: %+v puts=%d", got, puts)
+	}
+	must(os.WriteFile(filepath.Join(root, "picture.png"), []byte("image"), 0600))
+	if got := read("picture.png", 0, 0); got.Status != "ok" || got.Kind != wire.FilePreviewKindImage || string(uploaded) != "image" || puts != 1 {
+		t.Fatalf("image: %+v puts=%d", got, puts)
 	}
 }
 
-// want 是断言：失败落在调用行（t.Helper），不为每条断言铺三行。
-var want = assertions.Want
+func TestHandleFileReadRawMaxBytes(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	var uploaded []byte
+	puts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		puts++
+		uploaded, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	link := &RelayLink{log: zap.NewNop(), http: server.Client()}
+	raw := []byte("PK\x03\x04\x00raw-bytes")
+	must(os.WriteFile(filepath.Join(root, "report.bin"), raw, 0600))
+	read := func(max, rawMax int64) wire.FileReadResponse {
+		t.Helper()
+		puts, uploaded = 0, nil
+		return link.handleFileRead(wire.FileReadRequest{ReqID: "read", Root: root, RelPath: "report.bin", Mode: wire.FileModePresigned, Ref: "slot", PutURL: server.URL, MaxBytes: max, RawMaxBytes: rawMax})
+	}
+	got := read(0, int64(len(raw)))
+	if got.Status != "ok" || got.Binary || got.Kind != "" || puts != 1 || !bytes.Equal(uploaded, raw) || got.Size != int64(len(raw)) || got.Digest == "" {
+		t.Fatalf("raw staging: %+v puts=%d bytes=%d", got, puts, len(uploaded))
+	}
+	if got := read(0, 0); got.Status != "ok" || !got.Binary || puts != 0 {
+		t.Fatalf("legacy binary shortcut: %+v puts=%d", got, puts)
+	}
+	if got := read(0, int64(len(raw)-1)); got.Status == "ok" || got.Error != "file_transfer_too_large" || puts != 0 {
+		t.Fatalf("raw over limit: %+v puts=%d", got, puts)
+	}
+	if got := read(int64(len(raw)-1), int64(len(raw))); got.Status == "ok" || got.Error != "file_transfer_too_large" || puts != 0 {
+		t.Fatalf("maxBytes cap: %+v puts=%d", got, puts)
+	}
+}

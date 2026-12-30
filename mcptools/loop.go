@@ -314,6 +314,7 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 	// 否则新会话里的智能体绑定行动时查不到项目与里程碑编号。
 	if !remote {
 		tools = append(tools, ProjectTools()...)
+		tools = append(tools, ActionInsightTools()...)
 	}
 	return append(tools, AgentKeyTools()...)
 }

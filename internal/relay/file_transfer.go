@@ -439,8 +439,14 @@ func (a *App) onFileReadRequest(actor string, cmd wire.FileReadRequest, auditCom
 	}
 	cmd.WorkspacePolicy = policy
 	limit := int64(wire.MaxAttachmentBytes)
-	if !cmd.Extract && (wire.IsMediaPreviewKind(fileReadPreviewKind(cmd.RelPath)) || cmd.SessionID != "") {
+	if wire.IsMediaPreviewKind(fileReadPreviewKind(cmd.RelPath)) || cmd.SessionID != "" {
 		limit = wire.MaxMediaPreviewBytes
+	}
+	if cmd.RawMaxBytes > int64(wire.MaxAttachmentBytes) {
+		cmd.RawMaxBytes = int64(wire.MaxAttachmentBytes)
+	}
+	if cmd.RawMaxBytes > 0 && cmd.RawMaxBytes <= limit {
+		limit = cmd.RawMaxBytes
 	}
 	if cmd.MaxBytes <= 0 || cmd.MaxBytes > limit {
 		cmd.MaxBytes = limit
@@ -456,9 +462,6 @@ func (a *App) onFileReadRequest(actor string, cmd wire.FileReadRequest, auditCom
 	putCT := fileXferDefaultContentType
 	if kind, mime := wire.MediaPreviewMIME(cmd.RelPath); kind != "" {
 		putCT = mime
-	}
-	if cmd.Extract {
-		putCT = "text/plain; charset=utf-8"
 	}
 	// 复用范围只由 relay 签发，网页带来的一律丢弃。归属一时查不到只影响复用、不影响预览本身：这一趟照常整份上传。
 	cmd.CacheScope, cmd.CacheTTLSeconds = "", 0
@@ -593,9 +596,6 @@ func (a *App) onFileReadResponse(machineID string, ev wire.FileReadResponse) {
 			// 这一趟签发了复用范围：与下载同一把尺（verifyTrackedTransfer）。交回上次那份时还得剩够看完的时间，
 			// 不够就让网页强制重传一次。
 			size := ev.Size
-			if ev.Extracted {
-				size = ev.TextSize
-			}
 			ev.CacheHit, code, retry = a.verifyTrackedTransfer(ctx, origin, origin.cacheScope, ev.Ref, ev.Digest, size, filePreviewMinRemaining)
 		case origin.transferRef != "" && ev.Ref != origin.transferRef:
 			// 没签发复用范围的一趟，只能交回它自己预铸的那个位。

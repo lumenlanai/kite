@@ -89,8 +89,8 @@ describe('气泡里的附件', () => {
     expect(watched.sort()).toEqual(['/ws/.kite-uploads/u1-季度报告.docx', '/ws/.kite-uploads/u3-素材.zip'])
   })
 
-  it('点不能预览的文件卡是下载、点能预览的是打开（压缩包下载；docx 打开）', async () => {
-    const zip = atts[2]!
+  it('点不能预览的文件卡是下载、点能预览的是打开（无扩展名下载；docx 打开）', async () => {
+    const zip = { ...atts[2]!, path: '/ws/.kite-uploads/u3-素材', name: '素材' }
     const { h } = hub({ [atts[0]!.path]: 'ok', [zip.path]: 'ok' })
     const w = mount(ChatUserBubble, { props: { entry: entry([zip, atts[0]!]) }, global: { plugins: [createPinia()], provide: { [fileProbeKey as symbol]: h } } })
     const mains = w.findAll('[data-testid="file-card-main"]')

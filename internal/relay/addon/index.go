@@ -41,6 +41,10 @@ type Release struct {
 	Source         string     `json:"source"`
 	ManifestSHA256 string     `json:"manifestSha256"`
 	Artifacts      []Artifact `json:"artifacts"`
+	// App is nil when the directory does not say, which is not the same as no.
+	App            *bool    `json:"app,omitempty"`
+	FileExtensions []string `json:"fileExtensions,omitempty"`
+	NotifyEvents   []string `json:"notifyEvents,omitempty"`
 }
 
 type Artifact struct {
@@ -102,7 +106,7 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 	}
 	var document struct {
 		Index
-		// compat: T-26, T-33, T-38. Cores up to 0.51 read only plugins, so releases
+		// compat: T-26, T-33, T-38, T-39. Cores up to 0.51 read only plugins, so releases
 		// they cannot install are listed here, keyed by protocol.
 		ProtocolReleases map[string][]Release `json:"protocolReleases"`
 	}

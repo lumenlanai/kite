@@ -5,6 +5,7 @@ import { onScopeDispose, shallowRef, type Ref } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import { opsApi } from '../api/ops'
+import { pluginsApi, type PluginView } from '../api/plugins'
 import { AppApiError, appsApi } from '../api/apps'
 import { flowsApi } from '../api/flows'
 import { readDoc } from '../api/actionDossier'
@@ -65,6 +66,66 @@ const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignor
   'app.permissions': { params: [], ignore: true },
   'app.open': { params: ['app', 'path', 'query'], strict: true },
 }))
+// 运维权限弹框用到的服务（多为没有界面的运维插件）不在应用缓存里：按 serviceId / installId 单条查询后放这里，
+// 与 appsStore 完全独立；同一项再打开时直接命中，不重复查，也不依赖应用列表拉过没有。
+// 缓存按当前账号隔离，换号/登出/策略变更或卸载时清空；在途结果若跨账号或已被清掉则绝不回写。
+const opsPlugins = new Map<string, PluginView>()
+const opsRequests = new Map<string, Promise<PluginView | undefined>>()
+let opsOwner = ''
+let opsGeneration = 0
+function currentOpsOwner(): string {
+  try { return useAuthStore().user?.id ?? '' } catch { return '' }
+}
+function syncOpsOwner(): string {
+  const owner = currentOpsOwner()
+  if (owner !== opsOwner) {
+    opsOwner = owner
+    opsGeneration++
+    opsPlugins.clear()
+    opsRequests.clear()
+  }
+  return owner
+}
+/** 清空独立运维插件缓存（换号、登出、策略变更、卸载时调用）。 */
+export function clearOpsPluginCache(): void {
+  opsOwner = currentOpsOwner()
+  opsGeneration++
+  opsPlugins.clear()
+  opsRequests.clear()
+}
+export function cachedOpsPlugin(id: string): PluginView | undefined {
+  syncOpsOwner()
+  return opsPlugins.get(id)
+}
+function rememberOpsPlugin(p: PluginView): PluginView {
+  syncOpsOwner()
+  opsPlugins.set(p.installId, p)
+  if (p.serviceId) opsPlugins.set(p.serviceId, p)
+  return p
+}
+/** fresh：不认缓存，向服务端重读（改权限之前）。 */
+export async function lookupOpsPlugin(id: string, fresh = false): Promise<PluginView | undefined> {
+  const owner = syncOpsOwner()
+  const hit = opsPlugins.get(id)
+  if (hit && !fresh) return hit
+  const key = `${owner}\u0000${id}`
+  const generation = opsGeneration
+  let request = opsRequests.get(key)
+  if (!request) {
+    request = pluginsApi.get(id).then(
+      (p) => {
+        if (currentOpsOwner() === owner && opsGeneration === generation) rememberOpsPlugin(p)
+        return p
+      },
+      () => undefined,
+    ).finally(() => { if (opsRequests.get(key) === request) opsRequests.delete(key) })
+    opsRequests.set(key, request)
+  }
+  const found = await request
+  if (currentOpsOwner() !== owner) return undefined
+  return found
+}
+
 const MAX_PREFILL = 20_000
 const MAX_OPEN_TEXT = 512
 const MAX_OPEN_QUERY = 8
@@ -137,22 +198,26 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     return show((done) => (kind === 'grant' ? { kind, runId, done } : { kind, run, done }))
   }
 
-  /** 改一个运维服务允许做什么。列表里没有这个服务就重读一次，还没有只提示用户。 */
+  /** 改一个运维服务允许做什么。先看独立轻缓存 / 已装应用，再按 serviceId 单条查询；都没有只提示用户。 */
   async function openPolicy(app: HostApp, serviceId: string): Promise<{ changed: boolean }> {
-    const find = () => apps.plugins?.find((p) => p.serviceId === serviceId && p.category === 'ops' && p.policy)
-    if (!find()) await apps.load(true)
-    const plugin = find()
+    let plugin = cachedOpsPlugin(serviceId) ?? apps.plugins?.find((p) => p.serviceId === serviceId && p.category === 'ops' && p.policy)
+    if (plugin) rememberOpsPlugin(plugin)
+    else plugin = await lookupOpsPlugin(serviceId)
     if (!still(app)) return { changed: false }
-    if (!plugin) { toast(t('apps.open.missing')); return { changed: false } }
+    if (!plugin || plugin.category !== 'ops' || !plugin.policy) { toast(t('apps.open.missing')); return { changed: false } }
     return show((done) => ({ kind: 'policy', installId: plugin.installId, done }))
   }
   /** 应用要做的事被这个服务的权限挡住了：说清是哪一项，并给「改权限」。 */
   function policyOff(serviceId: string, risk: OpsRisk) {
     const app = deps.app()
-    const plugin = apps.plugins?.find((p) => p.serviceId === serviceId)
-    if (!app || !plugin) return
-    const go = plugin.category === 'ops' ? { label: t('apps.policy.go'), run: () => void openPolicy(app, serviceId) } : undefined
-    toast(t('apps.policy.off', { name: lt(plugin.displayName), risk: t(RISK_KEY[risk] ?? RISK_KEY.unrated) }), 8000, 'error', go)
+    if (!app) return
+    const notify = (plugin: PluginView) => {
+      const go = plugin.category === 'ops' ? { label: t('apps.policy.go'), run: () => void openPolicy(app, serviceId) } : undefined
+      toast(t('apps.policy.off', { name: lt(plugin.displayName), risk: t(RISK_KEY[risk] ?? RISK_KEY.unrated) }), 8000, 'error', go)
+    }
+    const known = cachedOpsPlugin(serviceId) ?? apps.plugins?.find((p) => p.serviceId === serviceId)
+    if (known) { rememberOpsPlugin(known); notify(known); return }
+    void lookupOpsPlugin(serviceId).then((plugin) => { if (plugin && still(app)) notify(plugin) })
   }
 
   /** 应用请用户开的对话起来了：允许了查看对话才关联，而且只关联这一个。 */

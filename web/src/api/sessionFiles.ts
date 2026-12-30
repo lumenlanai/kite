@@ -37,8 +37,7 @@ async function sessionFilePreviewMeta(
   name: string,
 ): Promise<SessionFilePreviewMeta> {
   const token = await accessToken()
-  // office=1：网页认得 docx / xlsx / pptx，relay 才回这三种 kind。
-  const query = `ref=${encodeURIComponent(ref)}&name=${encodeURIComponent(name)}&office=1`
+  const query = `ref=${encodeURIComponent(ref)}&name=${encodeURIComponent(name)}`
   const response = await fetch(
     `${config.apiBase}/sessions/${encodeURIComponent(sessionId)}/files/preview?${query}`,
     { headers: { Authorization: `Bearer ${token}` } },

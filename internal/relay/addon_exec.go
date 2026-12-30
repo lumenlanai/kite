@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -188,7 +189,7 @@ func addonCallInterrupted(risk string) error {
 // addonInvokeDaemon sends a call to the plugin's computer. With invoke.Fetch
 // set, token is sealed into it for the computer to use.
 func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, binding mcpBinding, risk string, invoke wire.AddonInvoke,
-	credentials, token []byte) (json.RawMessage, bool, error) {
+	credentials, token []byte, onFileSize func(int64)) (json.RawMessage, bool, error) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
 	if !online || conn.addonHost == nil {
 		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
@@ -196,6 +197,10 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, bindi
 	// The ability is read from the connection the frame is about to go to.
 	if invoke.Fetch != nil && !conn.addonFetchCap {
 		return nil, false, addonProblem{Code: "connect_host_update_required"}
+	}
+	if invoke.File != nil && !conn.addonFileCap {
+		// compat: T-41 (scripts/guards/transitions.md)
+		return nil, false, addonProblem{Code: "host_outdated"}
 	}
 	seal := func(purpose string, plain []byte) (wire.AddonSealedCredentials, error) {
 		unavailable := addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
@@ -232,8 +237,15 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, bindi
 	reply := a.addonInvokes.add(key, install.ID, install.Version, invoke.PackageSha256)
 	defer a.addonInvokes.remove(key)
 	current, err := a.addons.getInstall(ctx, install.ID)
+	multi := err == nil && current.multiTarget()
+	onTarget := multi
+	if multi {
+		target, found, targetErr := a.addonTargetOn(ctx, install.ID, install.RunMachineID.String)
+		onTarget = targetErr == nil && found && target.State == "active" && target.Version == current.Version
+	}
 	if err != nil || current.Version != install.Version || current.RunKind != install.RunKind ||
-		current.RunMachineID != install.RunMachineID || !strings.EqualFold(installPackageSHA(current, conn.addonHost.Platform), invoke.PackageSha256) {
+		!multi && current.RunMachineID != install.RunMachineID || multi && !onTarget ||
+		!strings.EqualFold(installPackageSHA(current, conn.addonHost.Platform), invoke.PackageSha256) {
 		return nil, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
 	}
 	if err := a.addonInvocationState(ctx, current); err != nil {
@@ -253,7 +265,20 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, bindi
 		if !received {
 			return nil, false, addonCallInterrupted(risk)
 		}
-		if result.Code == "package_missing" {
+		if onFileSize != nil && result.FileSize > 0 {
+			onFileSize(result.FileSize)
+		}
+		if result.Code == "package_missing" && multi {
+			// Only that computer lost it.
+			machine := install.RunMachineID.String
+			if _, err := a.changeAddonTargets(ctx, install.ID, func(tx *sql.Tx, _ *addonInstall, _ []addonTarget) error {
+				_, err := tx.ExecContext(ctx, `UPDATE addon_install_targets SET state='failed', code='package_missing'
+					WHERE install_id=? AND machine_id=?`, install.ID, machine)
+				return err
+			}); err == nil {
+				go a.dispatchAddonTargets(a.backgroundParent(), install.ID, func(t addonTarget) bool { return t.MachineID == machine })
+			}
+		} else if result.Code == "package_missing" {
 			install.State, install.Code = "broken", mcpNullableString("package_missing")
 			if a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil) == nil {
 				a.notifyMCPChanged(ctx, []string{install.InstalledBy})

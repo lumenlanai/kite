@@ -621,6 +621,9 @@ func (s *mcpServer) tools() []mcpTool {
 		// 这台机器上的一个端口摆到公网上，那是人的决定。
 		tools = append(tools, askToShowTool())
 	}
+	for _, tool := range sessiontools.NotifyTools() {
+		tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
+	}
 	return append(tools, []mcpTool{
 		{
 			Name:        toolListActions,
@@ -1395,7 +1398,7 @@ var localDescriptionNames = sync.OnceValue(func() []string {
 		localLoopTools(), sessiontools.RestartTools(), sessiontools.MachineUpdateTools(),
 		sessiontools.AgentInstallTools(), sessiontools.AdminRunTools(), sessiontools.MachineEnrollTools(),
 		sessiontools.CustomAgentTools(), sessiontools.SecretTools(false), sessiontools.ReleaseTools(),
-		sessiontools.GroupTools(), sessiontools.PlanTools(), sessiontools.BotTools(),
+		sessiontools.GroupTools(), sessiontools.PlanTools(), sessiontools.BotTools(), sessiontools.NotifyTools(),
 	} {
 		for _, tool := range defs {
 			names = append(names, tool.Name)
@@ -1566,7 +1569,7 @@ func (s *mcpServer) serviceToolsForHubAsTools(ctx context.Context) []mcpTool {
 func (s *mcpServer) botProfileTools() []mcpTool {
 	pool := append(s.tools(), s.plugins.memoryTools(memoryLayerTools())...)
 	definitions := [][]sessiontools.Tool{
-		sessiontools.AgentTools(), sessiontools.DossierTools(), sessiontools.GroupTools(), sessiontools.BotTools(), {sessiontools.BotPostTool()},
+		sessiontools.AgentTools(), sessiontools.DossierTools(), sessiontools.GroupTools(), sessiontools.BotTools(), sessiontools.NotifyTools(), {sessiontools.BotPostTool()},
 	}
 	for _, tools := range definitions {
 		for _, tool := range tools {

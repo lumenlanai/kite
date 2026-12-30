@@ -29,6 +29,10 @@ const MaxTimeoutSec = 45
 const MaxIconBytes = 256 << 10
 const MaxViewBytes = 2 << 20
 
+// MaxFileHandlerBytes is the largest file an app may take from the core, and
+// what a handler takes when it states no limit of its own.
+const MaxFileHandlerBytes = 50 << 20
+
 var (
 	ErrProtocolUnsupported  = errors.New("plugin_protocol_unsupported")
 	ErrRequiresUnsupported  = errors.New("plugin_requires_unsupported")
@@ -45,6 +49,7 @@ var (
 	headerPattern           = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 	iconStyleURL            = regexp.MustCompile(`(?i)url\s*\(\s*['"]?#`)
 	viewTagPattern          = regexp.MustCompile(`(?is)<[a-z][^>]*>`)
+	extensionPattern        = regexp.MustCompile(`^\.[a-z0-9]{1,12}$`)
 	viewExternalAttrPattern = regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 )
 
@@ -207,6 +212,15 @@ type Extension struct {
 	Description  LocalText          `json:"blurb,omitzero"`
 	Dependencies []Dependency       `json:"dependencies,omitempty"`
 	Forwards     map[string]Forward `json:"forwards,omitempty"` // by server name
+	// Protocol 1.5.
+	Notify *NotifyChannel `json:"notify,omitempty"`
+}
+
+// NotifyChannel says the plugin can deliver the core's notifications.
+type NotifyChannel struct {
+	SendTool string   `json:"sendTool"`
+	TestTool string   `json:"testTool,omitempty"` // SendTool when not named
+	Events   []string `json:"events"`
 }
 
 // Dependency names another plugin whose tools this plugin's app uses.
@@ -237,6 +251,34 @@ type App struct {
 	// Protocol 1.3: what the app asks the person to let it see. It states no
 	// reason of its own.
 	Permissions []string `json:"permissions,omitempty"`
+	// Protocol 1.5: the file types the app's views open.
+	FileHandlers []AppFileHandler `json:"fileHandlers,omitempty"`
+}
+
+// AppFileHandler names the view that opens files with these extensions, and
+// optionally the tool that reads their text for an agent.
+type AppFileHandler struct {
+	View        string   `json:"view"`
+	Extensions  []string `json:"extensions"`
+	MaxBytes    int64    `json:"maxBytes"`
+	ExtractTool string   `json:"extractTool,omitempty"`
+}
+
+// UnmarshalJSON fills the default limit only where maxBytes is left out, so
+// that a written 0 or null stays invalid.
+func (h *AppFileHandler) UnmarshalJSON(data []byte) error {
+	type plain AppFileHandler
+	limit := int64(MaxFileHandlerBytes)
+	out := struct {
+		plain
+		MaxBytes *int64 `json:"maxBytes"`
+	}{MaxBytes: &limit}
+	err := json.Unmarshal(data, &out)
+	*h = AppFileHandler(out.plain)
+	if out.MaxBytes != nil {
+		h.MaxBytes = *out.MaxBytes
+	}
+	return err
 }
 
 type AppView struct {
@@ -468,6 +510,16 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	if !pluginUnique || json.Unmarshal(pluginJSON, &p) != nil {
 		return nil, &InputError{Field: "plugin.json"}
 	}
+	// A later protocol may shape any key differently, so say it is unsupported
+	// before reading the rest.
+	var head struct {
+		Protocol string `json:"protocol"`
+	}
+	if json.Unmarshal(p.Extensions[extensionName], &head) == nil && protocolPattern.MatchString(head.Protocol) {
+		if _, supported := protocolMinor(head.Protocol); !supported {
+			return nil, ErrProtocolUnsupported
+		}
+	}
 	var m Manifest
 	m.Name, m.Version, m.Description = p.Name, p.Version, p.Description
 	extension := ignoreUnknownKeys(p.Extensions[extensionName])
@@ -544,7 +596,7 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 
 // ignoreUnknownKeys drops the keys a plugin.json of this protocol does not
 // have, so they stay unread: "blurb", which only stored manifests use, and,
-// before 1.3, the keys that protocol added.
+// before 1.3 and 1.5, the keys those protocols added.
 func ignoreUnknownKeys(extension json.RawMessage) json.RawMessage {
 	var head struct {
 		Protocol string `json:"protocol"`
@@ -570,6 +622,14 @@ func ignoreUnknownKeys(extension json.RawMessage) json.RawMessage {
 		}
 	}
 	drop(raw, "blurb")
+	if supported && minor < 5 {
+		drop(raw, "notify")
+		for key, value := range raw {
+			if strings.EqualFold(key, "app") {
+				drop(value, "fileHandlers")
+			}
+		}
+	}
 	if supported && minor < 3 {
 		drop(raw, "description", "dependencies", "forwards")
 		for key, value := range raw {
@@ -637,7 +697,7 @@ func protocolMinor(protocol string) (uint64, bool) {
 		return 0, false
 	}
 	minor, err := strconv.ParseUint(v[2], 10, 64)
-	return minor, err == nil && minor <= 4
+	return minor, err == nil && minor <= 5
 }
 
 // Validate checks the manifest and fills defaults, including remote hosts.
@@ -657,6 +717,14 @@ func (m *Manifest) Validate() error {
 	minor, supported := protocolMinor(m.Protocol)
 	if !supported {
 		return ErrProtocolUnsupported
+	}
+	// Parse leaves these unread before 1.5; a manifest built otherwise may not
+	// carry them either.
+	if minor < 5 && m.Notify != nil {
+		return &InputError{Field: "notify"}
+	}
+	if minor < 5 && m.App != nil && len(m.App.FileHandlers) > 0 {
+		return &InputError{Field: "app.fileHandlers"}
 	}
 	if minor >= 3 {
 		if !guideText(m.Extension.Description, maxBlurbRunes) {
@@ -713,6 +781,9 @@ func (m *Manifest) Validate() error {
 		return ErrRequiresUnsupported
 	}
 	if err := m.validateApp(minor); err != nil {
+		return err
+	}
+	if err := m.validateNotify(); err != nil {
 		return err
 	}
 	if minor < 3 {
@@ -925,12 +996,14 @@ func (m *Manifest) validateApp(minor uint64) error {
 	if app.Nav.Default != "shown" && app.Nav.Default != "hidden" {
 		return &InputError{Field: "app.nav"}
 	}
-	// An app with dependencies uses their tools, and one with permissions gets
-	// the tools they open, so either may have none of its own.
-	if len(app.Uses) < 1 && (minor < 3 || len(m.Dependencies)+len(app.Permissions) == 0) || len(app.Uses) > 64 {
+	// An app with dependencies uses their tools, one with permissions gets the
+	// tools they open, and one that opens files may only show them, so each may
+	// have none of its own.
+	ownToolsOptional := minor >= 3 && len(m.Dependencies)+len(app.Permissions) > 0 || minor >= 5 && len(app.FileHandlers) > 0
+	if len(app.Uses) < 1 && !ownToolsOptional || len(app.Uses) > 64 {
 		return &InputError{Field: "app.uses"}
 	}
-	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, 5, func(id string) bool { return appPermissionKnown(id, minor) }) ||
+	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, 6, func(id string) bool { return appPermissionKnown(id, minor) }) ||
 		// Changing a service starts from seeing it.
 		slices.Contains(app.Permissions, "ops_act") && !slices.Contains(app.Permissions, "ops_view") {
 		return &InputError{Field: "app.permissions"}
@@ -958,6 +1031,71 @@ func (m *Manifest) validateApp(minor uint64) error {
 			}
 		}
 	}
+	return m.validateFileHandlers(names)
+}
+
+func (m *Manifest) validateFileHandlers(views map[string]bool) error {
+	handlers := m.App.FileHandlers
+	if handlers == nil {
+		return nil
+	}
+	if len(handlers) < 1 || len(handlers) > 16 {
+		return &InputError{Field: "app.fileHandlers"}
+	}
+	// One extension opens in one view of the app.
+	taken := make(map[string]bool)
+	for i, h := range handlers {
+		field := fmt.Sprintf("app.fileHandlers.%d.", i)
+		free := func(extension string) bool {
+			ok := extensionPattern.MatchString(extension) && !taken[extension]
+			taken[extension] = true
+			return ok
+		}
+		switch {
+		case !views[h.View]:
+			return &InputError{Field: field + "view"}
+		case len(h.Extensions) < 1 || !distinct(h.Extensions, 16, free):
+			return &InputError{Field: field + "extensions"}
+		case h.MaxBytes < 1 || h.MaxBytes > MaxFileHandlerBytes:
+			return &InputError{Field: field + "maxBytes"}
+		// The core calls it by itself, so it may only read. A declared tool is
+		// bound to a server, so this also asks for a backend.
+		case h.ExtractTool != "" && m.Tools[h.ExtractTool].Risk != "read":
+			return &InputError{Field: field + "extractTool"}
+		}
+	}
+	return nil
+}
+
+func (m *Manifest) validateNotify() error {
+	n := m.Notify
+	if n == nil {
+		return nil
+	}
+	if n.TestTool == "" {
+		n.TestTool = n.SendTool
+	}
+	// Both send something out, so both declare a write that is asked about.
+	sends := func(name string) bool {
+		t := m.Tools[name]
+		return t.Risk == "write" && t.ConfirmWrite
+	}
+	if !sends(n.SendTool) {
+		return &InputError{Field: "notify.sendTool"}
+	}
+	if !sends(n.TestTool) {
+		return &InputError{Field: "notify.testTool"}
+	}
+	known := func(event string) bool {
+		switch event {
+		case "authz_pending", "delegation_done", "delegation_failed", "machine_offline":
+			return true
+		}
+		return false
+	}
+	if len(n.Events) < 1 || !distinct(n.Events, 8, known) {
+		return &InputError{Field: "notify.events"}
+	}
 	return nil
 }
 
@@ -969,6 +1107,8 @@ func appPermissionKnown(id string, minor uint64) bool {
 		return true
 	case "ops_view", "ops_act", "flow_runs":
 		return minor >= 4
+	case "action_insights":
+		return minor >= 5
 	}
 	return false
 }

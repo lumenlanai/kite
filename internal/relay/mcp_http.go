@@ -152,7 +152,7 @@ func mcpWebStatus(code string) int {
 	case "mcp_input_invalid", "mcp_trust_cert_private_key", "mcp_binding_invalid", "mcp_credential_not_found":
 		return http.StatusBadRequest
 	case "mcp_name_taken", "skill_name_taken", "mcp_service_disabled", "mcp_access_revoked", "mcp_catalog_needs_binding",
-		"mcp_binding_required", "mcp_binding_expired", "decision_stale", "mcp_limits_stale", "mcp_service_limit", "mcp_machine_unavailable",
+		"mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone", "decision_stale", "mcp_limits_stale", "mcp_service_limit", "mcp_machine_unavailable",
 		"plugin_disabled", "machine_offline", "machine_outdated":
 		return http.StatusConflict
 	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_endpoint_not_mcp", "mcp_auth_url_invalid", "mcp_machine_egress_denied",
@@ -172,7 +172,8 @@ func mcpWebStatus(code string) int {
 	case "connect_app_required", "connect_app_in_use", "connect_use_vault", "connect_host_update_required",
 		"connect_outcome_unknown", "vault_item_in_use", "vault_managed_elsewhere", "conflict":
 		return http.StatusConflict
-	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive":
+	case "connect_method_unavailable", "connect_scope_short", "connect_credential_rejected", "mcp_catalog_sensitive",
+		"webhook_invalid_host":
 		return http.StatusUnprocessableEntity
 	case "connect_app_forbidden", "connect_issuer_mismatch":
 		return http.StatusForbidden
@@ -1267,7 +1268,7 @@ func (a *App) refreshServiceCatalog(ctx context.Context, s mcpService, actor str
 	if s.AddonInstallID != "" {
 		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
 	}
-	credential, b, err := a.credentialFor(withMCPEgressActor(ctx, actor, "oauth"), s, actor, 0)
+	credential, b, err := a.credentialFor(a.opsCredentialContext(withMCPEgressActor(ctx, actor, "oauth"), s, newOpsID(time.Now())), s, actor, 0)
 	if err != nil {
 		var code mcpError
 		if errors.As(err, &code) && (code.code == "mcp_binding_required" || code.code == "mcp_binding_expired") {

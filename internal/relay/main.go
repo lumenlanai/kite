@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -36,6 +38,7 @@ type Relay struct {
 	handler        http.Handler
 	checkpointDone <-chan struct{}
 	closers        []func()
+	drainFailed    atomic.Bool
 }
 
 // New 装配中继：插件配置、持久层、App、回填、后台任务与路由。函数体搬自 main 原来的同一段，
@@ -53,7 +56,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	assembled := false
 	defer func() {
 		if !assembled {
-			r.Close()
+			_ = r.Close()
 		}
 	}()
 
@@ -155,11 +158,10 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 			Memories:           NewMysqlMemoryRepo(pg),            // 上下文记忆与记忆设置（可关闭，默认关）
 			ActionImages:       NewMysqlActionImageRepo(pg),       // 新建行动时贴的截图，跟着行动走
 
-			DB:               pg,
-			SecretBox:        box,                                // 与 mysqlAuthn/mysqlShareRepo 共享同一把钥
-			CrossAuthz:       newMysqlCrossMachineAuthz(pg, log), // 跨机四粒度授权 ②③ 落库（重启不丢）；④/①/一次性 grant 内存
-			OutboundChannels: NewMysqlOutboundStore(pg, box),     // 通知外发渠道配置落库（webhook URL/secret 加密）
-			Delegations:      NewMysqlDelegatedTaskStore(pg),     // 委派任务一等对象落库
+			DB:          pg,
+			SecretBox:   box,                                // 与 mysqlAuthn/mysqlShareRepo 共享同一把钥
+			CrossAuthz:  newMysqlCrossMachineAuthz(pg, log), // 跨机四粒度授权 ②③ 落库（重启不丢）；④/①/一次性 grant 内存
+			Delegations: NewMysqlDelegatedTaskStore(pg),     // 委派任务一等对象落库
 		}
 		log.Info("kite-relay 持久层已接入（MySQL，会话/审计/token/机群/审批落库，重启不丢）")
 		if box != nil {
@@ -217,9 +219,10 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	// Migrating operations connections runs beside startup: it never holds the
 	// listener back, and rows it does not finish go to the background retry.
 	go app.backfillOpsAddons(ctx)
+	go app.backfillNotifyAddons(ctx)
 	go app.sweepConnectOrphans(ctx)
-	if err := app.groupObjects.probe(ctx); err != nil {
-		return nil, fmt.Errorf("object storage probe: %w", err)
+	if err := app.probeObjectStorageAtStartup(ctx, log); err != nil {
+		return nil, err
 	}
 	r.app, r.log = app, log
 
@@ -291,6 +294,11 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	if closePG != nil {
 		r.onClose(closePG)
 	}
+	// Closers run last first: the child runner stops after deliveries drain.
+	runnerLife, stopRunner := context.WithCancel(context.WithoutCancel(ctx))
+	app.runnerLife = runnerLife
+	r.onClose(stopRunner)
+	r.onClose(func() { r.drainNotifications(app.notifyChannels, log, 10*time.Second) })
 	r.onClose(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -393,6 +401,10 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	r.checkpointDone = checkpointDone
 	app.startLoops(ctx, loopPhase("main.runDecisionSweeper"))
 	app.startLoops(ctx, loopPhase("main.sweepOpsCalls"))
+	// Before requests are served: plugins on several computers read their rows.
+	repairCtx, repairDone := context.WithTimeout(ctx, 30*time.Second)
+	app.startAddonTargets(repairCtx)
+	repairDone()
 	app.startLoops(ctx, loopPhase("main.runAddonIndex"))
 	// daemon P0 终态可靠收件箱：只在 MySQL durable 实现下处理；内存 fallback 不宣告
 	// ACK 能力也不启动 worker，避免 relay 重启后丢掉已 ACK 的事件。
@@ -522,11 +534,35 @@ func (r *Relay) Handler() http.Handler { return r.handler }
 func (r *Relay) Host() ext.Host { return r.app }
 
 // Close 按与装配相反的顺序收尾（停后台任务、落缓存、关连接）；只跑一次。
-func (r *Relay) Close() {
+// 通知没有发完时，全部收尾做完后返回错误。
+func (r *Relay) Close() error {
 	for i := len(r.closers) - 1; i >= 0; i-- {
 		r.closers[i]()
 	}
 	r.closers = nil
+	if r.drainFailed.Load() {
+		return errNotifyDrainIncomplete
+	}
+	return nil
+}
+
+var errNotifyDrainIncomplete = errors.New("notification deliveries did not finish before shutdown")
+
+// drainNotifications stops the dispatcher and records whether every accepted
+// delivery finished.
+func (r *Relay) drainNotifications(d *notifyPluginDispatcher, log *zap.Logger, wait time.Duration) {
+	if d == nil {
+		return
+	}
+	d.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := d.Drain(ctx); err != nil {
+		r.drainFailed.Store(true)
+		log.Warn("kite-relay: notify_drain_status=timeout inFlight="+strconv.Itoa(d.InFlight()), zap.Error(err))
+		return
+	}
+	log.Info("kite-relay: notify_drain_status=ok inFlight=0")
 }
 
 func (r *Relay) onClose(fn func()) { r.closers = append(r.closers, fn) }
@@ -632,7 +668,7 @@ func (a *App) sweepStaleAndReap() {
 			case machineOfflineDeferred:
 				a.registry.releaseOfflineNotifyClaim(m.ID, m.OfflineSince)
 			case machineOfflineCreated:
-				a.outbound.DispatchMachineOffline(owner, m.ID, label)
+				a.notifyChannels.DispatchMachineOffline(owner, m.ID, label)
 			}
 		}
 	}

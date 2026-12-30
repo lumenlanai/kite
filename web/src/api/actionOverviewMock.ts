@@ -116,7 +116,7 @@ function userTodos(l: L, scene: string): ActionTodo[] {
     base[0].replies = [{ id: 'r0', text: pick(l, ['先单独发。', 'Ship it on its own.']), byKind: 'credential', delivery: 'queued', createdAt: ago(5) }]
     return base
   }
-  if (scene === 'two' || scene === '' || scene.startsWith('office')) return base
+  if (scene === 'two' || scene === '' || scene.startsWith('workspace')) return base
   if (scene === 'done') return [base[1]]
   if (scene === 'zero') return []
   return [

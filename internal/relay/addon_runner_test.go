@@ -56,7 +56,7 @@ func TestRunnerRefusesThirdParty(t *testing.T) {
 	}
 	health := serve(http.MethodGet, "/healthz", "")
 	mcpCheck.Equal(t, http.StatusNoContent, health.Code)
-	mcpCheck.Equal(t, "fetch.v1", health.Header().Get("X-Kite-Runner-Caps"))
+	mcpCheck.Equal(t, "fetch.v1,file.v1", health.Header().Get("X-Kite-Runner-Caps"))
 	// A call whose budget is shorter than its timeout is answered without preparing or running.
 	digest := strings.Repeat("ab", 32)
 	reply := serve(http.MethodPost, "/v1/run", `{"source":"official","prepare":{"signed":true,"installId":"ad_fixture","prepareId":"p1",

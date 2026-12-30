@@ -81,7 +81,8 @@ func TestAppPermissions(t *testing.T) {
 		}
 	}
 	mcpCheck.Equal(t, map[string][]string{"conversations": {"kite_get_linked_work", "kite_read_conversation"},
-		"action_files": {"kite_list_action_files"}, "flow_runs": nil}, opened)
+		"action_files": {"kite_list_action_files"}, "action_insights": {"kite_list_action_insights", "kite_find_action", "kite_get_action_retro_facts",
+			"kite_get_usage_report", "kite_read_action_doc", "kite_list_action_files", "kite_list_action_log"}, "flow_runs": nil}, opened)
 
 	publish := func(source, name, version, permissions string) {
 		serveSignedAddonFixture(t, app, source, version, `,"description":{"en":"Peek","zh":"看看"}`,

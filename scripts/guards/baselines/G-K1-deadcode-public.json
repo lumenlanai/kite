@@ -43,7 +43,6 @@
     "mcptools/text_overlay.go::NewTextOverlay",
     "mcptools/text_overlay.go::ecoMatches",
     "notify/rules.go::WithTarget",
-    "notify/webhook.go::OutboundProvider.Valid",
     "wire/action_scope.go::CriticalActionScope",
     "wire/app_runs.go::CreatorPhaseValid",
     "wire/binary.go::BinaryFrameType",

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/wire"
@@ -257,6 +259,11 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 		return
 	}
 	if reconcile && time.Since(ask.CreatedAt) >= groupAskTimeout && ask.State == "created" {
+		// 超时结案前先对账同编号 waiting 暂存项；清理失败保持 created 等下一轮重试。
+		if err := a.removeGroupStagedAsk(ctx, ask); err != nil {
+			a.log.Warn("group: 清理超时旧暂存项失败，稍后重试", zap.String("ask", ask.ID), zap.Error(err))
+			return
+		}
 		a.groupCloseAsk(ctx, g, ask, "failed", "timeout", nil)
 		return
 	}

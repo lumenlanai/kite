@@ -19,7 +19,6 @@ import (
 
 // PreviewKindOf 按文件名后缀判富预览类型（未知回空 → 调用方走纯文本 / 代码 / 二进制路径）。
 // svg 归图片：网页当 <img> 加载渲染、不作为脚本执行。
-// Office 类型由调用方按 FileReadRequest.OfficeKinds / office=1 决定是否启用。
 func PreviewKindOf(name string) (kind, mime string) {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".png":
@@ -40,22 +39,11 @@ func PreviewKindOf(name string) (kind, mime string) {
 		return FilePreviewKindPDF, "application/pdf"
 	case ".html", ".htm":
 		return FilePreviewKindHTML, "text/html"
-	case ".docx":
-		return FilePreviewKindDocx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-	case ".xlsx":
-		return FilePreviewKindXlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-	case ".pptx":
-		return FilePreviewKindPptx, "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 	default:
 		// 媒体判定与 MIME 走同一份共享表：relay 要按它铸预签名 PUT 的 Content-Type，
 		// 两边差一个字就是 403，所以那张表只能有一份。
 		return MediaPreviewMIME(name)
 	}
-}
-
-// IsOfficePreviewKind identifies the formats gated by OfficeKinds for old clients.
-func IsOfficePreviewKind(kind string) bool {
-	return kind == FilePreviewKindDocx || kind == FilePreviewKindXlsx || kind == FilePreviewKindPptx
 }
 
 // GuessLang 按文件名后缀猜 highlight.js 语言标识（未知回空 → 网页回落纯文本）。
@@ -118,6 +106,3 @@ func GuessLang(name string) string {
 		return ""
 	}
 }
-
-// CapFileReadExtract opts into machine-side Office text extraction.
-const CapFileReadExtract = "file_read_extract"

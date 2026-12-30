@@ -376,6 +376,20 @@ func (a *App) createVaultItem(ctx context.Context, actor string, in vaultItemInp
 	if i < 0 {
 		return item, mcpFailure("mcp_input_invalid", "typeKey")
 	}
+	keys := make([]string, 0, len(in.Fields))
+	for key := range in.Fields {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	values := make(map[string][]byte, len(in.Fields))
+	for key, value := range in.Fields {
+		values[key] = []byte(value)
+	}
+	err = a.validateNotifyVaultFields(ctx, actor, types[i].Key, keys, values)
+	clearFields(values)
+	if err != nil {
+		return item, err
+	}
 	staged, fields, err := a.stageSecret(ctx, actor, types[i], connectInput{Name: in.Name, Fields: in.Fields, ExpiresOn: in.ExpiresOn})
 	if err != nil {
 		return item, err
@@ -507,6 +521,18 @@ func (a *App) replaceVaultItem(ctx context.Context, actor, id string, in vaultIt
 		return item, err
 	}
 	using := holdersOf(holders, id)
+	for _, h := range using {
+		if h.target.manifest != nil && h.target.manifest.Notify != nil {
+			if err := validateNotifySecretFields(h.target.manifest, fields); err != nil {
+				return item, err
+			}
+		}
+	}
+	if len(using) == 0 {
+		if err := a.validateNotifyVaultFields(ctx, actor, row.TypeKey, labels.keys(), fields); err != nil {
+			return item, err
+		}
+	}
 	account := ""
 	if target := a.replacementChecker(ctx, using); target != nil {
 		credential, err := fieldCredential(fields, target.method.ID)

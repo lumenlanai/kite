@@ -481,6 +481,9 @@ func (a *App) mergeMachineTx(ctx context.Context, tx *sql.Tx, req machineMergeRe
 	if err = replaceMachineScopesTx(ctx, tx, owner, from, into); err != nil {
 		return err
 	}
+	if err = mergeAddonTargetsTx(ctx, tx, from, into); err != nil {
+		return err
+	}
 	for _, stmt := range []struct {
 		query string
 		args  []any
@@ -526,6 +529,7 @@ func (a *App) publishMachineMerged(owner, from, into string) {
 		cache.invalidate(into)
 	}
 	a.hub.CloseDaemon(from)
+	go a.dispatchWaitingTargets(a.backgroundParent(), into)
 	a.rekeyMachineAuthorization(owner, from, into)
 	a.sessions.RebindMachine(from, into)
 	a.registry.Remove(from)

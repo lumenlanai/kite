@@ -3,13 +3,14 @@
 // 一行只有一个主操作，靠右；左侧可放一句结果说明（.pf-msg）。取消靠标题行的返回按钮，动作栏不再重复一个「取消」。
 // 单独挂载（没有挂载点）时就地渲染。
 import { computed, inject } from 'vue'
-import { settingsFootSlot } from '../settings/footActions'
+import { pluginFootMode, settingsFootSlot } from '../settings/footActions'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 
 const footSlot = inject(settingsFootSlot, null)
 const target = computed(() => footSlot?.value ?? null)
+const hubMode = inject(pluginFootMode, 'plugin')
 const ui = useSettingsUiStore()
-const visible = computed(() => !target.value || ui.activeTab === 'plugins')
+const visible = computed(() => !target.value || ui.activeTab === (hubMode === 'app' ? 'apps' : 'plugins'))
 </script>
 
 <template>

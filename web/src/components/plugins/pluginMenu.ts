@@ -5,7 +5,7 @@
 import type { PopupMenuItem } from '../PopupMenu.vue'
 import { isContentUpdate, type PluginView } from '../../api/plugins'
 import type { PluginAct } from './PluginDetail.vue'
-import { canMoveRun, connectTodo, machineGone, pt, unreadable } from './pluginText'
+import { canMoveRun, connectTodo, machineGone, pt, unreadable, waitingForMachine } from './pluginText'
 
 /** 版本号没变、只是内容变了的更新，按钮上不写版本号。 */
 const upgradeLabel = (p: PluginView) => (isContentUpdate(p) ? pt('plugins.act.upgrade') : pt('plugins.act.upgradeTo', { v: p.availableVersion ?? '' }))
@@ -58,7 +58,8 @@ export function pluginMenu(p: PluginView, go: (a: PluginAct) => void, withTodo =
   if (p.state !== 'revoked') {
     if (p.state === 'disabled') add('enable', pt('plugins.act.enable'), { separatorBefore: true })
     // 插件包只有在用时能停用：安装中、等待连接和没准备好的，服务端都不接受。
-    else if (p.kind !== 'package' || p.state === 'active') add('disable', pt('plugins.act.disable'), { separatorBefore: true })
+    // 等电脑上线的可以直接停用。
+    else if (p.kind !== 'package' || p.state === 'active' || waitingForMachine(p)) add('disable', pt('plugins.act.disable'), { separatorBefore: true })
   }
   const del = p.kind === 'package' ? 'plugins.act.uninstall' : p.kind === 'custom_tools' ? 'plugins.act.remove' : 'plugins.act.delete'
   add('uninstall', pt(del), { danger: true, separatorBefore: !items.some((i) => i.separatorBefore) })

@@ -2,6 +2,11 @@
 // 统一发卡（D-UNI）：要你本人同意的操作一律走这张卡。问题按种类出话，对象按类型出名字（取不到用通用说法），
 // 事实按码逐条出话；结局在卡上原位翻成一句话，卡片大小不变。
 export const approvalZh = {
+  // 临时接入转常设的确认框。
+  'authz.manage.promoteTitle': '转为常设授权？',
+  'authz.manage.promoteScope': '前一台的智能体可以在后一台上执行命令、委派任务，整台开放',
+  'authz.manage.promoteTerm': '长期有效，直到你撤销',
+  'authz.manage.unknownMachine': '一台电脑',
   'approval.applied': '已同意，已生效',
   'approval.failed': '已同意，但没能执行：{reason}',
   'approval.missing': '已同意，但这个请求已经失效，没能执行。请让它重新发起。',
@@ -161,6 +166,10 @@ export const approvalZh = {
   'approval.place.generic': '对应的页面',
 }
 export const approvalEn: Record<keyof typeof approvalZh, string> = {
+  'authz.manage.promoteTitle': 'Make this grant standing?',
+  'authz.manage.promoteScope': 'Agents on the first computer can run commands and delegate tasks on the second, with the entire machine open',
+  'authz.manage.promoteTerm': 'Lasts until you revoke it',
+  'authz.manage.unknownMachine': 'A computer',
   'approval.applied': 'Approved and applied',
   'approval.failed': "Approved, but it couldn't be carried out: {reason}",
   'approval.missing': "Approved, but this request had expired and wasn't carried out. Ask for it again.",

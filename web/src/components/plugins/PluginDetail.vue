@@ -5,12 +5,13 @@
 // 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
 // 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import PhraseText from '../PhraseText.vue'
 import { formatDate } from '../../util/datetime'
-import { lt, opsList, RISK_KEY } from '../../util/opsFormat'
+import { lt, RISK_KEY } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import type { PluginView } from '../../api/plugins'
-import type { PluginDependency } from '../../wire/plugins'
+import type { PluginAffectedApp, PluginDependency } from '../../wire/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
 import WbTabs from '../WbTabs.vue'
 import AppPermissionsLive from './AppPermissionsLive.vue'
@@ -18,11 +19,13 @@ import { withInstalledState, type DepAct } from './dependency'
 import PluginCards from './PluginCards.vue'
 import PluginDependencyRows from './PluginDependencyRows.vue'
 import PluginDetailHead from './PluginDetailHead.vue'
-import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, unreadable, usesKey } from './pluginText'
+import { audienceText, authText, awayFromFolder, canMoveRun, connectMethodOf, countText, holderLines, linked, pt, runOnText, siteText, sourceText, targetText, unreadable, usesKey } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import { keeperName } from '../settings/vaultText'
 import AppNavDialog from '../AppNavDialog.vue'
+import { appsLink } from './pluginsLink'
 
 const props = defineProps<{ plugin: PluginView; /** 已下载的插件列表，用来认出安装失败的依赖。 */ installed?: Pick<PluginView, 'installId' | 'state'>[]; /** 由保管应用保管时，那一把的名称（后台取到才有）。 */ keyName?: string; /** 正在找它用的那一把，「更换密钥」先转圈。 */ keyBusy?: boolean }>()
 export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops' | 'retry' | 'moveRun' | 'updateHost' | 'disconnect' | 'replaceKey'
@@ -60,7 +63,19 @@ const abilityLine = computed(() => {
 const signedIn = computed(() => p.value.credentialState === 'ready')
 // 应用：概览里多一块「在顶栏」——显示与否、是否首页、调整顺序（弹框）；状态变化只改这一行自己的字，不挤动别的行。
 const apps = useAppsStore()
+const settingsUi = useSettingsUiStore()
+const router = useRouter()
+const route = useRoute()
 const app = computed(() => apps.byInstall(p.value.installId))
+function openUsedBy(a: PluginAffectedApp) {
+  // 在 /apps 上盖着设置弹框点「用到它的应用」：先关弹框，让全页应用视图直接接住 item。
+  const query = { ...route.query }
+  if (route.path === '/apps') {
+    delete query.settings
+    if (settingsUi.open) settingsUi.close()
+  }
+  void router.push(appsLink({ item: a.installId }, { path: route.path, query }))
+}
 const shown = computed(() => !!app.value && apps.isShown(app.value))
 const isHome = computed(() => !!app.value && apps.prefs.home === app.value.name)
 const adjustOpen = ref(false)
@@ -143,7 +158,11 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
         </div>
         <div v-if="p.usedBy?.length" class="wb-row pd-row" data-testid="plugin-used-by">
-          <span class="k">{{ t('apps.dep.usedBy') }}</span><span class="v">{{ opsList(p.usedBy.map((a) => lt(a.name))) }}</span><span></span>
+          <span class="k">{{ t('apps.dep.usedBy') }}</span>
+          <span class="v">
+            <button v-for="a in p.usedBy" :key="a.installId" type="button" class="pd-link" :title="t('plugins.usedBy.open')" :aria-label="`${t('plugins.usedBy.open')} ${lt(a.name)}`" :data-testid="`plugin-used-by-${a.installId}`" @click="openUsedBy(a)">{{ lt(a.name) }}</button>
+          </span>
+          <span></span>
         </div>
         <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（分工见运维页） -->
         <div v-if="p.category === 'ops' && p.serviceId && p.state !== 'installing'" class="wb-row pd-row" data-testid="plugin-ops-row">
@@ -178,7 +197,10 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div>
           <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
-          <button v-if="(p.source !== 'third_party' || awayFromFolder(p)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+          <button v-if="(p.source !== 'third_party' || awayFromFolder(p) || (p.permissions.multiMachine && !p.fromMachineId)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+          <ul v-if="p.runOn.targets?.length" class="pd-targets" data-testid="plugin-targets">
+            <li v-for="x in p.runOn.targets" :key="x.machineId" :data-state="x.state"><span>{{ x.machineName || pt('plugins.target.unnamed') }}</span><span>{{ targetText(x) }}</span></li>
+          </ul>
         </div>
         <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
       </template>
@@ -188,6 +210,8 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
 
 <style scoped>
 .pd { display: flex; flex-direction: column; padding: 26px 0 28px; }
+.pd-targets { grid-column: 1 / -1; margin: 6px 0 0; padding: 0; max-height: 180px; overflow-y: auto; list-style: none; }
+.pd-targets li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 12.5px; color: var(--ink-2); }
 .pd-card { margin-top: 18px; padding: 12px 14px; background: var(--paper); }
 .pd-card-t { margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
 .pd-card-t small { margin-left: 8px; color: var(--ink-faint); font-size: 12px; font-weight: 400; }

@@ -171,12 +171,15 @@ const onceScope = computed(() => {
   if (s === 'command.mcp_params') return w('once.command.mcp_params', p)
   return w('once.command.other', p)
 })
+/** 「以后都允许」放行的是哪台电脑、哪类操作、有效多久：直接写在卡片正面，不用展开。 */
 const alwaysScope = computed(() => {
   const s = acc.value.scope ?? ''
-  if (isAttach.value) return w('always.attach.route', { origin: origin.value, target: target.value })
-  if (s === 'command.daemon_text') return w('always.command.daemon_text', { origin: origin.value, target: target.value })
-  if (s === 'command.mcp_params') return w('always.command.mcp_params', { target: target.value })
-  return w('always.command.other', { target: target.value })
+  const op = `op.${acc.value.action}` as AccessMessageKey
+  const p = { origin: origin.value, target: target.value, op: w(op in words.value ? op : 'op.other') }
+  if (isAttach.value) return w('always.attach.route', p)
+  if (s === 'command.daemon_text') return w('always.command.daemon_text', p)
+  if (s === 'command.mcp_params') return w('always.command.mcp_params', p)
+  return w('always.command.other', p)
 })
 function fieldText(f: DecisionAccessField | undefined, resolved?: DecisionAccessField): string {
   if (!f || !f.recorded) return w('notRecorded')
@@ -396,6 +399,8 @@ onBeforeUnmount(() => {
     <dl v-else-if="live" class="ac-facts" data-testid="access-facts">
       <dt>{{ w('factOnce') }}</dt>
       <dd data-testid="access-once">{{ onceText }}</dd>
+      <dt>{{ w('scopeAlwaysTitle') }}</dt>
+      <dd data-testid="access-always-scope">{{ alwaysScope }}</dd>
       <template v-if="dueText">
         <dt>{{ w('factDue') }}</dt>
         <dd data-testid="access-due">{{ dueText }}</dd>
@@ -465,7 +470,7 @@ onBeforeUnmount(() => {
         <Transition name="ac-fold">
           <div v-if="showScope" class="ac-scope-body" data-testid="access-scope">
             <p class="ac-scope-p"><b>{{ w('scopeOnceTitle') }}</b>{{ tail(onceScope)[0] }}<span class="dc-nw">{{ tail(onceScope)[1] }}</span></p>
-            <p class="ac-scope-p" data-testid="access-scope-always"><b>{{ w('scopeAlwaysTitle') }}</b>{{ tail(alwaysScope)[0] }}<span class="dc-nw">{{ tail(alwaysScope)[1] }}</span></p>
+            <p v-if="acc.scope === 'command.mcp_params'" class="ac-scope-p"><b>{{ w('scopeAlwaysTitle') }}</b>{{ tail(w('alwaysUnset'))[0] }}<span class="dc-nw">{{ tail(w('alwaysUnset'))[1] }}</span></p>
             <div v-if="exampleRows.length" class="ac-example" data-testid="access-example">
               <p class="ac-example-h">{{ w('exampleTitle') }}</p>
               <p class="ac-example-n">{{ tail(w('exampleNote'))[0] }}<span class="dc-nw">{{ tail(w('exampleNote'))[1] }}</span></p>
@@ -673,5 +678,7 @@ onBeforeUnmount(() => {
 @media (max-width: 560px) {
   .dc { padding: 14px 14px 14px; }
   .ac-btn { padding: 7px 10px; }
+  /* 三个按钮放不下时在按钮里折行，不伸出卡片。 */
+  .ac-foot:not(.am-foot) .ac-btn { white-space: normal; }
 }
 </style>

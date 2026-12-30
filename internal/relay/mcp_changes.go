@@ -124,6 +124,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 	if !a.mcpEnabled() {
 		return nil, actionError("mcp_feature_off", "")
 	}
+	if sessiontools.IsNotifyTool(method) {
+		if a.notifyToolsUnavailable() {
+			return nil, actionError("not_available", "")
+		}
+		return a.callNotifyChannelTool(ctx, who, method, raw)
+	}
 	if sessiontools.IsPluginTool(method) {
 		if a.pluginToolUnavailable(method) {
 			return nil, actionError("unknown_tool", "")
@@ -905,8 +911,12 @@ func (a *App) mcpManagementRead(ctx context.Context, actor, method string, raw j
 		if err != nil {
 			return nil, err
 		}
+		s, err := a.mcp.store.getService(ctx, in.ServiceID)
+		if err != nil {
+			return nil, err
+		}
 		out := gin.H{"access": v.Access}
-		if link := a.mcpBindingURL(in.ServiceID); link != "" {
+		if link := a.mcpBindingURL(s); link != "" {
 			out["url"] = link
 		}
 		return out, nil

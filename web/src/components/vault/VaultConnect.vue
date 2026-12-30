@@ -73,7 +73,7 @@ async function openFrame() { frame.value = 'open'; await nextTick(); box.value?.
 const picked = ref<{ bindingId: string; name: string } | null>(null)
 // 保管应用按服务名认是哪一家：取「服务/凭据类型」里前一段。
 const service = computed(() => (props.method.vaultType ?? '').split('/')[0] ?? '')
-const credType = computed(() => ((props.method.fields?.length ?? 0) > 1 ? 'access_key' : 'api_token'))
+const credType = computed(() => (props.method.vaultType ?? '').split('/')[1] ?? '')
 const path = computed(() => `/embed/mcp/bind?${new URLSearchParams({ service: service.value, type: credType.value, targetId: props.plugin.serviceId ?? '', name: pname(props.plugin).slice(0, 64) })}#${new URLSearchParams({ cap: FRAME_CAP_OPS_CHOOSE, ...(props.preselect ? { cred: props.preselect } : {}) })}`)
 async function onBound(r: { outcome: string; bindingId?: string; credentialId?: string; name?: string }) {
   if (r.outcome !== 'bound' || !r.bindingId) return
@@ -82,7 +82,7 @@ async function onBound(r: { outcome: string; bindingId?: string; credentialId?: 
   frame.value = 'closed'
   // 框只带回编号，名称另问一次（只有名称，没有内容）。
   if (r.name || !r.credentialId) return
-  const got = await mcpApi.opsCredentialCounts(service.value, r.credentialId).catch(() => null)
+  const got = await mcpApi.opsCredentialCounts(props.plugin.name, r.credentialId, undefined, props.method.id).catch(() => null)
   if (got?.item && picked.value?.bindingId === r.bindingId) picked.value = { bindingId: r.bindingId, name: got.item.name }
 }
 
@@ -98,6 +98,11 @@ function fail(code: string): boolean {
     if (app.value) { picked.value = null; toastError(t('vault.app.rejected', { app: keeperName() })) }
     else if (from.value === 'saved') toastError(t('vault.pick.rejected'))
     else entry.value?.reject(t('vault.err.notSaved'))
+    return true
+  }
+  if (code === 'webhook_invalid_host') {
+    if (saving.value) entry.value?.reject(t('vault.err.webhookHost'))
+    else toastError(t('vault.err.webhookHost'))
     return true
   }
   // 新填时连不上对方：没有保存，填的内容留着，好直接再点一次。

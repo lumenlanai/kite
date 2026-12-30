@@ -152,13 +152,24 @@ func (w *watchService) sweep(ctx context.Context) (schedule.Outcome, error) {
 			worked++
 		}
 	}
-	// 定时器到点。
-	timers, err := w.idsOf(ctx, `SELECT id FROM session_timers WHERE state='active' AND next_at_ms<=? ORDER BY next_at_ms LIMIT ?`, now, watchSweepBatch)
+	// 定时器到点：按 (next_at_ms, id) 游标翻页；停用成员留在队首的到期行不会饿死后面的活跃成员。
+	w.mu.Lock()
+	timerAfter := w.timerCur
+	w.mu.Unlock()
+	timers, err := w.st.dueTimers(ctx, now, watchSweepBatch, timerAfter)
 	if err != nil {
 		return schedule.Failed, err
 	}
-	for _, id := range timers {
-		if w.fireTimer(ctx, id) {
+	timerNext := timerCursor{}
+	if len(timers) >= watchSweepBatch {
+		last := timers[len(timers)-1]
+		timerNext = timerCursor{NextAt: last.NextAt, ID: last.ID}
+	}
+	w.mu.Lock()
+	w.timerCur = timerNext
+	w.mu.Unlock()
+	for _, timer := range timers {
+		if w.fireTimer(ctx, timer.ID) {
 			worked++
 		}
 	}
@@ -195,6 +206,11 @@ func (w *watchService) fireTimer(ctx context.Context, id string) bool {
 
 // fireTimerRow 按读到的那一行去触发：CAS 条件认得当时的状态、次数和下次时刻，读到之后被取消或被别人触发过就落空。
 func (w *watchService) fireTimerRow(ctx context.Context, t timerRow) bool {
+	// 归属人停用期间不触发、不扣次数、不推进下次时间；一次查库失败也不能误伤，
+	// 保持原样等下一轮扫描，重新启用后过期定时器只补一次。
+	if w.a.hasTeamPolicy() && !w.a.teamPolicy().TeamMemberActive(ctx, t.Owner) {
+		return false
+	}
 	now := w.st.nowMs()
 	k := t.Fired + 1
 	state, next, ended := timerActive, t.NextAt, any(nil)

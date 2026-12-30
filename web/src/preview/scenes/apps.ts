@@ -75,12 +75,12 @@ const Frame = defineComponent({
     ])
   },
 })
-const show = (at: string, list: PluginView[], more: { props?: Record<string, unknown>; settings?: boolean; offer?: PluginInstallPreview; failOnce?: string } = {}) => ({
+const show = (at: string, list: PluginView[], more: { props?: Record<string, unknown>; settings?: boolean | 'apps'; offer?: PluginInstallPreview; failOnce?: string } = {}) => ({
   props: { at, ...more.props },
   seed: () => {
     setMockPlugins(list, more.offer ? [more.offer] : [], more.failOnce)
     if (more.props?.dialog || more.props?.policy || more.props?.off) useAppsStore().setPlugins(list)
-    if (more.settings !== false) useSettingsUiStore().openAt('plugins')
+    if (more.settings !== false) useSettingsUiStore().openAt(more.settings === 'apps' ? 'apps' : 'plugins')
   },
 })
 const cloud = (more: Partial<PluginView> = {}): PluginView => {
@@ -107,15 +107,15 @@ const scene: Scene = {
         plan: [{ plugin: 'board', action: 'update_first', optional: false }, { plugin: 'calendar', action: 'install', optional: true }], affectedApps: [usedBy[1]!],
       }),
     }),
-    detail: show('/?plugin=ad_planner', [planner({}, deps, 'allowed'), board({ state: 'disabled' }), plugin('notes', NAMES.notes)]),
+    detail: show('/?item=ad_planner', [planner({}, deps, 'allowed'), board({ state: 'disabled' }), plugin('notes', NAMES.notes)], { settings: 'apps' }),
     disable: show('/?plugin=ad_board', [board(), planner()]),
-    upgrade: show('/?plugin=ad_planner&open=upgrade', [planner({
+    upgrade: show('/?item=ad_planner&open=upgrade', [planner({
       availableVersion: '1.1.0',
       availableDiff: {
         added: [], removed: [], changed: [{ tool: 'list_items', field: 'subject', from: '', to: 'get_item: title' }, { tool: 'list_items', field: 'argumentNames', from: '', to: 'id=编号 / ID' }], credentialsChanged: false, hostsChanged: [], serversChanged: false, widens: true,
         permissionsAdded: [asks()[1]!.name], permissionsRemoved: [L('旧的内容', 'Something older')], dependenciesAdded: [deps[2]!], dependenciesRemoved: [NAMES.notes], affectedApps: [usedBy[1]!],
       },
-    })]),
+    })], { settings: 'apps' }),
     blocked: show('/apps/planner', [
       planner({}, [
         ...deps, { ...deps[0]!, plugin: 'files', name: L('文件', 'Files'), state: 'machine_offline', machineName: 'Workstation', installId: 'ad_files' },

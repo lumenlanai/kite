@@ -3,7 +3,7 @@
 // 智能体能用的能力与说明（原「MCP 服务」「Skills」两个页签）已并进设置 · 插件，这里页首一句话指过去。
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { t } from '../i18n'
-import { agentText } from '../util/agentAuthText'
+import { agentText, CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } from '../util/agentAuthText'
 import { config } from '../api/config'
 import { agentAPI, grantableScopes, type AgentCredential } from '../api/agentAuth'
 import { releasesHook } from '@lumenlanai/kite-web/hooks'
@@ -13,7 +13,6 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyButton from '../components/CopyButton.vue'
 import RuleDialogShell from '../components/settings/RuleDialogShell.vue'
 import { toastError, toastSuccess } from '../composables/useToast'
-import { CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } from '../util/agentAccessManual'
 import { useSettingsUiStore } from '../stores/settingsUi'
 import '../components/mcp/mcpSurface.css'
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)

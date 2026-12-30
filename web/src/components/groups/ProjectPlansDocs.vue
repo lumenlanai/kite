@@ -3,10 +3,12 @@
 // 正文存在云鸢自己的对象存储里（单人自托管开箱即用；也可以接 S3 兼容的存储）。装了接文档应用的版本时，这一页由那个版本换成它自己的文档。
 // 左：项目与文档列表（只在自己的栏里滚动）；右：正文、版本、来源、下载。
 import './groupsTone.css'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { GroupApiError, groupErrorText, plansApi } from '../../api/groups'
+import { useCursorPager } from '../../composables/useCursorPager'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
+import PagerFooter from '../PagerFooter.vue'
 import { listTime } from '../../views/actionCenter/timeText'
 import type { PlanDocView, PlanSummaryView } from '../../wire/events'
 import { groupToastError } from './groupToast'
@@ -15,8 +17,19 @@ import { g } from './groupsModel'
 const route = useRoute()
 const router = useRouter()
 const q = ref('')
-const plans = ref<PlanSummaryView[]>([])
-const loading = ref(true)
+// 一次一页，列表滚到底再取下一页。没有这项功能的服务端回 404，按没有文档算。
+const pager = useCursorPager<PlanSummaryView>(async (after) => {
+  try {
+    const page = await plansApi.list({ after })
+    return { items: page.plans, next: page.next }
+  } catch (e) {
+    if (e instanceof GroupApiError && e.status === 404) return { items: [] }
+    throw e
+  }
+})
+const { items: plans, loading, failed, done, setScroller, onScroll, retry } = pager
+// 筛选只看已取到的：筛完不够一屏就接着取，后面几页里的也找得到。
+watch(q, () => void nextTick(onScroll))
 const projects = computed(() => {
   const by = new Map<string, PlanSummaryView[]>()
   for (const d of plans.value) {
@@ -37,15 +50,8 @@ async function loadDoc(id: string) {
     if (id === selectedId.value) groupToastError(groupErrorText(e))
   }
 }
-onMounted(async () => {
-  try {
-    plans.value = await plansApi.list()
-  } catch (e) {
-    if (!(e instanceof GroupApiError) || e.status !== 404) groupToastError(groupErrorText(e))
-  }
-  loading.value = false
-  if (!selectedId.value) selectedId.value = plans.value[0]?.planId ?? ''
-})
+onMounted(() => void pager.reset())
+watch(plans, (all) => { if (!selectedId.value) selectedId.value = all[0]?.planId ?? '' })
 watch(() => route.query.plan, (v) => { if (typeof v === 'string') selectedId.value = v })
 watch(selectedId, (id) => void loadDoc(id), { immediate: true })
 function pick(id: string) {
@@ -72,16 +78,17 @@ async function download() {
   <div class="ppd" data-testid="project-plans">
     <aside class="ppd-list">
       <input v-model="q" class="ppd-q" :placeholder="g('plans.search')" />
-      <div class="ppd-scroll">
-        <p v-if="!projects.length && !loading" class="ppd-empty">{{ g('plans.empty') }}</p>
+      <div :ref="setScroller" class="ppd-scroll" data-testid="plans-scroll" @scroll.passive="onScroll">
+        <p v-if="!projects.length && done" class="ppd-empty">{{ g('plans.empty') }}</p>
         <section v-for="p in projects" :key="p.name">
-          <p class="ppd-proj"><i class="wb-ico" style="--src: url(/icons/wb/project.svg)" aria-hidden="true"></i>{{ p.name }}<small>{{ p.docs.length }}</small></p>
+          <p class="ppd-proj"><i class="wb-ico" style="--src: url(/icons/wb/project.svg)" aria-hidden="true"></i>{{ p.name }}<small v-if="done">{{ p.docs.length }}</small></p>
           <button v-for="d in p.docs" :key="d.planId" type="button" class="ppd-doc" :class="{ on: d.planId === selectedId }" @click="pick(d.planId)">
             <i class="wb-ico" style="--src: url(/icons/wb/doc.svg)" aria-hidden="true"></i>
             <span class="ppd-t">{{ d.title }}</span>
             <small>{{ listTime(d.savedAt) }}</small>
           </button>
         </section>
+        <PagerFooter :loading="loading" :failed="failed" :done="done" :count="projects.length" @retry="retry" />
       </div>
     </aside>
     <article v-if="doc" class="ppd-view">

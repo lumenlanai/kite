@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.GET("/plugins", a.httpListAddons)
 	web.GET("/plugins/catalog", a.httpAddonCatalog)
+	web.GET("/plugins/file-handler-preferences", a.httpFileHandlerPreferences)
 	web.GET("/plugins/icons/:sha256", a.httpAddonIcon)
 	web.POST("/plugins/inspect", a.httpInspectAddon)
 	web.POST("/plugins", a.httpInstallAddon)
@@ -33,6 +36,7 @@ func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
 	web.DELETE("/plugins/:id", a.httpUninstallAddon)
 	web.GET("/plugins/:id/cards", a.httpAddonCards)
 	router.GET("/v1/plugins/packages/:sha256", a.httpAddonPackage)
+	router.GET("/v1/addon-files/:token", a.httpAddonFileHandoff)
 	a.registerConnectRoutes(web)
 }
 
@@ -112,7 +116,7 @@ func addonHTTPStatus(code string) int {
 	switch code {
 	case "not_found":
 		return http.StatusNotFound
-	case "plugin_unavailable":
+	case "plugin_unavailable", "notify_paused":
 		return http.StatusServiceUnavailable
 	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
 		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin", "mcp_op_moved", "mcp.tool_renamed",
@@ -139,6 +143,13 @@ func addonRetryable(code string) *bool {
 
 func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource, scopeID string, kind wire.PluginKind, manageable bool) ([]wire.PluginView, error) {
 	out := make([]wire.PluginView, 0)
+	// "app" and "plugin" split the packages by whether they have a view of
+	// their own; what people write themselves counts as a plugin.
+	switch kind {
+	case "", "app", "plugin", "package", "custom_tools", "custom_guide":
+	default:
+		return out, addonProblem{Code: "mcp_input_invalid", Field: "kind"}
+	}
 	scope, scopeID, manage, err := a.mcpReadScope(ctx, actor, scope, scopeID)
 	if err != nil || manageable && !manage {
 		return out, err
@@ -146,7 +157,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	if scope == "" || scope == "user" {
 		a.startAddonDefaults(actor)
 	}
-	if kind == "" || kind == "custom_tools" || kind == "custom_guide" {
+	if kind != "app" && kind != "package" {
 		e, err := a.resolveMCP(ctx, actor)
 		if err != nil {
 			return nil, err
@@ -175,7 +186,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	}
 	// Plugin packages are left out while they are switched off; custom items
 	// stay listed and manageable.
-	if kind != "" && kind != "package" || !a.opsEnabled() {
+	if kind == "custom_tools" || kind == "custom_guide" || !a.opsEnabled() {
 		return out, nil
 	}
 	installed, err := a.addons.listScope(ctx, scope, scopeID)
@@ -184,15 +195,22 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	}
 	ctx = withPluginIndex(a.withRunnerAskedOnce(ctx))
 	for _, install := range installed {
-		service, err := a.addonService(ctx, install.ID)
-		if err != nil {
-			return nil, err
-		}
 		manifest, err := install.manifest()
 		if err != nil {
 			return nil, err
 		}
+		if kind == "app" && manifest.App == nil || kind == "plugin" && manifest.App != nil {
+			continue
+		}
+		service, err := a.addonService(ctx, install.ID)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, a.addonView(ctx, actor, install, service, manifest))
+	}
+	// Services still waiting for their package are never apps.
+	if kind == "app" {
+		return out, nil
 	}
 	services, err := a.mcp.store.listServices(ctx, scope, scopeID, nil, "")
 	if err != nil {
@@ -212,7 +230,7 @@ func (a *App) httpListAddons(c *gin.Context) {
 	actor, ok := a.mcpWebActor(c, false)
 	if ok {
 		views, err := a.listAddons(c.Request.Context(), actor, wire.MCPSource(c.Query("scope")), c.Query("scopeId"),
-			"", c.Query("manageable") == "1")
+			wire.PluginKind(c.Query("kind")), c.Query("manageable") == "1")
 		addonHTTPResult(c, views, err)
 	}
 }
@@ -301,6 +319,10 @@ func (a *App) httpChangeAddon(c *gin.Context) {
 		a.httpSetAppPermissions(c, actor, id)
 		return
 	}
+	if id, ok := strings.CutSuffix(path, ":set-file-handler"); ok {
+		a.httpSetFileHandlerPreference(c, actor, id)
+		return
+	}
 	if id, ok := strings.CutSuffix(path, ":set-state"); ok {
 		var input struct {
 			State string
@@ -380,12 +402,36 @@ func (a *App) httpAddonCatalog(c *gin.Context) {
 	if !ok {
 		return
 	}
-	result, err := a.addonCatalogPage(c.Request.Context(), actor, c.Query("q"), c.Query("category"), c.Query("cursor"))
+	result, err := a.addonCatalogPage(c.Request.Context(), actor, addonCatalogQuery{
+		Query: c.Query("q"), Category: c.Query("category"), Kind: c.Query("kind"), Ext: c.Query("ext"), Cursor: c.Query("cursor"),
+	})
 	addonHTTPResult(c, result, err)
 }
 
-func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, cursor string) (wire.PluginCatalogPage, error) {
+type addonCatalogQuery struct {
+	Query    string `json:"query,omitempty"`
+	Category string `json:"category,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Ext      string `json:"ext,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+}
+
+var addonFileExtension = regexp.MustCompile(`^\.[a-z0-9]{1,12}$`)
+
+// matches says whether a plugin with these facts passes the kind and file
+// extension filters.
+func (q addonCatalogQuery) matches(app bool, extensions []string) bool {
+	return (q.Kind == "" || app == (q.Kind == "app")) && (q.Ext == "" || slices.Contains(extensions, q.Ext))
+}
+
+func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCatalogQuery) (wire.PluginCatalogPage, error) {
 	page := wire.PluginCatalogPage{Items: make([]wire.PluginListing, 0, 20)}
+	if filter.Kind != "" && filter.Kind != "app" && filter.Kind != "plugin" {
+		return page, addonProblem{Code: "mcp_input_invalid", Field: "kind"}
+	}
+	if filter.Ext != "" && !addonFileExtension.MatchString(filter.Ext) {
+		return page, addonProblem{Code: "mcp_input_invalid", Field: "ext"}
+	}
 	if !a.opsEnabled() {
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
@@ -400,7 +446,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
 	a.startAddonDefaults(actor)
-	query = strings.ToLower(strings.TrimSpace(query))
+	query, category, cursor := strings.ToLower(strings.TrimSpace(filter.Query)), filter.Category, filter.Cursor
 	names := make(map[string]bool)
 	for _, release := range index.Plugins {
 		if release.Name > cursor && !names[release.Name] {
@@ -414,11 +460,31 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 	slices.Sort(ordered)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	revoked, revocationUnknown := a.addonRevokedCheck(ctx)
+	read := 0
 	for i, name := range ordered {
-		if i == 32 || len(page.Items) == 20 {
+		if read == 32 || len(page.Items) == 20 {
 			page.NextCursor = ordered[i-1]
 			break
 		}
+		// What the directory says about the release that would be installed
+		// rules a plugin out without reading its package. A directory that says
+		// nothing about apps leaves that to the package.
+		if filter.Kind != "" || filter.Ext != "" {
+			release, found := latestAddonRelease(index, name, "", revoked)
+			if found && !*revocationUnknown && release.App != nil {
+				known := filter
+				// An app whose directory entry lists no extensions at all may
+				// still open this one: only its package can tell.
+				if *release.App && release.FileExtensions == nil {
+					known.Ext = ""
+				}
+				if !known.matches(*release.App, release.FileExtensions) {
+					continue
+				}
+			}
+		}
+		read++
 		item, err := a.addonCatalogListing(ctx, index, name)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -430,7 +496,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 			}
 			continue
 		}
-		if category != "" && item.Category != category ||
+		if !filter.matches(item.App, item.FileExtensions) || category != "" && item.Category != category ||
 			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description.ZH+" "+item.Description.EN), query) {
 			continue
 		}
@@ -688,4 +754,30 @@ func (a *App) httpAddonPackage(c *gin.Context) {
 		return
 	}
 	c.Data(http.StatusOK, "application/zip", body)
+}
+
+func (a *App) httpFileHandlerPreferences(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if !ok {
+		return
+	}
+	choices, err := a.fileHandlerChoices(c.Request.Context(), actor)
+	preferences := make([]wire.FileHandlerPreference, 0, len(choices))
+	for _, ext := range slices.Sorted(maps.Keys(choices)) {
+		preferences = append(preferences, wire.FileHandlerPreference{Extension: ext, InstallID: choices[ext]})
+	}
+	addonHTTPResult(c, gin.H{"preferences": preferences}, err)
+}
+
+func (a *App) httpSetFileHandlerPreference(c *gin.Context, actor, installID string) {
+	var input struct {
+		Extension string `json:"extension"`
+		Selected  *bool  `json:"selected"`
+	}
+	if decodeStrictJSONBody(c, 4096, &input) != nil || input.Selected == nil {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
+		return
+	}
+	err := a.setFileHandlerSelected(c.Request.Context(), actor, installID, input.Extension, *input.Selected)
+	addonHTTPResult(c, gin.H{"ok": true}, err)
 }

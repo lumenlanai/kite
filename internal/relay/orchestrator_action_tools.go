@@ -817,6 +817,10 @@ func actionToolErrorDetail(err error) json.RawMessage {
 }
 
 func actionToolErrorCode(err error) string {
+	var failure mcpError
+	if errors.As(err, &failure) && failure.code != "" {
+		return failure.code
+	}
 	var hinted *ext.HintedError
 	if errors.As(err, &hinted) && hinted.Code != "" {
 		return hinted.Code

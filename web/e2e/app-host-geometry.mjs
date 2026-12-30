@@ -394,14 +394,28 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await shot('file')
   })
 
-  at(`设置 · 插件 ${size}/${theme}/${lang}`)
-  await session(size, theme, lang, '/?settings=plugins&mock=1&apps=1', async (page, tag) => {
-    await page.waitForSelector(T('plugins-ready'), { state: 'attached', timeout: 60_000 })
-    await page.locator(`${T('plugins-tabs')} [role="tab"]`).nth(1).click()
-    await page.locator(T('plugins-group-app')).waitFor({ timeout: 10_000 })
-    check((await page.locator(`${T('plugins-group-app')} .pvo-app`).count()) >= 1, `${tag} 「已下载」里应用单独一组、行上有「应用」标`)
-    await page.screenshot({ path: path.join(out, `plugins-${size}-${theme}-${lang}.png`) })
-  })
+  // 应用与插件各占一栏：应用只在「应用」栏、行上带「应用」标；插件栏里不出现应用。
+  for (const [tab, pre, name] of [['apps', 'apps', '应用'], ['plugins', 'plugins', '插件']]) {
+    at(`设置 · ${name} ${size}/${theme}/${lang}`)
+    await session(size, theme, lang, `/?settings=${tab}&mock=1&apps=1`, async (page, where) => {
+      const tag = `${where} 设置 · ${name}`
+      await page.waitForSelector(T(`${pre}-ready`), { state: 'attached', timeout: 60_000 })
+      await page.locator(`${T(`${pre}-tabs`)} [role="tab"]`).nth(1).click()
+      const group = page.locator(T(`${pre}-group-package`))
+      await group.locator('.pvo-item').first().waitFor({ timeout: 10_000 })
+      const rows = page.locator(`${T(`${pre}-column`)} .pvo-item.mine`)
+      const [all, badged] = [await rows.count(), await rows.filter({ has: page.locator('.pvo-app') }).count()]
+      check(tab === 'apps' ? all >= 1 && badged === all : all >= 1 && badged === 0, `${tag}「已下载」的分组或「应用」标不对：${all} 行里 ${badged} 行带标`)
+      check((await page.locator(T(`${pre}-group-custom_tools`)).count()) === (tab === 'apps' ? 0 : 1), `${tag} 自建服务一节只该在插件栏`)
+      const title = (await group.locator('h3 button > span').first().innerText()).trim()
+      check(title === (tab === 'apps' ? (lang === 'zh' ? '应用' : 'Apps') : (lang === 'zh' ? '插件' : 'Plugins')), `${tag} 分节名不对：${title}`)
+      await dialogChecks(page, tag, '.sd-pane', vp)
+      const [col] = await rects(page, T(`${pre}-column`))
+      const cards = await rects(page, `${T(`${pre}-column`)} .pvo-item`)
+      check(cards.every((c) => c[0] >= col[0] - 0.5 && c[0] + c[2] <= col[0] + col[2] + 0.5), `${tag} 条目超出内容列：${JSON.stringify([col, cards])}`)
+      await page.screenshot({ path: path.join(out, `${tab}-${size}-${theme}-${lang}.png`) })
+    })
+  }
 
   if (size === 'desktop') {
     at(`安全页侧栏 ${theme}/${lang}`)

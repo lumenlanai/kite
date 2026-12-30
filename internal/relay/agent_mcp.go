@@ -46,6 +46,12 @@ func (catalog relayToolCatalog) scope(name string) string {
 		}
 		return "sessions.write"
 	}
+	if sessiontools.IsNotifyTool(name) {
+		if sessiontools.IsNotifyWrite(name) {
+			return "sessions.write"
+		}
+		return "machines.read"
+	}
 	if sessiontools.IsMCPManagementSurface(name) {
 		if sessiontools.IsMCPServicePreview(name) {
 			return "sessions.write"
@@ -193,6 +199,9 @@ func (a *App) agentToolPermitted(c agentCredential, name string) bool {
 
 // agentToolPermittedWith 是列工具与调用共用的判断；releaseOffered 由调用方先算好（列清单时只问一次）。
 func (a *App) agentToolPermittedWith(c agentCredential, name string, releaseOffered bool, access func(string) bool) bool {
+	if sessiontools.Canonical(name) == sessiontools.ListActionInsights && !(c.Source == "session" && callerSessionOf(c) != "") {
+		return false
+	}
 	if groupMethod(name) != "" && (len(c.Machines) != 0 || c.MachineMode == machineModeExhausted) {
 		return false
 	}
@@ -261,6 +270,9 @@ func (a *App) agentMCPTools(c agentCredential) []sessiontools.Tool {
 }
 
 func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, name string) bool {
+	if sessiontools.IsNotifyTool(name) && a.notifyToolsUnavailable() {
+		return false
+	}
 	if id.IsDelegated() {
 		need := sessiontools.EcosystemOpsScope(name)
 		return need != "" && credential != nil && credential.Source == "lumenlanmcp" &&
@@ -307,7 +319,7 @@ func (a *App) mcpCallerOfCredential(c agentCredential) mcpCaller {
 // 这样远程凭据面（无 evidence）与会话通道（write 带 evidence）各用各的 schema，来源只有一处。
 func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...string) []sessiontools.Tool {
 	out := []sessiontools.Tool{}
-	if botsEnabled() {
+	if catalog.botsEnabled() {
 		for _, tool := range sessiontools.BotTools() {
 			if catalog.allowed(c, tool.Name) {
 				out = append(out, tool)
@@ -396,7 +408,7 @@ func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...stri
 	return out
 }
 func (a *App) agentMachineAllowed(c agentCredential, id string) bool {
-	return a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
+	return c.MachineMode != machineModeExhausted && a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
 }
 func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
 	requested := name
@@ -416,6 +428,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 	}
 	if a.pluginToolUnavailable(name) {
 		return nil, errors.New("unknown_tool")
+	}
+	if name == sessiontools.ListActionInsights && !(c.Source == "session" && callerSessionOf(c) != "") {
+		return nil, beforeToolEffect(errors.New("scope_denied"))
 	}
 	if name == "kite_confirm_storage_cleanup" {
 		return nil, storageErr("storage_confirm_requires_user")

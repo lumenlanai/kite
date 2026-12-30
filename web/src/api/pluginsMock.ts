@@ -9,7 +9,7 @@ import { catalogSeed, samplePermissions, thirdListing } from './pluginsMockCatal
 import {
   PluginApiError,
   type PluginAbilityRef, type PluginCatalogPage, type PluginCatalogQuery, type PluginGuideInput, type PluginInspectInput, type PluginInstallInput,
-  type PluginInstallPreview, type PluginMachine, type PluginRunOn, type PluginServiceCheck, type PluginServiceInput, type PluginView,
+  type PluginInstallPreview, type PluginListQuery, type PluginMachine, type PluginRunOn, type PluginServiceCheck, type PluginServiceInput, type PluginView,
 } from './plugins'
 import type { OpsCallResult } from './ops'
 import { locale } from '../i18n'
@@ -221,8 +221,20 @@ function find(id: string): PluginView {
 const previews = new Map<string, PluginInstallPreview>()
 
 export const mockPlugins = {
-  async list() { await wait(); return mockPluginList().map(live) },
-  async get(id: string) { await wait(120); return live(find(id)) },
+  async list(q: PluginListQuery = {}) {
+    await wait()
+    const all = mockPluginList().map(live)
+    if (!q.kind) return all
+    if (q.kind === 'app') return all.filter((x) => x.kind === 'package' && !!x.app)
+    if (q.kind === 'plugin') return all.filter((x) => x.kind !== 'package' || !x.app)
+    if (q.kind === 'package') return all.filter((x) => x.kind === 'package')
+    return all.filter((x) => x.kind === q.kind)
+  },
+  /** 和真实接口一样，安装编号、服务编号都认。 */
+  async get(id: string) {
+    await wait(120)
+    return live(mockPluginList().find((x) => x.serviceId === id) ?? find(id))
+  },
   /** 示例图标：300 ms 后给出文件地址；映射不到文件的摘要回 404。 */
   async iconURL(sha: string) {
     await wait(300)
@@ -237,7 +249,8 @@ export const mockPlugins = {
     const installed = new Map(mockPluginList().map((x) => [x.name, x.installId]))
     const hit = [...extra.map((x) => x.listing), ...catalogSeed(withApps())]
       .map((x) => ({ ...x, installId: installed.get(x.name) }))
-      .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description.zh} ${x.description.en}`.toLowerCase().includes(text)))
+      .filter((x) => (!q.kind || (q.kind === 'app' ? !!x.app : !x.app)) && (!q.ext || !!x.fileExtensions?.includes(q.ext)) &&
+        (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.name} ${x.displayName.zh} ${x.displayName.en} ${x.description.zh} ${x.description.en}`.toLowerCase().includes(text)))
     const at = Number(q.cursor ?? 0) || 0
     return { items: hit.slice(at, at + 6), nextCursor: at + 6 < hit.length ? String(at + 6) : undefined }
   },

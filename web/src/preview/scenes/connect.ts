@@ -124,7 +124,7 @@ const scene: Scene = {
       board(none), plugin('ad_expired', L('文件助手', 'File helper'), L('云帆', 'Sailboard'), [login], { ...on, status: 'expired' }),
       plugin('ad_soon', L('日程助手', 'Calendar helper'), L('云帆', 'Sailboard'), [login], { ...on, status: 'expiring', expiresAt: inDays(5) }), plugin('ad_ok', L('周报助手', 'Digest helper'), SITE, [login], on),
     ], { at: '/?tab=installed' }),
-    install: show([], { at: '/', offer: true }),
+    install: show([], { at: '/?tab=all', offer: true }),
     card: { props: { decision: card() }, seed: () => { setMockPlugins([board(none)]) } },
   },
 }

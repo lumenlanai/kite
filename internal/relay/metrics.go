@@ -37,6 +37,8 @@ type metrics struct {
 	actionTelemetryFailures    prometheus.Counter
 	actionUsageDropped         *prometheus.CounterVec
 	actionToolMentionHidden    prometheus.Counter
+	notifyDispatchDropped      *prometheus.CounterVec
+	notifyBackfillRetries      prometheus.Counter
 	fleetFrames                *prometheus.CounterVec
 	fleetFrameBytes            *prometheus.CounterVec
 	reg                        *prometheus.Registry
@@ -115,6 +117,8 @@ func newMetrics() *metrics {
 		actionUsageDropped:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_action_usage_dropped_total", Help: "session.usage events acknowledged without recording while action usage accounting is off."}, []string{"path"}),
 		reg:                          reg,
 		actionToolMentionHidden:      prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_action_tool_mention_hidden_total", Help: "Unavailable tool mentions replaced in action hints and resume text; no account labels."}),
+		notifyDispatchDropped:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_notify_dispatch_dropped_total", Help: "Notification events or deliveries dropped before sending, by reason."}, []string{"reason"}),
+		notifyBackfillRetries:        prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_notify_backfill_retries_total", Help: "Notification backfill retry passes scheduled after a catalog or host failure."}),
 		eventPersistFailures: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_event_persist_failures_total",
 			Help: "会话事件 / 审计落库失败累计次数（RDS 掉线 / 落库超时等，挂 session.go 与 audit_mysql.go 的 zap.Warn 同处）。",
@@ -205,6 +209,7 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(phaseRejectedEvents, containerTicketIssueTotal)
 	m.reg.MustRegister(m.viewDueBacklog)
 	m.reg.MustRegister(m.actionToolMentionHidden)
+	m.reg.MustRegister(m.notifyDispatchDropped, m.notifyBackfillRetries)
 	m.reg.MustRegister(m.actionTelemetryFailures, m.actionUsageDropped)
 	m.reg.MustRegister(m.daemonTelemetryFailures)
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)

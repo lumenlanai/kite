@@ -598,6 +598,7 @@ type App struct {
 	mcp            *mcpRuntime
 	flow           flowState // release flows and test environments
 	addonRuntime
+	addonFileHandoffs addonFileHandoffStore
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id
 	// 6 位口令 + 短时效放行 grant，挂删机器 / 发起分享。总非 nil。
 	opPassword *OpPassword
@@ -640,11 +641,13 @@ type App struct {
 	resumeRuns      resumeRunTracker
 	permissionState // 换权限的占位与记录锁，见 session_permission_switch.go
 
-	// ── 通知外发（群机器人 webhook）──
-	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
-	outboundStore outboundStore
-	// outbound —— 外发派发器（待授权等事件出站扇出到群机器人 webhook）。总非 nil；无配置渠道时 no-op。
-	outbound *outboundDispatcher
+	// notifySubs —— 每个 owner 对已装通知插件的订阅（addon_notify_subscriptions）。
+	notifySubs notifySubscriptionStore
+	// notifyChannels —— 先异步有界分发器：系统事件免确认派发到已装通知插件。
+	notifyChannels *notifyPluginDispatcher
+	// notifyPatchMu/notifyPatchReplay —— PATCH /v1/notify/channels/:installId 的 Idempotency-Key 回放。
+	notifyPatchMu     sync.Mutex
+	notifyPatchReplay map[string]notifyPatchReplayEntry
 	// authzOnceTTL —— 授权中心「允许这次」一次性 grant 存活窗口：批准一个待授权事件后
 	// 装的单次消费 grant 的 TTL（agent 重试即消费）。默认 defaultAuthzOnceTTL；env 可调。
 	authzOnceTTL time.Duration
@@ -809,8 +812,6 @@ type AppDeps struct {
 	// CrossAuthz 跨机四粒度授权 store（command_rule/delegation 表 ②③ 落库；④/①/一次性 grant
 	// 内存）；nil → newMemCrossMachineAuthz 内存兜底（重启丢 ②③，dev / 测试也能判定 + 撞门）。
 	CrossAuthz CrossMachineAuthz
-	// OutboundChannels 通知外发渠道配置持久层（notify_outbound_channel 表；nil → 内存兜底，重启丢但链路通）。
-	OutboundChannels outboundStore
 	// Delegations 委派任务持久层（delegated_task 表；nil → 内存兜底，重启丢但链路通）。
 	Delegations delegatedTaskStore
 	// AgentDecisions / AgentEvents —— 持久待决项与可等待事件日志（F13 / F15；nil → 内存兜底）。
@@ -934,7 +935,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	// 内存版档案存储在锁内核对写入前置条件（主持身份 / 行动没结束，复审 R1）时读任务库；MySQL 版直接在任务行锁里读。
 	if m, ok := actionDossier.(*memActionDossierStore); ok && m.section == nil {
 		m.section = taskSectionOf(agentTasks)
-		m.tasks, _ = agentTasks.(*memAgentTaskStore)
+		bindMemDossier(m, agentTasks)
 	}
 	notifyStore := deps.Notify
 	if notifyStore == nil {
@@ -969,10 +970,10 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	if crossAuthz == nil {
 		crossAuthz = newMemCrossMachineAuthz()
 	}
-	// 通知外发渠道存储：nil → 内存兜底（dev / 无 DSN / 测试也能配 / 派发，重启丢但链路通）。
-	outStore := deps.OutboundChannels
-	if outStore == nil {
-		outStore = newMemOutboundStore()
+	// 通知渠道订阅存储：有 MySQL 时落 addon_notify_subscriptions，否则内存兜底。
+	var notifySubs notifySubscriptionStore = newMemNotifySubscriptionStore()
+	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
+		notifySubs = newMysqlNotifySubscriptionStore(pg)
 	}
 	// 委派任务存储：nil → 内存兜底。
 	delegations := deps.Delegations
@@ -1040,6 +1041,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		plugins:                      deps.Plugins,
 		accountOps:                   accountOps,
 		caps:                         caps,
+		catalog:                      relayToolCatalog{disableBots: caps.DisableBots},
 		log:                          log,
 		hub:                          NewHub(),
 		registry:                     NewRegistryWithRepo(deps.MachineRepo, log),
@@ -1100,8 +1102,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		traffic:               NewTrafficMeter(),
 		trafficRepo:           deps.Traffic,
 		trafficLedger:         trafficLedger,
-
-		archiveRepo: archiveRepoOrMem(deps.Archive),
+		archiveRepo:           archiveRepoOrMem(deps.Archive),
 		// 限流器：参数 env 可调、<=0 关闭该道（ratelimit.NewKeyed 返回 nil）。
 		enrollActorLimiter:   ratelimit.NewKeyed(cfg.EnrollRatePerMin, cfg.EnrollBurst),
 		enrollIPLimiter:      ratelimit.NewKeyed(cfg.EnrollRatePerMin, cfg.EnrollBurst),
@@ -1155,7 +1156,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		parkedRemote:         newRemoteParkRouter(),                       // 跨机撞门 park-等审批挂起表
 		remoteParkWindow:     cfg.RemoteParkWindow,                        // park 等审批窗口（env 可调；0 时 parkRemoteWrite 回落默认；测试可短设）
 		authzOnceTTL:         cfg.AuthzOnceTTL,                            // 「允许这次」一次性 grant TTL（env 可调，默认短）
-		outboundStore:        outStore,                                    // 通知外发渠道配置存储
+		notifySubs:           notifySubs,                                  // 通知渠道订阅存储
 		delegations:          delegations,                                 // 委派任务一等对象存储
 		resumeInflight:       newResumeInflightTracker(resumeInflightTTL), // resume 在途标记
 	}
@@ -1356,8 +1357,8 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 			Target: "tunnel=" + tunnelID, Detail: reason,
 		})
 	}
-	// 外发派发器：与 outboundStore 同实例，拼深链用 cfg.WebAppBaseURL。
-	app.outbound = newOutboundDispatcher(outStore, cfg.WebAppBaseURL, log)
+	// 通知渠道派发器：系统事件先入有界队列再查订阅，拼深链用可信 WebAppBaseURL。
+	app.notifyChannels = newNotifyPluginDispatcher(app, notifySubs, cfg.WebAppBaseURL, log)
 	// 会话观众态下发：需 app 自身（读 hub/sessions/authz），故构造后赋值。
 	app.viewers = newViewerNotifier(app)
 	// 通知服务：App 自身实现 notify.Pusher（WS 加速），故传 app 作 pusher。store 与 app.notifyStore

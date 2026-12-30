@@ -469,7 +469,7 @@ function onItemClick(it: DisplayItem) {
           {{ t('notify.markAllRead') }}
         </button>
         <!-- 团队版的通知渠道由部署管理员在团队里统一配置，个人没有「通知外发」：不给这颗齿轮（不留空位）。 -->
-        <button v-if="notifySettings" type="button" class="nc-settings" :title="t('notifyOut.title')" :aria-label="t('notifyOut.title')" data-testid="notify-settings-entry" @click="openSettings">
+        <button v-if="notifySettings" type="button" class="nc-settings" :title="t('notify.channels.title')" :aria-label="t('notify.channels.title')" data-testid="notify-settings-entry" @click="openSettings">
           <GearIcon :size="15" />
         </button>
         <button type="button" class="nc-x" :aria-label="t('common.close')" @click="notify.close()">
