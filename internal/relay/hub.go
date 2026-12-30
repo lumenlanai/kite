@@ -172,6 +172,13 @@ func (h *Hub) isCurrentDaemon(machineID string, c *wsConn) bool {
 	return ok && current == c
 }
 
+// currentDaemon 返回某机器当前的 daemon 连接，不关闭、不删除；调用方需要自己持有串行化锁。
+func (h *Hub) currentDaemon(machineID string) *wsConn {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.daemons[machineID]
+}
+
 // CloseDaemon 主动关闭某机器当前的 daemon 出站连接：吊销 / 移除后
 // 不等 daemon 下次重连才生效，立即踢断当前连接。返回是否有连接被关。daemonReadLoop 会感知
 // 连接断开自行做断开清理（标离线 / 移出 hub / broadcastFleet），故此处只 close、不删 map。

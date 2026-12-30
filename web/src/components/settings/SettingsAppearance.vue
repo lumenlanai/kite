@@ -3,7 +3,7 @@
 // 内容承自 TermAppearanceDialog（该弹窗曾由顶栏齿轮直开——即「设置入口被一个具体功能占用」的根源）。
 // 迁入后行为逐字等价：改即热更新（termPrefs watch → applyVars），**不引入「保存」按钮**——
 // 改字号终端当场变是既有的好体验，退化成「点保存才生效」是倒退（见 「借骨架不借事务模型」）。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   useTermPrefsStore,
   FONT_PRESETS,
@@ -25,6 +25,7 @@ import KSelect from '../ui/KSelect.vue'
 import TimeZoneDialog from '../TimeZoneDialog.vue'
 import { zoneText } from '../bots/botTime'
 import { useBotsStore } from '../../stores/bots'
+import { useWebCapsStore } from '../../stores/webCaps'
 import { useFocusStore, type Focus } from '../../stores/focus'
 import type { MessageKey } from '../../i18n/messages'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
@@ -52,13 +53,14 @@ const modeSwitch = useModeSwitch()
 const uiError = computed(() => (modeSwitch.state.value === 'failed' || modeSwitch.state.value === 'conflict' ? modeSwitch.note.value : ''))
 // 语言：账号级，写回账号由 uiMode store 监听 locale 完成（顶栏的语言切换同样会写回）；这里只管显示与切换。
 const localeError = computed(() => (uiMode.localeError === 'invalid' ? t('settings.language.err.invalid') : ''))
-// 时区：账号级，自动里填的时间都按它算；与自动弹框里的「更改」开同一个弹框。
+// 时区：账号级，自动里填的时间都按它算；与自动弹框里的「更改」开同一个弹框。没开自动化的部署用不上它：不显示、也不请求。
 const bots = useBotsStore()
+const webCaps = useWebCapsStore()
 const zoneOpen = ref(false)
 // 时区这一项没读到时，手上的值只是占位：按读取失败说。
 const zoneOptions = computed(() => (bots.options?.unavailable?.includes('timezone') ? null : bots.options))
+watch(() => webCaps.bots, (on) => { if (on) void bots.loadOptions() }, { immediate: true })
 onMounted(() => {
-  void bots.loadOptions()
   // 打开设置时跟服务端对一次：在别处（比如让智能体替你切换）改过的会跟过来。
   void uiMode.refresh()
 })
@@ -173,7 +175,7 @@ async function onBgFile(e: Event) {
       <p class="sa-desc" data-testid="settings-language-note">{{ t('settings.language.note') }}</p>
     </div>
 
-    <div class="sa-grp" data-testid="settings-timezone">
+    <div v-if="webCaps.bots" class="sa-grp" data-testid="settings-timezone">
       <div class="sa-row sa-tz">
         <span class="sa-lbl">{{ t('timezone.label') }}</span>
         <span v-if="zoneOptions" class="sa-tz-v">

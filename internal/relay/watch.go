@@ -52,7 +52,9 @@ type watchService struct {
 	cand  map[string]map[string]bool       // 机器 → 握手时冻结的未结观察候选
 	// wakeCur 是补投扫描的游标：投不出去的行排在前面，也不会挡住后面的。
 	wakeCur wakeCursor
-	due     *schedule.Handle
+	// timerCur 是到期定时器扫描的游标：停用成员留在队首的到期行不会饿死后面的活跃成员。
+	timerCur timerCursor
+	due      *schedule.Handle
 }
 
 type watchProgressMark struct{ at int64 }

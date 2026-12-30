@@ -22,6 +22,8 @@ const (
 	CapWatchV1 = "watch.v1"
 	// CapSessionWatchlistV1：relay 在 HelloAck 里声明。双方都声明才启用新帧和新工具。
 	CapSessionWatchlistV1 = "session.watchlist.v1"
+	// CapHelloStartingRunsV1：daemon 在 Hello 声明 StartingRuns 为空即没有启动中的对话（T-04）。
+	CapHelloStartingRunsV1 = "hello.starting-runs.v1"
 
 	// NativeTimersOff 是 SessionStart / SessionResume 的 NativeTimers 取值：关掉 Claude 自带的定时工具。
 	NativeTimersOff = "off"

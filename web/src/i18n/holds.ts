@@ -1,6 +1,14 @@
 // 成员在等观察结果、定时回来时的界面文案：成员行状态胶囊、悬停提示、对话结尾行、页头「等待中」胶囊与浮层、操作结果提示。
 // 只说用户看得见的事实：不出现编号、工具名或内部状态。
 export const holdsZh = {
+  // 审计页里等待与提醒的说法。
+  'audit.event.watch.start': '开始等一件事做完',
+  'audit.event.watch.cancel': '取消等待',
+  'audit.event.watch.end': '等待结束',
+  'audit.event.watch.report_rejected': '一次进展回报没有采用',
+  'audit.event.watch.late_result': '等待结束后才收到结果',
+  'audit.event.timer.set': '设了定时提醒',
+  'audit.event.timer.cancel': '取消定时提醒',
   'holds.chip.watching': '等观察结果',
   'holds.chip.paused': '等它决定',
   'holds.chip.handoff': '观察已结束，待它接手',
@@ -29,6 +37,13 @@ export const holdsZh = {
 }
 
 export const holdsEn = {
+  'audit.event.watch.start': 'Started waiting for something to finish',
+  'audit.event.watch.cancel': 'Stopped waiting',
+  'audit.event.watch.end': 'Finished waiting',
+  'audit.event.watch.report_rejected': 'A progress report was not used',
+  'audit.event.watch.late_result': 'A result arrived after the wait ended',
+  'audit.event.timer.set': 'Set a reminder',
+  'audit.event.timer.cancel': 'Cancelled a reminder',
   'holds.chip.watching': 'Watching a command',
   'holds.chip.paused': 'Waiting for its decision',
   'holds.chip.handoff': 'Watch done, about to pick up',

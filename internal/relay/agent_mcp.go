@@ -319,7 +319,7 @@ func (a *App) mcpCallerOfCredential(c agentCredential) mcpCaller {
 // 这样远程凭据面（无 evidence）与会话通道（write 带 evidence）各用各的 schema，来源只有一处。
 func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...string) []sessiontools.Tool {
 	out := []sessiontools.Tool{}
-	if botsEnabled() {
+	if catalog.botsEnabled() {
 		for _, tool := range sessiontools.BotTools() {
 			if catalog.allowed(c, tool.Name) {
 				out = append(out, tool)

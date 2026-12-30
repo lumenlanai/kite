@@ -71,6 +71,9 @@ type botArguments struct {
 const botReadTimezone = "account_timezone"
 
 func (a *App) registerBotRoutes(web *gin.RouterGroup) {
+	if !a.botsEnabled() {
+		return
+	}
 	for _, route := range []struct{ verb, path, method string }{
 		{"GET", "/bots", sessiontools.BotList},
 		{"POST", "/bots", sessiontools.BotCreate},
@@ -173,7 +176,7 @@ func (a *App) callBotService(ctx context.Context, caller botCaller, method strin
 }
 
 func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, in botArguments) (any, error) {
-	if a.bots == nil || !botsEnabled() {
+	if a.bots == nil || !a.botsEnabled() {
 		return nil, errors.New("mcp_feature_off")
 	}
 	if caller.owner == "" {
