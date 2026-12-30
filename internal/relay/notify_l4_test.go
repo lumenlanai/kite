@@ -1674,7 +1674,7 @@ func TestNotifyPluginRunsOnlyInTheCloud(t *testing.T) {
 		l4Eq(t, n, 0, what+" left an install")
 	}
 	official := preview(gin.H{"name": "feishu"})
-	l4Require(t, slices.Equal(official.RunOptions, []string{"cloud"}), "official run options %v", official.RunOptions)
+	l4Require(t, slices.Equal(official.Permissions.RunOptions, []string{"cloud"}), "official run options %v", official.Permissions.RunOptions)
 	refused(install(addonInstallInput{Name: "feishu", PreviewHash: official.PreviewHash, IdempotencyKey: "on-computer",
 		RunOn: wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}}), "official on a computer")
 
@@ -1683,7 +1683,7 @@ func TestNotifyPluginRunsOnlyInTheCloud(t *testing.T) {
 	origin := serveAddonFixture(t, env.app, "1.0.0", `,"notify":{"sendTool":"send_message","testTool":"test_webhook","events":["machine_offline"]}`, nil,
 		addonFixtureOptions{protocol: "1.5", tools: `{"send_message":` + tool + `,"test_webhook":` + tool + `}`})
 	other := preview(gin.H{"url": origin})
-	l4Eq(t, len(other.RunOptions), 0, "third-party run options")
+	l4Eq(t, len(other.Permissions.RunOptions), 0, "third-party run options")
 	for _, kind := range []string{"cloud", "remote"} {
 		refused(install(addonInstallInput{InspectID: other.InspectID, PreviewHash: other.PreviewHash, IdempotencyKey: "third-" + kind,
 			RunOn: wire.PluginRunOn{Kind: kind}}), "third-party "+kind)

@@ -14,6 +14,9 @@ vi.mock('../../api/notifyChannels', async (orig) => ({
 
 vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
 
+// 暂停那条用例走真实的请求函数，开发态默认的 mock 要关掉。
+vi.mock('../../api/config', async (orig) => { const real = await orig<typeof import('../../api/config')>(); return { ...real, config: { ...real.config, mock: false } } })
+
 const lt = (zh: string, en = zh) => ({ zh, en })
 const channel = (over: Partial<NotifyChannel> = {}): NotifyChannel => ({
   installId: 'nc_1', pluginName: 'notifier', title: lt('团队通知', 'Team notify'), pluginState: 'active', connected: true,
