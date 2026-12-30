@@ -7,6 +7,7 @@ import App from './App.vue'
 import { formatUsd } from './format'
 import { setLocale } from './i18n'
 import { renderMarkdown } from './markdown'
+import type { Policy, Tier } from './dispatch'
 import type { ActionListPage, ActionSummary, RetroFacts, UsageReport } from './types'
 
 type Call = { name: string; args: Record<string, unknown> }
@@ -16,6 +17,8 @@ const h = {
   replies: {} as Record<string, (args: Record<string, unknown>) => unknown>,
   errors: {} as Record<string, KiteAppError>,
   openChanged: false,
+  context: {} as Record<string, unknown>,
+  notify: (() => {}) as (method: string, params: unknown) => void,
 }
 let page: VueWrapper | undefined
 const ok = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
@@ -28,7 +31,7 @@ function fakeHost(): HostLink {
   return {
     async request(method, params) {
       const body = (params ?? {}) as Record<string, unknown>
-      if (method === 'ui/initialize') return { hostContext: { theme: 'light', locale: 'zh-CN' } }
+      if (method === 'ui/initialize') return { hostContext: { theme: 'light', locale: 'zh-CN', ...h.context } }
       if (method === 'kite/host.open') {
         h.opens.push(body as { target: string })
         return { changed: h.openChanged }
@@ -51,7 +54,7 @@ function fakeHost(): HostLink {
       return ok({})
     },
     notify() {},
-    onNotification() {},
+    onNotification(handler) { h.notify = handler },
     close() {},
   }
 }
@@ -89,7 +92,7 @@ async function openApp() {
   return page
 }
 const callsOf = (name: string) => h.calls.filter((c) => c.name === name)
-afterEach(() => { toastItems.value.forEach((item) => dismissToast(item.id)); page?.unmount(); page = undefined; h.calls = []; h.opens = []; h.replies = {}; h.errors = {}; h.openChanged = false; setLocale('zh') })
+afterEach(() => { toastItems.value.forEach((item) => dismissToast(item.id)); page?.unmount(); page = undefined; h.calls = []; h.opens = []; h.replies = {}; h.errors = {}; h.openChanged = false; h.context = {}; setLocale('zh') })
 
 it('首屏只发一次已结束列表，零预取；切进行中只发对应 state', async () => {
   await openApp()
@@ -176,7 +179,7 @@ it('档案文件与行动动态切到页签才懒加载，点文件走 host.open
 
 it('费用统计首次切入只发一次标准 from/to 请求且没有 days 字段', async () => {
   await openApp()
-  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await page!.findAll('.k-tab').find((x) => x.text().includes('用量'))!.trigger('click')
   await flushPromises()
   await flushPromises()
   const calls = callsOf('kite_get_usage_report')
@@ -203,7 +206,7 @@ it('费用统计首次切入只发一次标准 from/to 请求且没有 days 字�
 
 it('费用单维切换按行动/角色再请求，全页不出现 tk_ 原始 ID', async () => {
   await openApp()
-  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await page!.findAll('.k-tab').find((x) => x.text().includes('用量'))!.trigger('click')
   await flushPromises()
   await page!.get('[data-testid="ai-dim-action"]').trigger('click')
   await flushPromises()
@@ -218,7 +221,7 @@ it('费用单维切换按行动/角色再请求，全页不出现 tk_ 原始 ID'
 
 it('费用 7/30/90 天换算成 from/to，失败可重试', async () => {
   await openApp()
-  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await page!.findAll('.k-tab').find((x) => x.text().includes('用量'))!.trigger('click')
   await flushPromises()
   await page!.get('[data-testid="ai-range-7"]').trigger('click')
   await flushPromises()
@@ -272,7 +275,7 @@ it('费用页缺省/空值成本显 —，绝不伪造 $0.00，且区分实付/�
   let release!: (value: UsageReport) => void
   h.replies.kite_get_usage_report = () => new Promise<UsageReport>((resolve) => { release = resolve })
   await openApp()
-  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await page!.findAll('.k-tab').find((x) => x.text().includes('用量'))!.trigger('click')
   await flushPromises()
   expect(page!.get('[data-testid="ai-usage"]').text()).not.toContain('$0.00')
   expect(page!.get('[data-testid="usage-reported"]').text()).toContain('—')
@@ -311,7 +314,7 @@ it('费用按行动分组无代号时不回落成未知模型', async () => {
       : usage(args)
   }
   await openApp()
-  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await page!.findAll('.k-tab').find((x) => x.text().includes('用量'))!.trigger('click')
   await flushPromises()
   await page!.get('[data-testid="ai-dim-action"]').trigger('click')
   await flushPromises()
@@ -425,7 +428,7 @@ const failure = () => new KiteAppError('failed', 'mcp_tool_failed', -32008)
 const toasts = () => page!.findAll('[data-testid="k-toast"]').map((x) => x.text())
 async function openUsage() {
   await openApp()
-  await page!.findAll('.k-tab').find((x) => x.text().includes('费用统计'))!.trigger('click')
+  await page!.findAll('.k-tab').find((x) => x.text().includes('用量'))!.trigger('click')
   await flushPromises()
 }
 
@@ -540,4 +543,135 @@ it('Markdown 保留泛型写法并渲染表格', () => {
 
 it('极小金额显示 <$0.01，零与缺省仍如实', () => {
   expect([formatUsd(0.004), formatUsd(0), formatUsd(null)]).toEqual(['<$0.01', '$0.00', '—'])
+})
+
+// ── 派活分档 ──
+const tier = (key: string, over: Partial<Tier> = {}): Tier => ({
+  key, label: `档${key}`, description: `用途${key}`, agent: 'Claude', model: 'anthropic/raw-model', modelLabel: 'Opus 5.6', effort: 'high',
+  machines: [{ machineId: 'm1', machineName: '台式机', available: true }], ...over,
+})
+const policy = (over: Partial<Policy> = {}): Policy => ({ revision: 3, defaultTier: 'a', maxTiers: 20, tiers: [tier('a'), tier('b')], recommendedTiers: [], ...over })
+const options = [{ machineId: 'm1', agents: [{ agent: 'Claude', models: ['anthropic/raw-model', 'anthropic/other'], modelLabels: { 'anthropic/other': 'Sonnet 5.6' }, efforts: ['high'] }] }]
+const get = 'kite_get_dispatch_policy', put = 'kite_update_dispatch_policy'
+const refused = (code: string, data: Record<string, unknown> = {}) => new KiteAppError(code, 'tool_failed', -32008, { toolCode: code, ...data })
+async function openDispatch(first = policy()) {
+  h.context = { pages: ['dispatch', 'rules'], 'com.lumenlan.kite/route': { path: '/dispatch', query: {} } }
+  h.replies[get] = (args) => (args.includeOptions ? { ...first, machines: options } : first)
+  await openApp()
+}
+const click = async (selector: string) => { await page!.get(selector).trigger('click'); await flushPromises() }
+const menu = async (key: string, item: string) => { await click(`[data-key="${key}"] [data-testid="dispatch-more"]`); await click(`[data-testid="dispatch-menu-${item}"]`) }
+const rowKeys = () => page!.findAll('[data-testid="dispatch-row"]').map((x) => x.attributes('data-key'))
+const shownToasts = () => toastItems.value.map((x) => x.message)
+/** 除浮层外整页的结构：提示出现前后一字不差，就没有任何东西被插进来。 */
+const layout = () => { const copy = page!.element.cloneNode(true) as HTMLElement; copy.querySelector('[data-testid="k-toasts"]')!.remove(); return copy.innerHTML }
+
+it('分档页首屏只读一次且不带选项，打开编辑才读选项', async () => {
+  await openDispatch()
+  expect(h.calls).toEqual([{ name: get, args: { includeOptions: false } }])
+  expect(page!.get('[data-key="a"]').text()).toMatch(/档a.*默认.*Claude.*Opus 5\.6.*高.*1 台都可用/s)
+  expect(page!.text()).not.toContain('raw-model')
+  await menu('a', 'edit')
+  expect(h.calls.slice(1)).toEqual([{ name: get, args: { includeOptions: true } }])
+  Element.prototype.scrollIntoView = () => {} // jsdom 没有
+  await page!.get('[role="combobox"][aria-label^="模型"]').trigger('click')
+  expect(page!.findAll('[role="option"]').map((x) => x.text())).toEqual(['沿用本机设置', 'Opus 5.6', 'Sonnet 5.6'])
+})
+
+it('不在可见名单里的页签不出现，直接打开那个地址也不读分档', async () => {
+  await openDispatch()
+  expect(page!.findAll('[data-testid="k-main-head"] .k-tab').map((x) => x.text())).toEqual(['复盘', '用量', '派活分档', '守则'])
+  page!.unmount()
+  h.calls = []
+  h.context = { ...h.context, pages: [] }
+  await openApp()
+  expect(page!.findAll('[data-testid="k-main-head"] .k-tab').map((x) => x.text())).toEqual(['复盘', '用量'])
+  expect(callsOf(get)).toEqual([])
+})
+
+it('保存冲突：列表换成最新，弹框保留已填内容，再存用新版本', async () => {
+  await openDispatch()
+  await menu('b', 'edit')
+  await page!.get('[data-testid="tier-name"]').setValue('我改的名字')
+  h.errors[put] = refused('conflict', { current: policy({ revision: 8, tiers: [tier('a', { label: '别处改的' }), tier('b')] }) })
+  await page!.get('[data-testid="tier-dialog"]').trigger('submit')
+  await flushPromises()
+  expect(shownToasts()).toEqual(['刚在别处改过，已换成最新的'])
+  expect(page!.get('[data-key="a"]').text()).toContain('别处改的')
+  expect((page!.get('[data-testid="tier-name"]').element as HTMLInputElement).value).toBe('我改的名字')
+  delete h.errors[put]
+  h.replies[put] = (args) => ({ ...(args.policy as Policy), revision: 9 })
+  await page!.get('[data-testid="tier-dialog"]').trigger('submit')
+  await flushPromises()
+  const sent = callsOf(put)[1].args as { expectedRevision: number; policy: Policy }
+  expect([sent.expectedRevision, sent.policy.tiers!.map((x) => x.label)]).toEqual([8, ['别处改的', '我改的名字']])
+  expect(page!.find('[data-testid="tier-dialog"]').exists()).toBe(false)
+})
+
+it('保存失败的提示走浮层，前后各行位置不变', async () => {
+  await openDispatch()
+  h.errors[put] = refused('request_unavailable')
+  const before = layout()
+  await menu('b', 'default')
+  expect(shownToasts()).toEqual(['没有保存成功，请稍后再试'])
+  expect(layout()).toBe(before)
+  expect(page!.get('[data-testid="k-toasts"]').element.parentElement).toBe(page!.element)
+})
+
+it('占用的档删不了：列出行动名，只给「知道了」', async () => {
+  await openDispatch()
+  h.errors[put] = refused('tier_in_use', { references: [{ kind: 'action', id: 'tk_1', name: '登录改版' }, { kind: 'action', id: 'tk_2', name: '拆分二批' }] })
+  await menu('b', 'delete')
+  await click('[data-testid="dispatch-delete"]')
+  expect(page!.get('[data-testid="dispatch-delete-text"]').text()).toBe('正在用这一档的行动：登录改版、拆分二批')
+  expect(page!.findAll('.k-dialog-foot button').map((x) => x.text())).toEqual(['知道了'])
+  await click('[data-testid="dispatch-got-it"]')
+  expect(rowKeys()).toEqual(['a', 'b'])
+})
+
+it('键盘与拖动都能排序，整份按新顺序存', async () => {
+  await openDispatch()
+  h.replies[put] = (args) => ({ ...(args.policy as Policy), revision: 4 })
+  await page!.get('[data-grip="b"]').trigger('keydown', { key: 'ArrowUp' })
+  await flushPromises()
+  expect([rowKeys(), document.activeElement?.getAttribute('data-grip')]).toEqual([['b', 'a'], 'b'])
+  await page!.get('[data-grip="b"]').trigger('dragstart')
+  await page!.get('[data-key="a"]').trigger('dragover', { clientY: 5 })
+  await page!.get('[data-key="a"]').trigger('drop')
+  await flushPromises()
+  expect(rowKeys()).toEqual(['a', 'b'])
+})
+
+it('满 20 档不能再加；没选智能体的档标出来；推荐的档默认收起', async () => {
+  await openDispatch(policy({ tiers: Array.from({ length: 20 }, (_, i) => tier(`t${i}`, i ? {} : { agent: '', model: '', machines: [] })) }))
+  expect(page!.get('[data-testid="dispatch-add"]').attributes('disabled')).toBeDefined()
+  expect(page!.get('[data-key="t0"]').text()).toContain('还没选智能体')
+  expect(page!.get('[data-testid="dispatch-recommended"]').text()).toBe('推荐的档 5▸')
+})
+
+it('没给权限只影响分档页：点「去允许」改好后重读', async () => {
+  h.errors[get] = new KiteAppError('denied', 'app_permission_required', -32010)
+  await openDispatch()
+  expect(page!.get('[data-testid="dispatch-permission"]').text()).toContain('没有允许管理派活分档')
+  delete h.errors[get]
+  h.openChanged = true
+  await click('[data-testid="dispatch-allow"]')
+  expect(h.opens).toEqual([{ target: 'app.permissions' }])
+  expect(rowKeys()).toEqual(['a', 'b'])
+})
+
+it('电脑有变化时只在分档页看得见、且没开弹框时重读', async () => {
+  await openDispatch()
+  let n = 0
+  const changed = async () => { h.notify('ui/notifications/host-context-changed', { changes: { fleet: { n: ++n, ids: ['m1'] } } }); await flushPromises() }
+  await changed()
+  expect(callsOf(get)).toHaveLength(2)
+  await menu('a', 'edit')
+  await changed()
+  expect(callsOf(get)).toHaveLength(3) // 只多了弹框那次读选项
+  await click('[data-testid="k-dialog-close"]')
+  expect(callsOf(get)).toHaveLength(4)
+  await click('.k-tab[data-key="retro"]')
+  await changed()
+  expect(callsOf(get)).toHaveLength(4)
 })

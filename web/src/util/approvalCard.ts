@@ -59,6 +59,9 @@ export function approvalFactLines(facts: ApprovalFact[] | undefined): { text: st
     if (!has(key)) continue
     const params: Record<string, string | number> = { ...(f.params ?? {}) }
     if (typeof params.mode === 'string' && has(`approval.fact.mode.${params.mode}`)) params.mode = t(`approval.fact.mode.${params.mode}` as MessageKey)
+    if (f.code === 'defaultMode') for (const side of ['from', 'to']) {
+      if (has(`approval.fact.mode.${params[side]}`)) params[side] = t(`approval.fact.mode.${params[side]}` as MessageKey)
+    }
     out.push({ text: t(key, params), warn: f.tone === 'warn' })
   }
   return out

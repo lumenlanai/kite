@@ -279,6 +279,10 @@ describe('应用宿主', () => {
     api.call.mockResolvedValue({ status: 'failed', code: 'invalid_params', detail })
     app.call(7)
     expect((await app.reply(7)).error).toMatchObject({ code: -32008, data: { toolCode: 'invalid_params', detail } })
+    const references = [{ kind: 'action', id: 'tk_1', name: '登录改版' }]
+    api.call.mockResolvedValue({ status: 'failed', code: 'tier_in_use', result: { isError: true, structuredContent: { code: 'tier_in_use', references, current: { revision: 2 } } } })
+    app.call(8)
+    expect((await app.reply(8)).error).toMatchObject({ data: { toolCode: 'tier_in_use', references, current: { revision: 2 } } })
     const nav = async (id: number, params: Record<string, unknown>) => { app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/navigate', params }); return (await app.reply(id)).error?.code }
     const refused: Record<string, unknown>[] = [
       { path: '/', query: { settings: 'storage' } },
@@ -329,7 +333,7 @@ describe('应用宿主', () => {
     await new Promise<void>((r) => setImmediate(r))
     await new Promise<void>((r) => setImmediate(r))
     expect(app.inbox.some((m) => m.id === 6)).toBe(false)
-    expect(api.call).toHaveBeenCalledTimes(2)
+    expect(api.call).toHaveBeenCalledTimes(3)
   })
 
   it('要用到的插件没准备好：逐项写原因与下一步，好了自己打开；缺一项权限说清是哪一项，应用只能打开自己的权限', async () => {

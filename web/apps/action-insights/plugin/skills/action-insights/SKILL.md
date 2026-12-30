@@ -1,11 +1,24 @@
 ---
 name: action-insights
-description: 只读查阅行动复盘原文、结构化复盘事实和跨行动费用统计。用户要看历史复盘、档案文件、行动动态或花费时先读。
+description: 查看行动复盘、档案文件、行动动态与费用统计，修改派活分档，管理守则。用户要看历史复盘或花费、要改哪一档用哪个智能体和模型、要写或整理守则时先读。
 ---
 
-# 行动洞察使用规范
+# 行动使用规范
 
-行动洞察只读：它只列出、读取和统计，不改动任何行动、档案或配置。用户要看界面时，用 `kite_open_app` 传 `name: "action-insights"` 取地址交给用户。
+复盘与用量只读；派活分档和守则可以改。用户要看界面时，用 `kite_open_app` 传 `name: "action-insights"` 取地址交给用户。
+
+## 改分档
+
+1. 先用 `kite_get_dispatch_policy` 读现状，记下 `revision`。要换智能体、模型或深度时传 `includeOptions: true`，从 `machines[].agents[]` 里取可选值，`modelLabels` 是给人看的名字。
+2. 用 `kite_update_dispatch_policy` 提交整份 `policy`（`tiers[]` 与 `defaultTier`）和 `expectedRevision`。没改的档原样带回，新的一档 `key` 留空；数组顺序就是显示顺序，最多 20 档。
+3. 智能体改分档会请用户确认，用户同意后才生效。
+4. 返回 `conflict` 表示期间被改过：重新读取，在最新内容上再改。返回 `tier_in_use` 表示还有行动在用这一档，按 `references` 告诉用户是哪些行动，不要绕开。
+
+## 管守则
+
+1. 先用 `kite_list_rules` 读现有守则和版本，避免写重。
+2. 新建用 `kite_write_rule`，修改用 `kite_update_rule`，合并用 `kite_merge_rules`，退役用 `kite_retire_rule`，恢复用 `kite_restore_rule`；出处用 `kite_find_action` 找。
+3. 返回 `rule_conflict` 时看 `candidates`：合并、改写已有那条，或写明为什么不是一回事。返回 `rule_version_conflict` 时重新读取再改。
 
 ## 工具与真实字段
 
@@ -42,7 +55,7 @@ description: 只读查阅行动复盘原文、结构化复盘事实和跨行动�
 
 ### `kite_read_action_doc`
 
-按固定版本分段读档案文本。入参用 `actionId` 或 `codename`，加 `path`、可选 `version`、`offset`、`limit`。行动洞察桥接单页最多 20000 字符，二进制文件返回 `doc_binary_unsupported`，文件不存在返回 `doc_not_found`，行动不存在或无权查看返回 `action_not_found`。返回 `path`、`version`、`text`、`offset`、`returned`、`totalRunes`、`truncated`、`nextOffset?`；继续读下一页时原样带回返回的 `version` 和 `nextOffset`。
+按固定版本分段读档案文本。入参用 `actionId` 或 `codename`，加 `path`、可选 `version`、`offset`、`limit`。单页最多 20000 字符，二进制文件返回 `doc_binary_unsupported`，文件不存在返回 `doc_not_found`，行动不存在或无权查看返回 `action_not_found`。返回 `path`、`version`、`text`、`offset`、`returned`、`totalRunes`、`truncated`、`nextOffset?`；继续读下一页时原样带回返回的 `version` 和 `nextOffset`。
 
 ### `kite_list_action_files`
 

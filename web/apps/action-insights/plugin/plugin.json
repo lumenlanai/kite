@@ -1,29 +1,29 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "action-insights",
-  "version": "1.0.1",
-  "description": "Read-only action retrospectives, structured facts, and usage cost statistics",
+  "version": "1.1.0",
+  "description": "Action retrospectives, usage costs, dispatch tiers and rules",
   "author": { "name": "Lumenlan" },
   "license": "Apache-2.0",
   "extensions": {
     "com.lumenlan.kite": {
-      "protocol": "1.5",
+      "protocol": "1.6",
       "toolPrefix": "actioninsights",
-      "displayName": { "zh": "行动洞察", "en": "Action Insights" },
-      "description": { "zh": "只读查阅行动复盘、结构化事实与跨行动费用统计", "en": "Browse action retrospectives, structured facts, and cross-action cost reports (read-only)" },
+      "displayName": { "zh": "行动", "en": "Actions" },
+      "description": { "zh": "查看行动复盘与用量，管理派活分档和守则", "en": "Review actions and usage, and manage dispatch tiers and rules" },
       "category": "other",
       "hosts": [],
       "tools": {},
       "app": {
         "entry": "main",
-        "nav": { "default": "hidden" },
+        "nav": { "default": "shown" },
         "uses": [],
-        "permissions": ["action_insights"],
+        "permissions": ["action_insights", "dispatch_policy_manage", "rules_manage"],
         "views": [
           {
             "name": "main",
             "file": "com.lumenlan.kite/ui/main.html",
-            "title": { "zh": "行动洞察", "en": "Action Insights" }
+            "title": { "zh": "行动", "en": "Actions" }
           }
         ]
       }
