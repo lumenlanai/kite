@@ -58,7 +58,7 @@ export interface LocalDecisionHooks {
   /** 卡头的第一句，如「Claude 在等你」。 */
   askedLabel: string
 }
-const props = defineProps<{ decision: DecisionView; local?: LocalDecisionHooks }>()
+const props = defineProps<{ decision: DecisionView; local?: LocalDecisionHooks; /** 外面已经写了这一句问题（应用页的确认层），卡里不再写。 */ hideQuestion?: boolean }>()
 const decisions = useDecisionsStore()
 const fleet = useFleetStore()
 
@@ -230,7 +230,7 @@ const approval = computed(() => d.value.approval)
 const approvalFacts = computed(() => {
   const a = approval.value
   if (!a) return []
-  const facts = approvalFactLines(a.facts)
+  const facts = [...(a.app?.thirdParty ? [{ text: t('approval.app.thirdParty'), warn: false }] : []), ...approvalFactLines(a.facts)]
   if (a.kind !== 'bot_write') return facts
   return [...botWriteLines(a, a.agent ? agentDisplayOf(a.agent) ?? a.agent : '', trigsText({ triggers: a.triggers ?? [] }, useBotsStore())), ...facts]
 })
@@ -581,8 +581,8 @@ function wfReply(action: string) {
       <span v-full-text="askedLabel" class="dc-asker">{{ askedLabel }}</span>
       <span v-if="asked" class="dc-ago">{{ asked }}</span>
     </div>
-    <p v-if="approval" v-full-text="approvalQuestion" class="dc-question" tabindex="0" data-testid="decision-approval-question">{{ approvalQuestion }}</p>
-    <p v-else v-full-text="questionText" class="dc-question" tabindex="0">{{ questionText }}</p>
+    <p v-if="approval && !hideQuestion" v-full-text="approvalQuestion" class="dc-question" tabindex="0" data-testid="decision-approval-question">{{ approvalQuestion }}</p>
+    <p v-else-if="!approval" v-full-text="questionText" class="dc-question" tabindex="0">{{ questionText }}</p>
     <!-- 问题下方的附加内容（例：对话页等待卡里的命令原文，以等宽代码块显示）。 -->
     <slot name="detail" />
     <ul v-if="approvalFacts.length" class="dc-facts" tabindex="0" data-testid="decision-approval-facts">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 应用请用户开一个对话：就是平时的新建对话框，内容由应用填好、全部显示出来，用户自己点开始。
+// 应用请用户开一个对话：就是平时的新建对话框。应用填了内容的（app、prefill），全部显示出来，用户自己点开始。
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import GroupModal from '../components/groups/GroupModal.vue'
@@ -7,7 +7,7 @@ import NewWorkComposer from '../components/NewWorkComposer.vue'
 import { updateMachineLocation } from '../composables/useGoUpdateMachine'
 import { t } from '../i18n'
 
-defineProps<{ app: string; prefill: string }>()
+defineProps<{ app?: string; prefill?: string; machineId?: string }>()
 const emit = defineEmits<{ started: [sessionId: string]; close: [] }>()
 const router = useRouter()
 const composer = ref<{ holding: boolean } | null>(null)
@@ -22,9 +22,9 @@ function onAction(_task: string, sessionId: string) {
 <template>
   <GroupModal open wide :title="t('apps.start.title')" @close="close">
     <div class="as-body" data-testid="app-start">
-      <p class="as-by" data-testid="app-start-by">{{ t('apps.start.by', { app }) }}</p>
+      <p v-if="app" class="as-by" data-testid="app-start-by">{{ t('apps.start.by', { app }) }}</p>
       <NewWorkComposer
-        ref="composer" for-app :prefill="prefill"
+        ref="composer" :for-app="!!app" :prefill="prefill" :initial-machine-id="machineId"
         @started="(id: string) => emit('started', id)" @action-started="onAction" @draft-saved="emit('close')"
         @show-list="router.push('/actions')" @update-machine="(id: string) => router.push(updateMachineLocation(id))"
       />

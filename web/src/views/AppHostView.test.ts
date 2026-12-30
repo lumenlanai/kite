@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, type PropType } from 'vue'
+import { defineComponent, nextTick, type PropType } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppHostView from './AppHostView.vue'
 import { limitFrames } from '../apps/frameLimit'
 import { announceFlowRun } from '../apps/flowRuns'
+import { announceAppEvent } from '../apps/appEvents'
+import { startContainer, stopContainer } from '../api/containers'
+import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
+import { locale } from '../i18n'
+import { useContainersStore } from '../stores/containers'
+import { useWebCapsStore } from '../stores/webCaps'
 import { appsApi } from '../api/apps'
 import { answerDecision } from '../api/decisions'
 import { FlowApiError, flowsApi } from '../api/flows'
@@ -24,9 +30,11 @@ vi.mock('../api/apps', async (orig) => ({
   appsApi: { openView: vi.fn(), call: vi.fn(), getCall: vi.fn(), getState: vi.fn(), putState: vi.fn(), getLinks: vi.fn(), putLinks: vi.fn() },
 }))
 vi.mock('../apps/frameLimit', () => ({ limitFrames: vi.fn(async () => true) }))
-vi.mock('../api/plugins', async (orig) => { const m = await orig<typeof import('../api/plugins')>(); return { ...m, pluginsApi: { ...m.pluginsApi, list: vi.fn() } } })
+vi.mock('../api/plugins', async (orig) => { const m = await orig<typeof import('../api/plugins')>(); return { ...m, pluginsApi: { ...m.pluginsApi, list: vi.fn(), catalog: vi.fn() } } })
 vi.mock('../api/actionDossier', async (orig) => ({ ...(await orig<typeof import('../api/actionDossier')>()), readDoc: vi.fn() }))
 vi.mock('../api/tasks', async (orig) => ({ ...(await orig<typeof import('../api/tasks')>()), getTaskRecord: vi.fn() }))
+
+vi.mock('../api/containers', async (orig) => ({ ...(await orig<typeof import('../api/containers')>()), listContainers: vi.fn(async () => []), startContainer: vi.fn(), stopContainer: vi.fn() }))
 
 interface Rpc { jsonrpc?: string; id?: number; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code: number; data?: Record<string, unknown> } }
 vi.mock('../api/decisions', async (orig) => ({ ...(await orig<typeof import('../api/decisions')>()), answerDecision: vi.fn() }))
@@ -58,12 +66,12 @@ let pinia: Pinia
 let wrapper: VueWrapper | undefined
 let ports: MessagePort[] = []
 
-async function open(over: Record<string, unknown> = {}) {
+async function open(over: Record<string, unknown> = {}, at = '/apps/ops', stubs: Record<string, typeof DecisionCard> = { DecisionCard }) {
   useAppsStore().setPlugins([plugin(over)])
   api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }] })
-  await router.push('/apps/ops')
-  wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DecisionCard, NewWorkComposer, FilePreviewModal, AppFileView: AppFileViewStub } } })
+  await router.push(at)
+  wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { ...stubs, NewWorkComposer, FilePreviewModal, AppFileView: AppFileViewStub } } })
   await flushPromises()
   const frame = document.querySelector('iframe') as HTMLIFrameElement
   const win = { postMessage: vi.fn() }
@@ -587,4 +595,242 @@ describe('应用宿主', () => {
     await settle(() => !q('app-local-file'))
   })
 
+})
+
+// 每张应用卡的标题，逐条写死。
+const TITLES: [string, string, string, string][] = [
+  ['app_action', 'container_create', '想新建云电脑「甲」，同意吗？', 'Wants to create cloud computer "甲". Allow it?'],
+  ['app_action', 'container_start', '想给云电脑「甲」开机，同意吗？', 'Wants to start cloud computer "甲". Allow it?'],
+  ['app_action', 'container_stop', '想保存并关闭云电脑「甲」，同意吗？', 'Wants to save and shut down cloud computer "甲". Allow it?'],
+  ['app_action', 'container_restart', '想保存并重启云电脑「甲」，同意吗？', 'Wants to save and restart cloud computer "甲". Allow it?'],
+  ['app_action', 'container_remove', '想删除云电脑「甲」，同意吗？', 'Wants to delete cloud computer "甲". Allow it?'],
+  ['app_action', 'container_rename', '想给云电脑「甲」改名，同意吗？', 'Wants to rename cloud computer "甲". Allow it?'],
+  ['app_action', 'container_export', '想导出云电脑「甲」的文件，同意吗？', 'Wants to export the files in cloud computer "甲". Allow it?'],
+  ['app_action', 'container_restore', '想恢复已归档的云电脑「甲」，同意吗？', 'Wants to restore cloud computer "甲" from the archive. Allow it?'],
+  ['app_action', 'debug_renew', '想延长调试页「甲」，同意吗？', 'Wants to extend debug page "甲". Allow it?'],
+  ['app_action', 'debug_close', '想关闭调试页「甲」，同意吗？', 'Wants to close debug page "甲". Allow it?'],
+  ['app_action', 'debug_dismiss', '想忽略调试页「甲」，同意吗？', 'Wants to dismiss debug page "甲". Allow it?'],
+  ['app_action', 'dispatch_policy', '想修改派活分档，同意吗？', 'Wants to change task tiers. Allow it?'],
+  ['app_action', 'rule_write', '想新建守则，同意吗？', 'Wants to create a rule. Allow it?'],
+  ['app_action', 'rule_update', '想修改守则，同意吗？', 'Wants to change a rule. Allow it?'],
+  ['app_action', 'rule_merge', '想合并守则，同意吗？', 'Wants to merge rules. Allow it?'],
+  ['app_action', 'rule_retire', '想退役守则，同意吗？', 'Wants to retire a rule. Allow it?'],
+  ['app_action', 'rule_restore', '想恢复守则，同意吗？', 'Wants to restore a rule. Allow it?'],
+  ['app_action', 'action_draft', '想新建一个会话，同意吗？', 'Wants to create a conversation. Allow it?'],
+  ['app_action', 'action_rename', '想给会话「甲」改名，同意吗？', 'Wants to rename session "甲". Allow it?'],
+  ['app_action', 'todo_state', '想修改会话「甲」里的一条待办，同意吗？', 'Wants to change a to-do in session "甲". Allow it?'],
+  ['app_action', 'todo_reply', '想回复会话「甲」里的一条待办，同意吗？', 'Wants to reply to a to-do in session "甲". Allow it?'],
+  ['app_action', 'dependency_add', '想给会话「甲」加上一项前置，同意吗？', 'Wants to add a dependency to session "甲". Allow it?'],
+  ['app_action', 'dependency_remove', '想给会话「甲」去掉一项前置，同意吗？', 'Wants to remove a dependency from session "甲". Allow it?'],
+  ['app_action', 'action_update', '想修改会话「甲」的说明，同意吗？', 'Wants to change the description of session "甲". Allow it?'],
+  ['app_action', 'action_limits', '想修改会话「甲」的设置，同意吗？', 'Wants to change the settings of session "甲". Allow it?'],
+  ['app_action', 'file_put', '想写入会话「甲」的文件，同意吗？', 'Wants to write files in session "甲". Allow it?'],
+  ['app_action', 'file_restore', '想恢复会话「甲」的文件，同意吗？', 'Wants to restore files in session "甲". Allow it?'],
+  ['dossier_change', 'doc', '想更新会话「甲」里已定稿的文件，同意吗？', 'Wants to update a finalized file in session "甲". Allow it?'],
+  ['dossier_change', 'finalize', '想把会话「甲」里的这些文件定稿，同意吗？', 'Wants to finalize these files in session "甲". Allow it?'],
+]
+
+describe('应用宿主：事件、确认层、落地页、开机', () => {
+  const approval = (id: string, a: Record<string, unknown>) => ({
+    id, kind: 'ask', status: 'pending', question: '服务端写的问题原文', options: ['同意', '不同意'], optionCodes: ['approval.approve', 'approval.decline'], createdAt: '2026-12-30T00:00:00Z',
+    asker: { kind: 'session', name: '运维' }, approval: { actionId: '', running: 0, max: 0, facts: [], app: { title: '运维', thirdParty: false }, ...a },
+  }) as never
+  const text = (id: string) => q(id)?.textContent?.trim() ?? null
+  const perm = (...ids: string[]) => ({ permissions: { tools: [], hosts: [], runOptions: [], app: ids.map((id) => ({ id, state: 'allowed' })) } })
+  const contexts = (inbox: Rpc[]) => inbox.filter((m) => m.method === 'ui/notifications/host-context-changed').map((m) => m.params!)
+  const send = (app: { port: MessagePort }, id: number, target: string, params: Record<string, unknown> = {}) => app.port.postMessage({ jsonrpc: '2.0', id, method: 'kite/host.open', params: { target, ...params } })
+  afterEach(() => { locale.value = 'zh'; installPluginHooks([]); for (const it of [...useToasts().value]) dismissToast(it.id) })
+
+  it('事件只转给名单里的应用，编号随下发清空、多于 20 个就全部重读；断线重连后五类各加一', async () => {
+    const { win } = await open()
+    const app = await handshake(win)
+    await settle(() => q('app-frame') && !document.querySelector('.ah-loading'))
+    const next = async () => {
+      const had = contexts(app.inbox).length
+      await settle(() => { vi.advanceTimersByTime(60); return contexts(app.inbox).length > had })
+      return contexts(app.inbox).pop()!.changes
+    }
+    announceAppEvent({ topic: 'debug', id: 'other', installs: ['ad_else'] })
+    announceAppEvent({ topic: 'debug', id: 't1', installs: ['ad_ops'] })
+    announceAppEvent({ topic: 'debug', id: 't2', installs: ['ad_else', 'ad_ops'] })
+    expect(await next()).toEqual({ debug: { n: 2, ids: ['t1', 't2'] } })
+    for (let i = 0; i < 21; i++) announceAppEvent({ topic: 'action', id: `a${i}`, installs: ['ad_ops'] })
+    expect(await next()).toEqual({ debug: { n: 2, ids: [] }, action: { n: 21, ids: [] } })
+    announceAppEvent({ topic: 'debug', id: 't3', installs: ['ad_ops'] })
+    announceAppEvent(null)
+    expect(await next()).toEqual({ debug: { n: 4, ids: [] }, container: { n: 1, ids: [] }, action: { n: 22, ids: [] }, decision: { n: 1, ids: [] }, fleet: { n: 1, ids: [] } })
+    announceAppEvent({ topic: 'debug', missed: true })
+    expect(await next()).toEqual({ debug: { n: 5, ids: [] }, container: { n: 2, ids: [] }, action: { n: 23, ids: [] }, decision: { n: 2, ids: [] }, fleet: { n: 2, ids: [] } })
+  })
+
+  it('应用发起的卡：标题就是问法本身，卡里不再写一遍；来源、事实行、不可撤回照实写；决定没到时没有半句标题', async () => {
+    const { win } = await open({}, '/apps/ops', {})
+    const app = await handshake(win)
+    api.call.mockResolvedValue(needsOf('ap_1'))
+    api.getCall.mockResolvedValue({ status: 'needs_confirmation' } as never)
+    app.call(10)
+    await settle(() => q('app-confirm'))
+    const layer = () => document.querySelector('.ac-card')!
+    expect([q('app-confirm-title'), layer().getAttribute('aria-label'), text('app-confirm-from')]).toEqual([null, '正在打开…', '来自「运维」应用'])
+
+    const items = useDecisionsStore().items
+    items.push(approval('ap_1', { kind: 'app_action', variant: 'container_remove', subject: '写作助手', irreversible: true, app: { title: '运维', thirdParty: true }, facts: [{ code: 'fileListMore', params: { paths: 'a.md、b.md', n: 7 } }] }))
+    await settle(() => q('app-confirm-title'))
+    expect([text('app-confirm-title'), layer().getAttribute('aria-label')]).toEqual(['想删除云电脑「写作助手」，同意吗？', '想删除云电脑「写作助手」，同意吗？'])
+    expect(text('app-confirm-from')).toBe('来自「运维」应用 · 这一步做了就不能撤回')
+    expect([...document.querySelectorAll('[data-testid="decision-approval-facts"] li')].map((li) => li.textContent)).toEqual(['第三方应用', '文件：a.md、b.md 等 7 个'])
+    expect(q('decision-approval-question')).toBeNull()
+    expect(layer().textContent!.split('想删除').length).toBe(2)
+    expect(layer().textContent).not.toMatch(/想要|执行/)
+
+    const show = async (a: Record<string, unknown>) => { items.splice(0, items.length, approval('ap_1', a)); await nextTick(); await nextTick(); return text('app-confirm-title') }
+    for (const lang of ['zh', 'en'] as const) {
+      locale.value = lang
+      for (const [kind, variant, zh, en] of TITLES) {
+        const title = await show({ kind, variant, subject: '甲' })
+        expect(title, `${kind}.${variant} ${lang}`).toBe(lang === 'zh' ? zh : en)
+        expect(title).not.toMatch(/[{}]/)
+      }
+    }
+    locale.value = 'zh'
+    expect(await show({ kind: 'app_action', variant: 'container_stop' })).toBe('想保存并关闭一台云电脑，同意吗？')
+    expect(await show({ kind: 'app_action', variant: 'debug_close' })).toBe('想关闭一个调试页，同意吗？')
+    expect(await show({ kind: 'app_action', variant: 'not_known_yet', subject: '甲' })).toBe('服务端写的问题原文')
+  })
+
+  it('运维卡的标题与来源不变', async () => {
+    const { win } = await open()
+    const app = await handshake(win)
+    api.call.mockResolvedValue(needs)
+    seeCard()
+    app.call(10)
+    await settle(() => q('app-confirm-title'))
+    expect([text('app-confirm-title'), text('app-confirm-from')]).toEqual(['「运维」想要开机', '来自「运维」应用 · 由「阿里云」执行'])
+  })
+
+  it('旧版应用打开后来才有的页：先请用户更新，更新好了自己打开；页签与布局照清单', async () => {
+    const insights = (version: string, layout?: string) => ({ installId: 'ad_ai', name: 'action-insights', version, app: { views: ['main'], entry: 'main', navDefault: 'shown', uses: [], opens: '/apps/action-insights', ...(layout ? { layout } : {}) } })
+    await expect(open(insights('1.0.9'), '/apps/action-insights/rules')).rejects.toThrow()
+    expect([q('app-notice')!.getAttribute('data-block'), q('app-notice')!.querySelector('p')!.textContent, text('app-notice-go'), api.openView.mock.calls.length]).toEqual(['outdated', '更新后才能打开这一页', '去更新', 0])
+    q('app-notice-go')!.click()
+    await flushPromises()
+    expect(wrapper!.vm.$router.currentRoute.value.query).toEqual({ settings: 'plugins', plugin: 'ad_ai', open: 'upgrade' })
+    useAppsStore().setPlugins([plugin(insights('1.1.0', 'workspace'))])
+    await settle(() => q('app-frame'))
+    expect(document.querySelector('.ah-stage')!.getAttribute('data-layout')).toBe('workspace')
+    wrapper!.unmount()
+
+    const { win } = await open(insights('1.0.9'), '/apps/action-insights')
+    expect(document.querySelector('.ah-stage')!.hasAttribute('data-layout')).toBe(false)
+    const app = await handshake(win)
+    expect((app.inbox.find((m) => m.id === 1)!.result as { hostContext: { pages: string[] } }).hostContext.pages).toEqual(['dispatch', 'rules'])
+  })
+
+  it('没有这个应用：读不到目录时给「重试」，真的重读一次；读到了说没有；站点没开应用就不给按钮', async () => {
+    const catalog = vi.mocked(pluginsApi.catalog)
+    catalog.mockReset()
+    catalog.mockRejectedValue(new Error('plugin_unavailable'))
+    await expect(open({}, '/apps/gone')).rejects.toThrow()
+    const notice = () => [q('app-notice')?.getAttribute('data-block'), q('app-notice')?.querySelector('p')?.textContent, text('app-notice-go')]
+    expect(notice()).toEqual(['catalogDown', '现在读不到应用目录，稍后再试', '重试'])
+    expect(catalog.mock.calls).toEqual([[{ kind: 'app', q: 'gone' }]])
+    const before = document.querySelector('.ah')!.innerHTML
+    q('app-notice-go')!.click()
+    await flushPromises()
+    expect(catalog.mock.calls.slice(1)).toEqual([[{ kind: 'app', q: 'gone', refresh: true }]])
+    expect(document.querySelector('.ah')!.innerHTML).toBe(before)
+    vi.mocked(pluginsApi.list).mockResolvedValue([])
+    catalog.mockResolvedValue({ items: [] })
+    q('app-notice-go')!.click()
+    await settle(() => q('app-notice')?.getAttribute('data-block') === 'missing')
+    q('app-notice-go')!.click()
+    await flushPromises()
+    expect(wrapper!.vm.$router.currentRoute.value.query).toEqual({ settings: 'apps', add: 'install', plugin: 'gone' })
+    const caps = useWebCapsStore()
+    caps.answered = true
+    caps.ops = false
+    await nextTick()
+    expect(notice()).toEqual(['appsOff', '这个站点没有开启应用，打不开这一页', null])
+  })
+
+  it('提示浮层出现与消失，应用区一处不变', async () => {
+    await open()
+    const before = document.querySelector('.ah')!.innerHTML
+    useAppsStore().setPlugins([plugin({ version: '1.2.0' })])
+    await settle(() => useToasts().value.some((it) => it.message === '「运维」已更新'))
+    expect(document.querySelector('.ah')!.innerHTML).toBe(before)
+    dismissToast(useToasts().value[0]!.id)
+    await nextTick()
+    expect(document.querySelector('.ah')!.innerHTML).toBe(before)
+  })
+
+  it('给云电脑开机：费用先由用户确认，另一台开着时先问；应用只知道有没有改', async () => {
+    const { ContainerError } = await import('../api/containers')
+    const [start, stop] = [vi.mocked(startContainer), vi.mocked(stopContainer)]
+    start.mockReset()
+    stop.mockReset()
+    const pay = vi.fn(async () => {})
+    const Fee = defineComponent({ props: ['price', 'busy'], emits: ['confirm'], template: '<button data-testid="fee" :disabled="busy" @click="$emit(\'confirm\')">{{ price }}</button>' })
+    installPluginHooks([{ id: 'cloud', containerApproval: { card: Fee, preview: async () => null, hint: () => '', messageKey: () => undefined, fromError: (code) => (code === 'fee_first' ? { props: { price: '每小时 1 元' }, confirm: pay } : null) } }])
+    const box = (containerId: string, name: string, state: string) => ({ containerId, name, state, agent: 'claude', channel: 'platform', purpose: 'interactive', blocksCharged: 0 })
+    const { win } = await open(perm('container_manage'))
+    useContainersStore().reset([box('c1', '写作助手', 'stopped'), box('c2', '数据整理', 'running')])
+    const app = await handshake(win)
+
+    start.mockRejectedValueOnce(new ContainerError('fee_first', 402, { quote: 'secret-ticket' })).mockResolvedValueOnce(box('c1', '写作助手', 'starting'))
+    send(app, 20, 'container.start', { id: 'c1' })
+    await settle(() => q('fee'))
+    expect([q('fee')!.textContent, document.querySelector('.gm-title')!.textContent, start.mock.calls.length, pay.mock.calls.length]).toEqual(['每小时 1 元', '给“写作助手”开机', 1, 0])
+    q('fee')!.click()
+    expect((await app.reply(20)).result).toEqual({ changed: true })
+    expect([start.mock.calls, pay.mock.calls.length, q('fee')]).toEqual([[['c1'], ['c1']], 1, null])
+
+    start.mockReset()
+    start.mockRejectedValueOnce(new ContainerError('container_busy', 409, { containerId: 'c2' })).mockResolvedValueOnce(box('c1', '写作助手', 'starting'))
+    stop.mockResolvedValue(box('c2', '数据整理', 'stopped'))
+    send(app, 21, 'container.start', { id: 'c1' })
+    await settle(() => q('app-power-takeover'))
+    expect([document.querySelector('.gm-title')!.textContent, text('app-power-busy'), text('app-power-takeover'), stop.mock.calls.length]).toEqual(['“数据整理”正开着，同时只能开一台', '关掉后，它上面正在进行的对话会停下', '关掉它并开这台', 0])
+    q('app-power-takeover')!.click()
+    expect((await app.reply(21)).result).toEqual({ changed: true })
+    expect([stop.mock.calls, start.mock.calls]).toEqual([[['c2']], [['c1'], ['c1']]])
+
+    start.mockReset()
+    start.mockRejectedValueOnce(new ContainerError('fee_first', 402))
+    send(app, 22, 'container.start', { id: 'c1' })
+    await settle(() => q('app-power-cancel'))
+    q('app-power-cancel')!.click()
+    expect((await app.reply(22)).result).toEqual({ changed: false })
+    start.mockRejectedValueOnce(new ContainerError('nope', 500))
+    send(app, 23, 'container.start', { id: 'c1' })
+    expect((await app.reply(23)).result).toEqual({ changed: false })
+    expect(useToasts().value.filter((it) => it.kind === 'error').length).toBe(1)
+    send(app, 24, 'container.start', { id: 'not-mine' })
+    expect((await app.reply(24)).result).toEqual({ changed: false })
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
+  it('新的宿主目标：没声明、没允许、参数不对各回各的；设备页有一项允许就能去', async () => {
+    const { win, router } = await open({ permissions: { tools: [], hosts: [], runOptions: [], app: [{ id: 'container_manage', state: 'allowed' }, { id: 'action_manage', state: 'allowed' }, { id: 'action_files_manage', state: 'allowed' }, { id: 'debug_manage', state: 'denied' }] } })
+    const app = await handshake(win)
+    const code = async (id: number, target: string, params = {}) => { send(app, id, target, params); return (await app.reply(id)).error?.data?.code }
+    expect(await code(30, 'debug.new')).toBe('app_permission_required')
+    expect(await code(31, 'plugin.add')).toBe('app_not_allowed')
+    expect(await code(32, 'session', { sessionId: 's', place: 'left' })).toBe('invalid_params')
+    expect(await code(33, 'session', { sessionId: 's', place: 'side' })).toBeUndefined()
+    expect(await code(34, 'action.upload', { dir: 'a' })).toBe('invalid_params')
+    expect(await code(35, 'action.upload', { actionId: 'tk_1', dir: '../a' })).toBe('invalid_params')
+    expect(await code(36, 'action.upload', { actionId: 'tk_1', dir: '报告/F0' })).toBe('app_unavailable')
+    const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
+    expect(await code(37, 'device')).toBeUndefined()
+    expect(push.mock.calls).toEqual([['/devices']])
+    push.mockRestore()
+    for (const [id, target] of [[38, 'action.new'], [39, 'container.new']] as const) {
+      send(app, id, target)
+      await settle(() => q('start'))
+      expect(q('app-start-by')).toBeNull()
+      q('start')!.click()
+      expect((await app.reply(id)).result).toEqual({ changed: true })
+    }
+  })
 })

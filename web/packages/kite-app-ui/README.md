@@ -10,7 +10,7 @@
 |---|---|
 | 令牌 `src/tokens.css` | 只定义 `--k-*`，值一律是 `var(<MCP Apps 标准变量>, <默认值>)`。宿主给了标准变量就取宿主的，没给就用默认值（深浅两套）。另有间距（4 的倍数）、字号阶（12 / 13 / 15 / 18）与圆角 |
 | 组件 `src/components/*.vue` 与 `src/kite-app-ui.css` | Vue 3 组件和同一套 `k-` 开头的 CSS 类：`KShell`、`KMain`、`KMainHead`、`KRail`、`KRailHead`、`KRailGroup`、`KRailItem`、`KList`、`KRow`、`KTable`、`KTag`、`KButton`、`KTabs`、`KSelect`、`KPicker`、`KDialog`、`KToast`、`KEmpty`、`KFailed` |
-| 客户端 `src/kiteApp.ts` | 握手、`callTool`、`callJSON`、`listTools`、`navigate`、`back`、`onRoute`、`onRuns`、`hostOpen`、`saveState`、`openLink`、`applyHostContext`；另导出 `PortTransport` |
+| 客户端 `src/kiteApp.ts` | 握手、`callTool`、`callJSON`、`listTools`、`navigate`、`back`、`onRoute`、`onRuns`、`onChange`、`hostOpen`、`saveState`、`openLink`、`applyHostContext`；另导出 `PortTransport` |
 
 不用 Vue 的应用只引 `kite-app-ui.css` 与 `kiteApp.ts`，用同一套类名。
 
@@ -33,6 +33,14 @@ const overview = await app.callJSON('kite_get_ops_overview', {})
 ```ts
 app.onRuns((runs, resync) => {
   if (resync || runs.some((run) => run.runId === openRunId)) void reload()
+})
+```
+
+其它内容的变化用 `onChange` 收，一次听一类：`debug`（调试页）、`container`（云电脑）、`action`（会话）、`decision`（等你决定的事）、`fleet`（电脑与对话）。只会收到用户允许这个应用看的那几类。`ids` 是变过的编号，空的表示全部重读；页面在后台时只记下，回到前台再叫一次。
+
+```ts
+app.onChange('debug', (ids) => {
+  if (!ids.length || ids.includes(openId)) void reload()
 })
 ```
 

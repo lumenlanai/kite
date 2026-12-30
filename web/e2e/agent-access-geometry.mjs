@@ -1,4 +1,4 @@
-// 设置 · 智能体接入的几何门：手工创建、结果、改名、撤销四个弹框。示例数据（?mock=1&state=filled）。
+// 设置 · 智能体接入的几何门：手工创建、结果、改名、撤销四个弹框；窄屏下另量「等你决定」里跨电脑授权卡的按钮。示例数据（?mock=1&state=filled）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5761 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5761 GATE_OUT=<目录> node e2e/agent-access-geometry.mjs
 import { mkdir } from 'node:fs/promises'
@@ -93,6 +93,31 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     await shot('agent-auth')
     check(await onTop('.decisions .primary') || size === 'desktop' && await page.locator('.decisions .primary').scrollIntoViewIfNeeded().then(() => onTop('.decisions .primary')), `${tag} 授权页「允许」按钮看不到或被遮挡`)
     await noOverflow('授权页')
+    // 窄屏的跨电脑授权卡：放不下就整个按钮换行，每个按钮的字都在一行里，不伸出卡片。
+    if (size === 'phone') for (const access of ['shell', 'attach']) {
+      await page.goto(`${base}/?dialog=waiting&mock=1&access=${access}`)
+      const card = page.locator('.dc').filter({ has: page.locator(T('access-reject')) }).first()
+      await card.waitFor()
+      await page.waitForTimeout(400)
+      const buttons = await card.evaluate((el) => {
+        const outer = el.getBoundingClientRect()
+        return [...el.querySelectorAll('.ac-foot .ac-btn')].map((b) => {
+          const range = document.createRange()
+          range.selectNodeContents(b)
+          const r = b.getBoundingClientRect()
+          // 同一行里的几段文字顶边相近，按行归并。
+          const tops = [...range.getClientRects()].filter((x) => x.width > 0).map((x) => x.top)
+          const lines = tops.sort((x, y) => x - y).filter((top, i) => i === 0 || top - tops[i - 1] > 4).length
+          return { text: b.textContent.trim(), lines, inside: r.left >= outer.left && r.right <= outer.right && r.bottom <= outer.bottom + 0.5 && b.scrollWidth <= b.clientWidth + 1 }
+        })
+      })
+      await shot(`access-card-${access}`)
+      check(buttons.length === 3, `${tag} 授权卡 ${access} 应有三个按钮：${JSON.stringify(buttons)}`)
+      for (const b of buttons) {
+        check(b.lines === 1, `${tag} 授权卡 ${access}「${b.text}」的字断成了 ${b.lines} 行`)
+        check(b.inside, `${tag} 授权卡 ${access}「${b.text}」伸出了卡片或装不下`)
+      }
+    }
   } catch (error) {
     failures.push(`${tag} 脚本异常：${String(error.message).slice(0, 400)}`)
     await shot('error').catch(() => undefined)

@@ -86,7 +86,8 @@ it.each([
   { address: '/waiting?session=s_9', original: '/?dialog=waiting&dialogFocus=session:s_9', shows: `${top} [data-decision-id="d1"]` },
   { address: '/?dialog=waiting&dialogFocus=decision:fr_1', shows: `${top} [data-decision-id="fr_1"] [data-testid="flow-card-yes"]` },
   { address: '/keys?request=sr_abcdefgh', shows: '[data-testid="keys-page"]' },
-  { address: '/debug', shows: '[data-testid="debug-hub"]' },
+  { address: '/apps/debug-pages', shows: '[data-testid="app-notice"]' },
+  { address: '/apps/debug-pages?ask=vw_1', shows: '[data-testid="app-notice"]' },
   { address: '/ops?connect=cloudflare&card=mx_1', original: '/apps/ops?connect=cloudflare&card=mx_1', shows: '[data-testid="ops-add-dialog"]' },
 ])('手机上没登录打开 $address：登录后回到原地址，直接看到那件事', async ({ address, original = address, shows }) => {
   width(390)
@@ -101,7 +102,7 @@ it.each([
   expect(find('[data-testid="download"]')).toBeNull()
   expect(openRequestById.mock.calls).toEqual(address.startsWith('/keys') ? [['sr_abcdefgh']] : []) // 只有一处接管
   // 之后自己走到没有目的的地址，照旧是下载页。
-  for (const plain of ['/actions', '/']) {
+  for (const plain of ['/actions', '/apps/ops', '/']) {
     await router.push(plain)
     await seen('[data-testid="download"]')
   }

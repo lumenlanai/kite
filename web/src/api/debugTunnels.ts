@@ -51,6 +51,8 @@ export interface DebugTunnel {
   openUrl?: string
   /** 只在刚开出来 / 刚领票的那一刻给一次：带一次性进入票的地址，用它换 cookie。 */
   enterUrl?: string
+  /** 这个地址走 http：只有部署自己的端口池里的页面才会带。 */
+  plainHttp?: boolean
   createdAt: string
   expiresAt: string
 }

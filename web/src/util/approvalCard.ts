@@ -22,8 +22,15 @@ function askKey(a: DecisionApproval): string {
   return a.variant ? `approval.ask.${a.kind}.${a.variant}` : `approval.ask.${a.kind}`
 }
 
+/** 应用发起的写操作按做法取对象类型；派活分档与守则没有对象。 */
+function appSubject(variant = ''): string {
+  if (variant.startsWith('container_')) return 'container'
+  if (variant.startsWith('debug_')) return 'debug_page'
+  return /^(action|todo|dependency|file)_/.test(variant) ? 'action' : ''
+}
+
 function subjectText(a: DecisionApproval): string {
-  const type = SUBJECT[a.kind]
+  const type = a.kind === 'app_action' ? appSubject(a.variant) : SUBJECT[a.kind]
   if (!type) return ''
   const name = a.subject?.trim()
   return name ? t(`approval.subject.${type}` as MessageKey, { name }) : t(`approval.subject.${type}.anon` as MessageKey)

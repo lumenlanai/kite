@@ -11,7 +11,10 @@ import { flowsApi } from '../api/flows'
 import { readDoc } from '../api/actionDossier'
 import type { ActionFilePreview } from '../api/actionFilePreview'
 import { getTaskRecord } from '../api/tasks'
-import { toast } from '../composables/useToast'
+import { toast, toastError, toastSuccess } from '../composables/useToast'
+import { isDebugConnectionError, listDebugTunnels, reenterDebugTunnel, type DebugTunnel } from '../api/debugTunnels'
+import { copyText } from '../util/clipboard'
+import { useContainersStore } from '../stores/containers'
 import { t } from '../i18n'
 import { useAppsStore } from '../stores/apps'
 import { useAuthStore } from '../stores/auth'
@@ -41,20 +44,24 @@ export type HostDialog =
   | { kind: 'permissions'; installId: string; done: (changed: boolean) => void }
   | { kind: 'file'; file: ActionFilePreview; done: (changed: boolean) => void }
   | { kind: 'start'; app: string; prefill: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
+  | { kind: 'compose'; machineId?: string; started: (sessionId: string) => void; done: (changed: boolean) => void }
+  | { kind: 'page'; title: string; go: () => void; done: (changed: boolean) => void }
+  | { kind: 'debug'; machineId: string; port?: number; done: (changed: boolean) => void }
+  | { kind: 'power'; containerId: string; name: string; done: (changed: boolean) => void }
   | { kind: 'link'; installId: string; key: string; options: LinkOption[]; cover: string; done: (changed: boolean) => void }
 
-/** 每个目标能带的参数；needs 是用户得先允许给这个应用的权限，与应用从哪里来无关。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看；strict 的连安装编号也不许带。 */
-type OpsPermission = 'ops_view' | 'ops_act'
-const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignore?: boolean; strict?: boolean }>(Object.entries({
+/** 每个目标能带的参数；needs 是用户得先允许给这个应用的权限，与应用从哪里来无关。表里没有的目标、没列出的参数一律拒绝；ignore 的多带了也照开，带来的一概不看；strict 的连安装编号也不许带。needs 写几项的，允许其中一项就行。 */
+type Permission = PluginAppPermission['id']
+const TARGETS = new Map<string, { params: string[]; needs?: Permission | Permission[]; ignore?: boolean; strict?: boolean }>(Object.entries({
   plugin: { params: ['installId', 'focus'], needs: 'ops_view' },
-  device: { params: ['machineId'], needs: 'ops_view' },
+  device: { params: ['machineId'], needs: ['ops_view', 'container_manage'] },
   'plugin.add': { params: [], needs: 'ops_view' },
   'ops.connect': { params: ['catalogId', 'replaceServiceId', 'credentialId', 'card'], needs: 'ops_act' },
   'ops.policy': { params: ['serviceId'], needs: 'ops_act' },
   'server.terminal': { params: ['serverId', 'name', 'kind'], needs: 'ops_view' },
   'server.join': { params: ['serverId', 'name', 'address'], needs: 'ops_act' },
   'server.release': { params: ['serverId', 'name'], needs: 'ops_act' },
-  session: { params: ['sessionId'] },
+  session: { params: ['sessionId', 'place'] },
   action: { params: ['actionId'] },
   decision: { params: ['decisionId'] },
   'action.file': { params: ['actionId', 'path', 'version'] },
@@ -63,6 +70,13 @@ const TARGETS = new Map<string, { params: string[]; needs?: OpsPermission; ignor
   'flow.card': { params: ['runId'], strict: true },
   'flow.grant': { params: ['runId'], strict: true },
   'flow.settle': { params: ['runId'], strict: true },
+  'debug.open': { params: ['id', 'path'], needs: 'debug_manage', strict: true },
+  'debug.new': { params: ['machineId', 'port'], needs: 'debug_manage', strict: true },
+  'debug.copy': { params: ['id'], needs: 'debug_manage', strict: true },
+  'container.new': { params: [], needs: 'container_manage', strict: true },
+  'container.start': { params: ['id'], needs: 'container_manage', strict: true },
+  'action.new': { params: [], needs: 'action_manage', strict: true },
+  'action.upload': { params: ['actionId', 'dir'], needs: 'action_files_manage', strict: true },
   'app.permissions': { params: [], ignore: true },
   'app.open': { params: ['app', 'path', 'query'], strict: true },
 }))
@@ -129,6 +143,8 @@ export async function lookupOpsPlugin(id: string, fresh = false): Promise<Plugin
 const MAX_PREFILL = 20_000
 const MAX_OPEN_TEXT = 512
 const MAX_OPEN_QUERY = 8
+const MAX_DIR = 255
+const MAX_PAGE_PATH = 1024
 
 interface HostApp { installId: string; name: string; title: string; /** 清单里列出的、能打开的其它应用 */ canOpen: string[] }
 interface HostOpenDeps {
@@ -149,6 +165,22 @@ function placeIn(path: unknown, query: unknown): { path: string; query: Record<s
   return { path: path === '/' ? '' : path, query: Object.fromEntries(all.filter(([k]) => !isHostReservedQuery(k))) as Record<string, string> }
 }
 
+/** 调试页里的地址：只认站内路径，不合要求返回 null。服务端还会再核一次。 */
+function safePagePath(path: unknown): string | null {
+  if (typeof path !== 'string' || path.length > MAX_PAGE_PATH || !path.startsWith('/')) return null
+  if (path.includes('//') || /[\\\u0000-\u0020\u007f]/.test(path)) return null
+  return path.split(/[?#]/)[0]!.split('/').includes('..') ? null : path
+}
+
+/** 刚领到的进入地址能不能打开：只认 https；http 只在服务端说明这是部署自己的端口池时才行。path 换掉要进的那一页。 */
+function enterAddress(tunnel: DebugTunnel, path = ''): string | null {
+  let url: URL
+  try { url = new URL(tunnel.enterUrl ?? '') } catch { return null }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && tunnel.plainHttp === true)) return null
+  if (path) url.searchParams.set('next', path)
+  return url.href
+}
+
 /** 打开宿主界面。返回 null = 目标或参数不对；这个应用不能用时承诺以 AppApiError 拒绝；否则给出 { changed }。 */
 export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null>; open: (target: string, params: Record<string, unknown>) => Promise<{ changed: boolean }> | null; close: () => void; policyOff: (serviceId: string, risk: OpsRisk) => void } {
   const dialog = shallowRef<HostDialog | null>(null)
@@ -158,6 +190,7 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
   const routeDialogs = useRouteDialogsStore()
   const decisions = useDecisionsStore()
   const dock = useTerminalDockStore()
+  const containers = useContainersStore()
   const unchanged = Promise.resolve({ changed: false })
   const show = (make: (done: (changed: boolean) => void) => HostDialog) =>
     new Promise<{ changed: boolean }>((resolve) => {
@@ -196,6 +229,84 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     if (!still(app)) return { changed: false }
     if (!run) { toast(t('apps.open.missing')); return { changed: false } }
     return show((done) => (kind === 'grant' ? { kind, runId, done } : { kind, run, done }))
+  }
+
+  /** 打开一个调试页。窗口在收到消息的当下就开，晚一步浏览器会拦；开不出来就由用户在云鸢里再点一下。进入地址不回给应用。 */
+  function openPage(app: HostApp, id: string, path: string): Promise<{ changed: boolean }> {
+    const win = window.open('', '_blank')
+    if (win) return enterPage(app, id, path, win)
+    return pageTitle(id).then((title) => {
+      if (!still(app)) return { changed: false }
+      if (!title) { toast(t('apps.open.missing')); return { changed: false } }
+      return show((done) => ({
+        kind: 'page', title, done,
+        go: () => {
+          const again = window.open('', '_blank')
+          if (again) void enterPage(app, id, path, again).then((r) => done(r.changed))
+          else { toastError(t('debug.ask.popupBlocked')); done(false) }
+        },
+      }))
+    })
+  }
+  async function pageTitle(id: string): Promise<string> {
+    if (id.startsWith('vw_')) {
+      const ask = await askOf(id)
+      return ask ? ask.title || t('debug.port', { port: ask.port }) : ''
+    }
+    const page = await listDebugTunnels().then((r) => r.tunnels.find((x) => x.id === id), () => undefined)
+    return page ? page.title || page.label || t('debug.port', { port: page.port }) : ''
+  }
+  async function askOf(id: string) {
+    const find = () => decisions.views.find((v) => v.id === id)
+    if (!find()) await decisions.load()
+    return find()
+  }
+  async function enterPage(app: HostApp, id: string, path: string, win: Window): Promise<{ changed: boolean }> {
+    let landed = false
+    const land = (tunnel: DebugTunnel, to: string) => {
+      const url = enterAddress(tunnel, to)
+      if (!url) { toastError(t('apps.page.unsafe')); return }
+      if (win.closed) return
+      win.opener = null
+      win.location.href = url
+      landed = true
+    }
+    let changed = false
+    try {
+      if (id.startsWith('vw_')) {
+        const ask = await askOf(id)
+        if (!ask) toastError(t('debug.err.askGone'))
+        else changed = await decisions.openView(ask, path || undefined, (tunnel) => land(tunnel, ''))
+      } else land(await reenterDebugTunnel(id), path)
+    } catch (e) {
+      if (still(app)) toastError(isDebugConnectionError(e) || !(e instanceof Error) ? t('debug.err.unknown') : e.message)
+    }
+    if (!landed) {
+      win.close()
+      if (decisions.isViewConnecting(id)) toast(t('dbg.connecting'))
+    }
+    return { changed }
+  }
+
+  /** 新建对话的弹框；cloud：先选好一台云电脑。 */
+  function compose(app: HostApp, cloud: boolean): Promise<{ changed: boolean }> {
+    const started = (done: (changed: boolean) => void) => (sessionId: string) => {
+      done(true)
+      toast(t('apps.start.done'), 6000, 'info', { label: t('apps.start.open'), run: () => deps.push({ path: '/actions', query: { session: sessionId } }) })
+    }
+    const open = (machineId?: string) => show((done) => ({ kind: 'compose', machineId, started: started(done), done }))
+    if (!cloud) return open()
+    return containers.load().then(() => (still(app) ? open(containers.list.find((c) => c.machineId)?.machineId) : { changed: false }))
+  }
+
+  /** 给一台云电脑开机：费用与「先关掉另一台」都在云鸢的弹框里问。 */
+  async function startContainer(app: HostApp, id: string): Promise<{ changed: boolean }> {
+    const find = () => containers.list.find((c) => c.containerId === id)
+    if (!find()) await containers.load()
+    if (!still(app)) return { changed: false }
+    const it = find()
+    if (!it) { toast(t('apps.open.missing')); return { changed: false } }
+    return show((done) => ({ kind: 'power', containerId: id, name: it.name, done }))
   }
 
   /** 改一个运维服务允许做什么。先看独立轻缓存 / 已装应用，再按 serviceId 单条查询；都没有只提示用户。 */
@@ -241,17 +352,25 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     const spec = TARGETS.get(target)
     if (!app || !spec) return null
     if (spec.needs) {
-      // 能改先得能看：ops_act 两项都要允许。
-      const needs: OpsPermission[] = spec.needs === 'ops_act' ? ['ops_view', 'ops_act'] : ['ops_view']
-      if (needs.some((id) => !asked(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
-      const missing = needs.find((id) => !allowed(app, id))
+      let missing: Permission | undefined
+      if (Array.isArray(spec.needs)) {
+        const declared = spec.needs.filter((id) => asked(app, id))
+        if (!declared.length) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+        missing = declared.some((id) => allowed(app, id)) ? undefined : declared[0]
+      } else {
+        // 能改先得能看：ops_act 两项都要允许。
+        const needs: Permission[] = spec.needs === 'ops_act' ? ['ops_view', 'ops_act'] : [spec.needs]
+        if (needs.some((id) => !asked(app, id))) return Promise.reject(new AppApiError(APP_ERROR_CODES.notAllowed))
+        missing = needs.find((id) => !allowed(app, id))
+      }
       if (missing) return Promise.reject(new AppApiError(APP_ERROR_CODES.permissionRequired, 0, { permission: missing }))
     }
     if (!spec.ignore && Object.keys(params).some((k) => (spec.strict || k !== 'installId') && !spec.params.includes(k))) return null
     switch (target) {
       case 'session': {
         const sessionId = str(params.sessionId)
-        if (!sessionId) return null
+        // place=side：想在侧栏里打开；现在一律去对话页。
+        if (!sessionId || (params.place !== undefined && params.place !== 'side')) return null
         return reveal(app, async () => {
           const s = await fleet.resolveSession(sessionId)
           return s && ownSession(s, auth.user?.id ?? '') ? () => deps.push({ path: '/actions', query: { session: sessionId } }) : null
@@ -325,9 +444,42 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
       case 'device': {
         // 资源行上的「设备卡片」：去设备页，定位到这台电脑。
         const machineId = str(params.machineId)
-        if (!machineId) return null
-        deps.push({ path: '/devices', query: { machine: machineId } })
+        if (params.machineId !== undefined && !machineId) return null
+        deps.push(machineId ? { path: '/devices', query: { machine: machineId } } : '/devices')
         return unchanged
+      }
+      case 'debug.open': {
+        const id = str(params.id)
+        const path = params.path === undefined ? '' : safePagePath(params.path)
+        return id && path !== null ? openPage(app, id, path) : null
+      }
+      case 'debug.copy': {
+        const id = str(params.id)
+        if (!id) return null
+        return reveal(app, async () => {
+          const page = (await listDebugTunnels()).tunnels.find((x) => x.id === id)
+          return page ? () => void copyText(page.openUrl || page.url).then((ok) => (ok ? toastSuccess(t('apps.page.copied')) : toastError(t('common.copyFailed')))) : null
+        })
+      }
+      case 'debug.new': {
+        const machineId = str(params.machineId)
+        const port = params.port as number | undefined
+        if ((params.machineId !== undefined && !machineId) || (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536))) return null
+        if (machineId && !fleet.machines.some((m) => m.id === machineId)) { toast(t('apps.open.missing')); return unchanged }
+        return show((done) => ({ kind: 'debug', machineId, port, done }))
+      }
+      case 'container.new':
+        return compose(app, true)
+      case 'container.start': {
+        const id = str(params.id)
+        return id ? startContainer(app, id) : null
+      }
+      case 'action.new':
+        return compose(app, false)
+      case 'action.upload': {
+        if (!str(params.actionId) || (params.dir !== undefined && !(typeof params.dir === 'string' && params.dir.length <= MAX_DIR && cleanSubpath(`/${params.dir}`)))) return null
+        // 网页上还没有往会话里传文件的地方：如实回「现在用不了」，不假装传过。
+        return Promise.reject(new AppApiError(APP_ERROR_CODES.unavailable))
       }
       case 'plugin.add':
         deps.push(pluginsLink({ add: 'find', category: 'ops' }, deps.here()))

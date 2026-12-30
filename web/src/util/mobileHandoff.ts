@@ -25,7 +25,6 @@ const MOBILE_KEPT_ROUTES = new Set([
   'mcp-oauth-callback',
   'policy',
   'help',
-  'debug',
   'debug-unavailable',
   'invite',
   // 创作台（CZ0 v2）：创作者多半从手机上的分享链接进来，整页在手机上可用。
@@ -37,6 +36,7 @@ const MOBILE_KEPT_ROUTES = new Set([
 const MOBILE_LINKS: readonly (MobileLink & { app?: string })[] = [
   { name: 'home', query: { dialog: 'waiting' } },
   { name: 'app', app: 'ops', query: { connect: '', card: '' } },
+  { name: 'app', app: 'debug-pages', query: {} },
 ]
 
 type Target = Pick<RouteLocationNormalized, 'name'> & Partial<Pick<RouteLocationNormalized, 'path' | 'query' | 'params'>>
