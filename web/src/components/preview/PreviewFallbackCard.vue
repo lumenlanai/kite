@@ -20,6 +20,7 @@ const props = defineProps<{
   message?: string
   /** 未装处理应用时目录里匹配到这个文件的应用。 */
   app?: { name: string; title: string }
+  enable?: boolean
   installing?: boolean
   download?: () => void
 }>()
@@ -48,7 +49,8 @@ const text = computed(() => {
     case 'retry':
       return t('preview.state.retry')
     case 'uninstalled':
-      return props.app ? t('preview.app.need', { app: props.app.title }) : t('preview.state.unsupported')
+      if (!props.app) return t('preview.state.unsupported')
+      return props.enable ? t('preview.app.disabled', { app: props.app.title }) : t('preview.app.need', { app: props.app.title })
     case 'unsafe':
       return t('preview.err.unsafeArchive')
     case 'encrypted':
@@ -73,7 +75,7 @@ const canRetry = computed(() => props.state === 'retry' && !props.message)
     <div v-if="sub" class="pfc-sub">{{ sub }}</div>
     <p class="pfc-text" data-testid="preview-fallback-text">{{ text }}</p>
     <div v-if="state === 'uninstalled' && app" class="pfc-btns">
-      <button type="button" class="pfc-btn" data-testid="preview-fallback-install" :disabled="installing" @click="emit('install')">{{ installing ? t('preview.app.installing') : t('preview.app.install') }}</button>
+      <button type="button" class="pfc-btn" data-testid="preview-fallback-install" :disabled="installing" @click="emit('install')">{{ installing ? t(enable ? 'preview.app.enabling' : 'preview.app.installing') : t(enable ? 'preview.app.enable' : 'preview.app.install') }}</button>
       <button v-if="canDownload" type="button" class="pfc-btn ghost" data-testid="preview-fallback-download" @click="download?.()">{{ t('preview.download') }}</button>
     </div>
     <button v-else-if="canDownload" type="button" class="pfc-btn" data-testid="preview-fallback-download" @click="download?.()">{{ t('preview.download') }}</button>

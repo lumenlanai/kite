@@ -146,6 +146,9 @@ export const useAppsStore = defineStore('apps', () => {
   function setHandlerForExt(ext: string, installId: string) {
     const wanted = normalizeHandlerExt(ext)
     if (!wanted || !installId) return
+    const previous = handlerForExt(wanted)?.app.installId
+    if (previous && previous !== installId) void pluginsApi.setFileHandlerPreference(previous, wanted, false).catch(() => {})
+    void pluginsApi.setFileHandlerPreference(installId, wanted, true).catch(() => {})
     try {
       localStorage.setItem(`kite.preview.handler.${wanted}`, installId)
     } catch {

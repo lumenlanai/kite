@@ -171,13 +171,12 @@ describe('kite-app-ui', () => {
     push(METHODS.fileLoad, { name: 'a.xyz', size: buffer.byteLength, maxBytes: 1024, buffer })
     expect(got).toEqual([{ name: 'a.xyz', size: 9, text: 'file body' }])
     stop()
-    app.fileReady()
-    app.fileFailed('corrupt_file')
+    app.fileReady(); app.fileFailed('corrupt_file')
     expect(vi.mocked(link.notify)).toHaveBeenCalledWith(METHODS.fileReady, {})
     expect(vi.mocked(link.notify)).toHaveBeenCalledWith(METHODS.fileFailed, { code: 'corrupt_file' })
     const local = new TextEncoder().encode('local').buffer
     await app.openLocal({ view: 'doc', name: 'b.xyz', buffer: local })
-    expect(vi.mocked(link.request)).toHaveBeenLastCalledWith(METHODS.fileOpenLocal,
-      { view: 'doc', name: 'b.xyz', mimeType: undefined, buffer: local }, { transfer: [local] })
+    expect(vi.mocked(link.request)).toHaveBeenLastCalledWith(METHODS.fileOpenLocal, { view: 'doc', name: 'b.xyz', mimeType: undefined, buffer: local }, { transfer: [local] })
   })
+
 })

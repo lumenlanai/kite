@@ -104,11 +104,12 @@ type addonDispatch struct {
 	timeout    int
 	en         bool
 	// file carries the single input file of an extractTool call.
-	file        *wire.AddonFile
-	fileHandler bool
-	fileSize    *int64
-	fileOffset  int64
-	invokeReqID string
+	file            *wire.AddonFile
+	fileHandler     bool
+	fileSize        *int64
+	fileOffset      int64
+	fileResultLimit int
+	invokeReqID     string
 }
 
 // addonAttempt is how one sending went. refused means the service did not
@@ -179,7 +180,11 @@ func (a *App) dispatchAddonTool(ctx context.Context, d addonDispatch, credential
 	}
 	out.safe, out.err = formatAddonResult(content, addOnLabelFor(d.manifest.DisplayName, groupLocale(d.en)), d.definition.Risk, d.en, cut, credential)
 	if d.fileHandler && len(out.safe) > 0 {
-		out.safe = boundAddonExtractResult(out.safe, d.en, addonExtractResultMaxBytes, d.fileOffset)
+		limit := addonExtractResultMaxBytes
+		if d.fileResultLimit > 0 && d.fileResultLimit < limit {
+			limit = d.fileResultLimit
+		}
+		out.safe = boundAddonExtractResult(out.safe, d.en, limit, d.fileOffset)
 		var problem addonProblem
 		if errors.As(out.err, &problem) && problem.said != "" {
 			problem.said = string(out.safe)

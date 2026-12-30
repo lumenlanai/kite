@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// 文件预览这条核心路径的常规用例（判据 C1 / C3 与非 Office 类型）。
-// 走真实入口：挂载 FilePreview，读取经 api/files 的 readFileContent → kite.sendFileRequest（这里换成
-// daemon 生产形态的响应），字节经预签名地址 fetch（这里换成真实样本字节）。核心保留 CSV 预览。
 import { readFileSync } from 'node:fs'
 import { Buffer } from 'node:buffer'
 import { resolve } from 'node:path'
@@ -24,7 +21,6 @@ const FIX = resolve(__dirname, '../test/fixtures/preview')
 const sample = (name: string) => new Uint8Array(readFileSync(resolve(FIX, name)))
 const MiB = 1024 * 1024
 
-// daemon 生产形态：字节走对象存储，响应只带地址与类型。
 const ok = (name: string, size: number, extra: Partial<FileReadResponse> = {}): FileReadResponse => ({
   reqId: 'r', machineId: 'm1', status: 'ok', name, size, mode: 'presigned', ref: `ref-${name}`,
   getUrl: `https://oss.example.com/xfer/${encodeURIComponent(name)}?sig=1`, digest: 'd', ...extra,
@@ -137,7 +133,6 @@ describe('完整输出', () => {
 describe('C3 打不开的落文件卡', () => {
   it.each([
     { name: '季度汇报.ppt', resp: ok('季度汇报.ppt', 12_400_000, { binary: true, mode: undefined, getUrl: undefined }), bytes: undefined, text: '这种文件需要下载后用本机软件打开。', fetched: 0 },
-    // 旧版电脑端不认 maxBytes，照常回了地址：网页按 size 兜底，不再去取字节。
     { name: 'huge.csv', resp: ok('huge.csv', 30 * MiB), bytes: undefined, text: '超过 20.0 MB 的表格请下载后查看。', fetched: 0 },
   ])('$name', async ({ name, resp, bytes, text, fetched }) => {
     serve(resp, bytes)

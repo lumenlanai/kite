@@ -947,4 +947,3 @@ func (h *Hub) DaemonSupportsAgentRuntime(machineID string) bool {
 	c, ok := h.daemons[machineID]
 	return ok && c.agentRuntimeCap
 }
-

@@ -277,6 +277,11 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).setState(id, state, runOn)
     return call('POST', `/plugins/${enc(id)}:set-state`, { state, ...(runOn ? { runOn } : {}) })
   },
+  /** 显式选择/撤销这个安装实例作为某扩展名的自动提取处理器。 */
+  async setFileHandlerPreference(id: string, extension: string, selected: boolean): Promise<{ ok: boolean }> {
+    if (mocked()) return { ok: true }
+    return call('POST', `/plugins/${enc(id)}:set-file-handler`, { extension, selected })
+  },
   /**
    * 更新到新版本：先检查一次更新取得确认哈希，再提交。检查到的与用户眼前看到的不是同一份（来源那边又换了），
    * 就不提交，抛 PluginUpdateChangedError 带回最新内容。
@@ -441,35 +446,61 @@ export const pluginsApi = {
   },
 }
 
-// 预览位按扩展名查一次目录（60s 缓存、零预取）：只有点开未装处理器的文件才查。
+// 预览位按扩展名有界续查目录（60s 缓存、零预取）：只有点开未装处理器的文件才查。
 const previewCatalogCache = new Map<string, { at: number; listing: PluginListing | null }>()
+const previewCatalogErrors = new Set<string>()
 const PREVIEW_CATALOG_TTL = 60_000
+const PREVIEW_CATALOG_MAX_PAGES = 8
 
 /** 测试或切换账号后清掉预览目录缓存。 */
 export function clearPreviewCatalogCache(): void {
   previewCatalogCache.clear()
+  previewCatalogErrors.clear()
 }
 
-/** 按扩展名找可以打开它的应用；没有就回 null。 */
+/** 上一次目录查询是否因失败/未完成而无法下结论（失败不缓存，下一次会重查）。 */
+export function previewCatalogFailed(ext: string): boolean {
+  const clean = ext.trim().toLowerCase()
+  return previewCatalogErrors.has(clean.startsWith('.') ? clean : `.${clean}`)
+}
+
+/** 按扩展名找可以打开它的应用；没有就回 null。失败（超时/网络/未扫完）不写缓存。 */
 export async function previewAppForExt(ext: string): Promise<PluginListing | null> {
   const clean = ext.trim().toLowerCase()
   if (!clean) return null
   const wanted = clean.startsWith('.') ? clean : `.${clean}`
   const now = Date.now()
   const hit = previewCatalogCache.get(wanted)
-  if (hit && now - hit.at < PREVIEW_CATALOG_TTL) return hit.listing
+  if (hit && now - hit.at < PREVIEW_CATALOG_TTL) {
+    previewCatalogErrors.delete(wanted)
+    return hit.listing
+  }
   let listing: PluginListing | null = null
-  try {
-    const page = await pluginsApi.catalog({ kind: 'app', ext: wanted })
+  let cursor = ''
+  let failed = false
+  for (let pageNo = 0; pageNo < PREVIEW_CATALOG_MAX_PAGES; pageNo++) {
+    let page
+    try {
+      page = await pluginsApi.catalog({ kind: 'app', ext: wanted, ...(cursor ? { cursor } : {}) })
+    } catch {
+      failed = true
+      break
+    }
     listing = page.items.find((item) => {
       if (item.app === false) return false
       if (item.source && item.source !== 'official' && item.source !== 'builtin') return false
       const exts = item.fileExtensions
       return !exts || exts.length === 0 || exts.some((value) => value.toLowerCase() === wanted)
     }) ?? null
-  } catch {
-    listing = null
+    if (listing || !page.nextCursor) break
+    cursor = page.nextCursor
+    if (pageNo === PREVIEW_CATALOG_MAX_PAGES - 1) failed = true
   }
+  if (failed) {
+    previewCatalogErrors.add(wanted)
+    return null
+  }
+  previewCatalogErrors.delete(wanted)
   previewCatalogCache.set(wanted, { at: Date.now(), listing })
   return listing
 }

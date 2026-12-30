@@ -6,8 +6,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAppsStore } from '../stores/apps'
 import { iconFor } from './attachmentKind'
 
-// 格式表：每个扩展名 → 格式 → 图标文件真的在 public/icons/file/ 下。
-// vitest 在 apps/kite-web 下运行。
 const ICON_DIR = `${resolve(process.cwd(), 'public/icons/file')}/`
 const iconFile = (url: string) => `${ICON_DIR}${url.replace('/icons/file/', '')}`
 
@@ -39,9 +37,10 @@ describe('格式表', () => {
     expect(iconFor('季度报告.docx')).toBe('/icons/file/word.svg')
     expect(iconFor('a.zip')).toBe('/icons/file/archive.svg')
   })
-  it('能不能在网页里预览：核心内置类型直接可预览，Office/未知扩展名看已装文件处理应用', () => {
-    for (const n of ['a.doc', 'a.xls', 'a.ppt', 'a.xlsm', 'a.zip', 'a.docx', 'a.xlsx', 'a.pptx', 'a.epub']) expect(previewable(n)).toBe(false)
+  it('能不能在网页里预览：核心内置与带扩展名的未知格式都可进预览，无扩展名不行', () => {
+    for (const n of ['a.doc', 'a.xls', 'a.ppt', 'a.xlsm', 'a.zip', 'a.docx', 'a.xlsx', 'a.pptx', 'a.epub']) expect(previewable(n)).toBe(true)
     for (const n of ['a.md', 'a.pdf', 'a.html', 'a.png', 'a.txt', 'a.go', 'a.csv', 'a.tsv']) expect(previewable(n)).toBe(true)
+    for (const n of ['Makefile', '.env', 'a.']) expect(previewable(n)).toBe(false)
     setActivePinia(createPinia())
     useAppsStore().setPlugins([{
       installId: 'ad_reader', kind: 'package', name: 'reader', displayName: { zh: '读取器', en: 'Reader' },
@@ -53,6 +52,5 @@ describe('格式表', () => {
     } as never])
     expect(previewable('a.docx')).toBe(true)
     expect(previewable('a.epub')).toBe(true)
-    expect(previewable('a.doc')).toBe(false)
   })
 })

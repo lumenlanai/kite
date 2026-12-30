@@ -30,7 +30,7 @@ import { readGroupFileContent, type GroupFileRef } from '../api/groupFiles'
 import { readActionFileContent, type ActionFilePreview } from '../api/actionFilePreview'
 import { readConvBody } from '../api/chatData'
 import { toast } from '../composables/useToast'
-import { previewAppForExt } from '../api/plugins'
+import { pluginsApi, previewAppForExt, previewCatalogFailed } from '../api/plugins'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
 import AppFileView from './preview/AppFileView.vue'
 import PreviewInstallDialog from './preview/PreviewInstallDialog.vue'
@@ -168,8 +168,13 @@ const csvMode = ref<'table' | 'source'>('table')
 const csvTable = computed(() => isCsv.value && csvMode.value === 'table' && !!richView.value)
 const richProps = computed(() => ({ source: { kind: 'csv', text: content.value, name: props.name, tsv: extOf(props.name) === 'tsv' } }))
 const apps = useAppsStore()
-const activeHandlerEntry = computed(() => apps.handlerForExt(extOf(props.name)))
-const handlerChoices = computed(() => apps.handlersForExt(extOf(props.name)))
+function coreHandles(name: string): boolean {
+  return filePreviewKindOf(name) !== '' || isDelimitedFile(name) || isPlainTextFile(name)
+}
+// Built-in types always stay in the core viewers, even when an active plugin
+// declares the same extension.
+const activeHandlerEntry = computed(() => coreHandles(props.name) ? undefined : apps.handlerForExt(extOf(props.name)))
+const handlerChoices = computed(() => coreHandles(props.name) ? [] : apps.handlersForExt(extOf(props.name)))
 const activeHandlerKey = computed(() => {
   const entry = activeHandlerEntry.value
   return entry ? `${entry.app.installId}|${entry.handler.view}` : ''
@@ -181,7 +186,14 @@ const pluginTarget = ref<{ installId: string; view: string; name: string; title:
 const pluginBytes = shallowRef<Uint8Array | null>(null)
 const pluginMaxBytes = ref(0)
 const catalogApp = ref<PluginListing | null>(null)
+const catalogBusy = ref(false)
 const installOpen = ref(false)
+const catalogInstalled = computed(() => {
+  const listing = catalogApp.value
+  if (!listing) return undefined
+  return (listing.installId ? apps.byInstall(listing.installId) : undefined) ?? apps.byName(listing.name)
+})
+const catalogEnable = computed(() => catalogInstalled.value?.state === 'disabled')
 let installedRefresh = false
 const catalogTitle = computed(() => {
   const a = catalogApp.value
@@ -354,8 +366,31 @@ async function readPluginRaw(limit: number, generation: number): Promise<PluginR
   }
 }
 
+async function enableCatalogApp() {
+  const installed = catalogInstalled.value
+  if (!installed || catalogBusy.value) return
+  catalogBusy.value = true
+  try {
+    await pluginsApi.setState(installed.installId, 'active')
+    await apps.load(true)
+  } catch {
+    failure.value = 'uninstalled'
+  } finally {
+    catalogBusy.value = false
+  }
+  if (activeHandlerEntry.value) {
+    catalogApp.value = null
+    failure.value = ''
+    void load()
+  }
+}
 function openInstall() {
-  if (catalogApp.value) installOpen.value = true
+  if (!catalogApp.value) return
+  if (catalogEnable.value) {
+    void enableCatalogApp()
+    return
+  }
+  installOpen.value = true
 }
 async function onInstalled() {
   installOpen.value = false
@@ -432,6 +467,7 @@ async function load() {
   pluginBytes.value = null
   pluginMaxBytes.value = 0
   catalogApp.value = null
+  catalogBusy.value = false
   mediaReloadFailed.value = false
   mediaMetaOk = false
   mediaRefreshed.value = false
@@ -475,8 +511,13 @@ async function load() {
       return
     }
     if (!props.groupFile && needsAppLookup(props.name)) {
-      const listing = await previewAppForExt(extOf(props.name))
+      const ext = extOf(props.name)
+      const listing = await previewAppForExt(ext)
       if (generation !== loadGeneration) return
+      if (!listing && previewCatalogFailed(ext)) {
+        failure.value = 'retry'
+        return
+      }
       if (listing) {
         catalogApp.value = listing
         failure.value = 'uninstalled'
@@ -939,6 +980,8 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
         :machine-name="machineName"
         :message="failureMessage"
         :app="catalogApp ? { name: catalogApp.name, title: catalogTitle } : undefined"
+        :enable="catalogEnable"
+        :installing="catalogBusy"
         :download="download"
         @retry="load"
         @install="openInstall"

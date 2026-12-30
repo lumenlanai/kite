@@ -32,6 +32,10 @@ const addonFileMaxBytes = int64(50 << 20)
 // page, its envelope and its source note always arrive complete.
 const addonExtractResultMaxBytes = 48 << 10
 
+// conversationFileEnvelopeReserve leaves room for kite_read_conversation_file's
+// wrapper fields after the extractor result itself was bounded.
+const conversationFileEnvelopeReserve = 2048
+
 const addonFileHandoffTTL = 60 * time.Second
 const addonFileHandoffMaxBytes = int64(128 << 20)
 const addonFileHandoffMaxEntries = 32
@@ -40,6 +44,45 @@ type addonFileHandlerMatch struct {
 	install  addonInstall
 	manifest *addon.Manifest
 	handler  addon.AppFileHandler
+	selected bool
+}
+
+const fileHandlerPrefView = "~file-handler"
+
+// fileHandlerSelected reports whether the member explicitly chose this install
+// for the extension. The choice lives in the install's reserved app state and
+// can be revoked by clearing it.
+func (a *App) fileHandlerSelected(ctx context.Context, owner, installID, ext string) bool {
+	if a.addons.db == nil || owner == "" || installID == "" || ext == "" {
+		return false
+	}
+	body, err := a.addons.getAppState(ctx, owner, installID, fileHandlerPrefView)
+	if err != nil {
+		return false
+	}
+	var prefs map[string]bool
+	return json.Unmarshal(body, &prefs) == nil && prefs[strings.ToLower(ext)]
+}
+
+func (a *App) setFileHandlerSelected(ctx context.Context, owner, installID, ext string, selected bool) error {
+	ext = strings.ToLower(ext)
+	if ext == "" || owner == "" || installID == "" {
+		return addonProblem{Code: "mcp_input_invalid", Field: "extension"}
+	}
+	return a.addons.updateAppState(ctx, owner, installID, fileHandlerPrefView, time.Now(), func(body []byte) ([]byte, error) {
+		prefs := map[string]bool{}
+		if len(body) > 0 {
+			if json.Unmarshal(body, &prefs) != nil {
+				prefs = map[string]bool{}
+			}
+		}
+		if selected {
+			prefs[ext] = true
+		} else {
+			delete(prefs, ext)
+		}
+		return json.Marshal(prefs)
+	})
 }
 
 func addonFileExt(name string) string {
@@ -63,9 +106,11 @@ func addonHandlerMatchesExt(h addon.AppFileHandler, ext string) bool {
 	return false
 }
 
-// addonFileHandlerMatches returns the handlers a member may use for name, newest
-// install first. Only official signed packages or packages the member
-// explicitly installed/activated take part in extraction.
+// addonFileHandlerMatches returns active handlers a member may use for name.
+// Automatic extraction trusts official packages and handlers the member
+// explicitly selected for this extension; explicit selections sort first,
+// then newest install, then id. Source-machine filtering happens by callers
+// before the final arbitration.
 func (a *App) addonFileHandlerMatches(ctx context.Context, owner, name string, extractOnly bool) ([]addonFileHandlerMatch, error) {
 	if a.addons.db == nil || owner == "" {
 		return nil, nil
@@ -77,7 +122,9 @@ func (a *App) addonFileHandlerMatches(ctx context.Context, owner, name string, e
 	ext := addonFileExt(name)
 	var out []addonFileHandlerMatch
 	for _, install := range installs {
-		if install.Source != "official" && install.InstalledBy != owner {
+		official := install.Source == "official" || install.Source == "builtin"
+		selected := a.fileHandlerSelected(ctx, owner, install.ID, ext)
+		if !official && !selected {
 			continue
 		}
 		manifest, err := install.manifest()
@@ -91,13 +138,14 @@ func (a *App) addonFileHandlerMatches(ctx context.Context, owner, name string, e
 			if extractOnly && handler.ExtractTool == "" {
 				continue
 			}
-			out = append(out, addonFileHandlerMatch{install: install, manifest: manifest, handler: handler})
+			out = append(out, addonFileHandlerMatch{install: install, manifest: manifest, handler: handler, selected: selected})
 			break
 		}
 	}
-	// The store already orders by created_at_ms DESC, id ASC; keep an explicit
-	// deterministic order even for in-memory test stores.
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].selected != out[j].selected {
+			return out[i].selected
+		}
 		if out[i].install.CreatedAtMS != out[j].install.CreatedAtMS {
 			return out[i].install.CreatedAtMS > out[j].install.CreatedAtMS
 		}
@@ -106,12 +154,24 @@ func (a *App) addonFileHandlerMatches(ctx context.Context, owner, name string, e
 	return out, nil
 }
 
-func addonFileHandlerForTool(manifest *addon.Manifest, tool string) (addon.AppFileHandler, bool) {
+func addonManifestHasExtractTool(manifest *addon.Manifest, tool string) bool {
 	if manifest == nil || manifest.App == nil || tool == "" {
-		return addon.AppFileHandler{}, false
+		return false
 	}
 	for _, handler := range manifest.App.FileHandlers {
 		if handler.ExtractTool == tool {
+			return true
+		}
+	}
+	return false
+}
+
+func addonFileHandlerForToolExt(manifest *addon.Manifest, tool, ext string) (addon.AppFileHandler, bool) {
+	if manifest == nil || manifest.App == nil || tool == "" || ext == "" {
+		return addon.AppFileHandler{}, false
+	}
+	for _, handler := range manifest.App.FileHandlers {
+		if handler.ExtractTool == tool && addonHandlerMatchesExt(handler, ext) {
 			return handler, true
 		}
 	}
@@ -159,6 +219,7 @@ func (a *App) addonFileHostReady(ctx context.Context, install addonInstall) erro
 type addonFileHandoff struct {
 	data      []byte
 	expires   time.Time
+	owner     string
 	installID string
 	callID    string
 	machineID string
@@ -166,8 +227,10 @@ type addonFileHandoff struct {
 }
 
 type addonFileHandoffStore struct {
-	mu    sync.Mutex
-	files map[string]addonFileHandoff
+	mu      sync.Mutex
+	files   map[string]addonFileHandoff
+	timer   *time.Timer
+	timerAt time.Time
 }
 
 func (s *addonFileHandoffStore) purgeLocked(now time.Time) {
@@ -176,6 +239,35 @@ func (s *addonFileHandoffStore) purgeLocked(now time.Time) {
 			delete(s.files, key)
 		}
 	}
+}
+
+func (s *addonFileHandoffStore) scheduleLocked() {
+	var earliest time.Time
+	for _, item := range s.files {
+		if earliest.IsZero() || item.expires.Before(earliest) {
+			earliest = item.expires
+		}
+	}
+	if earliest.IsZero() || s.timer != nil && !earliest.Before(s.timerAt) {
+		return
+	}
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	delay := time.Until(earliest)
+	if delay < 0 {
+		delay = 0
+	}
+	s.timerAt = earliest
+	// poll-ok: expiry timer is only the idle safety net; add/take also purge.
+	s.timer = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.purgeLocked(time.Now())
+		s.timer = nil
+		// poll-ok: reschedule for the next unexpired handoff, if any.
+		s.scheduleLocked()
+	})
 }
 
 // add stores a single-use handoff. It fails closed when the in-memory quota
@@ -202,14 +294,20 @@ func (s *addonFileHandoffStore) add(token string, f addonFileHandoff) bool {
 		return false
 	}
 	s.files[token] = f
+	// poll-ok: schedule expiry purge for idle copies.
+	s.scheduleLocked()
 	return true
 }
 
-func (s *addonFileHandoffStore) takeFor(token, machineID string) (addonFileHandoff, bool) {
+func (s *addonFileHandoffStore) takeFor(token, machineID, owner, installID, callID string) (addonFileHandoff, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, ok := s.files[token]
-	if !ok || f.machineID == "" || f.machineID != machineID {
+	if !ok || f.machineID == "" || f.machineID != machineID || f.owner == "" || f.owner != owner {
+		return addonFileHandoff{}, false
+	}
+	if f.installID != installID || f.callID != callID {
+		delete(s.files, token)
 		return addonFileHandoff{}, false
 	}
 	delete(s.files, token)
@@ -233,19 +331,15 @@ func (s *addonFileHandoffStore) take(token string) (addonFileHandoff, bool) {
 	return f, true
 }
 
-func (a *App) storeAddonFileHandoff(install addonInstall, callID, name string, data []byte, digest string) (string, bool) {
+func (a *App) storeAddonFileHandoff(owner string, install addonInstall, callID, name string, data []byte, digest string) (string, bool) {
 	token := uuid.NewString() + uuid.NewString()
 	token = strings.ReplaceAll(token, "-", "")
 	machineID := install.RunMachineID.String
-	if machineID == "" || !a.addonFileHandoffs.add(token, addonFileHandoff{data: bytes.Clone(data),
-		expires: time.Now().Add(addonFileHandoffTTL), installID: install.ID, callID: callID, machineID: machineID, sha256: digest}) {
+	if machineID == "" || owner == "" || !a.addonFileHandoffs.add(token, addonFileHandoff{data: bytes.Clone(data),
+		expires: time.Now().Add(addonFileHandoffTTL), owner: owner, installID: install.ID, callID: callID, machineID: machineID, sha256: digest}) {
 		return "", false
 	}
-	base := ""
-	if a.cfg != nil {
-		base = strings.TrimRight(a.cfg.WebAppBaseURL, "/")
-	}
-	return base + "/v1/addon-files/" + token, true
+	return "/v1/addon-files/" + token, true
 }
 
 func (a *App) httpAddonFileHandoff(c *gin.Context) {
@@ -254,7 +348,8 @@ func (a *App) httpAddonFileHandoff(c *gin.Context) {
 		c.Status(http.StatusUnauthorized)
 		return
 	}
-	item, ok := a.addonFileHandoffs.takeFor(c.Param("token"), machine.MachineID)
+	item, ok := a.addonFileHandoffs.takeFor(c.Param("token"), machine.MachineID, machine.Owner,
+		strings.TrimSpace(c.GetHeader("X-Kite-Install-Id")), strings.TrimSpace(c.GetHeader("X-Kite-Call-Id")))
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"code": "not_found"})
 		return
@@ -311,7 +406,7 @@ func (a *App) prepareAddonFileForHost(ctx context.Context, owner string, install
 		if err := a.addonFileHostReady(ctx, install); err != nil {
 			return nil, err
 		}
-		url, ok := a.storeAddonFileHandoff(install, callID, name, src.Bytes, digest)
+		url, ok := a.storeAddonFileHandoff(owner, install, callID, name, src.Bytes, digest)
 		if !ok {
 			return nil, addonProblem{Code: "file_too_large"}
 		}
@@ -412,8 +507,7 @@ func parseAddonExtractArgs(raw json.RawMessage) (addonExtractArgs, error) {
 }
 
 func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.AddonFile, bool, error) {
-	handler, ok := addonFileHandlerForTool(d.manifest, d.tool)
-	if !ok || handler.ExtractTool == "" {
+	if !addonManifestHasExtractTool(d.manifest, d.tool) {
 		return nil, false, nil
 	}
 	in, err := parseAddonExtractArgs(d.args)
@@ -421,7 +515,9 @@ func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.
 		return nil, true, err
 	}
 	caller := addonExtractCallerOf(ctx, d)
-	if caller.Member == "" {
+	// Applications never receive file bodies through extraction: linked files
+	// and conversations grant metadata/limited views, not arbitrary text.
+	if caller.AppInstallID != "" || caller.Member == "" {
 		return nil, true, addonProblem{Code: "forbidden"}
 	}
 	if d.definition.Server != "" {
@@ -432,22 +528,12 @@ func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.
 	var src addonFileSource
 	switch in.Source {
 	case "session_file":
-		if caller.AppInstallID != "" {
-			if allowed, err := a.appPermissionAllowed(ctx, caller.Member, caller.AppInstallID, "conversations"); err != nil || !allowed {
-				return nil, true, addonProblem{Code: "forbidden"}
-			}
-		}
 		lf, code := a.resolveConversationFileLocal(ctx, caller.Member, in.SessionID, in.Path)
 		if code != "" {
 			return nil, true, addonProblem{Code: "forbidden"}
 		}
 		src = addonFileSource{Name: lf.name, LocalRoot: lf.root, LocalRelPath: lf.rel, Policy: lf.policy, SourceMachine: lf.machine}
 	case "action_file":
-		if caller.AppInstallID != "" {
-			if allowed, err := a.appPermissionAllowed(ctx, caller.Member, caller.AppInstallID, "action_files"); err != nil || !allowed {
-				return nil, true, addonProblem{Code: "forbidden"}
-			}
-		}
 		if in.ActionID == "" || !validDocPath(in.Path) {
 			return nil, true, addonProblem{Code: "forbidden"}
 		}
@@ -463,9 +549,10 @@ func (a *App) prepareAddonToolFile(ctx context.Context, d addonDispatch) (*wire.
 		}
 		src = addonFileSource{Name: doc.Path, Bytes: doc.Content}
 	}
-	// The handler only ever receives the extensions it declared. Direct calls
-	// must not be able to feed .env or other unrelated files to an extractor.
-	if !addonHandlerMatchesExt(handler, addonFileExt(src.Name)) {
+	// One tool may serve several extensions; resolve by (tool, verified suffix)
+	// only after the source file and its extension are known.
+	handler, ok := addonFileHandlerForToolExt(d.manifest, d.tool, addonFileExt(src.Name))
+	if !ok {
 		return nil, true, addonProblem{Code: "mcp_input_invalid"}
 	}
 	callID := d.invokeReqID
@@ -542,6 +629,7 @@ func (a *App) invokeAddonExtract(ctx context.Context, req addonExtractRequest) (
 		meta:    map[string]any{"com.lumenlan.kite/callId": callID, "com.lumenlan.kite/locale": locale},
 		timeout: timeout, en: req.English, file: req.File, fileHandler: true,
 		fileSize: &fileSize, fileOffset: req.Offset, invokeReqID: callID,
+		fileResultLimit: addonExtractResultMaxBytes - conversationFileEnvelopeReserve,
 	}
 	attempt := a.dispatchAddonTool(ctx, d, mcpCredential{}, mcpBinding{})
 	if attempt.err != nil {
@@ -636,26 +724,27 @@ func redactAddonExtractJSON(raw json.RawMessage) json.RawMessage {
 	if err := dec.Decode(&trailing); err != io.EOF {
 		return redact.Bytes(raw)
 	}
-	var walk func(any) any
-	walk = func(v any) any {
+	var walkValue func(any) any
+	walkValue = func(v any) any {
 		switch x := v.(type) {
 		case string:
 			return redact.String(x)
 		case []any:
 			for i := range x {
-				x[i] = walk(x[i])
+				x[i] = walkValue(x[i])
 			}
 			return x
 		case map[string]any:
-			for key := range x {
-				x[key] = walk(x[key])
+			out := make(map[string]any, len(x))
+			for key, item := range x {
+				out[redact.String(key)] = walkValue(item)
 			}
-			return x
+			return out
 		default:
 			return v
 		}
 	}
-	clean, err := json.Marshal(walk(value))
+	clean, err := json.Marshal(walkValue(value))
 	if err != nil {
 		return redact.Bytes(raw)
 	}
@@ -672,134 +761,203 @@ func utf8Prefix(text string, n int) string {
 	return text[:n]
 }
 
-// boundAddonExtractResult redacts secret-shaped content and keeps the whole
-// encoded result within limit, preserving nextOffset when the plugin supplied
-// one (and advancing it by the bytes actually kept when truncated).
-func boundAddonExtractResult(raw json.RawMessage, en bool, limit int, offset int64) json.RawMessage {
-	redacted := redactAddonExtractJSON(raw)
-	if len(redacted) <= limit {
-		return redacted
+type extractEnvelope struct {
+	body, source, format, errorCode, code string
+	truncated, textTruncated, isError     bool
+	hasNext                               bool
+	nextOffset                            int64
+	size                                  int64
+	hasSize, hasStructured                bool
+}
+
+func jsonInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		value, err := n.Int64()
+		return value, err == nil
+	case float64:
+		return int64(n), n == float64(int64(n))
 	}
-	var envelope struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Structured json.RawMessage `json:"structuredContent"`
-		IsError    bool            `json:"isError"`
+	return 0, false
+}
+
+func decodeExtractEnvelope(raw json.RawMessage) (extractEnvelope, bool) {
+	var out extractEnvelope
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var root map[string]any
+	if dec.Decode(&root) != nil {
+		return out, false
 	}
-	_ = json.Unmarshal(redacted, &envelope)
-	source := ""
-	var texts []string
-	for i, block := range envelope.Content {
-		if block.Type != "text" {
-			continue
+	var trailing any
+	if dec.Decode(&trailing) != io.EOF {
+		return out, false
+	}
+	if value, ok := root["isError"].(bool); ok {
+		out.isError = value
+	}
+	var blocks []string
+	if list, ok := root["content"].([]any); ok {
+		for _, item := range list {
+			block, ok := item.(map[string]any)
+			if !ok || block["type"] != "text" {
+				continue
+			}
+			if text, ok := block["text"].(string); ok && text != "" {
+				blocks = append(blocks, text)
+			}
 		}
-		if i == 0 && len(block.Text) <= 4096 {
-			source = block.Text
-		} else {
-			texts = append(texts, block.Text)
-		}
 	}
-	var structured map[string]any
-	if len(envelope.Structured) > 0 && envelope.Structured[0] == '{' {
-		dec := json.NewDecoder(bytes.NewReader(envelope.Structured))
-		dec.UseNumber()
-		_ = dec.Decode(&structured)
-	}
-	structuredContent := ""
+	structured, _ := root["structuredContent"].(map[string]any)
 	if structured != nil {
-		if value, ok := structured["content"].(string); ok {
-			structuredContent = value
+		out.hasStructured = true
+		if text, ok := structured["content"].(string); ok {
+			out.body = text
+		}
+		if text, ok := structured["format"].(string); ok {
+			out.format = text
+		}
+		if value, ok := structured["truncated"].(bool); ok {
+			out.truncated = value
+		}
+		if value, ok := structured["textTruncated"].(bool); ok {
+			out.textTruncated = value
+		}
+		if value, ok := jsonInt64(structured["nextOffset"]); ok {
+			out.nextOffset, out.hasNext = value, true
+		}
+		if value, ok := jsonInt64(structured["size"]); ok {
+			out.size, out.hasSize = value, true
+		}
+		if text, ok := structured["errorCode"].(string); ok {
+			out.errorCode = text
+		}
+		if text, ok := structured["code"].(string); ok {
+			out.code = text
 		}
 	}
-	payload := strings.Join(texts, "\n")
-	if payload == "" {
-		payload = structuredContent
+	if out.body == "" {
+		switch {
+		case len(blocks) > 1:
+			out.source = blocks[0]
+			out.body = strings.Join(blocks[1:], "\n")
+		case len(blocks) == 1:
+			out.body = blocks[0]
+		}
+	} else if len(blocks) > 0 && (len(blocks) > 1 || blocks[0] != out.body) {
+		out.source = blocks[0]
 	}
-	if payload == "" {
-		payload = string(envelope.Structured)
+	return out, true
+}
+
+// boundAddonExtractResult normalizes the extraction envelope to defined fields,
+// redacts every decoded string after decoding, and keeps the final encoded
+// JSON within limit. structuredContent.content is authoritative body text;
+// truncation preserves a traceable source offset instead of counting redacted
+// bytes.
+func boundAddonExtractResult(raw json.RawMessage, _ bool, limit int, offset int64) json.RawMessage {
+	env, ok := decodeExtractEnvelope(raw)
+	if !ok {
+		redacted := redact.Bytes(raw)
+		if len(redacted) <= limit {
+			return redacted
+		}
+		return minimalExtractEnvelope(limit)
 	}
-	build := func(keep string, restricted, includeSource bool) json.RawMessage {
+	fullRedactedBody := redact.String(env.body)
+	build := func(body string, truncated bool, next *int64) json.RawMessage {
 		content := []any{}
-		if includeSource && source != "" {
-			content = append(content, map[string]any{"type": "text", "text": source})
+		if env.source != "" {
+			content = append(content, map[string]any{"type": "text", "text": redact.String(env.source)})
 		}
-		if keep != "" {
-			content = append(content, map[string]any{"type": "text", "text": keep})
+		structured := map[string]any{}
+		if body != "" || env.hasStructured {
+			structured["content"] = body
 		}
-		body := map[string]any{"content": content, "_meta": map[string]any{"kite/truncated": true}}
-		if structured != nil {
-			copyStructured := make(map[string]any, len(structured))
-			if restricted {
-				// Keep only the fields the conversation preview understands so
-				// arbitrary plugin metadata cannot pierce the 48 KiB budget.
-				for _, key := range []string{"content", "format", "truncated", "textTruncated", "nextOffset", "size", "errorCode", "code"} {
-					value, ok := structured[key]
-					if !ok {
-						continue
-					}
-					if text, isString := value.(string); isString {
-						value = utf8Prefix(text, 256)
-					}
-					copyStructured[key] = value
-				}
-			} else {
-				for k, v := range structured {
-					copyStructured[k] = v
-				}
-			}
-			if _, ok := copyStructured["content"]; ok {
-				copyStructured["content"] = keep
-			}
-			copyStructured["truncated"] = true
-			if _, ok := copyStructured["nextOffset"]; ok {
-				copyStructured["nextOffset"] = offset + int64(len(keep))
-			}
-			body["structuredContent"] = copyStructured
+		if env.format != "" {
+			structured["format"] = redact.String(env.format)
 		}
-		if envelope.IsError {
-			body["isError"] = true
+		if truncated || env.truncated {
+			structured["truncated"] = true
 		}
-		encoded, err := json.Marshal(body)
+		if env.textTruncated {
+			structured["textTruncated"] = true
+		}
+		if next != nil {
+			structured["nextOffset"] = *next
+		}
+		if env.hasSize {
+			structured["size"] = env.size
+		}
+		if env.errorCode != "" {
+			structured["errorCode"] = redact.String(env.errorCode)
+		}
+		if env.code != "" {
+			structured["code"] = redact.String(env.code)
+		}
+		envelope := map[string]any{"content": content, "structuredContent": structured}
+		if env.isError {
+			envelope["isError"] = true
+		}
+		if truncated {
+			envelope["_meta"] = map[string]any{"kite/truncated": true}
+		}
+		encoded, err := json.Marshal(envelope)
 		if err != nil {
-			return json.RawMessage(`{"content":[],"isError":true}`)
+			return minimalExtractEnvelope(limit)
 		}
 		return encoded
 	}
-	restricted := len(build("", false, true)) > limit
-	includeSource := true
-	if restricted {
-		if len(build("", true, true)) > limit {
-			includeSource = false
-		}
-		if len(build("", true, includeSource)) > limit {
-			minimal := json.RawMessage(`{"content":[],"_meta":{"kite/truncated":true}}`)
-			if len(minimal) <= limit {
-				return minimal
-			}
-			return json.RawMessage(`{}`)
-		}
+	var originalNext *int64
+	if env.hasNext {
+		n := env.nextOffset
+		originalNext = &n
 	}
-	// Binary search the longest prefix that still fits.
-	lo, hi := 0, len(payload)
-	keep := ""
+	if full := build(fullRedactedBody, false, originalNext); len(full) <= limit {
+		return full
+	}
+	// Find the largest redacted output prefix that fits, then map it back to a
+	// source prefix so nextOffset counts source bytes, not replacement bytes.
+	lo, hi := 0, len(env.body)
+	bestLen := -1
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		prefix := utf8Prefix(payload, mid)
-		if len(build(prefix, restricted, includeSource)) <= limit {
-			keep = prefix
+		prefix := utf8Prefix(env.body, mid)
+		body := redact.String(prefix)
+		next := offset + int64(len(prefix))
+		if len(build(body, true, &next)) <= limit {
+			bestLen = mid
 			lo = mid + 1
 		} else {
 			hi = mid - 1
 		}
 	}
-	result := build(keep, restricted, includeSource)
+	if bestLen < 0 {
+		bestLen = 0
+	}
+	// Avoid cutting a secret pattern in half: the redacted prefix must itself
+	// be a prefix of the fully redacted body.
+	candidate := utf8Prefix(env.body, bestLen)
+	for candidate != "" && !strings.HasPrefix(fullRedactedBody, redact.String(candidate)) {
+		candidate = utf8Prefix(candidate, len(candidate)-1)
+	}
+	next := offset + int64(len(candidate))
+	result := build(redact.String(candidate), true, &next)
 	if len(result) > limit {
-		if minimal := json.RawMessage(`{"content":[],"_meta":{"kite/truncated":true}}`); len(minimal) <= limit {
-			return minimal
-		}
-		return json.RawMessage(`{}`)
+		return minimalExtractEnvelope(limit)
 	}
 	return result
+}
+
+func minimalExtractEnvelope(limit int) json.RawMessage {
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`{"content":[],"_meta":{"kite/truncated":true},"structuredContent":{"content":"","truncated":true}}`),
+		json.RawMessage(`{"content":[],"_meta":{"kite/truncated":true}}`),
+		json.RawMessage(`{}`),
+	} {
+		if len(raw) <= limit {
+			return raw
+		}
+	}
+	return json.RawMessage(`{}`)
 }

@@ -540,10 +540,7 @@ func TestDiffFileHandlers(t *testing.T) {
 	mcp := []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"m":{"type":"stdio","command":"./bin/server"}}}`)
 	base := func(handlers string) *addon.Manifest {
 		t.Helper()
-		m, err := addon.Parse([]byte(`{"name":"viewer","version":"1.0.0","extensions":{"com.lumenlan.kite":{
-			"protocol":"1.5","toolPrefix":"viewer","displayName":{"en":"Viewer","zh":"查看器"},"description":{"en":"Viewer","zh":"查看器"},"category":"other","hosts":[],
-			"tools":{"read":{"server":"m","risk":"read","label":{"en":"Read","zh":"读"}}},
-			"app":{"entry":"main","views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}}],"uses":[],"fileHandlers":`+handlers+`}}}}`), mcp)
+		m, err := addon.Parse([]byte(`{"name":"viewer","version":"1.0.0","extensions":{"com.lumenlan.kite":{"protocol":"1.5","toolPrefix":"viewer","displayName":{"en":"Viewer","zh":"查看器"},"description":{"en":"Viewer","zh":"查看器"},"category":"other","hosts":[],"tools":{"read":{"server":"m","risk":"read","label":{"en":"Read","zh":"读"}}},"app":{"entry":"main","views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}}],"uses":[],"fileHandlers":`+handlers+`}}}}`), mcp)
 		if err != nil {
 			t.Fatal(err)
 		}

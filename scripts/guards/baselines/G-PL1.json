@@ -12,8 +12,7 @@
     "internal/relay/ops_overview.go::if catalogID == \"volcengine\" {#2",
     "web/src/api/actionDossierMock.ts::if (scene === 'flicker') return flickerView(en)",
     "web/src/components/agentloop/ActionGoalDialog.vue::if (r.kind.startsWith('robin')) return { key: r.kind + r.ref, productName: registeredAppName('robin', locale.value), href: ecoProductUrl('robin') }",
-    "web/src/components/agentloop/ActionProjectTab.vue::const code = a.app === 'robin' ? 'robin' : 'flicker'",
-    "web/src/components/mcp/McpServiceDialog.vue::const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', 'deerlight', 'robin', 'flicker', 'keytail', 'beemail', 'lumi', 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])"
+    "web/src/components/agentloop/ActionProjectTab.vue::const code = a.app === 'robin' ? 'robin' : 'flicker'"
   ],
   "classes": {
     "ext/daemonext/hub.go::case \"deerlight\", \"robin\", \"flicker\", \"keytail\", \"beemail\", \"lumi\", \"platform\", \"cli\":": "旧：统一入口的产品名单",
@@ -27,7 +26,6 @@
     "internal/relay/ops_overview.go::if catalogID == \"volcengine\" {#2": "旧：运维插件资源操作的参数差异",
     "web/src/api/actionDossierMock.ts::if (scene === 'flicker') return flickerView(en)": "演示数据",
     "web/src/components/agentloop/ActionGoalDialog.vue::if (r.kind.startsWith('robin')) return { key: r.kind + r.ref, productName: registeredAppName('robin', locale.value), href: ecoProductUrl('robin') }": "旧：网页上云版项目页的产品名称与链接",
-    "web/src/components/agentloop/ActionProjectTab.vue::const code = a.app === 'robin' ? 'robin' : 'flicker'": "旧：网页上云版项目页的产品名称与链接",
-    "web/src/components/mcp/McpServiceDialog.vue::const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', 'deerlight', 'robin', 'flicker', 'keytail', 'beemail', 'lumi', 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])": "旧：服务名前缀保留名单，只用于避免建议名撞生态产品名"
+    "web/src/components/agentloop/ActionProjectTab.vue::const code = a.app === 'robin' ? 'robin' : 'flicker'": "旧：网页上云版项目页的产品名称与链接"
   }
 }

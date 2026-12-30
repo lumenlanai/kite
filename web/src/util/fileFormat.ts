@@ -75,6 +75,9 @@ export function isDelimitedFile(name: string): boolean {
 export function previewable(name: string, format?: string): boolean {
   const f = format ? asFormat(format) : fileFormatOf(name)
   if (filePreviewKindOf(name) !== '' || f === 'text' || f === 'markdown' || f === 'code' || isDelimitedFile(name)) return true
+  // Any named extension keeps a preview entry so FilePreview can query the
+  // catalog on demand and offer the matching handler install guide.
+  if (extOf(name) !== '') return true
   try {
     return !!useAppsStore().handlerForExt(extOf(name))
   } catch {

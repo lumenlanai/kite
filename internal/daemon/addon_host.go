@@ -117,6 +117,9 @@ func (l *RelayLink) initAddonHost() {
 	if err := os.RemoveAll(filepath.Join(dir, "packages")); err != nil {
 		l.log.Warn("清理插件包目录失败", zap.Error(err))
 	}
+	if err := os.RemoveAll(filepath.Join(dir, "tmp")); err != nil {
+		l.log.Warn("清理插件暂存目录失败", zap.Error(err))
+	}
 	ctx, cancel := context.WithCancel(l.ctx)
 	h := &daemonAddonHost{host: addonhost.New(addonhost.Options{}), ctx: ctx, dir: dir,
 		seed: seed, public: base64.StdEncoding.EncodeToString(private.PublicKey().Bytes()), jobs: make(chan daemonAddonJob, 64),
@@ -680,8 +683,12 @@ func (l *RelayLink) stageDaemonAddonFile(ctx context.Context, h *daemonAddonHost
 		if target.Scheme != "https" && target.Scheme != "http" {
 			return nil, 0, noop, errors.New("invalid addon file address")
 		}
+		sameOrigin := daemonSameOrigin(l.httpBase, target)
+		handoffPath := strings.HasPrefix(target.Path, "/v1/addon-files/") &&
+			strings.TrimPrefix(target.Path, "/v1/addon-files/") != "" &&
+			!strings.Contains(strings.TrimPrefix(target.Path, "/v1/addon-files/"), "/")
 		var clientTransport http.RoundTripper
-		if daemonSameOrigin(l.httpBase, target) {
+		if sameOrigin {
 			clientTransport = l.xferClient().Transport
 			if clientTransport == nil {
 				clientTransport = http.DefaultTransport
@@ -711,6 +718,13 @@ func (l *RelayLink) stageDaemonAddonFile(ctx context.Context, h *daemonAddonHost
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if err != nil {
 			return nil, 0, noop, errors.New("invalid addon file address")
+		}
+		if sameOrigin && handoffPath {
+			if l.cfg != nil && l.cfg.Token != "" {
+				req.Header.Set("Authorization", "Bearer "+l.cfg.Token)
+			}
+			req.Header.Set("X-Kite-Install-Id", invoke.InstallID)
+			req.Header.Set("X-Kite-Call-Id", invoke.ReqID)
 		}
 		client := &http.Client{Transport: clientTransport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

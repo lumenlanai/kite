@@ -7,7 +7,6 @@ import { locale } from '../../i18n'
 import FileCard, { type FileCardFile } from './FileCard.vue'
 import type { FileCardState } from './useFileProbe'
 
-// 文件卡：各状态的样子、能不能点、下载按钮有无、文案中英；点主体时预览与下载的分流。
 const f = (over: Partial<FileCardFile> = {}): FileCardFile => ({ name: 'report.docx', path: '/ws/out/report.docx', format: 'word', purpose: 'output', kind: 'file', ...over })
 const card = (state: FileCardState, file = f(), layout: 'block' | 'inline' = 'block', extra: Record<string, unknown> = {}) =>
   mount(FileCard, { props: { file, layout, state, ...extra } })
@@ -54,7 +53,6 @@ describe('块卡各状态', () => {
       await nextTick()
       const subEn = w.get('[data-testid="file-card-sub"]').text()
       if (c.en) expect(subEn).toContain(c.en)
-      // 英文界面不混中文
       expect(subEn).not.toMatch(/[\u4e00-\u9fff]/)
     })
   }
@@ -113,12 +111,15 @@ describe('行内签', () => {
 })
 
 describe('点主体的分流', () => {
-  it('老格式文档 / 表格 / 演示文稿、压缩包：直接下载', async () => {
-    for (const [name, format] of [['a.doc', 'word'], ['a.xls', 'sheet'], ['a.ppt', 'slides'], ['a.zip', 'archive']]) {
+  it('老格式、压缩包和未装应用的未知格式：点主体进预览入口，独立下载仍在', async () => {
+    useAppsStore().setPlugins([])
+    for (const [name, format] of [['a.doc', 'word'], ['a.xls', 'sheet'], ['a.ppt', 'slides'], ['a.zip', 'archive'], ['a.epub', 'file']]) {
       const w = card('ok', f({ name, format }))
       await w.get('[data-testid="file-card-main"]').trigger('click')
+      expect(w.emitted('open')).toHaveLength(1)
+      expect(w.emitted('download')).toBeUndefined()
+      await w.get('[data-testid="file-card-download"]').trigger('click')
       expect(w.emitted('download')).toHaveLength(1)
-      expect(w.emitted('open')).toBeUndefined()
     }
   })
   it('md / pdf / html / 图片 / docx / xlsx / pptx / csv：打开预览', async () => {

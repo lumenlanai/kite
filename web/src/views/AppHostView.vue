@@ -55,6 +55,7 @@ const src = ref('')
 const frameKey = ref(0)
 const localFile = ref<{ view: string; name: string; bytes: Uint8Array; maxBytes: number; mimeType?: string } | null>(null)
 const localFileError = ref('')
+const localFilePermanent = ref(false)
 const localRetry = ref(0)
 const frameEl = ref<HTMLIFrameElement | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
@@ -97,14 +98,17 @@ function localFailureText(code: string): string {
 }
 function onLocalFailed(code: string) {
   localFileError.value = localFailureText(code)
+  localFilePermanent.value = ['ooxml_encrypted', 'encrypted', 'encrypted_file', 'ooxml_unsafe_archive', 'ooxml_external_link_or_macro', 'unsafe_archive', 'external_link_or_macro', 'corrupt_file'].includes(code)
 }
 function retryLocal() {
   localFileError.value = ''
+  localFilePermanent.value = false
   localRetry.value++
 }
 function closeLocal() {
   localFile.value = null
   localFileError.value = ''
+  localFilePermanent.value = false
 }
 
 function teardown() {
@@ -114,6 +118,7 @@ function teardown() {
   src.value = ''
   localFile.value = null
   localFileError.value = ''
+  localFilePermanent.value = false
   card.value = null
   stopCardPolls()
   runs.clear()
@@ -268,9 +273,12 @@ function attach(el: HTMLIFrameElement | null) {
     onStatus,
     fileHandlers: a.plugin.app?.fileHandlers ?? [],
     onOpenLocal: (file) => {
-      const handler = (a.plugin.app?.fileHandlers ?? []).find((item) => item.view === file.view)
+      const dot = file.name.lastIndexOf('.')
+      const ext = dot > 0 ? file.name.slice(dot).toLowerCase() : ''
+      const handler = (a.plugin.app?.fileHandlers ?? []).find((item) => item.view === file.view && ext !== '' && item.extensions.some((e) => e.toLowerCase() === ext))
       if (!handler) return
       localFileError.value = ''
+      localFilePermanent.value = false
       localRetry.value = 0
       localFile.value = {
         view: file.view, name: file.name, bytes: new Uint8Array(file.buffer),
@@ -426,7 +434,7 @@ const notice = computed(() => {
           <template v-if="localFileError">
             <div class="ah-local-fallback" role="alert" data-testid="app-local-error">
               <p>{{ localFileError }}</p>
-              <button type="button" class="wb-btn" data-testid="app-local-retry" @click="retryLocal">{{ t('preview.retry') }}</button>
+              <button v-if="!localFilePermanent" type="button" class="wb-btn" data-testid="app-local-retry" @click="retryLocal">{{ t('preview.retry') }}</button>
             </div>
           </template>
           <AppFileView

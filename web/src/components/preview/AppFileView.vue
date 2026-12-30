@@ -62,7 +62,6 @@ function fail(code: string, mine: number) {
 
 function sendFile() {
   if (!bridge) return
-  if (currentView.value === 'main') return
   bridge.loadFile({
     name: currentName.value,
     size: currentBytes.value.byteLength,

@@ -366,14 +366,11 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     const buffer = params.buffer
     if (!view || !name || !(buffer instanceof ArrayBuffer) && Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]') throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
     const arrayBuffer = buffer as ArrayBuffer
-    const handler = (o.fileHandlers ?? []).find((item) => item.view === view)
-    if (!handler || view === o.view) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
     const base = name.split(/[\\/]/).pop() ?? ''
     const dot = base.lastIndexOf('.')
     const ext = dot > 0 ? base.slice(dot).toLowerCase() : ''
-    if (!ext || !handler.extensions.some((item) => item.toLowerCase() === ext)) {
-      throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
-    }
+    const handler = (o.fileHandlers ?? []).find((item) => item.view === view && ext !== '' && item.extensions.some((e) => e.toLowerCase() === ext))
+    if (!handler || view === o.view || !ext) throw new RpcFailure(-32602, 'invalid_params', o.errorText('invalid_params'))
     const limit = Math.min(handler.maxBytes, 50 << 20)
     if (arrayBuffer.byteLength > limit) throw new RpcFailure(-32602, APP_ERROR_CODES.stateTooLarge, o.errorText(APP_ERROR_CODES.stateTooLarge))
     if (!o.onOpenLocal) throw new RpcFailure(APP_RPC_CODES.unavailable, APP_ERROR_CODES.unavailable, o.errorText(APP_ERROR_CODES.unavailable))

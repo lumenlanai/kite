@@ -262,7 +262,7 @@ func (a *App) readConversationFileHandler(ctx context.Context, owner string, s S
 		out.Reason, out.Presence = "extract_failed", wire.ConvFileUnknown
 		return out, true, nil
 	}
-	limit := conversationFilePageBytes
+	limit := addonExtractResultMaxBytes - conversationFileEnvelopeReserve
 	args, _ := json.Marshal(map[string]any{
 		"source": "session_file", "sessionId": sessionID, "path": filePath,
 		"offset": offset, "limit": limit,
@@ -300,6 +300,21 @@ func (a *App) readConversationFileHandler(ctx context.Context, owner string, s S
 	out.TextTruncated = extracted.TextTruncated
 	if extracted.HasNext {
 		out.NextOffset = extracted.NextOffset
+	}
+	// The final response envelope, including this wrapper, must fit 48 KiB.
+	for {
+		data, err := json.Marshal(out)
+		if err != nil || len(data) <= addonExtractResultMaxBytes {
+			break
+		}
+		if out.Content == "" {
+			out.Reason, out.Presence = "extract_failed", wire.ConvFileUnknown
+			out.Content, out.NextOffset, out.Truncated = "", 0, false
+			break
+		}
+		out.Content = utf8Prefix(out.Content, len(out.Content)-1)
+		out.Truncated = true
+		out.NextOffset = offset + int64(len(out.Content))
 	}
 	return out, true, nil
 }

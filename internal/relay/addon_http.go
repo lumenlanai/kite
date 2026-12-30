@@ -317,6 +317,10 @@ func (a *App) httpChangeAddon(c *gin.Context) {
 		a.httpSetAppPermissions(c, actor, id)
 		return
 	}
+	if id, ok := strings.CutSuffix(path, ":set-file-handler"); ok {
+		a.httpSetFileHandlerPreference(c, actor, id)
+		return
+	}
 	if id, ok := strings.CutSuffix(path, ":set-state"); ok {
 		var input struct {
 			State string
@@ -748,4 +752,49 @@ func (a *App) httpAddonPackage(c *gin.Context) {
 		return
 	}
 	c.Data(http.StatusOK, "application/zip", body)
+}
+
+func (a *App) httpSetFileHandlerPreference(c *gin.Context, actor, installID string) {
+	ctx := c.Request.Context()
+	var input struct {
+		Extension string `json:"extension"`
+		Ext       string `json:"ext"`
+		Selected  *bool  `json:"selected"`
+	}
+	if decodeStrictJSONBody(c, 4096, &input) != nil || input.Selected == nil {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
+		return
+	}
+	ext := strings.ToLower(strings.TrimSpace(firstNonEmpty(input.Extension, input.Ext)))
+	if !strings.HasPrefix(ext, ".") || len(ext) < 2 {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "extension"})
+		return
+	}
+	install, _, manifest, err := a.getAddon(ctx, actor, installID, false)
+	if err != nil {
+		addonHTTPResult(c, nil, err)
+		return
+	}
+	if install.Scope != "user" || install.ScopeID != actor {
+		addonHTTPResult(c, nil, addonProblem{Code: "forbidden"})
+		return
+	}
+	ok := false
+	if manifest != nil && manifest.App != nil {
+		for _, handler := range manifest.App.FileHandlers {
+			if handler.ExtractTool != "" && addonHandlerMatchesExt(handler, ext) {
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "extension"})
+		return
+	}
+	if err := a.setFileHandlerSelected(ctx, actor, installID, ext, *input.Selected); err != nil {
+		addonHTTPResult(c, nil, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

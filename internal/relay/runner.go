@@ -89,15 +89,18 @@ type runnerStagedFile struct {
 }
 
 type pluginRunner struct {
-	app           *App
-	token         string
-	host          *addonhost.Host
-	mu            sync.Mutex
-	packages      map[addonhost.Key]runnerPackage
-	preparing     map[addonhost.Key]*runnerPreparation
-	stagedMu      sync.Mutex
-	staged        map[string]runnerStagedFile
-	stagedCleanup *time.Timer
+	app               *App
+	token             string
+	host              *addonhost.Host
+	mu                sync.Mutex
+	packages          map[addonhost.Key]runnerPackage
+	preparing         map[addonhost.Key]*runnerPreparation
+	stagedMu          sync.Mutex
+	staged            map[string]runnerStagedFile
+	stagedCleanup     *time.Timer
+	stagedCleanupAt   time.Time
+	stagedActiveFiles int
+	stagedActiveBytes int64
 }
 
 type runnerPreparation struct {
@@ -113,6 +116,7 @@ func newPluginRunner(token, directory string) *pluginRunner {
 	// Nothing is prepared yet: unpacked packages on disk are left from an
 	// earlier run.
 	_ = os.RemoveAll(filepath.Join(directory, "packages"))
+	_ = os.RemoveAll(filepath.Join(directory, "staged"))
 	// Requests sent for cloud plugins must not reach this deployment's network.
 	host := addonhost.New(addonhost.Options{AllowAddress: func(ip netip.Addr) bool {
 		return dialpolicy.AllowedUpstream(ip, false, nil)
@@ -220,33 +224,93 @@ func (r *pluginRunner) stageFileHTTP(w http.ResponseWriter, req *http.Request) {
 	if rc := http.NewResponseController(w); rc != nil {
 		_ = rc.SetReadDeadline(time.Now().Add(addonStageReadTimeout))
 	}
+	known := req.ContentLength >= 0
+	reserved := req.ContentLength
+	if reserved < 0 {
+		reserved = 0
+	}
+	if !r.reserveStaged(1, reserved) {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
 	dir := filepath.Join(r.app.cfg.addonDir, "staged")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		r.releaseStaged(1, reserved)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	tmp, err := os.CreateTemp(dir, ".stage-*")
 	if err != nil {
+		r.releaseStaged(1, reserved)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	tmpName := tmp.Name()
+	released := false
 	cleanup := func() {
+		if released {
+			return
+		}
+		released = true
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
+		r.releaseStaged(1, reserved)
 	}
 	hash := sha256.New()
 	body := http.MaxBytesReader(w, req.Body, addonFileMaxBytes+1)
-	size, err := io.Copy(io.MultiWriter(tmp, hash), body)
-	if err != nil || size > addonFileMaxBytes {
+	var size int64
+	tooLarge := false
+	var ioErr error
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			chunk := int64(n)
+			if size+chunk > addonFileMaxBytes {
+				tooLarge = true
+				break
+			}
+			if size+chunk > reserved {
+				extra := size + chunk - reserved
+				if !r.reserveStaged(0, extra) {
+					tooLarge = true
+					break
+				}
+				reserved += extra
+			}
+			if _, err := tmp.Write(buf[:n]); err != nil {
+				ioErr = err
+				break
+			}
+			_, _ = hash.Write(buf[:n])
+			size += chunk
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			ioErr = readErr
+			break
+		}
+	}
+	if tooLarge || ioErr != nil {
 		cleanup()
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) || size > addonFileMaxBytes {
+		var tooBig *http.MaxBytesError
+		if tooLarge || errors.As(ioErr, &tooBig) {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 		} else {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 		return
+	}
+	if known && size != req.ContentLength {
+		cleanup()
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if reserved > size {
+		r.releaseStaged(0, reserved-size)
+		reserved = size
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != digest {
 		cleanup()
@@ -259,47 +323,79 @@ func (r *pluginRunner) stageFileHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
+		cleanup()
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	id := uuid.NewString()
 	now := time.Now()
 	r.stagedMu.Lock()
-	r.cleanupStagedLocked(now)
-	var used int64
-	for _, item := range r.staged {
-		used += item.size
-	}
-	if len(r.staged) >= addonStagedMaxFiles || used+size > addonStagedMaxBytes {
-		r.stagedMu.Unlock()
-		cleanup()
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		return
+	if r.staged == nil {
+		r.staged = make(map[string]runnerStagedFile)
 	}
 	r.staged[id] = runnerStagedFile{installID: installID, callID: callID, sha256: digest, size: size, path: tmpName, expires: now.Add(time.Minute)}
 	// poll-ok: staged file expires after one minute; stage/take/healthz also sweep immediately.
 	r.scheduleStagedCleanupLocked()
 	r.stagedMu.Unlock()
+	released = true // ownership moved to the staged map
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"stagedFileId": id, "sha256": digest, "size": size})
+}
+
+func (r *pluginRunner) reserveStaged(files int, bytes int64) bool {
+	r.stagedMu.Lock()
+	defer r.stagedMu.Unlock()
+	r.cleanupStagedLocked(time.Now())
+	if r.stagedActiveFiles+files > addonStagedMaxFiles || r.stagedActiveBytes+bytes > addonStagedMaxBytes {
+		return false
+	}
+	r.stagedActiveFiles += files
+	r.stagedActiveBytes += bytes
+	return true
+}
+
+func (r *pluginRunner) releaseStaged(files int, bytes int64) {
+	r.stagedMu.Lock()
+	r.releaseStagedLocked(files, bytes)
+	r.stagedMu.Unlock()
+}
+
+func (r *pluginRunner) releaseStagedLocked(files int, bytes int64) {
+	r.stagedActiveFiles = max(0, r.stagedActiveFiles-files)
+	r.stagedActiveBytes = max(0, r.stagedActiveBytes-bytes)
 }
 
 func (r *pluginRunner) cleanupStagedLocked(now time.Time) {
 	for key, item := range r.staged {
 		if !now.Before(item.expires) {
-			_ = os.Remove(item.path)
-			delete(r.staged, key)
+			if err := os.Remove(item.path); err == nil || os.IsNotExist(err) {
+				delete(r.staged, key)
+				r.releaseStagedLocked(1, item.size)
+			}
 		}
 	}
 }
 
 func (r *pluginRunner) scheduleStagedCleanupLocked() {
-	if r.stagedCleanup != nil || len(r.staged) == 0 {
+	var earliest time.Time
+	for _, item := range r.staged {
+		if earliest.IsZero() || item.expires.Before(earliest) {
+			earliest = item.expires
+		}
+	}
+	if earliest.IsZero() || r.stagedCleanup != nil && !earliest.Before(r.stagedCleanupAt) {
 		return
 	}
+	if r.stagedCleanup != nil {
+		r.stagedCleanup.Stop()
+	}
+	delay := time.Until(earliest)
+	if delay < 0 {
+		delay = 0
+	}
+	r.stagedCleanupAt = earliest
 	// poll-ok: timer only bounds how long an expired staged file can stay on disk.
-	r.stagedCleanup = time.AfterFunc(time.Minute, func() {
+	r.stagedCleanup = time.AfterFunc(delay, func() {
 		now := time.Now()
 		r.stagedMu.Lock()
 		r.cleanupStagedLocked(now)
@@ -327,10 +423,18 @@ func (r *pluginRunner) takeStagedFile(id string) (runnerStagedFile, bool) {
 	}
 	delete(r.staged, id)
 	if !now.Before(item.expires) {
-		_ = os.Remove(item.path)
+		if err := os.Remove(item.path); err == nil || os.IsNotExist(err) {
+			r.releaseStagedLocked(1, item.size)
+		}
 		return runnerStagedFile{}, false
 	}
 	return item, true
+}
+
+func (r *pluginRunner) discardStagedFile(item runnerStagedFile) {
+	if err := os.Remove(item.path); err == nil || os.IsNotExist(err) {
+		r.releaseStaged(1, item.size)
+	}
 }
 
 func (r *pluginRunner) prepareInvokeFile(ctx context.Context, call wire.AddonInvoke) (json.RawMessage, int64, func(), error) {
@@ -352,12 +456,16 @@ func (r *pluginRunner) prepareInvokeFile(ctx context.Context, call wire.AddonInv
 		if !ok || item.installID != call.InstallID || item.callID != call.ReqID ||
 			!strings.EqualFold(item.sha256, f.SHA256) || item.size > limit || item.size != f.Size {
 			if ok {
-				_ = os.Remove(item.path)
+				r.discardStagedFile(item)
 			}
 			return nil, 0, noop, errors.New("invalid staged file")
 		}
 		filePath, size = item.path, item.size
-		cleanup = func() { _ = os.Remove(filePath) }
+		cleanup = func() {
+			if err := os.Remove(filePath); err == nil || os.IsNotExist(err) {
+				r.releaseStaged(1, item.size)
+			}
+		}
 	case f.GetURL != "":
 		var err error
 		filePath, size, err = r.downloadInvokeFile(ctx, f, limit)

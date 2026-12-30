@@ -311,6 +311,9 @@ function onboardVideo(): { mp4: string; webm: string; poster: string; vtt: strin
 // 生态里其它产品的独立页面（「进入项目管理应用 / 文档应用」）。运行时注入 > 部署参数 > 构建期 env，组件不感知环境。
 // 这个部署没有配某个产品的地址就返回空串：调用方不出链接、密钥保管应用框直接出退路，不会对线上发任何请求。
 // 要联调就显式配 VITE_ECO_<产品>_URL（测试站或本机）。
+// 生态产品码表：保留名与产品入口共用的唯一来源，组件不逐个写死产品名。
+export const ECO_PRODUCT_CODES = ['robin', 'deerlight', 'beemail', 'flicker', 'keytail', 'lumi'] as const
+
 export function ecoProductUrl(product: 'robin' | 'deerlight' | 'beemail' | 'flicker' | 'keytail'): string {
   const injected = runtime()?.ecoUrls?.[product]?.trim()
   const fromProfile = profile.ecoUrls?.[product]?.trim()
