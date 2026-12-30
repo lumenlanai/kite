@@ -238,9 +238,12 @@ export function useHostOpen(deps: HostOpenDeps): { dialog: Ref<HostDialog | null
     return pageTitle(id).then((title) => {
       if (!still(app)) return { changed: false }
       if (!title) { toast(t('apps.open.missing')); return { changed: false } }
+      let going = false
       return show((done) => ({
         kind: 'page', title, done,
         go: () => {
+          if (going) return
+          going = true
           const again = window.open('', '_blank')
           if (again) void enterPage(app, id, path, again).then((r) => done(r.changed))
           else { toastError(t('debug.ask.popupBlocked')); done(false) }
