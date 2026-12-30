@@ -11,7 +11,7 @@ import { t, tn } from '../i18n'
 import { toast } from '../composables/useToast'
 import type { RemovalPreview } from '../wire/machineIdentity'
 
-const props = defineProps<{ machineId: string; name: string }>()
+const props = defineProps<{ machineId: string; name: string; note?: string }>()
 const emit = defineEmits<{ close: []; done: [] }>()
 
 const preview = ref<RemovalPreview | null>(null)
@@ -59,6 +59,7 @@ const lines = computed<string[]>(() => {
   if (attach > 0) out.push(tn('mi.rm.attach', attach))
   if (p.credentials.willExhaust > 0) out.push(tn('mi.rm.exhaust', p.credentials.willExhaust))
   out.push(t('mi.rm.archives'))
+  if (props.note) out.push(props.note)
   return out
 })
 const intro = computed(() => (phase.value === 'ready' ? t('mi.rm.intro', { name: props.name }) : phase.value === 'loading' ? t('mi.loading') : ''))

@@ -97,3 +97,19 @@ it('管理员操作卡：各状态胶囊逐字、命令原样、结构一致，�
   await w.setProps({ decision: store.items.find((x) => x.id === 'am_adm_x')! })
   expect(text(w, 'admin-pill')).toBe('你拒绝了')
 })
+
+it('「以后都允许」不展开就写明哪台电脑、哪类操作、有效多久；示例请求仍在折叠块里', async () => {
+  const command = (scope: string, sub = 'command') => ({
+    ...card(), id: scope,
+    access: { sub, scope, sourceId: scope, cardStatus: 'pending', action: 'remote_exec', text: 'ls', origin: { id: 'm2', name: 'studio', kind: 'machine' }, target: { id: 'm1', name: 'lgt-pc', kind: 'machine' }, workdir: { recorded: true, value: '/srv' } },
+  } as unknown as DecisionView)
+  for (const [scope, sub, op] of [['command.daemon_text', 'command', '执行命令'], ['command.mcp_params', 'command', '执行命令'], ['', 'command', '执行命令'], ['attach.route', 'attach', '控制']] as const) {
+    const w = mount(AccessDecisionCard, { props: { decision: command(scope, sub) } })
+    const text = w.get('[data-testid="access-always-scope"]').text()
+    for (const part of ['lgt-pc', op, '长期有效，直到你收回']) expect(text, scope).toContain(part)
+    expect(text).not.toMatch(/remote_exec|m1|\{/)
+    expect(w.find('[data-testid="access-example"]').exists()).toBe(false)
+    await w.get('[data-testid="access-scope-toggle"]').trigger('click')
+    expect(w.get('[data-testid="access-example-workdir"]').text()).toContain('/srv')
+  }
+})
