@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 「页面卡」的壳：智能体请你看的页面，不论是等你看、已打开还是已结束，都是同一张卡——
 // 卡头一行「谁请你看 · 状态小标签 · 时间」，标题与说明，浏览器样式的地址栏 + 预览区，底部动作行。
-// 牌堆里的那张（ViewAskCard）和「调试」页的三种状态（ViewAskCard / DebugPageCard）都套这个壳，
+// 牌堆里的那张（ViewAskCard）套这个壳，
 // 状态之间只差卡头的小标签、底部放什么，外观不另写一套。
 import { computed } from 'vue'
 import { vFullText } from '../../directives/fullText'

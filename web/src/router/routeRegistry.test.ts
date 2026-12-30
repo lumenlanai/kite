@@ -2,6 +2,9 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { KitePlugin, RouteRow } from '@lumenlanai/kite-web'
+import { config } from '../api/config'
+import { notifyTargetPath } from '../lib/notifyTarget'
+import { parseKiteDeepLink } from '../shell/bridgeAdapter'
 import { createKiteRouter } from './index'
 import { rewriteLegacyPath } from './legacyRedirects'
 import { registryFor } from './routeRegistry'
@@ -228,5 +231,25 @@ describe('G-R1 路由登记表', () => {
     expect(rewriteLegacyPath('/ops?service=x&tab=calls')).toBe('/apps/ops?service=x&tab=calls')
     expect(rewriteLegacyPath('/ops?connect=aliyun&card=mx_1')).toBe('/apps/ops?connect=aliyun&card=mx_1')
     expect(createKiteRouter([]).resolve('/apps/ops/a/b?c=1').params).toMatchObject({ name: 'ops' })
+  })
+
+  it('旧调试页原样带参数与锚点落到 /apps/debug-pages；失效说明页不重定向', async () => {
+    expect(rewriteLegacyPath('/debug?ask=vw_1&from=mail#top')).toBe('/apps/debug-pages?ask=vw_1&from=mail#top')
+    expect(rewriteLegacyPath('/debug/unavailable?from=x')).toBe('/debug/unavailable?from=x')
+    expect(notifyTargetPath({ kind: 'debugAsk', askId: 'vw_1' })).toBe('/apps/debug-pages?ask=vw_1')
+    expect(notifyTargetPath({ kind: 'debug' })).toBe('/apps/debug-pages')
+    expect(parseKiteDeepLink('lumenlan://kite/debug?ask=vw_1')).toEqual({ kind: 'path', path: '/apps/debug-pages?ask=vw_1' })
+    expect(parseKiteDeepLink('lumenlan://kite/apps/debug-pages?ask=vw_1')).toEqual({ kind: 'path', path: '/apps/debug-pages?ask=vw_1' })
+    const router = createKiteRouter([])
+    const mock = config.mock
+    config.mock = true
+    try {
+      await router.push('/debug?ask=vw_1#top')
+      expect(router.currentRoute.value.fullPath).toBe('/apps/debug-pages?ask=vw_1#top')
+      await router.push('/debug/unavailable')
+      expect(router.currentRoute.value.name).toBe('debug-unavailable')
+    } finally {
+      config.mock = mock
+    }
   })
 })

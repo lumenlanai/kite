@@ -95,10 +95,10 @@ export function notifyTargetPath(t: NotifyTarget): string {
       return focus ? `/?dialog=waiting&dialogFocus=${enc(focus)}` : '/?dialog=waiting'
     }
     case 'debugAsk':
-      return t.askId ? `/debug?ask=${enc(t.askId)}` : '/debug'
+      return t.askId ? `/apps/debug-pages?ask=${enc(t.askId)}` : '/apps/debug-pages'
     case 'debug':
       // 调试页消耗类提醒：没有具体哪一次申请。
-      return '/debug'
+      return '/apps/debug-pages'
     case 'share':
       return '/?dialog=shares'
     case 'security':
