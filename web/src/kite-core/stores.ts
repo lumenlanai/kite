@@ -9,6 +9,7 @@ export { orderMachineAgents } from '../stores/fleet'
 export { useAgentKeyStore } from '../stores/agentKey'
 export { useAuthStore } from '../stores/auth'
 export { useConsentStore } from '../stores/consent'
+// compat: T-48 下游改用云电脑应用后删除这一行，退役版本见过渡台账。
 export { useContainersStore } from '../stores/containers'
 export { useDecisionsStore } from '../stores/decisions'
 export { useFleetStore } from '../stores/fleet'
