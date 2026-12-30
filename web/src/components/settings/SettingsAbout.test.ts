@@ -40,7 +40,7 @@ it('版本给了运营开关：只在关于页末尾出现一次，派活分档�
   vi.stubGlobal('__KITE_CORE_VERSION__', 'v0.56.0')
   const policy = { revision: 1, tiers: [], defaultTier: '', machines: [] }
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => policy }) as Response))
-  const children = (w: ReturnType<typeof mount>) => Array.from(w.element.children).map((el) => el.getAttribute('data-testid') ?? el.className)
+  const children = (w: ReturnType<typeof mount>) => Array.from((w.element as Element).children).map((el) => el.getAttribute('data-testid') ?? el.className)
   const open = async (page: typeof SettingsAbout | typeof SettingsDispatchPolicy) => {
     const w = mount(page, { global: { plugins: [createPinia()] } })
     await flushPromises()
