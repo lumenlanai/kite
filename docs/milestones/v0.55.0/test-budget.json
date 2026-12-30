@@ -1,6 +1,10 @@
 {
   "base": "v0.54.2",
-  "inherited": [],
+  "inherited": [
+    {
+      "merge": "fd443bbb17ef6d6484a985bf7b1409158acda36e"
+    }
+  ],
   "limits": {
     "functions": 50,
     "lines": 6732
