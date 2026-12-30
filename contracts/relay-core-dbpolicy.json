@@ -1042,8 +1042,8 @@
         "File": "addon_targets.go",
         "Kind": "merge",
         "Note": "Installations follow their computers when targets change, merge or are removed."
-        },
-        {
+      },
+      {
         "File": "connect_release.go",
         "Kind": "read",
         "Note": "Disconnect locks the installing row before disabling its notification subscription."
