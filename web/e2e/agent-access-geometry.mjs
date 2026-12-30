@@ -71,16 +71,20 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     check(await page.evaluate(() => window.copiedText) === 'example-for-layout-only', `${tag} 弹框里兜底复制没有复制到密钥`)
     await page.locator(T('agent-done')).click()
     await page.locator(T('agent-dialog')).waitFor({ state: 'detached' })
+    // 操作结果是浮层提示：出现前后列表各行原地不动。
+    const rows = () => page.locator('.aa-item').evaluateAll((els) => JSON.stringify(els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) })))
+    const unmoved = async (what, act) => { const before = await rows(); await act(); await page.locator(T('toast')).last().waitFor(); check(before === await rows(), `${tag} ${what}提示出现后列表挪了位：${before} → ${await rows()}`) }
     await page.locator('.aa-acts button').first().click()
     await page.locator(`${T('agent-rename')} input`).fill('Demo 2')
     check(await onTop(T('agent-rename-save')), `${tag} 改名弹框的保存按钮被挡住`)
     await shot('rename')
     await noOverflow('改名弹框')
-    await page.locator(T('agent-rename-save')).click()
+    await unmoved('改名', () => page.locator(T('agent-rename-save')).click())
     await page.locator('.aa-acts button').nth(1).click()
     check(await onTop(`${T('agent-revoke')} .cd-confirm`), `${tag} 撤销确认框被挡住`)
     await shot('revoke')
     await noOverflow('撤销弹框')
+    await unmoved('撤销', () => page.locator(`${T('agent-revoke')} .cd-confirm`).click())
   } catch (error) {
     failures.push(`${tag} 脚本异常：${String(error.message).slice(0, 400)}`)
     await shot('error').catch(() => undefined)
