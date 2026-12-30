@@ -76,6 +76,8 @@ const (
 	JobRejectRCNotFound    = "rc_not_found"       // origin 上没有这个 RC 标签
 	JobRejectRCMismatch    = "rc_mismatch"        // RC 标签指向的提交与期望提交不符
 	JobRejectUnreachable   = "commit_unreachable" // 期望提交不在 origin 的 main 或任何 release/* 上
+	// rollback_tag_not_found：origin 上没有回退用的上一版标签。
+	JobRejectRollbackTagNotFound = "rollback_tag_not_found"
 )
 
 // 任务号 / 入口名 / 版本等的封闭格式。校验同时在 relay 与 daemon 两侧做（daemon 终判）。

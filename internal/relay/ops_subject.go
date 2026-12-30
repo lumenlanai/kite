@@ -66,7 +66,13 @@ func (a *App) opsCardLines(ctx context.Context, call opsCall, service mcpService
 	}
 	lines = append(lines, opsArgumentLines(schema, definition.ArgumentNames, arguments, about, active.credential)...)
 	if len(lines) == 0 {
-		lines = []wire.LocalText{opsPolicyText("ops.card.unknown", nil)}
+		var input opsInputSchema
+		_ = json.Unmarshal(schema, &input)
+		if definition.Subject == nil && len(input.Properties) == 0 && len(arguments) == 0 {
+			lines = []wire.LocalText{opsPolicyText("ops.card.no_inputs", nil)}
+		} else {
+			lines = []wire.LocalText{opsPolicyText("ops.card.unknown", nil)}
+		}
 	}
 	return lines, nil
 }

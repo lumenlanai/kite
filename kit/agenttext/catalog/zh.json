@@ -172,6 +172,7 @@
   "flow.word.machine": "电脑",
   "ops.card.field": "{label}：{value}",
   "ops.card.subject": "要处理的是：「{text}」",
+  "ops.card.no_inputs": "没有其他要核对的内容，同意后就会执行。",
   "ops.card.unknown": "没能查到具体是哪一个。不确定就先拒绝，问清智能体再说。",
   "ops.error.ops_not_allowed": "你没有允许智能体做这类操作",
   "ops.error.mcp_input_invalid": "请检查资源类型或分页参数。",
@@ -1548,5 +1549,6 @@
   "notify.event.offline.title": "云鸢 · 机器离线",
   "notify.event.offline.body": "机器 {machine} 已离线（接入程序掉线 / 心跳超时）。若非预期，请检查该机接入程序与网络连通。",
   "tool.list_notify_channels.desc": "列出已安装、能投递通知的插件渠道，以及每个渠道的启用状态、订阅事件和最近投递结果。",
-  "tool.set_notify_subscription.desc": "修改一个通知渠道的启用状态与订阅事件。未连接的渠道不能启用；事件只能是渠道支持的几种。"
+  "tool.set_notify_subscription.desc": "修改一个通知渠道的启用状态与订阅事件。未连接的渠道不能启用；事件只能是渠道支持的几种。",
+  "release.ev.reject_rollback_tag_not_found": "没有找到用来回退的上一版，线上没有变化"
 }

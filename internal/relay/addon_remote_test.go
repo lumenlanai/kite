@@ -190,7 +190,9 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 					"inputSchema":{"type":"object","properties":{` + board + `,"code":{"type":"string"},"reason":{"type":"string","title":"Reason"},"same":{"type":"string","title":"Same"}}},
 					"argumentNames":{"boardId":{"zh":"看板","en":"Board"},"reason":{"zh":"理由","en":"Why"}},"label":{"en":"Remove a rule"}},
 				"retitle":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_retitle","label":{"en":"Retitle"},
-					"inputSchema":{"type":"object","properties":{` + board + `,"title":{"type":"string","title":"New title"},"note":{"type":"string","description":"Why. More."},"force":{"type":"boolean","title":"Force"},"password":{"type":"string","title":"Password"}}}}}`})
+					"inputSchema":{"type":"object","properties":{` + board + `,"title":{"type":"string","title":"New title"},"note":{"type":"string","description":"Why. More."},"force":{"type":"boolean","title":"Force"},"password":{"type":"string","title":"Password"}}}},
+				"refresh_cache":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_refresh","label":{"en":"Refresh"},"inputSchema":{"type":"object"}},
+				"reset_rule":{"server":"main","risk":"write","confirmWrite":true,"upstream":"v_reset","subject":{"tool":"get_board","path":"rules.text"},"label":{"en":"Reset"},"inputSchema":{"type":"object"}}}`})
 	rule := "Ship only\nafter review"
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
@@ -272,6 +274,15 @@ func testForwardedAnswers(t *testing.T, app *App, router *gin.Engine, daemon *ws
 	// The read fails and nothing else in the call means anything to a person.
 	mcpCheck.Equal(t, unknown, card("remove_rule", `{"boardId":"archived","code":"R1"}`).Preview.Lines)
 	mcpCheck.Equal(t, unknown, card("retitle", `{"boardId":"b1","force":true}`).Preview.Lines)
+	noInputs := []wire.LocalText{opsPolicyText("ops.card.no_inputs", nil)}
+	emptyInputs := card("refresh_cache", `{}`)
+	mcpCheck.Equal(t, noInputs, emptyInputs.Preview.Lines)
+	// A declared subject that could not be read still says so, even without inputs.
+	unreadSubject := card("reset_rule", `{}`)
+	mcpCheck.Equal(t, unknown, unreadSubject.Preview.Lines)
+	for _, opened := range []wire.OpsNeedsConfirmation{emptyInputs, unreadSubject} {
+		relaytestHTTP(router, "alice").Request(http.MethodPost, "/v1/ops/calls/"+opened.CallID+"/reject", gin.H{})
+	}
 	mcpCheck.Equal(t, []wire.LocalText{{ZH: "Why：tidy", EN: "Why: tidy"}, {ZH: "New title：Next up", EN: "New title: Next up"}},
 		card("retitle", `{"boardId":"b1","title":"Next\nup","note":"tidy","force":true}`).Preview.Lines)
 
