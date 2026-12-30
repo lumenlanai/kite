@@ -21,15 +21,21 @@ const daysOptions = computed(() => [7, 30, 90].map((n) => ({ value: String(n), l
 const showMachines = computed(() => scopes.value.includes('remote.exec') || scopes.value.includes('sessions.write'))
 </script>
 <template>
-  <fieldset><legend>{{ t('agentAuth.permissions') }}</legend>
+  <fieldset class="grant-group"><legend>{{ t('agentAuth.permissions') }}</legend>
     <label v-for="scope in props.requested" :key="scope" class="grant-option"><input v-model="scopes" type="checkbox" :value="scope"><span>{{ agentText(`scope.${scope}`) }}<small v-if="agentText(`note.${scope}`)">{{ agentText(`note.${scope}`) }}</small></span></label>
   </fieldset>
-  <fieldset v-if="showMachines"><legend>{{ t('agentAuth.machines') }}</legend>
+  <fieldset v-if="showMachines" class="grant-group"><legend>{{ t('agentAuth.machines') }}</legend>
     <KSelect v-model="limitedValue" :options="limitedOptions" :label="t('agentAuth.machines')" testid="grant-limited" />
     <template v-if="limited"><label v-for="machine in fleet.machines" :key="machine.id" class="grant-option"><input v-model="machines" type="checkbox" :value="machine.id">{{ machine.displayName || machine.hostname || machine.id }} · {{ machine.online ? t('topbar.online', { n: 1 }) : t('common.dash') }}</label></template>
   </fieldset>
-  <label>{{ t('agentAuth.expiry') }} <KSelect v-model="daysValue" :options="daysOptions" :label="t('agentAuth.expiry')" testid="grant-days" /></label>
+  <label class="grant-group grant-days"><span>{{ t('agentAuth.expiry') }}</span><KSelect v-model="daysValue" :options="daysOptions" :label="t('agentAuth.expiry')" testid="grant-days" /></label>
 </template>
 <style scoped>
-fieldset{border:0;padding:0;margin:20px 0}legend{font-weight:600;margin-bottom:10px}.grant-option{display:flex;gap:10px;align-items:flex-start;margin:12px 0}.grant-option input{margin-top:4px}small{display:block;opacity:.7;margin-top:5px}
+.grant-group{min-width:0;margin:0 0 12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;text-align:start}
+legend{padding:0 4px;font-size:13px;font-weight:600}
+.grant-option{display:flex;gap:10px;align-items:flex-start;margin:8px 0;font-size:13.5px;line-height:1.5}
+.grant-option input{flex:none;margin-top:4px}
+small{display:block;opacity:.7;margin-top:2px}
+.grant-days{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;font-size:13px;font-weight:600}
+.grant-days .ksel{min-width:140px;font-weight:400}
 </style>
