@@ -97,6 +97,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.prepareRead()
 	// 记下这条连接的已验签身份，供多租定向广播 / 快照过滤。
 	conn.actor = actor
+	conn.appEventsCap = webWantsCap(c, wire.CapAppEventsV1)
 	conn.groupsCap = webWantsCap(c, wire.CapGroupsV1)
 	conn.legacyConv = webReadsLegacyConv(c)
 	conn.botsCap = a.botsEnabled() && webWantsCap(c, wire.CapBotsV1)

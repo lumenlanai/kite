@@ -540,6 +540,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if conn.restartPlanCap {
 		go a.recoverRestartConnection(machineID, conn, hello.StartedAt)
 	}
+	a.announceFleetChange(mt.Owner, machineID)
 	a.broadcastFleet()
 	if conn.addonLocalCap {
 		go a.sendAddonLocalKeep(machineID, conn)
@@ -677,6 +678,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		// reconnect 竞态误清新连接刚 park 的项（与 registry.Disconnect 同守门口径）。真离线才回收（Stop 定时器，防泄漏；
 		// 此时 daemon 已走，其 await 也会按预算超时）。dropConn 是 conn 级精确清、无此竞态，故仍在守门外。
 		a.parkedRemote.dropMachine(machineID)
+		a.announceFleetChange(conn.daemonOwner, machineID)
 	}
 	a.broadcastFleet()
 	a.broadcastApproval()
@@ -1221,6 +1223,7 @@ func (a *App) handleAgentsUpdatedFrom(machineID string, conn *wsConn, f wire.Fra
 	a.readModelsAfterInstall(machineID, reported)
 	a.noteAgentInstallReport(machineID, reported)
 	if a.registry.ApplyReportedAgents(machineID, reported, scope, update.CustomAgentsRev) {
+		a.announceFleetChange(conn.daemonOwner, machineID)
 		a.broadcastFleet()
 		a.log.Info("relay: 机器远程重探 agent 完成", zap.String("machine", machineID), zap.Int("agents", len(reported)))
 	}

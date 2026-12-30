@@ -37,6 +37,7 @@ func (a *App) pushActionProgress(ctx context.Context, owner string, project Acti
 		return
 	}
 	a.hub.BroadcastFiltered(frame, func(actor string) bool { return actor == owner })
+	a.announceAppEvent(owner, "action", project.ID)
 }
 
 // actionAttentionSnapshot 算出这个账号此刻「有几场行动在等你拍板」（的口径）。
@@ -102,4 +103,5 @@ func (a *App) pushActionAttention(ctx context.Context, owner string) {
 		return
 	}
 	a.hub.BroadcastFiltered(frame, func(actor string) bool { return actor == owner })
+	a.announceAppEvent(owner, "action", "")
 }

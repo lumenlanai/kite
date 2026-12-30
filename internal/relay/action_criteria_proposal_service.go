@@ -227,6 +227,7 @@ func (a *App) broadcastProposal(p CriteriaProposal) {
 	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool {
 		return c.decisionKinds && (c.actor == owner || isDevEscapeActor(owner))
 	})
+	a.announceAppEvent(owner, "decision", p.ID)
 }
 
 // proposalQuestionPrefix 是这条申请的待决项题面前缀（给用户看的卡片文字，归 Q4）。

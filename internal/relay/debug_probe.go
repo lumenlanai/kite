@@ -334,6 +334,7 @@ func (a *App) broadcastDebugClosed(rec tunnelRecord) {
 		f, err := wire.NewFrame(wire.TypeDecisionUpdated, dv)
 		if err == nil {
 			a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool { return c.decisionKinds && c.actor == rec.Owner })
+			a.announceAppEvent(rec.Owner, "decision", dv.ID)
 		}
 	}
 }

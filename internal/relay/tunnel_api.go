@@ -247,6 +247,7 @@ func (a *App) postDebugTunnel(c *gin.Context) {
 		})
 		ticket, ticketOK := a.tunnelStore.IssueTicket(existing.ID)
 		if ok && ticketOK {
+			a.announceAppEvent(actor, "debug", fresh.ID)
 			a.audit.Log(AuditEntry{
 				Kind: AuditDebugTunnelOpen, MachineID: machineID, Actor: actor,
 				Target: fmt.Sprintf("port=%d", req.Port), Result: "ok",
@@ -265,6 +266,7 @@ func (a *App) postDebugTunnel(c *gin.Context) {
 		c.JSON(status, gin.H{"code": code})
 		return
 	}
+	a.announceAppEvent(actor, "debug", rec.ID)
 	a.tunnelStreams.Register(rec.ID, machineID, rec.Port)
 	detail := fmt.Sprintf("tunnel=%s ttl=%s", rec.ID, a.cfg.TunnelTTL)
 	a.audit.Log(AuditEntry{
@@ -341,6 +343,7 @@ func (a *App) postDebugTunnelRenew(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"code": "tunnel.not_found"})
 		return
 	}
+	a.announceAppEvent(actor, "debug", fresh.ID)
 	a.audit.Log(AuditEntry{
 		Kind: AuditDebugTunnelOpen, MachineID: fresh.MachineID, Actor: actor,
 		Target: fmt.Sprintf("port=%d", fresh.Port), Result: "ok",
@@ -386,6 +389,7 @@ func (a *App) closeDebugTunnel(id, reason string) {
 	a.tunnelStreams.Close(id, wire.TunnelCloseGone)
 	a.tunnelEdge.forget(id)
 	if ok {
+		a.announceAppEvent(rec.Owner, "debug", rec.ID)
 		a.broadcastDebugClosed(*rec)
 	}
 	a.log.Debug("调试隧道已关闭", zap.String("tunnel", id), zap.String("reason", reason))
@@ -402,6 +406,7 @@ func (a *App) closeMachineDebugTunnels(machineID, reason string) {
 		return
 	}
 	for _, rec := range a.tunnelStore.CloseMachine(machineID) {
+		a.announceAppEvent(rec.Owner, "debug", rec.ID)
 		a.tunnelStreams.Close(rec.ID, wire.TunnelCloseGone)
 		a.tunnelEdge.forget(rec.ID)
 		a.broadcastDebugClosed(rec)
@@ -418,6 +423,7 @@ func (a *App) closeMachineDebugTunnels(machineID, reason string) {
 func (a *App) sweepExpiredDebugTunnels() int {
 	expired := a.tunnelStore.SweepExpired()
 	for _, rec := range expired {
+		a.announceAppEvent(rec.Owner, "debug", rec.ID)
 		a.tunnelStreams.Close(rec.ID, wire.TunnelCloseGone)
 		a.tunnelEdge.forget(rec.ID)
 		a.broadcastDebugClosed(rec)

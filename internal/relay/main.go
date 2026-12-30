@@ -631,6 +631,7 @@ func (a *App) sweepStaleAndReap() {
 			})
 		}
 		a.log.Info("机器心跳超时标离线", zap.String("machine", id))
+		a.announceFleetChange("", id)
 	}
 	changed := false
 	// ① 离线超 grace → 在跑会话先标「挂起·可重连」而非立刻 Done（[修 #13]）：web 显「离线·重连中」而非
