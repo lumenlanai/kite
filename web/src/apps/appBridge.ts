@@ -306,10 +306,10 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (closed) return undefined
     if (got.status === 'done') return got.result ?? {}
     const code = got.code ?? APP_ERROR_CODES.toolFailed
-    const why = (got.result as { structuredContent?: { permission?: unknown; serviceId?: unknown; risk?: unknown } } | undefined)?.structuredContent
+    const why = (got.result as { structuredContent?: { current?: unknown; references?: unknown; permission?: unknown; serviceId?: unknown; risk?: unknown } } | undefined)?.structuredContent
     const permission = code === APP_ERROR_CODES.permissionRequired ? why?.permission : undefined
     if (code === APP_ERROR_CODES.opsNotAllowed && typeof why?.serviceId === 'string' && why.risk !== 'read') o.policyOff(why.serviceId, why.risk as OpsRisk)
-    throw failure(code, { ...(typeof permission === 'string' ? { permission } : {}), ...(got.detail ? { detail: got.detail } : {}) })
+    throw failure(code, { ...(typeof permission === 'string' ? { permission } : {}), ...(why?.current ? { current: why.current } : {}), ...(why?.references ? { references: why.references } : {}), ...(got.detail ? { detail: got.detail } : {}) })
   }
 
   // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。
