@@ -207,7 +207,7 @@ onMounted(() => { void load(); void releases?.probe() })
 .aa-agent .aa-empty{margin:0;padding:18px 14px;text-align:center;color:var(--ink-2);text-wrap:pretty;line-break:strict}
 .aa-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:10px 10px 10px 14px}
 .aa-info{min-width:0}
-.aa-acts{display:flex;align-items:center;gap:6px;min-height:32px}
+.aa-acts{display:flex;align-items:center;gap:6px;min-height:40px}
 .aa-acts button{margin:0}
 @media(max-width:640px){.aa-item{grid-template-columns:minmax(0,1fr)}}
 .aa-item p{color:var(--ink-2)}
