@@ -48,10 +48,6 @@ func (a *App) defaultAddonNames() []string {
 	return out
 }
 
-// builtinDefaultAddons keeps the old method name available for callers that ask
-// which defaults are enabled on this deployment.
-func (a *App) builtinDefaultAddons() []string { return a.defaultAddonNames() }
-
 // appPins returns the built-in application package pins, with a test override.
 func (a *App) appPins() []addonpins.Pin {
 	if a.addonAppPinsForTest != nil {

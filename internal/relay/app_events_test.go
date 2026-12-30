@@ -253,6 +253,14 @@ func TestAppEventOverflowAsksForReload(t *testing.T) {
 
 	// Keep senders occupied so announces only touch the queue.
 	n := &app.appNews
+	startSender := func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.senders < appNewsSenders {
+			n.senders++
+			n.wg.Go(func() { app.sendAppNews(app.backgroundParent()) })
+		}
+	}
 	n.mu.Lock()
 	n.senders = appNewsSenders
 	n.mu.Unlock()
@@ -266,7 +274,7 @@ func TestAppEventOverflowAsksForReload(t *testing.T) {
 	mcpCheck.Equal(t, 1, len(n.items))
 	n.senders = 0
 	n.mu.Unlock()
-	app.startAppNewsSender()
+	startSender()
 	frame := log.wait(t, func(f wire.Frame) bool {
 		if f.Type != wire.TypeAppEvent {
 			return false
@@ -295,7 +303,7 @@ func TestAppEventOverflowAsksForReload(t *testing.T) {
 	mcpCheck.Equal(t, "debug", n.missed["user-alice"])
 	n.senders = 0
 	n.mu.Unlock()
-	app.startAppNewsSender()
+	startSender()
 	missedFrame := log.wait(t, func(f wire.Frame) bool {
 		if f.Type != wire.TypeAppEvent {
 			return false

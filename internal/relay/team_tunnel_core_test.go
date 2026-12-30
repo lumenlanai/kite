@@ -127,11 +127,11 @@ func TestTeamTunnelPortRuntime(t *testing.T) {
 	dc.debugTunnelCap = true
 	core.views = newMemAgentViewStore()
 	view := AgentView{MachineID: machine, Port: 5173}
-	one, enter, reused, err := core.tunnelForView(owner, view)
+	one, enter, reused, err := core.tunnelForViewRequired(owner, view, "")
 	if err != nil || reused || one.ExternalPort != portRange.first {
 		t.Fatalf("first port: %+v reused=%t err=%v", one, reused, err)
 	}
-	again, _, reused, err := core.tunnelForView(owner, view)
+	again, _, reused, err := core.tunnelForViewRequired(owner, view, "")
 	if err != nil || !reused || again.ID != one.ID || again.ExternalPort != one.ExternalPort {
 		t.Fatalf("reopening the workspace came back on a different port: %+v, %v", again, err)
 	}
