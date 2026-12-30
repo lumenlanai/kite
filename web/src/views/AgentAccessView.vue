@@ -50,7 +50,7 @@ function forgetToken() { token.value = ''; tokenRevealed.value = false; tokenCop
 onUnmounted(() => { alive = false; forgetToken(); clearTimeout(copyTimer); clearTimeout(ecoTimer) })
 async function copy() { try { await navigator.clipboard.writeText(sentence.value); copied.value = true; clearTimeout(copyTimer); copyTimer = setTimeout(() => copied.value = false, 1600) } catch { sentenceInput.value?.select() } }
 async function load() {
- loading.value = true; error.value = false
+ loading.value = !list.value.length; error.value = false // 已有列表时静默刷新，不把整列换成读取中
  try { if (config.mock) { list.value = new URLSearchParams(location.search).get('state') === 'filled' ? [
  { id: 'layout-agent', name: 'Claude Code', source: 'agent_device', scopes: grantableScopes(false), machines: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now()+86400000).toISOString(), lastUsedAt: null, revoked: false },
  { id: 'layout-manual', name: 'Codex', source: 'manual', scopes: ['machines.read'], machines: ['PC-B'], createdAt: new Date().toISOString(), expiresAt: new Date(Date.now()+30*86400000).toISOString(), lastUsedAt: new Date().toISOString(), revoked: false },
@@ -207,7 +207,7 @@ onMounted(() => { void load(); void releases?.probe() })
 .aa-agent .aa-empty{margin:0;padding:18px 14px;text-align:center;color:var(--ink-2);text-wrap:pretty;line-break:strict}
 .aa-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:10px 10px 10px 14px}
 .aa-info{min-width:0}
-.aa-acts{display:flex;align-items:center;gap:6px}
+.aa-acts{display:flex;align-items:center;gap:6px;min-height:32px}
 .aa-acts button{margin:0}
 @media(max-width:640px){.aa-item{grid-template-columns:minmax(0,1fr)}}
 .aa-item p{color:var(--ink-2)}
