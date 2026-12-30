@@ -475,7 +475,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
 	// relay 认规范键：对所有 daemon 都声明；daemon 见到才输出规范键，旧 daemon 照旧输出原生写法。
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapModelKeyV1)
-	if botsEnabled() {
+	if a.botsEnabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapBotsV1)
 	}
 	if conn.eventAckCap {

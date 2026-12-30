@@ -33,7 +33,7 @@ func (a *App) getFeatures(c *gin.Context) {
 		"mcpCredentialVault":  a.mcpEnabled() && a.mcpCredentialVault() != nil,
 		"ops":                 a.opsEnabled(),
 		"plugins":             a.opsEnabled(),
-		"bots":                botsEnabled(),
+		"bots":                a.botsEnabled(),
 	}
 	if a.containerRuntimeProvider != nil {
 		a.containerRuntimeProvider.AddFeatures(fields)

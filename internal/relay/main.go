@@ -221,8 +221,8 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	go app.backfillOpsAddons(ctx)
 	go app.backfillNotifyAddons(ctx)
 	go app.sweepConnectOrphans(ctx)
-	if err := app.groupObjects.probe(ctx); err != nil {
-		return nil, fmt.Errorf("object storage probe: %w", err)
+	if err := app.probeObjectStorageAtStartup(ctx, log); err != nil {
+		return nil, err
 	}
 	r.app, r.log = app, log
 

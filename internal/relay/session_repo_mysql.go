@@ -83,6 +83,8 @@ const (
 	lightActionsMigrationName         = "0190_light_actions.sql"
 	lightActionWriterMigrationName    = "0195_light_action_writer_leases.sql"
 	agentTasksEndedIndexMigrationName = "0188_agent_tasks_ended_index.sql"
+	// sessionWatchesMigrationName 建三张表并给 sessions 加 holds_rev；加列前先看一眼，中断后重跑不撞重复列。
+	sessionWatchesMigrationName = "0369_session_watches.sql"
 )
 
 var sessionStateIndexColumns = [...]string{"session_id", "type", "seq"}
@@ -661,7 +663,8 @@ func (p *MySQLStore) migrateSequence(ctx context.Context) error {
 			name == "0321_submission_notice_origin.sql" || name == "0324_ssh_servers.sql" ||
 			name == "0326_mcp_services_egress.sql" || name == "0327_mcp_bindings_credential_ref.sql" ||
 			name == "0168_durable_session_and_handoff.sql" || name == "0173_account_deletion.sql" ||
-			name == "0376_addon_install_targets.sql" {
+			name == "0376_addon_install_targets.sql" ||
+			name == sessionWatchesMigrationName {
 			body, err := fs.ReadFile(set, name)
 			if err != nil {
 				return fmt.Errorf("read migration %s: %w", name, err)

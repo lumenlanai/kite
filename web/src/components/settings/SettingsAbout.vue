@@ -7,15 +7,18 @@ import { useSettingsUiStore } from '../../stores/settingsUi'
 import ContactDialog from '../ContactDialog.vue'
 import { t } from '../../i18n'
 import { coreRelease } from '../../util/coreRelease'
+import { routeVisible, userMenuVisible } from '@lumenlanai/kite-web/surface'
 
 const router = useRouter()
 const settingsUi = useSettingsUiStore()
 const appVersion = __APP_VERSION__
 const core = coreRelease()
 const contactOpen = ref(false)
+const showHelp = routeVisible('/help')
+const showContact = userMenuVisible('contact')
 
 // 帮助中心是整页路由（/help）——跳转即离开当前页，故须先关设置弹框，否则回来时它还浮着。
-// 按地址跳：帮助页由公网插件登记，团队版没有这个名字，地址会落到收起页面的落点。
+// 按地址跳：帮助页由公网插件登记，核心里没有这个名字。
 function goHelp() {
   settingsUi.close()
   void router.push('/help')
@@ -28,11 +31,11 @@ function goHelp() {
       <span class="sab-main" data-testid="console-version">{{ t('settings.about.product') }} <span class="mono tnum">{{ appVersion }}</span></span>
       <span v-if="core" class="sab-core" data-testid="core-version">{{ t('settings.about.core') }} <a class="mono tnum" :href="core.url" target="_blank" rel="noopener noreferrer">{{ core.version }}</a></span>
     </div>
-    <div class="sab-acts">
-      <button type="button" class="sab-btn" data-testid="about-help" @click="goHelp">
+    <div v-if="showHelp || showContact" class="sab-acts">
+      <button v-if="showHelp" type="button" class="sab-btn" data-testid="about-help" @click="goHelp">
         {{ t('help.menu.center') }}
       </button>
-      <button type="button" class="sab-btn" data-testid="about-contact" @click="contactOpen = true">
+      <button v-if="showContact" type="button" class="sab-btn" data-testid="about-contact" @click="contactOpen = true">
         {{ t('contact.entry') }}
       </button>
     </div>

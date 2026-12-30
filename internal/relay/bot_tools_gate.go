@@ -48,7 +48,7 @@ func (a *App) botToolCaller(ctx context.Context, machine, id string) (botCaller,
 }
 
 func (a *App) callAutomationTool(ctx context.Context, caller botCaller, method string, raw json.RawMessage) (any, error) {
-	if !botsEnabled() {
+	if !a.botsEnabled() {
 		return nil, errors.New("mcp_feature_off")
 	}
 	if !botMethodAllowed(method) {

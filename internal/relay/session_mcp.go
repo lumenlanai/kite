@@ -497,7 +497,7 @@ func (catalog relayToolCatalog) userSessionTools() []sessiontools.Tool {
 	}
 	tools = append(tools, sessiontools.ContainerTools()...)
 	tools = append(tools, sessiontools.GroupTools()...)
-	if botsEnabled() {
+	if catalog.botsEnabled() {
 		tools = append(tools, sessiontools.BotTools()...)
 	}
 	tools = append(tools, sessiontools.PlanTools()...)

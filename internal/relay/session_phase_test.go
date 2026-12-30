@@ -834,7 +834,7 @@ func requireResumeFixtureState(t *testing.T, a *App, phase wire.SessionPhaseValu
 
 func TestReconcileReviveKeepsRun(t *testing.T) {
 	t.Run("fresh ACP start survives reconnect before acknowledgement", func(t *testing.T) {
-		for _, report := range []string{"matching", "stale", "legacy", "legacy_unreadable"} {
+		for _, report := range []string{"matching", "stale", "legacy", "legacy_unreadable", "legacy_capped"} {
 			matching := report != "stale"
 			a := newTestApp()
 			seedOwnedMachine(a, "userA", "m1", "")
@@ -851,7 +851,13 @@ func TestReconcileReviveKeepsRun(t *testing.T) {
 			}
 			if strings.HasPrefix(report, "legacy") {
 				// An older daemon has no StartingRuns; the in-lease member reservation keeps the start alive.
+				// legacy_capped carries CapHelloStartingRunsV1 despite its old version: an empty list means nothing is starting.
 				hello = wire.Hello{HasRunningSessions: true, Version: "0.48.3"}
+				if report == "legacy_capped" {
+					hello.Version = "0.42.0"
+					hello.Caps = []string{wire.CapHelloStartingRunsV1}
+					matching = false
+				}
 				if _, _, err := a.actionGrants.reserveRow(t.Context(), memberReservation{SessionID: s.ID, TaskID: "t1", Owner: "userA", MachineID: "m1", Kind: reservationKindStart}); err != nil {
 					t.Fatal(err)
 				}
