@@ -100,6 +100,11 @@ function fail(code: string): boolean {
     else entry.value?.reject(t('vault.err.notSaved'))
     return true
   }
+  if (code === 'webhook_invalid_host') {
+    if (saving.value) entry.value?.reject(t('vault.err.webhookHost'))
+    else toastError(t('vault.err.webhookHost'))
+    return true
+  }
   // 新填时连不上对方：没有保存，填的内容留着，好直接再点一次。
   if (code === 'mcp_endpoint_unreachable' && saving.value) { toastError(siteText('vault.err.offline', props.plugin)); return true }
   return false
