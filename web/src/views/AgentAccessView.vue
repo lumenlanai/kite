@@ -13,16 +13,14 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyButton from '../components/CopyButton.vue'
 import RuleDialogShell from '../components/settings/RuleDialogShell.vue'
 import { toastError, toastSuccess } from '../composables/useToast'
-import { buildAgentConnectCommand, maskAgentToken } from '../util/agentAccessManual'
+import { CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } from '../util/agentAccessManual'
 import { useSettingsUiStore } from '../stores/settingsUi'
 import '../components/mcp/mcpSurface.css'
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)
 const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.read']), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
 // 密钥只在内存里：关掉结果弹框或离开页面就清掉。
 const token = ref(''), tokenRevealed = ref(false), tokenCopied = ref(false), confirmClose = ref(false)
-type Client = 'claude' | 'codex' | 'other'
-const CLIENTS: Client[] = ['claude', 'codex', 'other']
-const client = ref<Client>('claude')
+const client = ref(0) // 第几个客户端页签；最后一个是「其它」
 const resultEl = ref<HTMLElement>(), keyEl = ref<HTMLElement>()
 const revoking = ref<AgentCredential | null>(null), renaming = ref<AgentCredential | null>(null), newName = ref('')
 const sentenceInput = ref<HTMLInputElement>(), copied = ref(false)
@@ -39,7 +37,8 @@ async function copyEco(kind: 'remote' | 'local') {
 }
 const sentence = computed(() => t('agentAuth.sentence', { url: `${config.siteUrl}/skill.md` }))
 const endpoint = computed(() => `${new URL(config.apiBase, location.origin).href.replace(/\/$/, '')}/mcp`)
-const clientLabel = (id: Client) => (id === 'claude' ? 'Claude Code' : id === 'codex' ? 'Codex' : t('agentAuth.otherClient'))
+const connectCommands = computed(() => CONNECT_CLIENTS.map((entry) => buildAgentConnectCommand(entry, endpoint.value)))
+const clientTabs = computed(() => [...CONNECT_CLIENTS.map((entry) => entry.label), t('agentAuth.otherClient')])
 const incomplete = computed(() => !name.value.trim() || !scopes.value.length
   || (limited.value && !machines.value.length && (scopes.value.includes('remote.exec') || scopes.value.includes('sessions.write'))))
 // 接入发布的产品数由版本给；没有就不能授予发布的权限。
@@ -47,7 +46,7 @@ const releases = releasesHook()
 const grantable = computed(() => grantableScopes((releases?.available() ?? 0) > 0))
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let alive = true
-function forgetToken() { token.value = ''; tokenRevealed.value = false; tokenCopied.value = false; confirmClose.value = false; client.value = 'claude' }
+function forgetToken() { token.value = ''; tokenRevealed.value = false; tokenCopied.value = false; confirmClose.value = false; client.value = 0 }
 onUnmounted(() => { alive = false; forgetToken(); clearTimeout(copyTimer); clearTimeout(ecoTimer) })
 async function copy() { try { await navigator.clipboard.writeText(sentence.value); copied.value = true; clearTimeout(copyTimer); copyTimer = setTimeout(() => copied.value = false, 1600) } catch { sentenceInput.value?.select() } }
 async function load() {
@@ -83,7 +82,7 @@ function onKeyCopied(ok: boolean) {
  void nextTick(() => { if (!keyEl.value) return; const range = document.createRange(); range.selectNodeContents(keyEl.value); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range) })
 }
 function stepClient(step: number, event: KeyboardEvent) {
- client.value = CLIENTS[(CLIENTS.indexOf(client.value) + step + CLIENTS.length) % CLIENTS.length]!
+ client.value = (client.value + step + clientTabs.value.length) % clientTabs.value.length
  ;(event.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>(`[data-client="${client.value}"]`)?.focus()
 }
 async function revoke() {
@@ -152,15 +151,15 @@ onMounted(() => { void load(); void releases?.probe() })
     <section class="aa-step">
      <h3><i aria-hidden="true">2</i>{{ t('agentAuth.step2') }}</h3>
      <div class="aa-tabs" role="tablist" :aria-label="t('agentAuth.step2')">
-      <button v-for="id in CLIENTS" :key="id" type="button" class="aa-tab" role="tab" :data-client="id" :aria-selected="client === id" :tabindex="client === id ? 0 : -1" @click="client = id" @keydown.left.prevent="stepClient(-1, $event)" @keydown.right.prevent="stepClient(1, $event)">{{ clientLabel(id) }}</button>
+      <button v-for="(label, i) in clientTabs" :key="i" type="button" class="aa-tab" role="tab" :data-client="i" :aria-selected="client === i" :tabindex="client === i ? 0 : -1" @click="client = i" @keydown.left.prevent="stepClient(-1, $event)" @keydown.right.prevent="stepClient(1, $event)">{{ label }}</button>
      </div>
      <div class="aa-panels">
-      <div v-for="id in CLIENTS" :key="id" class="aa-panel" :class="{ off: client !== id }" role="tabpanel" :aria-label="clientLabel(id)" :data-testid="`agent-panel-${id}`">
-       <template v-if="id === 'other'">
+      <div v-for="(label, i) in clientTabs" :key="i" class="aa-panel" :class="{ off: client !== i }" role="tabpanel" :aria-label="label" :data-testid="`agent-panel-${i}`">
+       <template v-if="i === connectCommands.length">
         <p>{{ t('agentAuth.other') }}</p>
         <div class="aa-box"><code>{{ endpoint }}</code><CopyButton :text="endpoint" :label="t('agentAuth.copyUrl')" /></div>
        </template>
-       <div v-else class="aa-box cmd"><pre>{{ buildAgentConnectCommand(id, endpoint) }}</pre><CopyButton :text="buildAgentConnectCommand(id, endpoint)" :label="t('agentAuth.copyCmd')" /></div>
+       <div v-else class="aa-box cmd"><pre>{{ connectCommands[i] }}</pre><CopyButton :text="connectCommands[i]!" :label="t('agentAuth.copyCmd')" /></div>
       </div>
      </div>
     </section>

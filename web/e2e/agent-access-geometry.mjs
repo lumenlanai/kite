@@ -47,14 +47,14 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const [theme, lang] o
     const colors = await page.locator(T('agent-once')).evaluate((el) => { const of = (name) => { const i = document.createElement('i'); i.style.color = `var(${name})`; el.append(i); const c = getComputedStyle(i).color; i.remove(); return c }; return [getComputedStyle(el).color, of('--gold-ink'), of('--verm-ink')] })
     check(colors[0] === colors[1] && colors[0] !== colors[2], `${tag} 「只显示一次」不是警告色：${colors}`)
     const heights = []
-    for (const id of ['claude', 'codex', 'other']) {
+    for (const id of [0, 1, 2]) {
       await page.locator(`[data-client="${id}"]`).click()
       heights.push((await box(T('agent-dialog'))).height)
       await shot(`result-${id}`)
     }
     check(Math.max(...heights) - Math.min(...heights) <= 0.5, `${tag} 切客户端弹框高度跳动：${heights}`)
     const mid = async (sel) => { const b = await box(sel); return b.y + b.height / 2 }
-    for (const sel of ['.aa-step:first-child .aa-box', `${T('agent-panel-other')} .aa-box`]) {
+    for (const sel of ['.aa-step:first-child .aa-box', `${T('agent-panel-2')} .aa-box`]) {
       const [a, b] = [await mid(`${sel} code`), await mid(sel)]
       check(Math.abs(a - b) <= 1, `${tag} ${sel} 单行内容没有垂直居中：${a} / ${b}`)
     }

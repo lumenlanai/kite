@@ -36,6 +36,7 @@ import { sshServersZh, sshServersEn } from './sshServers'
 import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
+import { agentAccessManualZh, agentAccessManualEn } from './agentAccessManual'
 import { appsZh, appsEn } from './apps'
 import { groupsZh, groupsEn } from './groups'
 import { holdsZh, holdsEn } from './holds'
@@ -262,24 +263,6 @@ const zh = {
   "agentAuth.used": "最近使用",
   "agentAuth.expires": "到期",
   "agentAuth.revoked": "已撤销",
-  "agentAuth.once": "只显示这一次。关闭后无法再次查看。",
-  "agentAuth.other": "在客户端里填入这个地址，用步骤 1 的密钥访问。",
-  "agentAuth.newTitle": "新建接入凭据",
-  "agentAuth.generate": "生成密钥",
-  "agentAuth.createdTitle": "密钥已生成",
-  "agentAuth.step1": "复制密钥",
-  "agentAuth.step2": "接入客户端",
-  "agentAuth.otherClient": "其它",
-  "agentAuth.copyKey": "复制密钥",
-  "agentAuth.copyCmd": "复制命令",
-  "agentAuth.copyUrl": "复制地址",
-  "agentAuth.done": "完成",
-  "agentAuth.notCopied": "密钥还没复制",
-  "agentAuth.lostKey": "关闭后无法再次查看这枚密钥。",
-  "agentAuth.backCopy": "返回复制",
-  "agentAuth.closeAnyway": "仍然关闭",
-  "agentAuth.revokeTitle": "撤销「{name}」？",
-  "agentAuth.saved": "已保存",
   "agentAuth.loading": "正在读取…",
   "agentAuth.selectMachine": "至少选择一台机器",
   "agentAuth.ago": "{n} 分钟前",
@@ -4662,6 +4645,7 @@ const zh = {
   ...machineFilesZh,
   ...accountSettingsZh,
   ...opsZh,
+  ...agentAccessManualZh,
   ...appsZh,
 } as const
 
@@ -4884,24 +4868,6 @@ const en: Record<keyof typeof zh, string> = {
   "agentAuth.used": "Last used",
   "agentAuth.expires": "Expires",
   "agentAuth.revoked": "Revoked",
-  "agentAuth.once": "Shown only once. You cannot view it again after closing.",
-  "agentAuth.other": "Add this address in your client and use the key from step 1.",
-  "agentAuth.newTitle": "New access credential",
-  "agentAuth.generate": "Generate key",
-  "agentAuth.createdTitle": "Key generated",
-  "agentAuth.step1": "Copy the key",
-  "agentAuth.step2": "Connect your client",
-  "agentAuth.otherClient": "Other",
-  "agentAuth.copyKey": "Copy key",
-  "agentAuth.copyCmd": "Copy command",
-  "agentAuth.copyUrl": "Copy address",
-  "agentAuth.done": "Done",
-  "agentAuth.notCopied": "Key not copied yet",
-  "agentAuth.lostKey": "You cannot view this key again after closing.",
-  "agentAuth.backCopy": "Back to copy",
-  "agentAuth.closeAnyway": "Close anyway",
-  "agentAuth.revokeTitle": "Revoke “{name}”?",
-  "agentAuth.saved": "Saved",
   "agentAuth.loading": "Loading…",
   "agentAuth.selectMachine": "Select at least one machine",
   "agentAuth.ago": "{n} minutes ago",
@@ -9120,6 +9086,7 @@ const en: Record<keyof typeof zh, string> = {
   ...machineFilesEn,
   ...accountSettingsEn,
   ...opsEn,
+  ...agentAccessManualEn,
   ...appsEn,
 }
 

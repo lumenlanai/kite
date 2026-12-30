@@ -123,16 +123,18 @@ it('复制失败原地展开并选中完整密钥，手动复制后可直接关�
   expect([w.get('[data-testid="agent-key"]').text(), window.getSelection()?.toString(), inAttributes()]).toEqual([KEY, KEY, false])
   await w.get('[data-testid="agent-key"]').trigger('copy')
   expect(w.get('[data-testid="agent-done"]').text()).toBe('Done')
-  const { buildAgentConnectCommand } = await import('../util/agentAccessManual')
-  const endpoint = w.get('[data-testid="agent-panel-other"] code').text()
-  for (const [tab, id, want] of [['claude', 'claude', buildAgentConnectCommand('claude', endpoint)], ['codex', 'codex', buildAgentConnectCommand('codex', endpoint)], ['other', 'other', endpoint]]) {
-    await click(`[data-client="${tab}"]`)
+  const { CONNECT_CLIENTS, buildAgentConnectCommand } = await import('../util/agentAccessManual')
+  const endpoint = w.get('[data-testid="agent-panel-2"] code').text()
+  const wanted = [...CONNECT_CLIENTS.map((c) => buildAgentConnectCommand(c, endpoint)), endpoint]
+  expect(w.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['Claude Code', 'Codex', 'Other'])
+  for (const [id, want] of wanted.entries()) {
+    await click(`[data-client="${id}"]`)
     expect(w.findAll('.aa-panel:not(.off)').map((p) => p.attributes('data-testid'))).toEqual([`agent-panel-${id}`])
     await click(`[data-testid="agent-panel-${id}"] [data-testid="copy-btn"]`)
     expect(writeText).toHaveBeenLastCalledWith(want)
   }
-  await w.get('[data-client="other"]').trigger('keydown', { key: 'ArrowRight' })
-  expect(w.get('[data-client="claude"]').attributes('aria-selected')).toBe('true')
+  await w.get('[data-client="2"]').trigger('keydown', { key: 'ArrowRight' })
+  expect(w.get('[data-client="0"]').attributes('aria-selected')).toBe('true')
   expect(w.get('[data-testid="agent-dialog"]').text()).not.toMatch(/[一-鿿]/)
   await click('[data-testid="agent-done"]')
   expect(w.find('[data-testid="agent-dialog"]').exists()).toBe(false)
@@ -154,18 +156,19 @@ it('改名与撤销走弹框，确认后才调接口', async () => {
   expect(w.get('[data-testid="agent-revoke"]').text()).toContain('撤销「Demo」？')
   expect(agentAPI).not.toHaveBeenCalledWith('/credentials/c1', 'DELETE')
   await click('[data-testid="agent-revoke"] .cd-confirm')
-  expect([agentAPI.mock.calls.some((c) => c[1] === 'DELETE'), w.find('.credential').exists()]).toEqual([true, false])
+  expect([vi.mocked(agentAPI).mock.calls.some((c) => c[1] === 'DELETE'), w.find('.credential').exists()]).toEqual([true, false])
   w.unmount()
 })
 
 it('密钥缩略不回完整明文；接入命令在 bash 里：读到的密钥只经环境变量传入，空输入不接入，网址不被展开', async () => {
-  const { buildAgentConnectCommand, maskAgentToken } = await import('../util/agentAccessManual')
+  const { CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } = await import('../util/agentAccessManual')
   expect(['abcd', 'abcdefgh', 'abcdefghijkl', 'abcdefghijklm'].map(maskAgentToken)).toEqual(['…', 'ab…gh', 'ab…kl', 'abcdefgh…jklm'])
   const url = "https://x.test/mcp?a=1&b='$(echo boom)"
-  for (const client of ['claude', 'codex'] as const) {
+  for (const client of CONNECT_CLIENTS) {
+    const bin = client.add('').split(' ')[0]
     const command = buildAgentConnectCommand(client, url)
     expect([command.includes(KEY), /read\s+-\w*p/.test(command)]).toEqual([false, false])
-    const run = (input: string) => spawnSync('bash', ['-c', `${client}() { printf '[%s]' "$@" "$KITE_AGENT_TOKEN"; }\n${command}`], { input, encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout
+    const run = (input: string) => spawnSync('bash', ['-c', `${bin}() { printf '[%s]' "$@" "$KITE_AGENT_TOKEN"; }\n${command}`], { input, encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout
     expect(run(`${KEY}\n`)).toContain(`[${url}]`)
     expect(run(`${KEY}\n`)).toContain(`[${KEY}]`)
     expect(run('\n')).toContain('No key entered.')
