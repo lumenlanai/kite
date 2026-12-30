@@ -584,6 +584,17 @@ func TestAppManagesRules(t *testing.T) {
 	mcpCheck.Len(t, listed.Rules, 1)
 	mcpCheck.Equal(t, rule3, listed.Rules[0].ID)
 
+	conflict := postRule("create-conflict", sessiontools.WriteRule, gin.H{
+		"oneLine": "提交和发布都先看清单", "scenes": []string{"release"}, "sources": sources,
+	})
+	mcpCheck.Equal(t, "failed", conflict.Status)
+	mcpCheck.Equal(t, "rule_conflict", conflict.Code)
+	var conflictBody struct {
+		Candidates []ruleCandidate `json:"candidates"`
+	}
+	b4AppStructured(t, conflict, &conflictBody)
+	mcpCheck.True(t, len(conflictBody.Candidates) > 0 && conflictBody.Candidates[0].ID == rule3, "%+v", conflictBody)
+
 	foreignSource := postRule("create-foreign", sessiontools.WriteRule, gin.H{
 		"oneLine": "不该收的出处", "scenes": []string{"member"},
 		"sources": []any{gin.H{"kind": "action", "id": foreignID, "label": "别人的行动"}},

@@ -160,11 +160,15 @@ func (a *App) debugListPagesTool(ctx context.Context, owner string, raw json.Raw
 			if !machineInCredentialScope(ctx, rec.MachineID) {
 				continue
 			}
-			open = append(open, map[string]any{
+			entry := map[string]any{
 				"id": rec.ID, "machine": a.machineLabelFor(rec.MachineID), "machineId": rec.MachineID,
 				"agent": rec.Agent, "port": int(rec.Port), "path": rec.Path, "title": rec.Title,
 				"openedAt": rec.CreatedAt, "expiresAt": rec.ExpiresAt, "reviewFocus": rec.Focus,
-			})
+			}
+			if rec.FocusKey != "" {
+				entry["requestId"] = rec.FocusKey
+			}
+			open = append(open, entry)
 		}
 		out["open"] = open
 	}

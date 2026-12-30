@@ -359,8 +359,21 @@ func TestDebugPageToolsCoverTheConsole(t *testing.T) {
 	if openedView, found, gerr := app.views.Get(t.Context(), owner, waitingRes.View.ID); gerr != nil || !found || openedView.Status != decisionAnswered {
 		t.Fatalf("waiting view after enter = %+v found=%t err=%v", openedView, found, gerr)
 	}
-	if rec, found := app.tunnelStore.FindLive(owner, "m-a", 5190); !found || rec.ID == "" {
+	waitingRec, found := app.tunnelStore.FindLive(owner, "m-a", 5190)
+	if !found || waitingRec.ID == "" {
 		t.Fatal("enter waiting request did not open its recorded machine and port")
+	}
+	openPages := debugAgentCallOK(t, app, cSession, wbListDebugPages, map[string]any{"groups": []string{"open"}})
+	gotRequestID := ""
+	for _, page := range debugMapList(t, openPages["open"], "open") {
+		if page["id"] == waitingRec.ID {
+			gotRequestID, _ = page["requestId"].(string)
+		} else if _, has := page["requestId"]; has {
+			t.Fatalf("non-view open page carries requestId: %#v", page)
+		}
+	}
+	if gotRequestID != waitingRes.View.ID {
+		t.Fatalf("open page requestId = %q, want %q", gotRequestID, waitingRes.View.ID)
 	}
 
 	memStore, ok := app.views.(*memAgentViewStore)

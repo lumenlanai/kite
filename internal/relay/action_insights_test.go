@@ -440,8 +440,10 @@ func TestBuiltinActionInsightsPackageInstallable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if manifest.Name != "action-insights" || manifest.App == nil || manifest.App.Nav.Default != "hidden" ||
-		manifest.App.Entry != "main" || len(manifest.AppPermissions()) != 1 || manifest.AppPermissions()[0] != "action_insights" {
+	permissions := manifest.AppPermissions()
+	if manifest.Name != "action-insights" || manifest.Version != "1.1.0" || manifest.Protocol != "1.6" ||
+		manifest.App == nil || manifest.App.Nav.Default != "shown" || manifest.App.Entry != "main" ||
+		len(permissions) != 3 || permissions[0] != "action_insights" || permissions[1] != "dispatch_policy_manage" || permissions[2] != "rules_manage" {
 		t.Fatalf("manifest: %+v", manifest)
 	}
 	viewBody, err := os.ReadFile("../../web/apps/action-insights/dist/index.html")

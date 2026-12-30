@@ -282,6 +282,12 @@ func appFailureResult(err error) json.RawMessage {
 		raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": errTierInUse}}, "structuredContent": detail})
 		return raw
 	}
+	var ruleErr *ruleError
+	if errors.As(err, &ruleErr) && len(ruleErr.candidates) > 0 {
+		detail := gin.H{"code": ruleErr.code, "error": ruleErr.code, "candidates": ruleErr.candidates}
+		raw, _ := json.Marshal(gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": ruleErr.code}}, "structuredContent": detail})
+		return raw
+	}
 	var problem addonProblem
 	if !errors.As(err, &problem) || problem.CurrentVersion == nil && problem.Permission == "" {
 		return nil
