@@ -135,7 +135,14 @@ function copyTextExecCommand(text: string): boolean {
   ta.style.top = '-9999px'
   ta.style.opacity = '0'
   ta.style.pointerEvents = 'none'
-  document.body.appendChild(ta)
+  // 原生模态弹框开着时，弹框以外是惰性的、选不中：挂到 body 上会「显示已复制、其实没复制到」，要放进最上面那个弹框。
+  let host: Element = document.body
+  try {
+    host = Array.from(document.querySelectorAll('dialog:modal')).pop() ?? host
+  } catch {
+    // 不认识 :modal 的环境没有模态弹框可言
+  }
+  host.appendChild(ta)
   let ok = false
   try {
     ta.select()
@@ -143,7 +150,7 @@ function copyTextExecCommand(text: string): boolean {
   } catch {
     ok = false
   } finally {
-    document.body.removeChild(ta)
+    ta.remove()
   }
   return ok
 }
