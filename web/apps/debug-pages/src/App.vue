@@ -136,15 +136,16 @@ function pick(id: string) {
   selId.value = id
   detail.value = true
 }
-/** 选中地址里指明的那一条；不在前两组就到「已结束」里按页找。 */
+/** 选中地址里指明的那一条，「等你看」打开后仍按原编号认；不在前两组就到「已结束」里按页找。 */
 async function locate(id: string) {
-  const found = () => rows.value.some((p) => p.id === id)
+  const found = () => rows.value.find((p) => p.id === id || p.requestId === id)
   if (!found()) {
     expanded.value = true
     if (!ended.value && !(await readEnded())) return
     while (!found() && next.value) if (!(await moreEnded())) return
   }
-  if (found()) pick(id)
+  const hit = found()
+  if (hit) pick(hit.id)
   else toast(t('gone'))
 }
 // 选中的那条没了：同一台电脑同一端口还有就跟过去（等你看的打开之后），没有就回到列表。

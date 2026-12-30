@@ -9,7 +9,7 @@ import type { Page } from './pages'
 type Args = Record<string, unknown>
 const soon = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
 const WAITING: Page = { id: 'vw_1', machine: '书房台式机', machineId: 'm1', agent: 'Claude', port: 5173, path: '/login', title: '登录页改版', requestedAt: soon(-3), reviewFocus: { items: [{ text: '手机宽度下按钮有没有换行', path: '/login?w=390' }] } }
-const OPEN: Page = { id: 'tn_1', machine: '书房台式机', machineId: 'm1', agent: 'Codex', port: 3000, title: '官网预览', openedAt: soon(-10), expiresAt: soon(41.5) }
+const OPEN: Page = { id: 'tn_1', requestId: 'vw_opened', machine: '书房台式机', machineId: 'm1', agent: 'Codex', port: 3000, title: '官网预览', openedAt: soon(-10), expiresAt: soon(41.5) }
 const past = (n: number, over: Partial<Page> = {}): Page => ({ id: `vw_old${n}`, machine: '笔记本', machineId: 'm2', port: 4000 + n, title: `旧页 ${n}`, handledAt: soon(-60 - n), outcome: 'opened', ...over })
 const FIRST = { groups: ['waiting', 'open'] }
 const h = {
@@ -135,6 +135,7 @@ it('打开等你看的那一条之后，选中跟到已打开的同一页', asyn
 
 it.each([
   { ask: 'tn_1', shown: '官网预览', reads: 1, said: [] },
+  { ask: 'vw_opened', shown: '官网预览', reads: 1, said: [] },
   { ask: 'vw_old25', shown: '旧页 25', reads: 3, said: [] },
   { ask: 'vw_none', shown: '登录页改版', reads: 4, said: ['这一页已经不在了'] },
 ])('地址带 ask=$ask：定位到那一条，找不到弹提示', async ({ ask, shown, reads, said }) => {

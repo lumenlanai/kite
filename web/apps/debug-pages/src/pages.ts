@@ -5,6 +5,8 @@ export type Group = 'waiting' | 'open' | 'ended'
 /** 列表里的一条，字段与 kite_list_debug_pages 的返回同名。 */
 export interface Page {
   id: string
+  /** 已打开的页由哪条「等你看」打开而来；自己新开的没有。 */
+  requestId?: string
   machine?: string
   machineId?: string
   agent?: string
