@@ -170,6 +170,9 @@ export const approvalZh = {
   'approval.fact.scheduled': '已安排：{when}',
   'approval.fact.skipVersion': '跳过的版本：{version}，之后的新版本照常提醒',
   'approval.fact.sameMain': '接着用原来的主持对话「{name}」，不新开',
+  'approval.fact.ruleSeq': '守则：#{seq}',
+  'approval.fact.ruleLine': '内容：{line}',
+  'approval.fact.ruleMerged': '并入：{seqs}',
 
   // ── 裁定 #10：结果未知 ──
   'approval.state.unknown': '已同意，但没能确认是否生效：可能已经生效，请到{place}看一眼。点重试会先核对，已生效的不会重复做。',
@@ -375,6 +378,9 @@ export const approvalEn: Record<keyof typeof approvalZh, string> = {
   'approval.fact.scheduled': 'Scheduled: {when}',
   'approval.fact.skipVersion': 'Version skipped: {version}. Later versions are offered as usual',
   'approval.fact.sameMain': 'Keeps using the original host conversation "{name}"',
+  'approval.fact.ruleSeq': 'Rule: #{seq}',
+  'approval.fact.ruleLine': 'Text: {line}',
+  'approval.fact.ruleMerged': 'Merged: {seqs}',
   'approval.state.unknown': "Approved, but we couldn't confirm it took effect. It may already have — check {place}. Retry checks first and won't repeat what's done.",
   'approval.place.generic': 'the related page',
   'approval.subject.container': 'cloud computer "{name}"',
