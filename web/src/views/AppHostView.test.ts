@@ -615,7 +615,7 @@ const TITLES: [string, string, string, string][] = [
   ['app_action', 'rule_merge', '想合并守则，同意吗？', 'Wants to merge rules. Allow it?'],
   ['app_action', 'rule_retire', '想退役守则，同意吗？', 'Wants to retire a rule. Allow it?'],
   ['app_action', 'rule_restore', '想恢复守则，同意吗？', 'Wants to restore a rule. Allow it?'],
-  ['app_action', 'action_draft', '想新建一个会话，同意吗？', 'Wants to create a conversation. Allow it?'],
+  ['app_action', 'action_draft', '想新建一个会话，同意吗？', 'Wants to create a session. Allow it?'],
   ['app_action', 'action_rename', '想给会话「甲」改名，同意吗？', 'Wants to rename session "甲". Allow it?'],
   ['app_action', 'todo_state', '想修改会话「甲」里的一条待办，同意吗？', 'Wants to change a to-do in session "甲". Allow it?'],
   ['app_action', 'todo_reply', '想回复会话「甲」里的一条待办，同意吗？', 'Wants to reply to a to-do in session "甲". Allow it?'],

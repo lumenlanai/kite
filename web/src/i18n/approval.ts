@@ -380,7 +380,7 @@ export const approvalEn: Record<keyof typeof approvalZh, string> = {
   'approval.ask.app_action.rule_merge': 'Wants to merge rules. Allow it?',
   'approval.ask.app_action.rule_retire': 'Wants to retire a rule. Allow it?',
   'approval.ask.app_action.rule_restore': 'Wants to restore a rule. Allow it?',
-  'approval.ask.app_action.action_draft': 'Wants to create a conversation. Allow it?',
+  'approval.ask.app_action.action_draft': 'Wants to create a session. Allow it?',
   'approval.ask.app_action.action_rename': 'Wants to rename {subject}. Allow it?',
   'approval.ask.app_action.todo_state': 'Wants to change a to-do in {subject}. Allow it?',
   'approval.ask.app_action.todo_reply': 'Wants to reply to a to-do in {subject}. Allow it?',
