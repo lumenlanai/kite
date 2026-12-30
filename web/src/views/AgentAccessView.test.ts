@@ -125,7 +125,7 @@ it('复制失败原地展开并选中完整密钥，手动复制后可直接关�
   expect([w.get('[data-testid="agent-key"]').text(), window.getSelection()?.toString(), inAttributes()]).toEqual([KEY, KEY, false])
   await w.get('[data-testid="agent-key"]').trigger('copy')
   expect(w.get('[data-testid="agent-done"]').text()).toBe('Done')
-  const { CONNECT_CLIENTS, buildAgentConnectCommand } = await import('../util/agentAccessManual')
+  const { CONNECT_CLIENTS, buildAgentConnectCommand } = await import('../util/agentAuthText')
   const endpoint = w.get('[data-testid="agent-panel-2"] code').text()
   const wanted = [...CONNECT_CLIENTS.map((c) => buildAgentConnectCommand(c, endpoint)), endpoint]
   expect(w.findAll('[role="tab"]').map((tab) => tab.text())).toEqual(['Claude Code', 'Codex', 'Other'])
@@ -187,7 +187,7 @@ it('授权页：选了「选择机器」后取消机器权限，可直接允许�
 })
 
 it('密钥缩略不回完整明文；接入命令在 bash 里：读到的密钥只经环境变量传入，空输入不接入，网址不被展开', async () => {
-  const { CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } = await import('../util/agentAccessManual')
+  const { CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } = await import('../util/agentAuthText')
   expect(['abcd', 'abcdefgh', 'abcdefghijkl', 'abcdefghijklm'].map(maskAgentToken)).toEqual(['…', 'ab…gh', 'ab…kl', 'abcdefgh…jklm'])
   const url = "https://x.test/mcp?a=1&b='$(echo boom)"
   for (const client of CONNECT_CLIENTS) {
