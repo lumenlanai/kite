@@ -102,11 +102,15 @@ func (a *App) fileHandlerChoice(ctx context.Context, owner, installID, ext strin
 	if err != nil || !selected {
 		return install, ext, err
 	}
-	manifest, err := install.manifest()
-	if err != nil || install.State != "active" || !slices.Contains(manifestExtensions(manifest), any(ext)) {
+	if !addonOpensExtension(install, ext) {
 		return install, ext, addonProblem{Code: "mcp_input_invalid", Field: "extension"}
 	}
 	return install, ext, nil
+}
+
+func addonOpensExtension(install addonInstall, ext string) bool {
+	manifest, err := install.manifest()
+	return err == nil && install.State == "active" && slices.Contains(manifestExtensions(manifest), any(ext))
 }
 
 func (a *App) setFileHandlerSelected(ctx context.Context, owner, installID, ext string, selected bool) error {
@@ -119,16 +123,22 @@ func (a *App) setFileHandlerSelected(ctx context.Context, owner, installID, ext 
 			owner, ext, installID)
 		return err
 	}
-	// The installation row is locked so an uninstall cannot leave a choice behind.
+	// The row is locked and judged again, so an uninstall, a pause or an update
+	// in between cannot leave a choice it no longer allows.
 	tx, err := a.addons.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockAddonInstallForUpdate(ctx, tx, installID); errors.Is(err, sql.ErrNoRows) {
+	current, err := scanAddonInstall(tx.QueryRowContext(ctx,
+		"SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=? FOR UPDATE", installID))
+	if errors.Is(err, sql.ErrNoRows) {
 		return addonProblem{Code: "not_found"}
 	} else if err != nil {
 		return err
+	}
+	if !addonOpensExtension(current, ext) {
+		return addonProblem{Code: "mcp_input_invalid", Field: "extension"}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO addon_file_handler_prefs (owner, ext, install_id, updated_at_ms) VALUES (?,?,?,?)
 		ON DUPLICATE KEY UPDATE install_id=VALUES(install_id), updated_at_ms=VALUES(updated_at_ms)`,

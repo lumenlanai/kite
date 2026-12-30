@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -138,8 +139,9 @@ type addonStore struct {
 	defaultLoads cache.Pending[string, struct{}]
 	// cloudPreparing marks update requests to the runner that are under way.
 	cloudPreparing cache.Pending[string, struct{}]
-	// targetsStarted runs the startup reconciliation of targets once.
-	targetsStarted sync.Once
+	// targetsStarted is set once the startup reconciliation of targets succeeded.
+	targetsStarted atomic.Bool
+	targetsMu      sync.Mutex
 	installLocks   cache.Pending[string, *sync.Mutex] // by install id
 
 	// retries holds the automatic retry backoff per install. It lives only in
@@ -380,7 +382,10 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 	return tx.Commit()
 }
 
-var errAddonInstallChanged = errors.New("plugin installation changed")
+var (
+	errAddonInstallChanged = errors.New("plugin installation changed")
+	errAddonInstallFlipped = errors.New("plugin version already took over")
+)
 
 // updateInstall updates mutable lifecycle fields and any linked rows atomically.
 func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdatedAtMS int64, linked func(*sql.Tx) error) error {
@@ -389,9 +394,41 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := writeAddonInstall(ctx, tx, a, ifUpdatedAtMS, linked); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// updateLockedInstall writes next over the row as it is once locked. merge sees
+// that row, refuses a write it no longer wants and carries over what others
+// changed.
+func (s *addonStore) updateLockedInstall(ctx context.Context, next addonInstall,
+	merge func(current addonInstall, next *addonInstall) error, linked func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := scanAddonInstall(tx.QueryRowContext(ctx,
+		"SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=? FOR UPDATE", next.ID))
+	if err != nil {
+		return err
+	}
+	if err := merge(current, &next); err != nil {
+		return err
+	}
+	if err := writeAddonInstall(ctx, tx, next, current.UpdatedAtMS, linked); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeAddonInstall(ctx context.Context, tx *sql.Tx, a addonInstall, ifUpdatedAtMS int64, linked func(*sql.Tx) error) error {
 	a.UpdatedAtMS = max(a.UpdatedAtMS, ifUpdatedAtMS+1)
 	if !a.PendingVersion.Valid {
-		a.PendingCandidateJSON = nil // a candidate lives only while its update does
+		// A candidate and its clock live only while their update does.
+		a.PendingCandidateJSON, a.PendingSinceMS = nil, sql.NullInt64{}
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE addon_installs SET
 		tool_prefix=?, version=?, manifest_sha256=?, manifest_json=?, artifacts_json=?, run_kind=?, run_machine_id=?,
@@ -411,11 +448,9 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 		return errAddonInstallChanged
 	}
 	if linked != nil {
-		if err := linked(tx); err != nil {
-			return err
-		}
+		return linked(tx)
 	}
-	return tx.Commit()
+	return nil
 }
 
 // deleteInstall also removes the installation's targets and file choices and
@@ -522,7 +557,7 @@ func (s *addonStore) sweepIcons(ctx context.Context, now time.Time) error {
 
 func deleteOwnerAddonInstalls(ctx context.Context, tx *sql.Tx, owner string) ([]addonInstall, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT "+addonInstallColumns+
-		" FROM addon_installs WHERE scope='user' AND scope_id=? FOR UPDATE", owner)
+		" FROM addon_installs WHERE scope='user' AND scope_id=? ORDER BY id FOR UPDATE", owner)
 	installs, err := mcpRows(rows, err, scanAddonInstall)
 	if err != nil {
 		return nil, err

@@ -197,10 +197,10 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
         <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
         <div>
           <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
+          <button v-if="(p.source !== 'third_party' || awayFromFolder(p) || (p.permissions.multiMachine && !p.fromMachineId)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
           <ul v-if="p.runOn.targets?.length" class="pd-targets" data-testid="plugin-targets">
-            <li v-for="x in p.runOn.targets" :key="x.machineId" :data-state="x.state"><span>{{ x.machineName }}</span><span>{{ targetText(x) }}</span></li>
+            <li v-for="x in p.runOn.targets" :key="x.machineId" :data-state="x.state"><span>{{ x.machineName || pt('plugins.target.unnamed') }}</span><span>{{ targetText(x) }}</span></li>
           </ul>
-          <button v-if="(p.source !== 'third_party' || awayFromFolder(p)) && canMoveRun(p) && p.state !== 'revoked' && p.editable" type="button" class="pd-link" data-testid="plugin-change-run" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
         </div>
         <div v-if="p.permissions.hosts.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.permissions.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
       </template>

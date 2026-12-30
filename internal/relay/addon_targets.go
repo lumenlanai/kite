@@ -146,6 +146,12 @@ func recomputeAddonInstallState(install *addonInstall, targets []addonTarget) {
 	if install.State == "disabled" || install.State == "revoked" {
 		return
 	}
+	if len(targets) == 0 && addonLocalMachine(install.Origin) != "" {
+		// The folder went with its computer: no other one can take it over.
+		install.State, install.Code = "failed", mcpNullableString("plugin_run_location_not_allowed")
+		install.PendingVersion = sql.NullString{}
+		return
+	}
 	has := func(state string) bool {
 		return slices.ContainsFunc(targets, func(t addonTarget) bool { return t.State == state })
 	}
@@ -280,14 +286,20 @@ func (a *App) dispatchAddonTargets(ctx context.Context, installID string, pick f
 	var sends []addonTarget
 	install, err := a.changeAddonTargets(ctx, installID, func(tx *sql.Tx, install *addonInstall, targets []addonTarget) error {
 		install.PrepareID = sql.NullString{} // computers answer through their own targets
-		if install.State == "disabled" || install.State == "revoked" {
+		updating := install.PendingVersion.Valid
+		off := install.State == "disabled"
+		// A disabled plugin still takes an update and stays disabled.
+		if off && !updating || install.State == "revoked" {
 			return nil
 		}
 		for _, t := range targets {
 			if pick != nil && !pick(t) {
 				continue
 			}
-			updating := install.PendingVersion.Valid
+			// A change of computers leaves the healthy ones alone.
+			if pick == nil && !updating && t.State == "active" && t.Version == install.Version {
+				continue
+			}
 			conn, ready := a.addonOnlineHost(t.MachineID)
 			switch {
 			case !ready && updating:
@@ -305,7 +317,7 @@ func (a *App) dispatchAddonTargets(ctx context.Context, installID string, pick f
 					t.PrepareStartedMS = sql.NullInt64{Int64: mcpNow(), Valid: true}
 				}
 				t.Code, t.PendingVersion = sql.NullString{}, install.PendingVersion
-				if !updating || t.State != "active" {
+				if !off && (!updating || t.State != "active") {
 					t.State = "installing"
 				}
 				sends = append(sends, t)
@@ -363,7 +375,7 @@ func (a *App) failAddonTarget(ctx context.Context, installID, machine, prepareID
 				code = "upgrade_timeout"
 			}
 			t.PendingVersion, t.Code = sql.NullString{}, mcpNullableString(code)
-			if t.State != "active" {
+			if t.State != "active" && t.State != "disabled" {
 				t.State = "failed"
 			}
 			if !slices.ContainsFunc(targets, func(other addonTarget) bool {
@@ -372,9 +384,11 @@ func (a *App) failAddonTarget(ctx context.Context, installID, machine, prepareID
 				install.PendingVersion, install.Code = sql.NullString{}, mcpNullableString(code)
 			}
 		case code == "machine_offline":
-			t.State, t.Code = "waiting", sql.NullString{}
+			t.State, t.Code, t.PendingVersion = "waiting", sql.NullString{}, sql.NullString{}
+		case code == addonMachineOutdated:
+			t.State, t.Code, t.PendingVersion = "waiting", mcpNullableString(code), sql.NullString{}
 		default:
-			t.State, t.Code = "failed", mcpNullableString(code)
+			t.State, t.Code, t.PendingVersion = "failed", mcpNullableString(code), sql.NullString{}
 		}
 		failed = t
 		return saveAddonTarget(ctx, tx, t)
@@ -422,6 +436,9 @@ func activateAddonTarget(ctx context.Context, tx *sql.Tx, install addonInstall, 
 	}
 	t := targets[0]
 	t.State, t.Code, t.PendingVersion = "active", sql.NullString{}, sql.NullString{}
+	if install.State == "disabled" {
+		t.State = "disabled"
+	}
 	t.Version, t.ManifestSHA256 = install.Version, install.ManifestSHA256
 	t.PackageSHA256 = mcpNullableString(installPackageSHA(install, platform))
 	t.clearPrepare()
@@ -449,16 +466,24 @@ func sameAddonCatalog(prior, next []mcpCatalogTool) bool {
 // tools.
 func (a *App) addonTargetReady(ctx context.Context, conn *wsConn, machine string, ready wire.AddonReady) {
 	defer a.lockAddonInstall(ready.InstallID)()
+	a.settleAddonTarget(ctx, conn, machine, ready, false)
+}
+
+func (a *App) settleAddonTarget(ctx context.Context, conn *wsConn, machine string, ready wire.AddonReady, follow bool) {
 	install, err := a.addons.getInstall(ctx, ready.InstallID)
 	if err != nil {
 		return
 	}
 	target, found, err := a.addonTargetOn(ctx, ready.InstallID, machine)
-	if err != nil || !found || target.PrepareID.String != ready.PrepareID ||
-		install.State == "disabled" || install.State == "revoked" {
+	if err != nil || !found || target.PrepareID.String != ready.PrepareID || install.State == "revoked" {
 		return
 	}
 	updating := target.PendingVersion.Valid && target.PendingVersion == install.PendingVersion
+	off := install.State == "disabled"
+	// A disabled plugin only answers for an update and for what follows one.
+	if off && !updating && !target.PendingVersion.Valid {
+		return
+	}
 	next, candidate := install, addonCandidate{}
 	if updating {
 		var ok bool
@@ -490,21 +515,38 @@ func (a *App) addonTargetReady(ctx context.Context, conn *wsConn, machine string
 	activate := func(tx *sql.Tx, current addonInstall) error {
 		return activateAddonTarget(ctx, tx, current, machine, platform)
 	}
+	// Judged again on the locked row: another computer may have taken over, or
+	// the person may have changed where the plugin runs.
+	stillWanted := func(current addonInstall, next *addonInstall) error {
+		switch {
+		case current.RunKind != "machine" || current.State == "revoked" || (current.State == "disabled") != off:
+			return errAddonInstallChanged
+		case updating && current.PendingVersion.Valid && current.PendingVersion.String == next.Version:
+		case current.Version == next.Version && !current.PendingVersion.Valid && (updating || current.State == "active"):
+			return errAddonInstallFlipped
+		case !updating && current.Version == next.Version:
+		default:
+			return errAddonInstallChanged
+		}
+		next.RunMachineID, next.RunAllMachines = current.RunMachineID, current.RunAllMachines
+		return nil
+	}
 	switch {
 	case updating:
-		a.finishAddonUpgradeWith(ctx, install, service, candidate, ready.Tools, &addonFinishHooks{fail: fail,
+		a.finishAddonUpgradeWith(ctx, install, service, candidate, ready.Tools, &addonFinishHooks{fail: fail, merge: stillWanted,
 			commit: func(tx *sql.Tx, current addonInstall) error {
 				if err := activate(tx, current); err != nil {
 					return err
 				}
 				// The other computers catch up with the version that took over.
-				_, err := tx.ExecContext(ctx, `UPDATE addon_install_targets SET pending_version=?,
-					state=IF(prepare_id IS NULL,'waiting','installing') WHERE install_id=? AND machine_id<>?`,
+				_, err := tx.ExecContext(ctx, `UPDATE addon_install_targets SET pending_version=?, code=NULL,
+					state=IF(state='disabled',state,IF(prepare_id IS NULL,'waiting','installing')) WHERE install_id=? AND machine_id<>?`,
 					current.Version, current.ID, machine)
 				return err
 			}})
-	case service.State == "disabled":
-		a.finishAddonPrepareWith(ctx, install, service, manifest, ready.Tools, &addonFinishHooks{fail: fail, commit: activate})
+	case service.State == "disabled" && !off:
+		a.finishAddonPrepareWith(ctx, install, service, manifest, ready.Tools,
+			&addonFinishHooks{fail: fail, commit: activate, merge: stillWanted})
 	default:
 		catalog, err := a.collectAddonTools(ctx, next, service, manifest, ready.Tools)
 		if err != nil {
@@ -528,7 +570,21 @@ func (a *App) addonTargetReady(ctx context.Context, conn *wsConn, machine string
 		}
 	}
 	current, found, err := a.addonTargetOn(ctx, install.ID, machine)
-	if err != nil || !found || current.State != "active" {
+	if err != nil || !found {
+		return
+	}
+	if current.PrepareID.String == ready.PrepareID {
+		// Another computer took the version over first: answer again as one that follows.
+		if row, err := a.addons.getInstall(ctx, install.ID); err == nil && !follow &&
+			row.Version == ready.Version && !row.PendingVersion.Valid && (updating || install.State != row.State) {
+			a.settleAddonTarget(ctx, conn, machine, ready, true)
+		}
+		return
+	}
+	if off {
+		a.stopAddonOn(machine, wire.AddonStop{InstallID: install.ID})
+	}
+	if current.State != "active" && current.State != "disabled" {
 		return
 	}
 	a.addons.clearRetry(install.ID + "/" + machine)
@@ -868,8 +924,8 @@ func (a *App) reconcileAddonTarget(ctx context.Context, holder addonHolder, inst
 // sweepAddonTargets ends preparations a computer never answered and retries
 // failed computers whose backoff is due.
 func (a *App) sweepAddonTargets(ctx context.Context, now time.Time) {
-	ctx = dbpolicy.WithCrossCut(ctx, "addon_targets.go", dbpolicy.CrossRead)
-	stale, err := queryAddonTargets(ctx, a.addons.db, `WHERE prepare_id IS NOT NULL AND prepare_started_at_ms<=?
+	// Only the listing spans accounts; what follows settles one installation.
+	stale, err := queryAddonTargets(dbpolicy.WithCrossCut(ctx, "addon_targets.go", dbpolicy.CrossRead), a.addons.db, `WHERE prepare_id IS NOT NULL AND prepare_started_at_ms<=?
 		ORDER BY prepare_started_at_ms LIMIT 100`, now.Add(-addonTargetTimeout).UnixMilli())
 	if err != nil {
 		a.log.Warn("unable to check pending plugin preparations", zap.Error(err))
@@ -877,13 +933,16 @@ func (a *App) sweepAddonTargets(ctx context.Context, now time.Time) {
 	}
 	for _, t := range stale {
 		a.failAddonTarget(ctx, t.InstallID, t.MachineID, t.PrepareID.String, "prepare_timeout", 0)
-		a.stopAddonOn(t.MachineID, wire.AddonStop{InstallID: t.InstallID, Version: t.Version})
+		// Only a first preparation leaves nothing worth keeping; an update that
+		// timed out stops its candidate alone.
+		if !t.PendingVersion.Valid && t.State != "active" {
+			a.stopAddonOn(t.MachineID, wire.AddonStop{InstallID: t.InstallID, Version: t.Version})
+		}
 	}
 }
 
 func (a *App) retryAddonTargets(ctx context.Context, now time.Time) {
-	ctx = dbpolicy.WithCrossCut(ctx, "addon_targets.go", dbpolicy.CrossRead)
-	failed, err := queryAddonTargets(ctx, a.addons.db, "WHERE state='failed' ORDER BY updated_at_ms LIMIT 100")
+	failed, err := queryAddonTargets(dbpolicy.WithCrossCut(ctx, "addon_targets.go", dbpolicy.CrossRead), a.addons.db, "WHERE state='failed' ORDER BY updated_at_ms LIMIT 100")
 	if err != nil {
 		a.log.Warn("unable to list recoverable plugins", zap.Error(err))
 		return
@@ -963,6 +1022,11 @@ func mergeAddonTargetsTx(ctx context.Context, tx *sql.Tx, from, into string) err
 			if _, err := tx.ExecContext(ctx, "DELETE FROM addon_install_targets WHERE install_id=? AND machine_id=?", install.ID, from); err != nil {
 				return err
 			}
+			if install.multiTarget() {
+				if _, _, err := changeAddonTargetsTx(ctx, tx, install.ID, nil); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		targets, err := queryAddonTargets(ctx, tx, "WHERE install_id=? ORDER BY machine_id FOR UPDATE", install.ID)
@@ -1008,8 +1072,7 @@ func (a *App) dispatchWaitingTargets(ctx context.Context, machine string) {
 	if a.addons.db == nil {
 		return
 	}
-	ctx = dbpolicy.WithCrossCut(ctx, "addon_targets.go", dbpolicy.CrossRead)
-	targets, err := queryAddonTargets(ctx, a.addons.db, "WHERE machine_id=? AND state='waiting'", machine)
+	targets, err := queryAddonTargets(dbpolicy.WithCrossCut(ctx, "addon_targets.go", dbpolicy.CrossRead), a.addons.db, "WHERE machine_id=? AND state='waiting'", machine)
 	if err != nil {
 		a.log.Warn("unable to prepare waiting plugins", zap.Error(err))
 		return
@@ -1019,14 +1082,22 @@ func (a *App) dispatchWaitingTargets(ctx context.Context, machine string) {
 	}
 }
 
-// startAddonTargets repairs targets once per process, before anything reads
-// them for the first time.
+// startAddonTargets repairs targets once per process, before requests are
+// served; a failed repair is tried again by the next caller.
 func (a *App) startAddonTargets(ctx context.Context) {
-	a.addons.targetsStarted.Do(func() {
-		if err := a.reconcileAddonTargetsOnStartup(ctx); err != nil {
-			a.log.Warn("unable to reconcile plugin computers", zap.Error(err))
-		}
-	})
+	if a.addons.db == nil || a.addons.targetsStarted.Load() {
+		return
+	}
+	a.addons.targetsMu.Lock()
+	defer a.addons.targetsMu.Unlock()
+	if a.addons.targetsStarted.Load() {
+		return
+	}
+	if err := a.reconcileAddonTargetsOnStartup(ctx); err != nil {
+		a.log.Warn("unable to reconcile plugin computers", zap.Error(err))
+		return
+	}
+	a.addons.targetsStarted.Store(true)
 }
 
 // reconcileAddonTargetsOnStartup also restores targets after a rollback to a
@@ -1057,14 +1128,14 @@ func (a *App) reconcileAddonTargetsOnStartup(ctx context.Context) error {
 			a.dropRemovedMachineTargets(t.MachineID)
 		}
 	}
-	rows, err := a.addons.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i WHERE run_kind='machine'
-		AND (run_machine_id IS NOT NULL OR EXISTS (SELECT 1 FROM addon_install_targets t WHERE t.install_id=i.id)) ORDER BY id`)
+	rows, err := a.addons.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs WHERE run_kind='machine' ORDER BY id`)
 	installs, err := mcpRows(rows, err, scanAddonInstall)
 	if err != nil {
 		return err
 	}
 	for _, install := range installs {
-		if !install.multiTarget() {
+		// A folder's files stay on its computer; nothing is rebuilt for it.
+		if !install.multiTarget() || addonLocalMachine(install.Origin) != "" {
 			continue
 		}
 		if _, err := a.changeAddonTargets(ctx, install.ID, func(tx *sql.Tx, current *addonInstall, targets []addonTarget) error {

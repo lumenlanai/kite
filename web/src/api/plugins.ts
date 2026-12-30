@@ -251,9 +251,9 @@ export const pluginsApi = {
     const p = new URLSearchParams()
     if (q.q) p.set('q', q.q)
     if (q.category && q.category !== 'all') p.set('category', q.category)
+    if (q.cursor) p.set('cursor', q.cursor)
     if (q.kind) p.set('kind', q.kind)
     if (q.ext) p.set('ext', q.ext)
-    if (q.cursor) p.set('cursor', q.cursor)
     const s = p.toString()
     return call('GET', `/plugins/catalog${s ? `?${s}` : ''}`)
   },

@@ -29,7 +29,8 @@ const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ va
         <span class="prp-txt"><b>{{ title(r) }}</b><span v-if="!multi && r !== 'all'">{{ pt(`plugins.confirm.run.${r}Line`) }}</span></span>
       </button>
     </div>
-    <div v-if="kind === 'machine' && multi" class="prp-list" data-testid="plugin-run-machines">
+    <p v-if="multi && kind !== 'cloud' && !machines.length" class="prp-note" data-testid="plugin-run-none">{{ pt('plugins.run.none') }}</p>
+    <div v-else-if="kind === 'machine' && multi" class="prp-list" data-testid="plugin-run-machines">
       <label v-for="m in machines" :key="m.id" class="prp-pick">
         <input type="checkbox" :checked="picked.includes(m.id)" @change="toggle(m.id)" />
         <span>{{ m.name }}</span><small v-if="!m.online">{{ pt('plugins.run.offline') }}</small>

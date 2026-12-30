@@ -498,12 +498,14 @@ func (a *App) checkMCPServiceCallAccess(ctx context.Context, state *mcpServiceCa
 		if install.RunKind == "machine" && !(install.multiTarget() && a.addonAnyMachineReady(ctx, install)) {
 			machine := install.RunMachineID.String
 			// A plugin on several computers gets here only when none can take the call.
-			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil || install.multiTarget() {
+			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
 				machineState := "offline"
 				if online {
 					machineState = "outdated"
 				}
 				return a.mcpServiceError(state, mcpError{code: "mcp_machine_unavailable", machineState: machineState, machineName: a.machineDisplayName(machine)})
+			} else if install.multiTarget() {
+				return a.mcpServiceError(state, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 			}
 		}
 	}

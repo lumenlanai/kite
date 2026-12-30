@@ -281,7 +281,7 @@ onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
 
   <PluginFoot>
     <span v-if="hint" class="pf-msg" :class="{ bad: failed }" :role="failed ? 'alert' : 'status'" :title="hint" data-testid="plugin-install-hint">{{ hint }}</span>
-    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || !!blocker || left > 0 || (runKind === 'machine' && runOptions.length > 0 && (multi ? !picked.length : !machine))" data-testid="plugin-install" @click="install">{{ installLabel }}</button>
+    <button v-if="step === 'confirm'" type="button" class="primary" :disabled="busy || !!blocker || left > 0 || (runKind === 'machine' && runOptions.length > 0 && (multi ? !picked.length : !machine)) || (runKind === 'all' && !machines.length)" data-testid="plugin-install" @click="install">{{ installLabel }}</button>
     <button v-else type="button" class="primary" :disabled="busy || !url.trim()" data-testid="plugin-read" @click="readUrl">{{ pt('plugins.add.url.read') }}</button>
   </PluginFoot>
 </template>

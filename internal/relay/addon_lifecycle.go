@@ -171,7 +171,7 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 	frozen, _ := json.Marshal(c.Release)
 	contents, _ := json.Marshal(c.Manifest)
 	permissions := manifest.Permissions(addonRunOptions(c))
-	permissions.MultiMachine = addonMultiCapable(manifest)
+	permissions.MultiMachine = addonMultiCapable(manifest) && input.Scope == "user"
 	permissions.App = appPermissionViews(manifest, nil)
 	return wire.PluginInstallPreview{
 		InspectID: base64.RawURLEncoding.EncodeToString(locator), Listing: listing,
@@ -841,7 +841,7 @@ func (a *App) finishAddonPrepareWith(ctx context.Context, install addonInstall, 
 		return
 	}
 	keepToolSettings(catalog.tools, prior, false)
-	err = a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+	err = a.writeFinishedInstall(ctx, install, previous, hooks, func(tx *sql.Tx) error {
 		if hooks != nil {
 			if err := hooks.commit(tx, install); err != nil {
 				return err
@@ -850,7 +850,7 @@ func (a *App) finishAddonPrepareWith(ctx context.Context, install addonInstall, 
 		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", catalog.tools)
 	})
 	if err != nil {
-		if !errors.Is(err, errAddonInstallChanged) {
+		if !errors.Is(err, errAddonInstallChanged) && !errors.Is(err, errAddonInstallFlipped) {
 			a.log.Warn("unable to commit plugin preparation", zap.String("install", install.ID), zap.Error(err))
 		}
 		return
@@ -1463,6 +1463,9 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		// A moved install leaves nothing behind on its old holder.
 		a.stopAddon(prior, "", move)
 		for _, machine := range left {
+			if move && machine == prior.RunMachineID.String {
+				continue // stopAddon above has told it
+			}
 			a.stopAddonOn(machine, wire.AddonStop{InstallID: id, Remove: true})
 		}
 		a.mcp.upstream.dropService(service.ID)

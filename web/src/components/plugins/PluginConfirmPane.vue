@@ -29,7 +29,7 @@ const multi = computed(() => !!p.value.permissions.multiMachine && !p.value.from
 const options = computed<RunChoice[]>(() => {
   if (p.value.fromMachineId) return ['machine']
   const o = p.value.permissions.runOptions.filter((k): k is 'cloud' | 'machine' => k === 'cloud' || k === 'machine')
-  if (multi.value) return [...(p.value.source === 'official' && p.value.scope === 'user' ? ['all' as const] : []), 'machine', ...o.filter((k) => k === 'cloud')]
+  if (multi.value && o.includes('machine')) return [...(p.value.source === 'official' && p.value.scope === 'user' ? ['all' as const] : []), 'machine', ...o.filter((k) => k === 'cloud')]
   return o.length ? o : ['cloud', 'machine']
 })
 const machines = ref<PluginMachine[]>([])
@@ -66,7 +66,7 @@ const unchanged = computed(() => {
   const now = on.machineIds ?? []
   return picked.value.length === now.length && picked.value.every((id) => now.includes(id))
 })
-const noMachine = computed(() => runKind.value === 'machine' && (multi.value ? !picked.value.length : !machine.value))
+const noMachine = computed(() => (runKind.value === 'all' && !machines.value.length) || (runKind.value === 'machine' && (multi.value ? !picked.value.length : !machine.value)))
 
 async function confirm() {
   if (busy.value) return

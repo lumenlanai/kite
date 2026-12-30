@@ -345,11 +345,15 @@ func installReader(t *testing.T, app *App, daemon *wsConn, runOn wire.PluginRunO
 }
 
 // serveReader publishes a release of the file handler fixture.
-func serveReader(t *testing.T, app *App, version, platform string) string {
+func serveReader(t *testing.T, app *App, version, platform string, change ...func(*addonFixtureOptions)) string {
 	t.Helper()
 	tools := `{"extract_text":{"server":"reader","risk":"read","label":{"en":"Extract","zh":"提取"}}}`
 	servers := `{"reader":{"type":"stdio","command":"./bin/server"}}`
 	appDecl := `,"app":{"entry":"main","uses":["extract_text"],"permissions":["conversations","action_files"],"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主"}},{"name":"doc","file":"com.lumenlan.kite/ui/doc.html","title":{"en":"Doc","zh":"文档"}}],"fileHandlers":[{"view":"doc","extensions":[".xyz",".docx"],"maxBytes":64,"extractTool":"extract_text"}]}`
 	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>main</p>"), "com.lumenlan.kite/ui/doc.html": []byte("<!doctype html><p>doc</p>")}
-	return serveAddonFixture(t, app, version, `,"description":{"en":"Reader","zh":"读取器"}`, nil, addonFixtureOptions{name: "reader", prefix: "reader", protocol: "1.5", tools: tools, servers: servers, platform: platform, native: "bin", app: appDecl, views: views, zhName: "读取器", enName: "Reader", assets: map[string][]byte{"skills/reader/SKILL.md": []byte("# Reader")}})
+	fixture := addonFixtureOptions{name: "reader", prefix: "reader", protocol: "1.5", tools: tools, servers: servers, platform: platform, native: "bin", app: appDecl, views: views, zhName: "读取器", enName: "Reader", assets: map[string][]byte{"skills/reader/SKILL.md": []byte("# Reader")}}
+	for _, apply := range change {
+		apply(&fixture)
+	}
+	return serveAddonFixture(t, app, version, `,"description":{"en":"Reader","zh":"读取器"}`, nil, fixture)
 }

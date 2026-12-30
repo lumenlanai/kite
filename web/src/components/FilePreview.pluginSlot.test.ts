@@ -59,7 +59,7 @@ describe('FilePreview 文件处理应用扩展槽', () => {
     await w.get('[data-testid="preview-fallback-install"]').trigger('click')
     await w.get('[data-testid="preview-install-dialog"]').trigger('click')
     await vi.waitFor(() => expect(w.find('[data-testid="app-file-stub"]').exists()).toBe(true), { timeout: 3000 })
-    expect(list).toHaveBeenCalledWith()
+    expect(list).toHaveBeenCalledWith({ kind: 'app' })
     w.unmount(); serve('book.epub'); const epub = mountView('book.epub')
     await vi.waitFor(() => expect(previewAppForExt).toHaveBeenCalledWith('epub'), { timeout: 3000 }); epub.unmount()
   })
@@ -93,16 +93,17 @@ describe('FilePreview 文件处理应用扩展槽', () => {
     await vi.waitFor(() => expect(w.find('[data-testid="preview-fallback-retry"]').exists()).toBe(true), { timeout: 3000 })
     expect(send).not.toHaveBeenCalled()
   })
-  it('处理器选择以账号保存的为准，没选时官方应用优先', async () => {
-    const other = { ...(pluginView() as object), installId: 'ad_other', name: 'other', source: 'third_party' }
-    vi.spyOn(pluginsApi, 'list').mockResolvedValue([other, pluginView()] as never)
-    const prefs = vi.spyOn(pluginsApi, 'fileHandlerPreferences').mockResolvedValue([])
-    const apps = useAppsStore()
-    await apps.load(true)
-    expect(apps.handlerForExt('docx')?.app.installId).toBe('ad_viewer')
-    prefs.mockResolvedValue([{ extension: '.docx', installId: 'ad_other' }])
-    await apps.load(true); await flushPromises()
-    expect(apps.handlerForExt('docx')?.app.installId).toBe('ad_other')
+  it('打开预览时等到账号保存的处理器读到了再挑；插件页先刷过列表也一样', async () => {
+    const other = { ...(pluginView([{ view: 'main', extensions: ['.docx'], maxBytes: 8, extractTool: 'extract' }]) as object), installId: 'ad_other', name: 'other', source: 'third_party' }
+    useAppsStore().setPlugins([other as never, pluginView()])
+    let release!: (v: { extension: string; installId: string }[]) => void
+    const prefs = vi.spyOn(pluginsApi, 'fileHandlerPreferences').mockReturnValue(new Promise((go) => { release = go }))
+    serve()
+    const w = mountView('report.docx')
+    await vi.waitFor(() => expect(prefs).toHaveBeenCalled(), { timeout: 3000 }); await flushPromises()
+    expect(send).not.toHaveBeenCalled()
+    release([{ extension: '.docx', installId: 'ad_other' }])
+    await vi.waitFor(() => expect(w.find('[data-testid="app-file-stub"]').text()).toContain('main report.docx'), { timeout: 3000 })
   })
   it('已安装但停用：引导启用而不是重复安装', async () => {
     const apps = useAppsStore(); apps.setPlugins([pluginView(undefined, 'disabled')])

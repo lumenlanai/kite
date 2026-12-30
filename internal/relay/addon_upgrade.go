@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -85,11 +86,15 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	install.PrepareID = mcpNullableString(newOpsID(now)[3:])
 	if install.multiTarget() {
 		// With no computer to prepare it, the installed version stays as it is.
-		machines, err := a.eligibleAddonMachines(ctx, install, false)
+		// A broken or disabled one still updates: an online computer is enough.
+		targets, err := a.addonTargets(ctx, install.ID)
 		if err != nil {
 			return wire.PluginInstallResult{}, err
 		}
-		if len(machines) == 0 {
+		if !slices.ContainsFunc(targets, func(t addonTarget) bool {
+			_, ready := a.addonOnlineHost(t.MachineID)
+			return ready
+		}) {
 			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 		}
 		install.PrepareID = sql.NullString{}
@@ -166,6 +171,15 @@ func addonUpgradeInstall(previous addonInstall, candidate addonCandidate) addonI
 type addonFinishHooks struct {
 	fail   func(code string)
 	commit func(tx *sql.Tx, next addonInstall) error
+	merge  func(current addonInstall, next *addonInstall) error
+}
+
+func (a *App) writeFinishedInstall(ctx context.Context, next addonInstall, ifUpdatedAtMS int64,
+	hooks *addonFinishHooks, linked func(*sql.Tx) error) error {
+	if hooks == nil {
+		return a.addons.updateInstall(ctx, next, ifUpdatedAtMS, linked)
+	}
+	return a.addons.updateLockedInstall(ctx, next, hooks.merge, linked)
 }
 
 func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, service mcpService, candidate addonCandidate, local map[string]json.RawMessage) {
@@ -245,7 +259,7 @@ func (a *App) finishAddonUpgradeWith(ctx context.Context, previous addonInstall,
 		}
 	}
 	a.cacheAddonIcon(ctx, candidate)
-	err = a.addons.updateInstall(ctx, next, previous.UpdatedAtMS, func(tx *sql.Tx) error {
+	err = a.writeFinishedInstall(ctx, next, previous.UpdatedAtMS, hooks, func(tx *sql.Tx) error {
 		if err := storeAddonViews(ctx, tx, next, candidate, next.UpdatedAtMS); err != nil {
 			return err
 		}
@@ -274,9 +288,15 @@ func (a *App) finishAddonUpgradeWith(ctx context.Context, previous addonInstall,
 		}
 		return replaceAddonCatalog(ctx, tx, service.ID, next.ID, state, tools)
 	})
+	if errors.Is(err, errAddonInstallFlipped) {
+		return // the computer that took over holds the new prefix
+	}
 	if err != nil {
 		if prefixChanged {
 			a.addons.release(newKey, next.ID)
+		}
+		if hooks != nil && errors.Is(err, errAddonInstallChanged) {
+			return
 		}
 		code := opsFailureCode(err)
 		if mcpDuplicate(err) {

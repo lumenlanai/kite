@@ -7,9 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/gin-gonic/gin"
-	"github.com/lumenlanai/kite/internal/relay/addon"
-	"github.com/lumenlanai/kite/wire"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +14,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/wire"
 )
 
 func extractManifest(t *testing.T) (*addon.Manifest, addon.AppFileHandler) {
@@ -33,7 +34,7 @@ func mustNoErr(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
-func mustJSON(t *testing.T, v any) json.RawMessage {
+func handoffJSON(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -279,16 +280,16 @@ func parseResult(t *testing.T, raw json.RawMessage) resultEnvelope {
 func TestAddonExtractResultBudgetAndRedaction(t *testing.T) {
 	summary := json.RawMessage(`{"content":[{"type":"text","text":"summary"},{"type":"text","text":"display"}],"structuredContent":{"content":"真实正文 sk-proj-` + strings.Repeat("a1", 12) + `","format":"text","nextOffset":7,"extra":"sk-proj-` + strings.Repeat("b2", 12) + `"}}`)
 	out := parseResult(t, boundAddonExtractResult(summary, false, addonExtractResultMaxBytes, 0))
-	if !strings.HasPrefix(out.Structured.Content, "真实正文 [REDACTED") || *out.Structured.NextOffset != 7 || strings.Contains(string(mustJSON(t, out)), "sk-proj") {
+	if !strings.HasPrefix(out.Structured.Content, "真实正文 [REDACTED") || *out.Structured.NextOffset != 7 || strings.Contains(string(handoffJSON(t, out)), "sk-proj") {
 		t.Fatalf("summary/redaction: %+v", out)
 	}
 	page := func(content string) json.RawMessage {
-		return mustJSON(t, map[string]any{"content": []any{map[string]any{"type": "text", "text": "source"}, map[string]any{"type": "text", "text": "summary"}},
+		return handoffJSON(t, map[string]any{"content": []any{map[string]any{"type": "text", "text": "source"}, map[string]any{"type": "text", "text": "summary"}},
 			"structuredContent": map[string]any{"content": content, "format": "text"}})
 	}
 	body := strings.Repeat("甲乙丙丁", 5000)
 	first := parseResult(t, boundAddonExtractResult(page(body), false, addonExtractResultMaxBytes, 0))
-	if len(mustJSON(t, first)) > addonExtractResultMaxBytes || first.Structured.NextOffset == nil || !first.Structured.Truncated || first.Meta["kite/truncated"] != true {
+	if len(handoffJSON(t, first)) > addonExtractResultMaxBytes || first.Structured.NextOffset == nil || !first.Structured.Truncated || first.Meta["kite/truncated"] != true {
 		t.Fatalf("first truncated page: %+v", first)
 	}
 	cut := int(*first.Structured.NextOffset)
@@ -302,7 +303,7 @@ func TestAddonExtractResultBudgetAndRedaction(t *testing.T) {
 	if len(secretOut) > 4096 || bytes.Contains(secretOut, []byte("sk-proj")) || ps.Structured.NextOffset == nil || *ps.Structured.NextOffset <= 10 || !strings.Contains(ps.Structured.Content, "[REDACTED") {
 		t.Fatalf("secret budget/redaction: len=%d %+v", len(secretOut), ps)
 	}
-	huge := mustJSON(t, map[string]any{"content": []any{map[string]any{"type": "text", "text": "see body"}}, "structuredContent": map[string]any{"content": "body", "format": "text", "extra": strings.Repeat("x", 60000)}})
+	huge := handoffJSON(t, map[string]any{"content": []any{map[string]any{"type": "text", "text": "see body"}}, "structuredContent": map[string]any{"content": "body", "format": "text", "extra": strings.Repeat("x", 60000)}})
 	trimmed := boundAddonExtractResult(huge, false, addonExtractResultMaxBytes, 0)
 	if len(trimmed) > addonExtractResultMaxBytes || bytes.Contains(trimmed, []byte(`"extra"`)) || bytes.Contains(trimmed, []byte("kite/truncated")) {
 		t.Fatalf("huge extra field leaked: %s", trimmed)

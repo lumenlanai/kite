@@ -11,7 +11,7 @@ import PopupMenu from '../PopupMenu.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import PluginTile from './PluginTile.vue'
 import { pluginMenu, pluginTodo } from './pluginMenu'
-import { pluginStatus, pname, pt } from './pluginText'
+import { pluginStatus, pname, pt, waitingForMachine } from './pluginText'
 
 const props = defineProps<{ plugin: PluginView; desc?: string; info?: string; /** 正在找它用的那一把密钥。 */ keyBusy?: boolean }>()
 const emit = defineEmits<{ act: [act: PluginAct] }>()
@@ -24,6 +24,7 @@ function openApp() { if (p.value.app) { ui.close(); void router.push(p.value.app
 const mark = computed(() => {
   const x = p.value
   if (x.state === 'installing' && pluginStatus(x).cls === 'warn') return { text: pt('plugins.state.needsYou'), check: false, tone: 'warn' }
+  if (waitingForMachine(x)) return { text: pt('plugins.state.waitingMachine'), check: false, tone: 'off' }
   if (x.state === 'installing') return { text: pt('plugins.state.installing'), check: false, tone: 'az' }
   if (x.state === 'disabled') return { text: pt('plugins.state.disabled'), check: false, tone: 'off' }
   if (x.state === 'failed') return { text: pt('plugins.state.failed'), check: false, tone: 'bad' }
