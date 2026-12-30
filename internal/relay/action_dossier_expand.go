@@ -33,7 +33,7 @@ func (a *App) requestDossierExpansion(ctx context.Context, c agentCredential, ra
 	if err != nil {
 		return nil, err
 	}
-	if callerSessionOf(c) != t.MainSessionID || t.MainSessionID == "" {
+	if !(c.App != nil && t.Owner == c.Owner) && (callerSessionOf(c) != t.MainSessionID || t.MainSessionID == "") {
 		return nil, errNotActionHost
 	}
 	card, usage, err := a.createDossierExpandCard(ctx, t, c.ID, in.Reason, nil)

@@ -41,29 +41,116 @@ var appChoiceStates = map[string]string{"allow": wire.PluginPermissionAllowed, "
 
 // appPermission is one thing an application can ask to see. Its name and
 // description are the core's own, under "app.permission.<id>" in the catalog.
+// tools lists every core tool the permission opens; writes names the subset
+// that changes state and the confirmation class each one takes. A write tool
+// not registered in appWriteTable is refused, and a tool that changes a plugin,
+// a permission or a grant never appears in the table at all.
 type appPermission struct {
-	id    string
-	tools []string
+	id     string
+	tools  []string
+	writes map[string]appWriteClass
 }
 
 // appPermissionTable is every core tool an application can ask to use. Nothing
-// that changes a plugin, a permission or a grant may ever be in it, and only the
-// operations permissions reach anything that changes something: besides these,
-// the tools of connected operations plugins (addOpsUses).
+// that changes a plugin, a permission or a grant may ever be in it. Write tools
+// under the manage permissions must be registered in appWriteTable; the tools
+// of connected operations plugins are reached through addOpsUses and their own
+// confirmation rules.
 var appPermissionTable = []appPermission{
 	{id: "conversations", tools: []string{sessiontools.GetLinkedWork, sessiontools.ReadConversation}},
-	{id: "action_files", tools: []string{sessiontools.ListActionFiles}},
 	{id: "action_insights", tools: []string{sessiontools.ListActionInsights, sessiontools.FindAction, sessiontools.GetActionRetroFacts,
 		sessiontools.GetUsageReport, sessiontools.ReadActionDoc, sessiontools.ListActionFiles, sessiontools.ListActionLog}},
+	{id: "action_files", tools: []string{sessiontools.ListActionFiles}},
 	{id: "ops_view", tools: []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources,
 		sessiontools.ListOpsTools, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsCredentials,
 		sessiontools.ListPluginCards, sessiontools.ListPlugins, "kite_list_servers", "kite_get_server"}},
 	{id: "ops_act", tools: []string{sessiontools.TestOpsConnection}},
 	// Reading other applications' runs; there is nothing to read yet.
 	{id: "flow_runs"},
+	{id: "debug_manage", tools: []string{
+		"kite_list_debug_pages", "kite_list_listening_ports", "kite_check_debug_page", "kite_list_machines",
+		"kite_renew_debug_page", "kite_close_debug_page", "kite_dismiss_debug_request",
+	}, writes: map[string]appWriteClass{
+		"kite_renew_debug_page":      appWriteDirect,
+		"kite_close_debug_page":      appWriteDirect,
+		"kite_dismiss_debug_request": appWriteDirect,
+	}},
+	{id: "container_manage", tools: []string{
+		"kite_list_containers", "kite_get_container", "kite_list_machines",
+		"kite_rename_container", "kite_export_container", "kite_restore_container",
+		"kite_create_container", "kite_start_container", "kite_stop_container", "kite_restart_container", "kite_remove_container",
+	}, writes: map[string]appWriteClass{
+		"kite_rename_container":  appWriteDirect,
+		"kite_export_container":  appWriteDirect,
+		"kite_restore_container": appWriteDirect,
+		"kite_create_container":  appWriteCard,
+		"kite_start_container":   appWriteCard,
+		"kite_stop_container":    appWriteCard,
+		"kite_restart_container": appWriteCard,
+		"kite_remove_container":  appWriteCard,
+	}},
+	{id: "dispatch_policy_manage", tools: []string{sessiontools.GetDispatchPolicy, sessiontools.UpdateDispatchPolicy},
+		writes: map[string]appWriteClass{sessiontools.UpdateDispatchPolicy: appWriteDirect}},
+	{id: "rules_manage", tools: []string{sessiontools.ListRules, sessiontools.FindAction, sessiontools.WriteRule,
+		sessiontools.UpdateRule, sessiontools.MergeRules, sessiontools.RetireRule, sessiontools.RestoreRule},
+		writes: map[string]appWriteClass{
+			sessiontools.WriteRule:   appWriteDirect,
+			sessiontools.UpdateRule:  appWriteDirect,
+			sessiontools.MergeRules:  appWriteDirect,
+			sessiontools.RetireRule:  appWriteDirect,
+			sessiontools.RestoreRule: appWriteDirect,
+		}},
+	{id: "action_manage", tools: []string{
+		sessiontools.FindAction, sessiontools.GetActionDigest, sessiontools.ListActionTodos,
+		sessiontools.ListActionDependencies, sessiontools.ListActionProjects, sessiontools.ListActionOptions,
+		sessiontools.GetActionDefaults, sessiontools.GetDecision, sessiontools.ListDecisions, "kite_list_machines",
+		sessiontools.CreateActionDraft, sessiontools.RenameAction, sessiontools.SetActionTodoState,
+		sessiontools.ReplyActionTodo, sessiontools.AddActionDependency, sessiontools.RemoveActionDependency,
+		sessiontools.LaunchAction, sessiontools.ResumeAction, sessiontools.EndAction,
+		sessiontools.UpdateActionDossier, sessiontools.SetActionConcurrency, sessiontools.SetActionDefaults,
+		sessiontools.ProposeActionCriteriaChange, sessiontools.RequestActionCriterionDrop, sessiontools.RequestActionForceEnd,
+	}, writes: map[string]appWriteClass{
+		sessiontools.CreateActionDraft:           appWriteDirect,
+		sessiontools.RenameAction:                appWriteDirect,
+		sessiontools.SetActionTodoState:          appWriteDirect,
+		sessiontools.ReplyActionTodo:             appWriteDirect,
+		sessiontools.AddActionDependency:         appWriteDirect,
+		sessiontools.RemoveActionDependency:      appWriteDirect,
+		sessiontools.LaunchAction:                appWriteOwnCard,
+		sessiontools.ResumeAction:                appWriteOwnCard,
+		sessiontools.EndAction:                   appWriteOwnCard,
+		sessiontools.UpdateActionDossier:         appWriteOwnCard,
+		sessiontools.SetActionConcurrency:        appWriteOwnCard,
+		sessiontools.SetActionDefaults:           appWriteOwnCard,
+		sessiontools.ProposeActionCriteriaChange: appWriteOwnAsk,
+		sessiontools.RequestActionCriterionDrop:  appWriteOwnAsk,
+		sessiontools.RequestActionForceEnd:       appWriteOwnAsk,
+	}},
+	{id: "action_files_manage", tools: []string{
+		sessiontools.ListActionFiles, sessiontools.ReadActionDoc, "kite_list_storage_trash",
+		"kite_get_storage_cleanup", "kite_list_action_doc_versions",
+		"kite_restore_storage_items", sessiontools.PutActionDoc,
+		"kite_preview_storage_cleanup", sessiontools.RequestDossierExpansion,
+	}, writes: map[string]appWriteClass{
+		"kite_restore_storage_items":         appWriteDirect,
+		sessiontools.PutActionDoc:            appWriteOwnCard,
+		"kite_preview_storage_cleanup":       appWriteOwnAsk,
+		sessiontools.RequestDossierExpansion: appWriteOwnAsk,
+	}},
 }
 
 func appOpsPermission(id string) bool { return id == "ops_view" || id == "ops_act" }
+
+// appManagePermission reports whether a permission is one of the six manage
+// permissions whose calls go through the application bridge's write table or
+// the app-credential core tool dispatch.
+func appManagePermission(id string) bool {
+	switch id {
+	case "debug_manage", "container_manage", "dispatch_policy_manage", "rules_manage", "action_manage", "action_files_manage":
+		return true
+	}
+	return false
+}
 
 // AuditAppWrite records every application write call, including cards and
 // denials. Detail carries install, permission and class, never arguments.
@@ -187,6 +274,35 @@ func appToolPermissions(tool string) []string {
 		}
 	}
 	return out
+}
+
+// appToolWriteClassOf returns how a tool would be confirmed. A registered
+// table entry wins; the static permission table keeps the class available for
+// denials and for a write tool a route forgot to register (which is refused).
+func appToolWriteClassOf(tool string) (appWriteClass, bool) {
+	if entry, ok := appWriteTable[tool]; ok && entry.class != "" {
+		return entry.class, true
+	}
+	for _, permission := range appPermissionTable {
+		if class, ok := permission.writes[tool]; ok {
+			return class, true
+		}
+	}
+	return "", false
+}
+
+func appToolIsWrite(tool string) bool {
+	_, ok := appToolWriteClassOf(tool)
+	return ok
+}
+
+func appToolHasManagePermission(tool string) bool {
+	for _, permission := range appToolPermissions(tool) {
+		if appManagePermission(permission) {
+			return true
+		}
+	}
+	return false
 }
 
 type appGrant struct {

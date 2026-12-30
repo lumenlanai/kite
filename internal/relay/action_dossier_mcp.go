@@ -105,6 +105,10 @@ func (a *App) resolveDossierTask(ctx context.Context, owner string, tg dossierTa
 // dossierActorOf 把调用身份落成档案写入身份：会话里的智能体按会话，远程凭据按凭据（机器范围随凭据）。
 // Confirmed 永远是 false；确认路径由 dossierConfirm 在验过票之后单独置位。
 func (a *App) dossierActorOf(c agentCredential) dossierActor {
+	if c.App != nil {
+		// The application bridge acts as the owner: no machine narrowing.
+		return dossierActor{Kind: dossierActorCredential, ID: c.ID}
+	}
 	if c.ClientID != "" {
 		return dossierActor{Kind: dossierActorApp, ID: c.ClientID}
 	}
@@ -896,8 +900,7 @@ func (a *App) executeDossierChangeApproval(ctx context.Context, d AgentDecision,
 	if err != nil {
 		return approvalFailure(err)
 	}
-	initiator := ap.Payload.Initiator
-	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines}
+	caller := approvalCaller(d, ap)
 	actor := a.dossierActorOf(caller)
 	actor.Confirmed = true
 	task, err := a.loadCodenameTask(ctx, d.Owner, frozen.TaskID)
@@ -1088,8 +1091,7 @@ func (a *App) executeActionStartApproval(ctx context.Context, d AgentDecision, a
 		t.LaunchRev != frozen.LaunchRev || defaults.Revision != frozen.Defaults.Revision {
 		return approvalFailure(errors.New("preview_stale")), true
 	}
-	initiator := ap.Payload.Initiator
-	actor := a.dossierActorOf(agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines})
+	actor := a.dossierActorOf(approvalCaller(d, ap))
 	actor.Confirmed = true
 	ctx = context.WithValue(withDispatchResolved(ctx), approvalDefaultsKey{}, frozen.Defaults)
 	params := frozen.Params
@@ -1233,8 +1235,7 @@ func (a *App) executeActionAdoptApproval(ctx context.Context, d AgentDecision, a
 	if err != nil {
 		return approvalFailure(err)
 	}
-	initiator := ap.Payload.Initiator
-	actor := a.dossierActorOf(agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines})
+	actor := a.dossierActorOf(approvalCaller(d, ap))
 	actor.Confirmed = true
 	current, err := a.previewAdoptMembers(ctx, d.Owner, actor, frozen.TaskID, frozen.Items)
 	if err != nil || adoptSnapshotOf(current.Items) != frozen.Snapshot ||

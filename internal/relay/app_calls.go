@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"path"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -440,15 +442,350 @@ func (a *App) auditAppUndeclared(actor string, app *appIdentity, name, view stri
 	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "app.call_undeclared", Actor: actor, Target: app.installID, Result: "denied", Detail: string(detail)})
 }
 
-// appCallPermission picks which permission a call is judged by. It refuses
-// nothing: the caller's permission check runs after the arguments are checked.
-// A tool opened by one permission needs no lookup. A tool opened by several
-// (kite_list_action_files) is arbitrated from the manifest and the live grants,
-// preferring action_insights; with only action_files allowed it stays on the
-// linked-work path.
-func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, permissions []string) (string, error) {
-	if len(permissions) == 1 {
-		return permissions[0], nil
+// errAppMustAsk is returned by an own_card tool to the application write bridge
+// when it judged it needs no own card. Nothing has been written yet; the bridge
+// turns the call into an application app_action card instead.
+var errAppMustAsk = errors.New("app_must_ask")
+
+func appIsThirdParty(source wire.PluginSource) bool {
+	return source != "official" && source != "builtin"
+}
+
+// appWriteKey names one application write idempotently. The install ID is part
+// of it, so two applications sharing the user's identity never share a card.
+func appWriteKey(installID, requestKey string) string {
+	if strings.TrimSpace(requestKey) == "" {
+		return ""
+	}
+	return digest.JSON([]string{installID, requestKey})
+}
+
+func appWriteMap(raw json.RawMessage) map[string]json.RawMessage {
+	if len(raw) == 0 {
+		return map[string]json.RawMessage{}
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil
+	}
+	return fields
+}
+
+// appWriteWithKey overrides an idempotencyKey the application put in its own
+// arguments. It does not add the field to tools whose schema does not take it.
+func appWriteWithKey(raw json.RawMessage, key string) json.RawMessage {
+	if strings.TrimSpace(key) == "" {
+		return raw
+	}
+	fields := appWriteMap(raw)
+	if fields == nil {
+		return raw
+	}
+	if _, ok := fields["idempotencyKey"]; !ok {
+		return raw
+	}
+	encoded, _ := json.Marshal(key)
+	fields["idempotencyKey"] = encoded
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// appWriteArgsWithKey returns args with idempotencyKey set to key. Route bridges
+// call it before handing arguments to a tool that takes an idempotency key.
+func appWriteArgsWithKey(raw json.RawMessage, key string) json.RawMessage {
+	if strings.TrimSpace(key) == "" {
+		return raw
+	}
+	fields := appWriteMap(raw)
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	encoded, _ := json.Marshal(key)
+	fields["idempotencyKey"] = encoded
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// appAuditDetail appends the application bridge marker to a business audit
+// detail while the caller runs inside an application write context. Route
+// bridges use it so the original audit entry names the install.
+func appAuditDetail(ctx context.Context, detail string) string {
+	cred, ok := ctx.Value(sessionToolAgentKey{}).(agentCredential)
+	if !ok || cred.App == nil || cred.App.InstallID == "" {
+		return detail
+	}
+	return appAuditDetailForInstall(detail, cred.App.InstallID)
+}
+
+func appAuditDetailForInstall(detail, installID string) string {
+	if strings.TrimSpace(installID) == "" {
+		return detail
+	}
+	suffix := "via=app install=" + installID
+	if strings.TrimSpace(detail) == "" {
+		return suffix
+	}
+	return detail + " " + suffix
+}
+
+func (w appWriteCall) auditDetail(detail string) string {
+	if w.app == nil || w.app.installID == "" {
+		return detail
+	}
+	return appAuditDetailForInstall(detail, w.app.installID)
+}
+
+// appWriteTakesKey names the write tools whose handlers read an idempotencyKey
+// from their arguments (directly, or via consentToolInput which strips it). For
+// them the bridge puts its own key into the arguments and overrides whatever
+// the application sent; tools whose schema takes no such field keep their args.
+var appWriteTakesKey = map[string]bool{
+	sessiontools.WriteRule:                   true,
+	sessiontools.UpdateRule:                  true,
+	sessiontools.MergeRules:                  true,
+	sessiontools.RetireRule:                  true,
+	sessiontools.RestoreRule:                 true,
+	"kite_create_container":                  true,
+	"kite_restore_storage_items":             true,
+	sessiontools.PutActionDoc:                true,
+	sessiontools.LaunchAction:                true,
+	sessiontools.ResumeAction:                true,
+	sessiontools.EndAction:                   true,
+	sessiontools.UpdateActionDossier:         true,
+	sessiontools.SetActionConcurrency:        true,
+	sessiontools.SetActionDefaults:           true,
+	sessiontools.SetActionTodoState:          true,
+	sessiontools.ReplyActionTodo:             true,
+	sessiontools.ProposeActionCriteriaChange: true,
+}
+
+func (a *App) appBridgeTitle(ctx context.Context, actor string, app *appIdentity) string {
+	title := a.appDisplayName(ctx, app.installID, a.accountAgentLocale(actor))
+	if title == "" {
+		title = app.name
+	}
+	return title
+}
+
+// appBridgeCredential builds the application's own agent identity: the owner's
+// data, with App set and ClientID empty (external OAuth applications keep their
+// dossierActorApp rules unchanged).
+func (a *App) appBridgeCredential(ctx context.Context, actor string, app *appIdentity, permission, title string, thirdParty, askFirst bool) agentCredential {
+	_ = ctx
+	return agentCredential{
+		ID: "user:" + actor, Owner: actor, Scopes: agentScopes,
+		App: &ext.AppBridge{InstallID: app.installID, Permission: permission, Title: title, ThirdParty: thirdParty, AskFirst: askFirst},
+	}
+}
+
+func (a *App) appWriteCaller(ctx context.Context, actor string, app *appIdentity, permission, title string, thirdParty, askFirst bool) (agentCredential, context.Context) {
+	cred := a.appBridgeCredential(ctx, actor, app, permission, title, thirdParty, askFirst)
+	return cred, withSessionToolAgent(ctx, cred)
+}
+
+func appOwnCardDecisionID(result any) (string, bool) {
+	if result == nil {
+		return "", false
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return "", false
+	}
+	var v struct {
+		Status      string   `json:"status"`
+		DecisionID  string   `json:"decisionId"`
+		DecisionIDs []string `json:"decisionIds"`
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Status != "user_decision_required" {
+		return "", false
+	}
+	id := v.DecisionID
+	if id == "" && len(v.DecisionIDs) > 0 {
+		id = v.DecisionIDs[0]
+	}
+	return id, id != ""
+}
+
+func appResultHasDecisionID(result any) bool {
+	if result == nil {
+		return false
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return false
+	}
+	var v struct {
+		DecisionID  string   `json:"decisionId"`
+		DecisionIDs []string `json:"decisionIds"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	return v.DecisionID != "" || len(v.DecisionIDs) > 0
+}
+
+func appNeedsConfirmationReply(id string) wire.AppCallReply {
+	return wire.AppCallReply{
+		Status: "needs_confirmation", CallID: id,
+		Decision: &wire.OpsNeedsConfirmation{Status: "needs_confirmation", CallID: id, DecisionIDs: []string{id}},
+	}
+}
+
+func appActionSubjectText(variant, subject string) string {
+	subject = strings.TrimSpace(subject)
+	switch {
+	case strings.HasPrefix(variant, "container_"):
+		if subject != "" {
+			return "云电脑「" + subject + "」"
+		}
+		return "一台云电脑"
+	case strings.HasPrefix(variant, "debug_"):
+		if subject != "" {
+			return "调试页「" + subject + "」"
+		}
+		return "一个调试页"
+	case variant == appActionDispatchPolicy || strings.HasPrefix(variant, "rule_"):
+		return ""
+	default:
+		if subject != "" {
+			return "会话「" + subject + "」"
+		}
+		return "这个会话"
+	}
+}
+
+func appActionQuestion(face appCardFace) string {
+	return approvalAsk(approvalAppAction, face.Variant, agenttext.P{"subject": appActionSubjectText(face.Variant, face.Subject)})
+}
+
+func (a *App) auditAppWrite(actor string, app *appIdentity, tool, permission string, class appWriteClass, result string) {
+	if a.audit == nil || app == nil {
+		return
+	}
+	detail, _ := json.Marshal(map[string]string{
+		"appInstallId": app.installID, "app": app.name, "permission": permission, "class": string(class),
+	})
+	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: AuditAppWrite, Actor: actor, Target: tool, Result: result, Detail: string(detail)})
+}
+
+func (a *App) auditApprovalAppWrite(ap actionApproval, outcome actionApprovalOutcome) {
+	app := ap.Payload.App
+	if app == nil {
+		return
+	}
+	result := ""
+	switch outcome.Status {
+	case "applied", "started":
+		result = "ok"
+	case "unknown":
+		result = "unknown"
+	case "failed", "declined", "withdrawn", "expired":
+		result = "denied"
+	default:
+		return
+	}
+	class := appWriteClass("")
+	if entry, ok := appWriteTable[app.Tool]; ok {
+		class = entry.class
+	} else if known, ok := appToolWriteClassOf(app.Tool); ok {
+		class = known
+	}
+	thirdParty := app.ThirdParty
+	source := wire.PluginSource("official")
+	if thirdParty {
+		source = "third_party"
+	}
+	a.auditAppWrite(ap.Owner, &appIdentity{installID: app.InstallID, name: app.Title, source: source}, app.Tool, app.Permission, class, result)
+}
+
+// appCallErrorCode maps an error returned by a core tool to the stable code an
+// application receives. Known error types first, then the stable-code shape.
+func appCallErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if code, _, _ := appErrorCode(err); code != "" && code != "mcp_upstream_error" {
+		return code
+	}
+	var he hintedError
+	if errors.As(err, &he) && he.code != "" {
+		return he.code
+	}
+	var rule *ruleError
+	if errors.As(err, &rule) && rule.code != "" {
+		return rule.code
+	}
+	var storage *storageFileError
+	if errors.As(err, &storage) && storage.Code != "" {
+		return storage.Code
+	}
+	var failure mcpError
+	if errors.As(err, &failure) && failure.code != "" {
+		return failure.code
+	}
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) && addonErr.Code != "" {
+		return addonErr.Code
+	}
+	if msg := err.Error(); stableCodeShape.MatchString(msg) {
+		return msg
+	}
+	return "mcp_upstream_error"
+}
+
+func appFailureReply(err error) wire.AppCallReply {
+	if err == nil {
+		err = errors.New("mcp_tool_failed")
+	}
+	code := appCallErrorCode(err)
+	_, field, reason := appErrorCode(err)
+	result := appFailureResult(err)
+	if len(result) == 0 {
+		detail := gin.H{"code": code}
+		if field != "" {
+			detail["field"] = field
+		}
+		if reason != "" {
+			detail["reason"] = reason
+		}
+		if raw := toolArgumentDetail(err); len(raw) > 0 {
+			detail["detail"] = json.RawMessage(raw)
+		}
+		result, _ = json.Marshal(gin.H{
+			"isError": true, "content": []gin.H{{"type": "text", "text": code}}, "structuredContent": detail,
+		})
+	}
+	return wire.AppCallReply{Status: "failed", Code: code, Result: result, Detail: appErrorDetail(err)}
+}
+
+func appToolDoneReply(result any) wire.AppCallReply {
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return appFailureReply(err)
+	}
+	reply, _ := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": string(encoded)}}})
+	return wire.AppCallReply{Status: "done", Result: reply}
+}
+
+// appCallPermission picks which permission a call is judged by. It returns the
+// first permission the application declared for this tool whose live grant is
+// allowed; when none is allowed it returns the first declared one so the
+// permission check reports app_permission_required. A tool the application
+// never declared is refused as undeclared and audited.
+func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdentity, tool string) (string, error) {
+	if app == nil {
+		return "", addonProblem{Code: wire.AppErrToolUndeclared}
+	}
+	permissions := appToolPermissions(tool)
+	if len(permissions) == 0 {
+		a.auditAppUndeclared(actor, app, tool, app.view)
+		return "", addonProblem{Code: wire.AppErrToolUndeclared}
 	}
 	install, err := a.addons.getInstall(ctx, app.installID)
 	if err != nil {
@@ -463,38 +800,30 @@ func (a *App) appCallPermission(ctx context.Context, actor string, app *appIdent
 		return !slices.Contains(asked, permission)
 	})
 	if len(declared) == 0 {
-		return permissions[0], nil
+		a.auditAppUndeclared(actor, app, tool, app.view)
+		return "", addonProblem{Code: wire.AppErrToolUndeclared}
 	}
-	for _, preferred := range []string{"action_insights", "action_files"} {
-		if !slices.Contains(declared, preferred) {
-			continue
-		}
-		allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, preferred)
+	for _, permission := range declared {
+		allowed, err := a.appPermissionAllowed(ctx, actor, app.installID, permission)
 		if err != nil {
 			return "", err
 		}
 		if allowed {
-			return preferred, nil
+			return permission, nil
 		}
 	}
-	// Nothing is allowed yet: ask for the first declared one, in table order.
 	return declared[0], nil
 }
 
-func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
+func (a *App) callAppBoundTool(ctx context.Context, actor string, app *appIdentity, permission, name string, raw json.RawMessage) (any, error) {
 	who := mcpCaller{member: actor, attended: true, via: "app", app: app, en: a.accountAgentLocale(actor) == agenttext.EN}
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
-	if permissions := appToolPermissions(name); len(permissions) > 0 && app != nil {
-		permission, err := a.appCallPermission(ctx, actor, app, permissions)
-		if err != nil {
-			return nil, err
-		}
-		if !appOpsPermission(permission) {
-			return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
-		}
-		// Allowed, it is the same call anyone else makes.
+	if permission != "" && !appOpsPermission(permission) {
+		return a.callAppPermissionTool(ctx, actor, app, name, permission, raw)
+	}
+	if permission != "" {
 		if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
 			return nil, err
 		}
@@ -530,17 +859,202 @@ func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, na
 	}
 }
 
-func (a *App) runAppCoreCall(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (json.RawMessage, string, error) {
-	result, err := a.callToolAs(ctx, actor, app, name, raw)
-	if err != nil {
-		return nil, mcpFailureCode(err), err
+func (a *App) callToolAs(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage) (any, error) {
+	if permissions := appToolPermissions(name); len(permissions) > 0 && app != nil {
+		permission, err := a.appCallPermission(ctx, actor, app, name)
+		if err != nil {
+			return nil, err
+		}
+		if appManagePermission(permission) {
+			if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
+				return nil, err
+			}
+			return a.callAppUserRead(ctx, actor, app, permission, name, raw)
+		}
+		return a.callAppBoundTool(ctx, actor, app, permission, name, raw)
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return nil, "mcp_upstream_error", err
+	return a.callAppBoundTool(ctx, actor, app, "", name, raw)
+}
+
+func (a *App) callAppUserRead(ctx context.Context, actor string, app *appIdentity, permission, name string, raw json.RawMessage) (any, error) {
+	title := a.appBridgeTitle(ctx, actor, app)
+	cred, ctx := a.appWriteCaller(ctx, actor, app, permission, title, appIsThirdParty(app.source), false)
+	return a.agentToolCall(ctx, cred, name, raw)
+}
+
+func (a *App) callAppWriteRun(ctx context.Context, actor string, app *appIdentity, permission, title string, thirdParty bool, entry appWrite, call appWriteCall, askFirst bool) (any, error) {
+	if entry.run == nil {
+		return nil, addonProblem{Code: wire.AppErrToolUndeclared}
 	}
-	reply, _ := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": string(encoded)}}})
-	return reply, "", nil
+	_, ctx = a.appWriteCaller(ctx, actor, app, permission, title, thirdParty, askFirst)
+	return entry.run(a, ctx, call)
+}
+
+func (a *App) appActionCardReply(ctx context.Context, actor string, app *appIdentity, permission, title string, thirdParty bool, entry appWrite, call appWriteCall, class appWriteClass) wire.AppCallReply {
+	if entry.card == nil {
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(errors.New("request_unavailable"))
+	}
+	cred, cardCtx := a.appWriteCaller(ctx, actor, app, permission, title, thirdParty, false)
+	face, err := entry.card(a, cardCtx, call)
+	if err != nil {
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(err)
+	}
+	fingerprint := digest.JSON([]string{call.tool, string(call.args)})
+	id := approvalDecisionID(actor, cred.ID, approvalAppAction+":"+call.key)
+	if existing, found, err := a.actionGrants.getApproval(ctx, id); err != nil {
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(errors.New("request_unavailable"))
+	} else if found {
+		if existing.Owner != actor || existing.Kind != approvalAppAction || existing.Payload.Fingerprint != fingerprint ||
+			existing.Payload.App == nil || existing.Payload.App.InstallID != app.installID || existing.Payload.App.Tool != call.tool {
+			a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+			return appFailureReply(errors.New("idempotency_key_reused"))
+		}
+		d, ok, derr := a.decisions.GetDecision(ctx, actor, id)
+		if derr != nil || !ok {
+			return appFailureReply(errors.New("request_unavailable"))
+		}
+		return a.appApprovalReply(d, existing)
+	}
+	ap := actionApproval{Kind: approvalAppAction, Payload: actionApprovalPayload{
+		Kind: approvalAppAction, Subject: face.Subject, Variant: face.Variant, Facts: face.Facts, Irreversible: face.Irreversible,
+	}}
+	input := consentInput{Key: call.key, Tool: call.tool, Fingerprint: fingerprint, Raw: call.args}
+	frozen := frozenAppAction{Tool: call.tool, Args: call.args, Key: call.key}
+	if _, err := a.createConsent(ctx, cred, id, input, ap, frozen, nil, appActionQuestion(face), ""); err != nil {
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(err)
+	}
+	d, found, err := a.decisions.GetDecision(ctx, actor, id)
+	if err != nil || !found {
+		return appFailureReply(errors.New("request_unavailable"))
+	}
+	got, ok := a.approvalOf(id)
+	if !ok {
+		return appFailureReply(errors.New("request_unavailable"))
+	}
+	if d.Status != decisionPending {
+		return a.appApprovalReply(d, got)
+	}
+	a.auditAppWrite(actor, app, call.tool, permission, class, "pending")
+	return appNeedsConfirmationReply(id)
+}
+
+func (a *App) runAppWrite(ctx context.Context, actor string, app *appIdentity, permission string, class appWriteClass, entry appWrite, call appWriteCall) wire.AppCallReply {
+	if entry.class != "" {
+		class = entry.class
+	}
+	if appWriteTakesKey[call.tool] {
+		call.args = appWriteArgsWithKey(call.args, call.key)
+	} else {
+		call.args = appWriteWithKey(call.args, call.key)
+	}
+	thirdParty := appIsThirdParty(app.source)
+	title := a.appBridgeTitle(ctx, actor, app)
+	switch class {
+	case appWriteDirect:
+		if !thirdParty {
+			result, err := a.callAppWriteRun(ctx, actor, app, permission, title, thirdParty, entry, call, false)
+			if err != nil {
+				a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+				return appFailureReply(err)
+			}
+			a.auditAppWrite(actor, app, call.tool, permission, class, "ok")
+			return appToolDoneReply(result)
+		}
+		return a.appActionCardReply(ctx, actor, app, permission, title, thirdParty, entry, call, class)
+	case appWriteCard:
+		return a.appActionCardReply(ctx, actor, app, permission, title, thirdParty, entry, call, class)
+	case appWriteOwnCard:
+		result, err := a.callAppWriteRun(ctx, actor, app, permission, title, thirdParty, entry, call, thirdParty)
+		if errors.Is(err, errAppMustAsk) && thirdParty {
+			return a.appActionCardReply(ctx, actor, app, permission, title, thirdParty, entry, call, class)
+		}
+		if err != nil {
+			a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+			return appFailureReply(err)
+		}
+		if id, ok := appOwnCardDecisionID(result); ok {
+			a.auditAppWrite(actor, app, call.tool, permission, class, "pending")
+			return appNeedsConfirmationReply(id)
+		}
+		a.auditAppWrite(actor, app, call.tool, permission, class, "ok")
+		return appToolDoneReply(result)
+	case appWriteOwnAsk:
+		result, err := a.callAppWriteRun(ctx, actor, app, permission, title, thirdParty, entry, call, false)
+		if err != nil {
+			a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+			return appFailureReply(err)
+		}
+		auditResult := "ok"
+		if appResultHasDecisionID(result) {
+			auditResult = "pending"
+		}
+		a.auditAppWrite(actor, app, call.tool, permission, class, auditResult)
+		return appToolDoneReply(result)
+	default:
+		a.auditAppWrite(actor, app, call.tool, permission, class, "denied")
+		return appFailureReply(addonProblem{Code: wire.AppErrToolUndeclared})
+	}
+}
+
+func (a *App) runAppCoreCall(ctx context.Context, actor string, app *appIdentity, name string, raw json.RawMessage, key string) wire.AppCallReply {
+	if app == nil {
+		return appFailureReply(mcpFailure("mcp_tool_unknown", ""))
+	}
+	permissions := appToolPermissions(name)
+	if len(permissions) == 0 {
+		result, err := a.callAppBoundTool(ctx, actor, app, "", name, raw)
+		if err != nil {
+			return appFailureReply(err)
+		}
+		return appToolDoneReply(result)
+	}
+	permission, err := a.appCallPermission(ctx, actor, app, name)
+	if err != nil {
+		if class, write := appToolWriteClassOf(name); write {
+			a.auditAppWrite(actor, app, name, permissions[0], class, "denied")
+		}
+		return appFailureReply(err)
+	}
+	class, isWrite := appToolWriteClassOf(name)
+	if isWrite {
+		if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
+			a.auditAppWrite(actor, app, name, permission, class, "denied")
+			return appFailureReply(err)
+		}
+		if a.isDemoActor(actor) {
+			a.auditAppWrite(actor, app, name, permission, class, "denied")
+			return appFailureReply(addonProblem{Code: wire.AppErrNotAllowed})
+		}
+		if strings.TrimSpace(key) == "" {
+			a.auditAppWrite(actor, app, name, permission, class, "denied")
+			return appFailureReply(mcpFailure("mcp_input_invalid", "idempotencyKey"))
+		}
+		entry, ok := appWriteTable[name]
+		if !ok || entry.run == nil {
+			a.auditAppWrite(actor, app, name, permission, class, "denied")
+			return appFailureReply(addonProblem{Code: wire.AppErrToolUndeclared})
+		}
+		return a.runAppWrite(ctx, actor, app, permission, class, entry, appWriteCall{actor: actor, app: app, tool: name, args: raw, key: key})
+	}
+	if appManagePermission(permission) {
+		if err := a.checkAppPermission(ctx, actor, app, name, permission); err != nil {
+			return appFailureReply(err)
+		}
+		result, err := a.callAppUserRead(ctx, actor, app, permission, name, raw)
+		if err != nil {
+			return appFailureReply(err)
+		}
+		return appToolDoneReply(result)
+	}
+	result, err := a.callAppBoundTool(ctx, actor, app, permission, name, raw)
+	if err != nil {
+		return appFailureReply(err)
+	}
+	return appToolDoneReply(result)
 }
 
 func appIdentityOf(install addonInstall) *appIdentity {

@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // approvalAskPrefix：卡上问题句（服务端原文，推送与智能体读回都用它）的目录键前缀，键是 approval.ask.<kind>[.<variant>]。
@@ -27,6 +29,7 @@ func approvalAsk(kind, variant string, p agenttext.P) string {
 
 type consentInput struct {
 	Key         string
+	Tool        string
 	Fingerprint string
 	Raw         json.RawMessage
 }
@@ -55,7 +58,7 @@ func (a *App) consentToolInput(ctx context.Context, c agentCredential, tool stri
 		}
 		key = derived.Key
 	}
-	return consentInput{Key: key, Fingerprint: fingerprint, Raw: raw}, nil
+	return consentInput{Key: key, Tool: tool, Fingerprint: fingerprint, Raw: raw}, nil
 }
 
 func (a *App) lookupConsent(ctx context.Context, c agentCredential, kind string, input consentInput) (string, map[string]any, error) {
@@ -152,6 +155,19 @@ func consentInitiator(c agentCredential) *approvalInitiator {
 }
 
 func (a *App) checkApprovalInitiator(ctx context.Context, ap actionApproval) error {
+	if app := ap.Payload.App; app != nil {
+		install, err := a.addons.getInstall(ctx, app.InstallID)
+		if err != nil || install.State != "active" || a.appInstallRevoked(ctx, install) != nil {
+			return addonProblem{Code: wire.AppErrUnavailable}
+		}
+		allowed, err := a.appPermissionAllowed(ctx, ap.Owner, app.InstallID, app.Permission)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return addonProblem{Code: wire.AppErrPermissionRequired, Permission: app.Permission}
+		}
+	}
 	initiator := ap.Payload.Initiator
 	if initiator == nil {
 		return nil
@@ -180,6 +196,16 @@ func (a *App) createConsent(ctx context.Context, c agentCredential, id string, i
 	if ap.Payload.Initiator == nil {
 		ap.Payload.Initiator = consentInitiator(c)
 	}
+	if c.App != nil {
+		tool := input.Tool
+		if tool == "" && ap.Payload.App != nil {
+			tool = ap.Payload.App.Tool
+		}
+		ap.Payload.App = &approvalApp{
+			InstallID: c.App.InstallID, Permission: c.App.Permission, Tool: tool,
+			Title: c.App.Title, ThirdParty: c.App.ThirdParty,
+		}
+	}
 	var err error
 	ap.Payload.Frozen, err = json.Marshal(frozen)
 	if err != nil {
@@ -194,6 +220,22 @@ func (a *App) createConsent(ctx context.Context, c agentCredential, id string, i
 		return nil, errors.New("request_unavailable")
 	}
 	return consentToolResult(d, got, preview), nil
+}
+
+// approvalCaller rebuilds the credential an approval was requested with. It
+// restores the application bridge identity as well, so an approved tool call
+// from an application is not treated as a different caller.
+func approvalCaller(d AgentDecision, ap actionApproval) agentCredential {
+	c := agentCredential{Owner: d.Owner}
+	if initiator := ap.Payload.Initiator; initiator != nil {
+		c.ID, c.ClientID, c.Machines = initiator.ID, initiator.ClientID, initiator.Machines
+	}
+	if app := ap.Payload.App; app != nil {
+		c.App = &ext.AppBridge{
+			InstallID: app.InstallID, Permission: app.Permission, Title: app.Title, ThirdParty: app.ThirdParty,
+		}
+	}
+	return c
 }
 
 func approvalFailure(err error) actionApprovalOutcome {

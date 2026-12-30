@@ -277,8 +277,7 @@ func (a *App) executeCompanionStartApproval(ctx context.Context, d AgentDecision
 	if current.Revision != frozen.Defaults.Revision {
 		return approvalFailure(errors.New("preview_stale"))
 	}
-	initiator := ap.Payload.Initiator
-	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID, Machines: initiator.Machines}
+	caller := approvalCaller(d, ap)
 	spec := frozen.Spec
 	if err := a.validateCompanionSpec(ctx, caller, spec); err != nil {
 		return approvalFailure(err)
@@ -302,8 +301,7 @@ func companionApprovalTaskID(decisionID string) string {
 }
 
 func (a *App) finishCompanionStartApproval(ctx context.Context, d AgentDecision, ap actionApproval, frozen frozenCompanionStart, taskID, sessionID string) actionApprovalOutcome {
-	initiator := ap.Payload.Initiator
-	caller := agentCredential{ID: initiator.ID, Owner: d.Owner, ClientID: initiator.ClientID}
+	caller := approvalCaller(d, ap)
 	if err := a.actionGrants.setDispatcher(ctx, taskID, d.Owner, dispatcherOf(caller)); err != nil {
 		return approvalFailure(errors.New("storage_unavailable"))
 	}
