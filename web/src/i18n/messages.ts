@@ -36,7 +36,6 @@ import { sshServersZh, sshServersEn } from './sshServers'
 import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
-import { agentAccessManualZh, agentAccessManualEn } from './agentAccessManual'
 import { appsZh, appsEn } from './apps'
 import { groupsZh, groupsEn } from './groups'
 import { holdsZh, holdsEn } from './holds'
@@ -4645,7 +4644,6 @@ const zh = {
   ...machineFilesZh,
   ...accountSettingsZh,
   ...opsZh,
-  ...agentAccessManualZh,
   ...appsZh,
 } as const
 
@@ -9086,7 +9084,6 @@ const en: Record<keyof typeof zh, string> = {
   ...machineFilesEn,
   ...accountSettingsEn,
   ...opsEn,
-  ...agentAccessManualEn,
   ...appsEn,
 }
 
