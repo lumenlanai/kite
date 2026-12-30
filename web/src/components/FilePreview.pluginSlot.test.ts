@@ -58,7 +58,7 @@ describe('FilePreview 文件处理应用扩展槽', () => {
     await vi.waitFor(() => expect(w.find('[data-testid="preview-fallback-install"]').exists()).toBe(true), { timeout: 3000 })
     expect(previewAppForExt).toHaveBeenCalledWith('docx'); expect(send).not.toHaveBeenCalled()
     await w.get('[data-testid="preview-fallback-install"]').trigger('click')
-    await w.get('[data-testid="preview-install-dialog"]').trigger('click')
+    await (await vi.waitFor(() => w.get('[data-testid="preview-install-dialog"]'), { timeout: 3000 })).trigger('click')
     await vi.waitFor(() => expect(w.find('[data-testid="app-file-stub"]').exists()).toBe(true), { timeout: 3000 })
     expect(list).toHaveBeenCalledWith({ kind: 'app' })
     w.unmount(); serve('book.epub'); const epub = mountView('book.epub')

@@ -34,7 +34,6 @@ import { pluginsApi, previewAppForExt, previewCatalogFailed } from '../api/plugi
 import KSelect from './ui/KSelect.vue'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
 import AppFileView from './preview/AppFileView.vue'
-import PreviewInstallDialog from './preview/PreviewInstallDialog.vue'
 import { decodeText } from '../util/textDecode'
 import { extOf, isDelimitedFile, isPlainTextFile } from '../util/fileFormat'
 import { filePreviewKindOf } from '../util/filePreviewKind'
@@ -67,6 +66,9 @@ const PdfPreview = defineAsyncComponent({
     setup: () => () => h('div', { class: 'fp-pdf-error' }, t('files.preview.pdfLoadFail')),
   },
 })
+
+// 安装弹框带着整套插件添加流程，点了才拉。
+const PreviewInstallDialog = defineAsyncComponent(() => import('./preview/PreviewInstallDialog.vue'))
 
 // CSV / TSV 表格视图：只在打开表格类文件时才拉；加载失败落「没能打开」的文件卡。
 const VIEW_LOADERS: Record<'csv', () => Promise<{ default: Component }>> = {
