@@ -230,7 +230,11 @@ export const mockPlugins = {
     if (q.kind === 'package') return all.filter((x) => x.kind === 'package')
     return all.filter((x) => x.kind === q.kind)
   },
-  async get(id: string) { await wait(120); return live(find(id)) },
+  /** 和真实接口一样，安装编号、服务编号都认。 */
+  async get(id: string) {
+    await wait(120)
+    return live(mockPluginList().find((x) => x.serviceId === id) ?? find(id))
+  },
   /** 示例图标：300 ms 后给出文件地址；映射不到文件的摘要回 404。 */
   async iconURL(sha: string) {
     await wait(300)
