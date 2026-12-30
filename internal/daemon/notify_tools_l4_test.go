@@ -6,7 +6,7 @@ import (
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
-func TestL4NotifyToolsDaemonSurface(t *testing.T) {
+func TestL4DaemonNotifyToolsSurface(t *testing.T) {
 	server := newMCPServer(nil, nil)
 	has := func(tools []mcpTool, name string) bool {
 		for _, tool := range tools {
@@ -17,17 +17,8 @@ func TestL4NotifyToolsDaemonSurface(t *testing.T) {
 		return false
 	}
 	for _, name := range []string{sessiontools.ListNotifyChannels, sessiontools.SetNotifySubscription} {
-		if !has(server.tools(), name) {
-			t.Fatalf("default MCP tools missing %s", name)
-		}
-		if !has(server.botProfileTools(), name) {
-			t.Fatalf("bot profile tools missing %s", name)
-		}
-		if !sessiontools.BotToolAllowlist[name] {
-			t.Fatalf("bot tool allowlist missing %s", name)
-		}
-		if !sessiontools.IsNotifyTool(name) {
-			t.Fatalf("IsNotifyTool(%q) = false", name)
+		if !has(server.tools(), name) || !has(server.botProfileTools(), name) || !sessiontools.BotToolAllowlist[name] || !sessiontools.RelayOptionalTool(name) {
+			t.Fatalf("daemon notify surface missing %s", name)
 		}
 	}
 }

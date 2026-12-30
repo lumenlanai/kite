@@ -110,3 +110,13 @@ export async function testNotifyChannel(installId: string): Promise<NotifyChanne
   if (body.ok === true) return { ok: true }
   return { ok: false, ...(typeof body.errorCode === 'string' ? { errorCode: body.errorCode } : {}) }
 }
+
+export async function confirmNotifyDuplicates(): Promise<number> {
+  if (config.mock) return 0
+  const resp = await fetch(`${config.apiBase}/notify/channels/confirm-duplicates`, {
+    method: 'POST',
+    headers: await authHeaders(),
+  })
+  const body = await readJson(resp, t('notify.channels.err.save'))
+  return typeof body.confirmed === 'number' ? body.confirmed : 0
+}

@@ -116,12 +116,16 @@ func (s *mysqlNotifySubscriptionStore) deleteOwner(ctx context.Context, owner st
 }
 
 func (s *mysqlNotifySubscriptionStore) enabledForEvent(ctx context.Context, owner string, ev notify.OutboundEvent) ([]notify.ChannelSubscription, error) {
-	rows, err := s.listByOwner(ctx, owner)
+	qctx, cancel := s.queryCtx(ctx)
+	defer cancel()
+	rows, err := s.pg.db.QueryContext(qctx,
+		"SELECT "+notifySubscriptionColumns+" FROM addon_notify_subscriptions WHERE owner=? AND enabled=1 ORDER BY install_id", owner)
+	subs, err := mcpRows(rows, err, scanNotifySubscription)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]notify.ChannelSubscription, 0)
-	for _, row := range rows {
+	out := make([]notify.ChannelSubscription, 0, len(subs))
+	for _, row := range subs {
 		if row.SubscribedTo(ev) {
 			out = append(out, row)
 		}
@@ -136,4 +140,31 @@ func (s *mysqlNotifySubscriptionStore) skippedDuplicates(ctx context.Context, ow
 	err := s.pg.db.QueryRowContext(qctx,
 		"SELECT COUNT(*) FROM notify_outbound_channel WHERE owner=? AND migrated_install_id='skipped:duplicate'", owner).Scan(&count)
 	return count, err
+}
+
+func (s *mysqlNotifySubscriptionStore) confirmDuplicates(ctx context.Context, owner string) (int64, error) {
+	qctx, cancel := s.queryCtx(ctx)
+	defer cancel()
+	result, err := s.pg.db.ExecContext(qctx,
+		"UPDATE notify_outbound_channel SET migrated_install_id='skipped:confirmed' WHERE owner=? AND migrated_install_id='skipped:duplicate'", owner)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+func (s *mysqlNotifySubscriptionStore) pendingNotifyProviders(ctx context.Context, owner string) (map[string]bool, error) {
+	qctx, cancel := s.queryCtx(ctx)
+	defer cancel()
+	rows, err := s.pg.db.QueryContext(qctx,
+		"SELECT DISTINCT provider FROM notify_outbound_channel WHERE owner=? AND migrated_install_id IS NULL", owner)
+	providers, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
+		var name string
+		return name, row.Scan(&name)
+	})
+	out := map[string]bool{}
+	for _, name := range providers {
+		out[name] = true
+	}
+	return out, err
 }

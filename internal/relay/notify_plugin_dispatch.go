@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -29,6 +30,8 @@ const (
 	notifyChannelNotConnected = "channel_not_connected"
 	notifyDeliveryFailed      = "delivery_failed"
 )
+
+var errNotifyBindingChanged = errors.New("notification binding changed")
 
 // notifyDispatchJob is one trusted internal event waiting to be checked and
 // delivered. Deep links are generated inside the worker from the trusted base.
@@ -61,10 +64,20 @@ type notifyPluginDispatcher struct {
 	subs    notifySubscriptionStore
 	log     *zap.Logger
 	webBase string
+	timeout time.Duration
 
 	queue chan notifyDispatchJob
 	sem   chan struct{}
 	once  sync.Once
+
+	stopMu   sync.RWMutex
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	stopping atomic.Bool
+	inFlight atomic.Int64
+	dropped  atomic.Int64
+	drainMu  sync.Mutex
+	waiters  []chan struct{}
 
 	mu       sync.Mutex
 	backoff  map[notifyBackoffKey]notifyBackoffEntry
@@ -83,8 +96,10 @@ func newNotifyPluginDispatcher(a *App, subs notifySubscriptionStore, webBase str
 	}
 	return &notifyPluginDispatcher{
 		app: a, subs: subs, log: log, webBase: strings.TrimRight(webBase, "/"),
+		timeout: notifyDispatchTimeout,
 		queue:   make(chan notifyDispatchJob, notifyDispatchQueueCap),
 		sem:     make(chan struct{}, notifyDispatchConcurrency),
+		stopCh:  make(chan struct{}),
 		backoff: map[notifyBackoffKey]notifyBackoffEntry{}, testLast: map[string]time.Time{},
 		now: time.Now,
 	}
@@ -100,8 +115,98 @@ func (d *notifyPluginDispatcher) start() {
 }
 
 func (d *notifyPluginDispatcher) worker() {
-	for job := range d.queue {
-		d.dispatchJob(job)
+	for {
+		select {
+		case job := <-d.queue:
+			d.dispatchJob(job)
+		case <-d.stopCh:
+			for {
+				select {
+				case job := <-d.queue:
+					d.dispatchJob(job)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func (d *notifyPluginDispatcher) recordDropped() {
+	if d == nil {
+		return
+	}
+	d.dropped.Add(1)
+	if d.app != nil && d.app.metrics != nil {
+		d.app.metrics.notifyDispatchDropped.Inc()
+	}
+}
+
+func (d *notifyPluginDispatcher) addInFlight(n int64) {
+	if d != nil && n > 0 {
+		d.inFlight.Add(n)
+	}
+}
+
+func (d *notifyPluginDispatcher) completeInFlight(n int64) {
+	if d == nil || n <= 0 {
+		return
+	}
+	if d.inFlight.Add(-n) == 0 {
+		d.drainMu.Lock()
+		for _, ch := range d.waiters {
+			close(ch)
+		}
+		d.waiters = nil
+		d.drainMu.Unlock()
+	}
+}
+
+// Stop stops accepting new jobs. Jobs already queued are drained by the worker.
+func (d *notifyPluginDispatcher) Stop() {
+	if d == nil {
+		return
+	}
+	d.stopMu.Lock()
+	defer d.stopMu.Unlock()
+	d.stopping.Store(true)
+	d.once.Do(func() { go d.worker() }) // ensure a started/pending worker exists
+	d.stopOnce.Do(func() { close(d.stopCh) })
+}
+
+// InFlight reports queued and active deliveries not yet finished.
+func (d *notifyPluginDispatcher) InFlight() int {
+	if d == nil {
+		return 0
+	}
+	return int(d.inFlight.Load())
+}
+
+// StopAndDrain stops accepting work and waits for accepted deliveries.
+func (d *notifyPluginDispatcher) StopAndDrain(ctx context.Context) error {
+	d.Stop()
+	return d.Drain(ctx)
+}
+
+// Drain waits until all accepted jobs and deliveries finish or ctx ends.
+func (d *notifyPluginDispatcher) Drain(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	for {
+		d.drainMu.Lock()
+		if d.inFlight.Load() == 0 {
+			d.drainMu.Unlock()
+			return nil
+		}
+		ch := make(chan struct{})
+		d.waiters = append(d.waiters, ch)
+		d.drainMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+		}
 	}
 }
 
@@ -132,14 +237,19 @@ func (d *notifyPluginDispatcher) enqueue(job notifyDispatchJob) bool {
 	if d == nil || d.subs == nil || job.owner == "" || isDevEscapeActor(job.owner) || !job.event.Valid() {
 		return false
 	}
+	d.stopMu.RLock()
+	defer d.stopMu.RUnlock()
+	if d.stopping.Load() {
+		d.recordDropped()
+		return false
+	}
 	d.start()
 	select {
 	case d.queue <- job:
+		d.addInFlight(1)
 		return true
 	default:
-		if d.app != nil && d.app.metrics != nil {
-			d.app.metrics.notifyDispatchDropped.Inc()
-		}
+		d.recordDropped()
 		return false
 	}
 }
@@ -152,35 +262,53 @@ func (d *notifyPluginDispatcher) dispatchJob(job notifyDispatchJob) {
 		}
 		lookupCancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), notifyDispatchTimeout+time.Second)
+	timeout := d.timeout
+	if timeout <= 0 {
+		timeout = notifyDispatchTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	subs, err := d.subs.enabledForEvent(ctx, job.owner, job.event)
-	cancel()
 	if err != nil {
 		d.log.Warn("kite-relay: 通知渠道订阅查询失败", zap.Error(err))
+		cancel()
+		d.completeInFlight(1)
 		return
 	}
 	if len(subs) == 0 {
+		cancel()
+		d.completeInFlight(1)
 		return
+	}
+	if extra := int64(len(subs) - 1); extra > 0 {
+		d.addInFlight(extra)
+	}
+	remaining := int32(len(subs))
+	release := func() {
+		d.completeInFlight(1)
+		if atomic.AddInt32(&remaining, -1) == 0 {
+			cancel()
+		}
 	}
 	for _, sub := range subs {
 		sub := sub
+		select {
+		case d.sem <- struct{}{}:
+		case <-ctx.Done():
+			d.recordDropped()
+			release()
+			continue
+		}
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), notifyDispatchTimeout)
-			defer cancel()
-			select {
-			case d.sem <- struct{}{}:
-				defer func() { <-d.sem }()
-			case <-ctx.Done():
-				return
-			}
-			d.deliverOne(job, sub)
+			defer func() {
+				<-d.sem
+				release()
+			}()
+			d.deliverOne(ctx, job, sub)
 		}()
 	}
 }
 
-func (d *notifyPluginDispatcher) deliverOne(job notifyDispatchJob, sub notify.ChannelSubscription) {
-	ctx, cancel := context.WithTimeout(context.Background(), notifyDispatchTimeout)
-	defer cancel()
+func (d *notifyPluginDispatcher) deliverOne(ctx context.Context, job notifyDispatchJob, sub notify.ChannelSubscription) {
 	currentSub, ok, err := d.subs.get(ctx, job.owner, sub.InstallID)
 	if err != nil || !ok || !currentSub.Enabled || !currentSub.SubscribedTo(job.event) {
 		return
@@ -202,6 +330,9 @@ func (d *notifyPluginDispatcher) deliverOne(job notifyDispatchJob, sub notify.Ch
 	if err != nil {
 		return
 	}
+	if !d.app.notifyActualCatalogCompatible(ctx, service.ID, manifest, tool, true) {
+		return
+	}
 	binding, err := d.app.mcpReadBinding(ctx, service.ID, job.owner)
 	if err != nil {
 		return
@@ -219,6 +350,16 @@ func (d *notifyPluginDispatcher) deliverOne(job notifyDispatchJob, sub notify.Ch
 	if err != nil {
 		return
 	}
+	// Re-check installation version and subscription right before sending; a
+	// reconnect changes binding.version and is rejected inside invoke.
+	latestInstall, err := d.app.addons.getInstall(ctx, install.ID)
+	if err != nil || latestInstall.Version != install.Version || latestInstall.State != "active" {
+		return
+	}
+	latestSub, ok, err := d.subs.get(ctx, job.owner, install.ID)
+	if err != nil || !ok || !latestSub.Enabled || !latestSub.SubscribedTo(job.event) {
+		return
+	}
 	var content json.RawMessage
 	if d.deliverFn != nil {
 		content, err = d.deliverFn(ctx, job.owner, install, manifest, tool, args)
@@ -226,6 +367,9 @@ func (d *notifyPluginDispatcher) deliverOne(job notifyDispatchJob, sub notify.Ch
 		content, err = d.app.notifyPluginInvoke(ctx, job.owner, install, manifest, service, binding, tool, args, int(notifyDispatchTimeout/time.Second))
 	}
 	_ = content
+	if errors.Is(err, errNotifyBindingChanged) {
+		return
+	}
 	d.auditNotifyInvocation(job.owner, install.ID, service.ID, tool, string(job.event), err)
 	now := d.now()
 	if err != nil {
@@ -275,6 +419,99 @@ func notifyToolFixed(manifest *addon.Manifest, tool string) bool {
 	return ok && !definition.Internal && definition.Risk == "write" && definition.ConfirmWrite
 }
 
+// notifyToolSchemaCompatible checks the actual tools/list input schema for the
+// two fixed core-generated notification payloads.
+func notifyToolSchemaCompatible(raw json.RawMessage, send bool) bool {
+	var schema map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &schema) != nil {
+		return false
+	}
+	if schema["type"] != "object" || schema["additionalProperties"] != false {
+		return false
+	}
+	allowed := map[string]bool{}
+	if send {
+		allowed = map[string]bool{"title": true, "body": true, "deepLink": true}
+	}
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok {
+		properties = map[string]any{}
+	}
+	if send {
+		for key, rawProp := range properties {
+			if !allowed[key] {
+				return false
+			}
+			prop, ok := rawProp.(map[string]any)
+			if !ok || prop["type"] != "string" {
+				return false
+			}
+		}
+		if _, ok := properties["body"]; !ok {
+			return false
+		}
+	} else if len(properties) != 0 {
+		return false
+	}
+	required := schema["required"]
+	if required == nil {
+		return !send
+	}
+	list, ok := required.([]any)
+	if !ok {
+		return false
+	}
+	if !send && len(list) != 0 {
+		return false
+	}
+	hasBody := false
+	for _, rawName := range list {
+		name, ok := rawName.(string)
+		if !ok || !allowed[name] {
+			return false
+		}
+		if name == "body" {
+			hasBody = true
+		}
+	}
+	return !send || hasBody
+}
+
+func notifyCatalogToolMatches(catalog []mcpCatalogTool, manifest *addon.Manifest, name string, send bool) bool {
+	for _, row := range catalog {
+		if row.Name == name {
+			return notifyToolSchemaCompatible(row.InputSchema, send)
+		}
+	}
+	return false
+}
+
+func notifyCatalogCompatible(manifest *addon.Manifest, catalog []mcpCatalogTool) bool {
+	if manifest == nil || manifest.Notify == nil {
+		return true
+	}
+	notice := manifest.Notify
+	if !notifyCatalogToolMatches(catalog, manifest, notice.SendTool, true) {
+		return false
+	}
+	testTool := notice.TestTool
+	if testTool == "" {
+		testTool = notice.SendTool
+	}
+	return notifyCatalogToolMatches(catalog, manifest, testTool, false)
+}
+
+func (a *App) notifyActualCatalogCompatible(ctx context.Context, serviceID string, manifest *addon.Manifest, tool string, send bool) bool {
+	if manifest == nil || manifest.Notify == nil || !notifyToolFixed(manifest, tool) {
+		return false
+	}
+	catalog, err := a.mcp.store.listTools(ctx, serviceID)
+	if err != nil {
+		return false
+	}
+	return notifyCatalogToolMatches(catalog, manifest, tool, send)
+}
+
 func notifyDeliveryPermanent(err error) bool {
 	if err == nil {
 		return false
@@ -316,7 +553,8 @@ func (d *notifyPluginDispatcher) backoffBlocked(key notifyBackoffKey) (notifyBac
 	if entry.permanent || d.now().Before(entry.next) {
 		return entry, true
 	}
-	delete(d.backoff, key)
+	// Keep the entry after its window passes so a failed retry increases the
+	// consecutive failure count (30s -> 60s -> 120s ...) until success or reconnect.
 	return notifyBackoffEntry{}, false
 }
 
@@ -370,6 +608,9 @@ func (a *App) notifyPluginInvoke(ctx context.Context, owner string, install addo
 		return nil, err
 	}
 	defer credential.Ops.Close()
+	if current.Stored == "" || current.version() != binding.version() {
+		return nil, errNotifyBindingChanged
+	}
 	if current.ServiceID == "" || current.State != "authorized" {
 		return nil, mcpFailure("mcp_binding_required", "")
 	}
@@ -432,7 +673,8 @@ func (d *notifyPluginDispatcher) TestInstall(ctx context.Context, owner, install
 	if tool == "" {
 		tool = strings.TrimSpace(notice.SendTool)
 	}
-	if tool == "" || !notifyToolFixed(manifest, tool) {
+	if tool == "" || !notifyToolFixed(manifest, tool) ||
+		!d.app.notifyActualCatalogCompatible(ctx, service.ID, manifest, tool, false) {
 		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 	auditTool = tool

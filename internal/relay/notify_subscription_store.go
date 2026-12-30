@@ -20,6 +20,8 @@ type notifySubscriptionStore interface {
 	deleteOwner(ctx context.Context, owner string) error
 	enabledForEvent(ctx context.Context, owner string, ev notify.OutboundEvent) ([]notify.ChannelSubscription, error)
 	skippedDuplicates(ctx context.Context, owner string) (int, error)
+	confirmDuplicates(ctx context.Context, owner string) (int64, error)
+	pendingNotifyProviders(ctx context.Context, owner string) (map[string]bool, error)
 }
 
 type memNotifySubscriptionStore struct {
@@ -124,7 +126,7 @@ func (s *memNotifySubscriptionStore) enabledForEvent(ctx context.Context, owner 
 	}
 	out := make([]notify.ChannelSubscription, 0)
 	for _, row := range rows {
-		if row.SubscribedTo(ev) {
+		if row.Enabled && row.SubscribedTo(ev) {
 			out = append(out, row)
 		}
 	}
@@ -133,4 +135,12 @@ func (s *memNotifySubscriptionStore) enabledForEvent(ctx context.Context, owner 
 
 func (s *memNotifySubscriptionStore) skippedDuplicates(context.Context, string) (int, error) {
 	return 0, nil
+}
+
+func (s *memNotifySubscriptionStore) confirmDuplicates(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
+func (s *memNotifySubscriptionStore) pendingNotifyProviders(context.Context, string) (map[string]bool, error) {
+	return map[string]bool{}, nil
 }

@@ -9,6 +9,7 @@ import { toastError, toastSuccess } from '../../composables/useToast'
 import { pluginsLink } from '../plugins/pluginsLink'
 import NotifyChannelDialog from './NotifyChannelDialog.vue'
 import {
+  confirmNotifyDuplicates,
   listNotifyChannels,
   notifyChannelErrorText,
   testNotifyChannel,
@@ -26,6 +27,7 @@ const skippedDuplicates = ref(0)
 const loading = ref(true)
 const error = ref('')
 const testing = ref('')
+const confirming = ref(false)
 const editing = ref<NotifyChannel | null>(null)
 
 async function load() {
@@ -69,6 +71,19 @@ function onSaved(saved: NotifyChannel) {
   editing.value = null
   toastSuccess(t('notify.channels.saved'))
 }
+async function confirmDuplicates() {
+  if (confirming.value) return
+  confirming.value = true
+  try {
+    const n = await confirmNotifyDuplicates()
+    skippedDuplicates.value = Math.max(0, skippedDuplicates.value - n)
+    if (skippedDuplicates.value === 0) toastSuccess(t('notify.channels.confirmedDuplicates'))
+  } catch (e) {
+    toastError(notifyChannelErrorText(e, t('notify.channels.err.save')))
+  } finally {
+    confirming.value = false
+  }
+}
 async function testChannel(ch: NotifyChannel) {
   if (testing.value) return
   testing.value = ch.installId
@@ -97,6 +112,9 @@ async function testChannel(ch: NotifyChannel) {
         <p class="sn-note">{{ t('notify.channels.redline') }}</p>
         <p v-if="skippedDuplicates > 0" class="sn-skip" role="status" data-testid="notify-skipped">
           {{ t('notify.channels.skippedDuplicates', { n: skippedDuplicates }) }}
+          <button type="button" class="sn-link" :disabled="confirming" data-testid="notify-confirm-duplicates" @click="confirmDuplicates">
+            {{ confirming ? t('notify.channels.confirmingDuplicates') : t('notify.channels.confirmDuplicates') }}
+          </button>
         </p>
       </div>
       <button
@@ -127,7 +145,12 @@ async function testChannel(ch: NotifyChannel) {
       </div>
       <div class="sn-body" role="rowgroup" data-testid="notify-body">
         <div v-for="ch in channels" :key="ch.installId" class="sn-row" role="row" data-testid="notify-channel-row">
-          <span class="sn-name" role="cell">{{ lt(ch.title) }}</span>
+          <span class="sn-name" role="cell">
+            {{ lt(ch.title) }}
+            <span v-if="ch.pendingMigration" class="sn-pending" data-testid="notify-pending-migration">
+              {{ ch.pendingMigrationReason === 'connect_method_unavailable' ? t('notify.channels.pendingUnsupported') : t('notify.channels.pendingReconnect') }}
+            </span>
+          </span>
           <span class="sn-state" role="cell" :data-state="stateOf(ch)">{{ stateLabel(ch) }}</span>
           <span class="sn-events" role="cell">
             <span v-for="ev in ch.events" :key="ev" class="sn-ev">{{ eventLabel(ev) }}</span>

@@ -292,6 +292,17 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 		r.onClose(closePG)
 	}
 	r.onClose(func() {
+		if app.notifyChannels == nil {
+			return
+		}
+		app.notifyChannels.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := app.notifyChannels.Drain(ctx); err != nil {
+			log.Warn("kite-relay: notification dispatcher drain timed out", zap.Error(err), zap.Int("inFlight", app.notifyChannels.InFlight()))
+		}
+	})
+	r.onClose(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := app.cache.Close(closeCtx); err != nil {

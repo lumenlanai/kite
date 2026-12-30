@@ -35,6 +35,7 @@ import (
 const addonArchiveLimit = addon.ArchiveLimit
 
 type addonInstallInput struct {
+	releaseDigest  string
 	Name           string           `json:"name,omitempty"`
 	Version        string           `json:"version,omitempty"`
 	URL            string           `json:"url,omitempty"`
@@ -726,6 +727,11 @@ type storedAddonManifest struct {
 }
 
 func (install *addonInstall) storeToolCatalog(manifest *addon.Manifest, catalog addonToolCatalog) {
+	if manifest != nil && manifest.Notify != nil && !notifyCatalogCompatible(manifest, catalog.tools) {
+		disabled := *manifest
+		disabled.Notify = nil
+		manifest = &disabled
+	}
 	install.ManifestJSON, _ = json.Marshal(storedAddonManifest{Manifest: manifest, ObservedServers: catalog.observedServers})
 	install.MissingTools, _ = json.Marshal(catalog.missing)
 	install.IgnoredTools, _ = json.Marshal(catalog.ignored)
@@ -1091,7 +1097,7 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	candidate := addonCandidate{Origin: input.URL}
 	if input.URL == "" {
 		var err error
-		candidate.Release, candidate.Origin, err = a.officialAddonRelease(ctx, client, input.Name, input.Version)
+		candidate.Release, candidate.Origin, err = a.officialAddonRelease(ctx, client, input.Name, input.Version, input.releaseDigest)
 		if err != nil {
 			return addonCandidate{}, err
 		}
@@ -1216,7 +1222,7 @@ func newerAddonVersion(next, current string) bool {
 	return err == nil && cmp > 0
 }
 
-func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version string) (addon.Release, string, error) {
+func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version, releaseDigest string) (addon.Release, string, error) {
 	a.addons.mu.RLock()
 	catalog := a.addons.catalog
 	a.addons.mu.RUnlock()
@@ -1266,6 +1272,9 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 	}
 	signature, err := downloadAddon(ctx, &signedClient, origin.String()+".sig", 4096, "user")
 	if err != nil || catalog.keys.VerifyEnvelope(data, signature) != nil {
+		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
+	}
+	if releaseDigest != "" && !addonMatchesDigest(data, releaseDigest) {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
 	var signedRelease addon.Release

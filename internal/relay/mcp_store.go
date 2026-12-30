@@ -28,6 +28,7 @@ func init() {
 			CrossCut: []dbpolicy.CrossRef{
 				{File: "addon_store.go", Kind: dbpolicy.CrossMigration, Note: "Remove subscriptions and mark legacy rows in the same transaction as uninstalling a plugin."},
 				{File: "mcp_store.go", Kind: dbpolicy.CrossPurge, Note: "Account deletion removes the owner's subscriptions in the same transaction."},
+				{File: "connect_release.go", Kind: dbpolicy.CrossMigration, Note: "User disconnect disables the subscription in the binding deletion transaction."},
 			},
 		},
 		{
@@ -37,6 +38,8 @@ func init() {
 				{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."},
 				{File: "addon_backfill.go", Kind: dbpolicy.CrossRead, Note: "Read connections that need plugin installation links."},
 				{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Link migrated connections and clear dangling plugin references."},
+				{File: "notify_channels_http.go", Kind: dbpolicy.CrossMigration, Note: "Subscription writes lock the linked service before the binding and subscription."},
+				{File: "connect_release.go", Kind: dbpolicy.CrossRead, Note: "Disconnect locks the linked service before deleting the binding."},
 			},
 		},
 		{Name: "mcp_service_tools", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed on catalog refresh or service withdrawal.", Note: "Read current tool access on each call."},
@@ -763,6 +766,20 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 func (s mcpStore) serviceForAddon(ctx context.Context, install string) (mcpService, error) {
 	return scanMCPService(s.db.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+
 		" FROM mcp_services WHERE addon_install_id=?", install))
+}
+
+func (s mcpStore) servicesByInstall(ctx context.Context, scope wire.MCPSource, scopeID string) (map[string]mcpService, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+
+		" FROM mcp_services WHERE scope=? AND scope_id=? AND addon_install_id IS NOT NULL ORDER BY id", scope, scopeID)
+	services, err := mcpRows(rows, err, scanMCPService)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]mcpService, len(services))
+	for _, service := range services {
+		out[service.AddonInstallID] = service
+	}
+	return out, nil
 }
 
 func (s mcpStore) serviceScopeNameID(ctx context.Context, scope wire.MCPSource, scopeID, name string) string {

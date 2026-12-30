@@ -38,6 +38,7 @@ func init() {
 		CrossCut: []dbpolicy.CrossRef{
 			{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."},
 			{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Insert migrated installations and remove orphaned installations during link repair."},
+			{File: "connect_release.go", Kind: dbpolicy.CrossRead, Note: "Disconnect locks the installing row before disabling its notification subscription."},
 		},
 	})
 	dbpolicy.Register(dbpolicy.Table{
@@ -323,6 +324,16 @@ func scanAddonInstall(row interface{ Scan(...any) error }) (addonInstall, error)
 
 // insertInstall includes associated writes in the same transaction. The caller
 // holds the prefix claim and releases it on failure.
+func insertAddonInstallRow(ctx context.Context, tx *sql.Tx, a addonInstall) error {
+	_, err := tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
+		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
+		a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID, a.State, a.Code, a.MissingTools, a.IgnoredTools,
+		a.PendingVersion, a.PendingSinceMS, a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.InstalledBy,
+		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON)
+	return err
+}
+
 func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked func(*sql.Tx) (string, error)) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -332,13 +343,7 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
-		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
-		a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID, a.State, a.Code, a.MissingTools, a.IgnoredTools,
-		a.PendingVersion, a.PendingSinceMS, a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.InstalledBy,
-		a.CreatedAtMS, a.UpdatedAtMS, a.AppViewsJSON)
-	if err != nil {
+	if err := insertAddonInstallRow(ctx, tx, a); err != nil {
 		return err
 	}
 	if linked != nil {

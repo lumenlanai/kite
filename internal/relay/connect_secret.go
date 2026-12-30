@@ -133,6 +133,16 @@ func (a *App) connectSecret(ctx context.Context, actor string, service mcpServic
 		return err
 	}
 	defer credential.Ops.Close()
+	if notifyWebhookMethod(target.manifest, target.method) {
+		checkFields := notifyCredentialFields(target.method, credential)
+		defer clearFields(checkFields)
+		if len(checkFields) != len(target.method.Fields) {
+			return mcpFailure("mcp_input_invalid", "credentialRef")
+		}
+		if err := validateNotifySecretFields(target.manifest, checkFields); err != nil {
+			return err
+		}
+	}
 	if staged != nil {
 		write.ItemID = staged.Ref
 	}
@@ -186,7 +196,7 @@ func (a *App) connectCandidate(ctx context.Context, target connectTarget, in con
 		}
 		// A reference the custody application just verified is only read again
 		// when there is something to check it against.
-		if in.verified && !a.connectCheckable(ctx, target) {
+		if in.verified && !a.connectCheckable(ctx, target) && !notifyWebhookMethod(target.manifest, target.method) {
 			return none, nil, "vault", nil
 		}
 		use := a.opsCredentialContext(ctx, target.service, newOpsID(time.Now()))

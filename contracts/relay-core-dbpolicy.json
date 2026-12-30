@@ -965,6 +965,11 @@
         "File": "addon_backfill.go",
         "Kind": "migration",
         "Note": "Insert migrated installations and remove orphaned installations during link repair."
+      },
+      {
+        "File": "connect_release.go",
+        "Kind": "read",
+        "Note": "Disconnect locks the installing row before disabling its notification subscription."
       }
     ],
     "RuntimeColumns": null,
@@ -991,6 +996,11 @@
         "File": "mcp_store.go",
         "Kind": "purge",
         "Note": "Account deletion removes the owner's subscriptions in the same transaction."
+      },
+      {
+        "File": "connect_release.go",
+        "Kind": "migration",
+        "Note": "User disconnect disables the subscription in the binding deletion transaction."
       }
     ],
     "RuntimeColumns": null,
@@ -4103,6 +4113,16 @@
         "File": "addon_backfill.go",
         "Kind": "migration",
         "Note": "Link migrated connections and clear dangling plugin references."
+      },
+      {
+        "File": "notify_channels_http.go",
+        "Kind": "migration",
+        "Note": "Subscription writes lock the linked service before the binding and subscription."
+      },
+      {
+        "File": "connect_release.go",
+        "Kind": "read",
+        "Note": "Disconnect locks the linked service before deleting the binding."
       }
     ],
     "RuntimeColumns": null,
@@ -4610,7 +4630,12 @@
       {
         "File": "notify_subscription_store_mysql.go",
         "Kind": "read",
-        "Note": "Channel list counts skipped duplicate legacy rows."
+        "Note": "Channel list counts skipped duplicate legacy rows and pending legacy providers."
+      },
+      {
+        "File": "notify_subscription_store_mysql.go",
+        "Kind": "migration",
+        "Note": "Owner confirmation rewrites duplicate markers to skipped:confirmed."
       },
       {
         "File": "notify_outbound_compat.go",

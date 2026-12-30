@@ -46,6 +46,21 @@ func (a *App) sweepLegacyConnectSecretsImpl(ctx context.Context) (legacyConnectS
 			return out, err
 		}
 		out.ExternalVaultSkipped = count
+		out.LegacySecretRemaining = count
+		if err := a.mcp.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_bindings b
+			JOIN mcp_services s ON s.id=b.service_id
+			WHERE COALESCE(b.auth_kind,'') IN ('', 'secret', 'token') AND COALESCE(s.auth_kind,'') <> 'oauth'
+			  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.auth_json, '$.tokenUrl')), '') = ''
+			  AND s.addon_install_id IS NOT NULL
+			  AND (b.recipient_json IS NULL OR b.method_id IS NULL)`).Scan(&out.MissingRecipientRemaining); err != nil {
+			return out, err
+		}
+		a.log.Info("legacy connection secret sweep skipped for external vault",
+			zap.Int("migrated", 0),
+			zap.Int("legacy_secret_remaining", out.LegacySecretRemaining),
+			zap.Int("missing_recipient_remaining", out.MissingRecipientRemaining),
+			zap.Int("bad_ciphertext_remaining", 0),
+			zap.Int("external_vault_skipped", out.ExternalVaultSkipped))
 		return out, nil
 	}
 	var cursorService, cursorMember string
@@ -89,7 +104,7 @@ func (a *App) sweepLegacyConnectSecretsImpl(ctx context.Context) (legacyConnectS
 
 const legacyConnectRemainingSQL = `SELECT COUNT(*) FROM mcp_bindings b
 	JOIN mcp_services s ON s.id=b.service_id
-	WHERE COALESCE(b.auth_kind,'') <> 'oauth' AND b.secret_ct IS NOT NULL
+	WHERE COALESCE(b.auth_kind,'') IN ('', 'secret', 'token') AND b.secret_ct IS NOT NULL
 	  AND COALESCE(s.auth_kind,'') <> 'oauth'
 	  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.auth_json, '$.tokenUrl')), '') = ''`
 
@@ -98,7 +113,7 @@ func (a *App) loadLegacyConnectBatch(ctx context.Context, service, member string
 		b.secret_ct, b.expires_at_ms, b.revoked_at_ms, b.updated_at_ms, COALESCE(b.method_id,''), COALESCE(b.recipient_json,'')
 		FROM mcp_bindings b
 		JOIN mcp_services s ON s.id=b.service_id
-		WHERE COALESCE(b.auth_kind,'') <> 'oauth'
+		WHERE COALESCE(b.auth_kind,'') IN ('', 'secret', 'token')
 		  AND COALESCE(s.auth_kind,'') <> 'oauth'
 		  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.auth_json, '$.tokenUrl')), '') = ''
 		  AND (b.secret_ct IS NOT NULL OR b.method_id IS NULL OR b.recipient_json IS NULL)
@@ -121,7 +136,7 @@ func (a *App) countLegacyConnectRemaining(ctx context.Context, out *legacyConnec
 	}
 	return a.mcp.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_bindings b
 		JOIN mcp_services s ON s.id=b.service_id
-		WHERE COALESCE(b.auth_kind,'') <> 'oauth' AND COALESCE(s.auth_kind,'') <> 'oauth'
+		WHERE COALESCE(b.auth_kind,'') IN ('', 'secret', 'token') AND COALESCE(s.auth_kind,'') <> 'oauth'
 		  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(s.auth_json, '$.tokenUrl')), '') = ''
 		  AND s.addon_install_id IS NOT NULL
 		  AND (b.recipient_json IS NULL OR b.method_id IS NULL)`).Scan(&out.MissingRecipientRemaining)
@@ -172,6 +187,31 @@ func sortedFieldKeys(fields map[string][]byte) []string {
 	return keys
 }
 
+func legacyAuthKindAllowed(kind string) bool {
+	switch kind {
+	case "", "secret", "token":
+		return true
+	default:
+		return false
+	}
+}
+
+func legacyMethodFits(method addon.ConnectMethod, fields map[string][]byte) bool {
+	if method.Type != "secret" {
+		return false
+	}
+	keys := sortedFieldKeys(fields)
+	methodKeys := make([]string, 0, len(method.Fields))
+	for _, field := range method.Fields {
+		methodKeys = append(methodKeys, field.Key)
+	}
+	slices.Sort(methodKeys)
+	if slices.Equal(methodKeys, keys) {
+		return true
+	}
+	return len(keys) == 1 && keys[0] == "token" && len(method.Fields) == 1
+}
+
 func legacyMethodTokenField(manifest *addon.Manifest, method addon.ConnectMethod, fields map[string][]byte) {
 	if len(fields) != 1 {
 		return
@@ -191,7 +231,7 @@ func (a *App) migrateDerivedMethod(ctx context.Context, service mcpService, row 
 		return addonInstall{}, nil, addon.ConnectMethod{}, "", false
 	}
 	if service.AddonInstallID == "" {
-		return addonInstall{}, nil, addon.ConnectMethod{}, "", true
+		return addonInstall{}, nil, addon.ConnectMethod{}, row.recipient, true
 	}
 	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
 	if err != nil {
@@ -205,24 +245,15 @@ func (a *App) migrateDerivedMethod(ctx context.Context, service mcpService, row 
 	var ok bool
 	if row.methodID != "" {
 		method, ok = bindingMethod(manifest, row.methodID)
-		ok = ok && method.Type == "secret"
+		ok = ok && method.Type == "secret" && legacyMethodFits(method, fields)
 	} else {
 		methods := manifest.ConnectMethods()
 		if len(methods) == 1 {
-			method, ok = methods[0], methods[0].Type == "secret"
+			method, ok = methods[0], methods[0].Type == "secret" && legacyMethodFits(methods[0], fields)
 		} else {
 			var matches []addon.ConnectMethod
-			keys := sortedFieldKeys(fields)
 			for _, candidate := range methods {
-				if candidate.Type != "secret" {
-					continue
-				}
-				methodKeys := make([]string, 0, len(candidate.Fields))
-				for _, field := range candidate.Fields {
-					methodKeys = append(methodKeys, field.Key)
-				}
-				slices.Sort(methodKeys)
-				if slices.Equal(methodKeys, keys) {
+				if candidate.Type == "secret" && legacyMethodFits(candidate, fields) {
 					matches = append(matches, candidate)
 				}
 			}
@@ -247,7 +278,7 @@ func (a *App) migrateDerivedMethod(ctx context.Context, service mcpService, row 
 }
 
 func (a *App) sweepLegacyConnectRow(ctx context.Context, row legacyConnectRow) (migrated, bad bool, err error) {
-	if len(row.secretCT) == 0 {
+	if len(row.secretCT) == 0 || !legacyAuthKindAllowed(row.authKind) {
 		return false, false, nil
 	}
 	plain, ok, _ := a.openMCP(row.secretCT, bindingMCPAAD(row.serviceID, row.member))
@@ -292,8 +323,17 @@ func (a *App) sweepLegacyConnectRow(ctx context.Context, row legacyConnectRow) (
 			kind.Site = wire.LocalText{ZH: service.DisplayName, EN: service.DisplayName}
 		}
 	}
+	if manifest != nil && manifest.Notify != nil {
+		if err := validateNotifySecretFields(manifest, fields); err != nil {
+			clearFields(fields)
+			a.log.Warn("legacy connection row rejected by notify webhook validation",
+				zap.String("serviceId", row.serviceID), zap.String("code", mcpFailureCode(err)))
+			return false, false, nil
+		}
+	}
 	staged, err := a.mcp.vault.Stage(ctx, vaultKey{Scope: "member", ScopeID: row.member}, vaultMaterial{
-		Fields: fields,
+		Fields:    fields,
+		ExpiresAt: row.expiresAt.Int64,
 		Item: &vaultItemMeta{Name: name, TypeKey: kind.Key, Labels: vaultLabels{
 			Site: kind.Site, Type: kind.Type, Fields: kind.Fields,
 		}},
@@ -342,7 +382,7 @@ func (a *App) commitLegacyConnectMigration(ctx context.Context, row legacyConnec
 		if err != nil {
 			return err
 		}
-		if currentKind == "oauth" || len(currentSecret) == 0 || currentUpdated != row.updatedAt {
+		if !legacyAuthKindAllowed(currentKind) || len(currentSecret) == 0 || currentUpdated != row.updatedAt {
 			return errLegacyConnectRowMoved
 		}
 		if err := staged.Commit(tx); err != nil {
@@ -382,7 +422,7 @@ func (a *App) commitLegacyConnectMigration(ctx context.Context, row legacyConnec
 		result, err := tx.ExecContext(ctx, `UPDATE mcp_bindings
 			SET vault_item_id=?, secret_ct=NULL, auth_kind=?, method_id=?, recipient_json=?,
 			    updated_at_ms=GREATEST(updated_at_ms+1, ?)
-			WHERE service_id=? AND member=? AND updated_at_ms=? AND COALESCE(auth_kind,'') <> 'oauth'`,
+			WHERE service_id=? AND member=? AND updated_at_ms=? AND COALESCE(auth_kind,'') IN ('', 'secret', 'token')`,
 			staged.Ref, authKind, methodValue, recipientValue, time.Now().UnixMilli(),
 			row.serviceID, row.member, row.updatedAt.Int64)
 		if err != nil {
