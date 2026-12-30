@@ -164,18 +164,24 @@ func (s *objectStorage) runProbe(ctx context.Context) (string, bool) {
 	}
 	value, readErr := s.store.Get(ctx, s.key)
 	deleteErr := s.store.Delete(ctx, s.key)
-	if err := errors.Join(readErr, deleteErr); err != nil {
-		return objectProbeFailure(err)
+	code, retryable := "", true
+	if readErr != nil {
+		code, retryable = objectProbeFailure(readErr)
+	} else if !bytes.Equal(secret[:], value) {
+		code, retryable = "mismatch", false
 	}
-	if !bytes.Equal(secret[:], value) {
-		return "mismatch", false
+	if deleteErr != nil {
+		deleteCode, deleteRetryable := objectProbeFailure(deleteErr)
+		switch {
+		case !retryable && code != "":
+			// 读/读回已给出不可重试错误，保留该判定。
+		case !deleteRetryable:
+			code, retryable = deleteCode, false
+		case code == "":
+			code = deleteCode
+		}
 	}
-	return "", true
-}
-
-func objectHealthCode(err error) string {
-	code, _ := objectProbeFailure(err)
-	return code
+	return code, retryable
 }
 
 func objectProbeFailure(err error) (code string, retryable bool) {
@@ -250,7 +256,12 @@ func isTLSCertificateError(err error) bool {
 	}
 	var roots x509.SystemRootsError
 	var rootsPtr *x509.SystemRootsError
-	return errors.As(err, &roots) || errors.As(err, &rootsPtr)
+	if errors.As(err, &roots) || errors.As(err, &rootsPtr) {
+		return true
+	}
+	var record tls.RecordHeaderError
+	var recordPtr *tls.RecordHeaderError
+	return errors.As(err, &record) || errors.As(err, &recordPtr)
 }
 
 func (s *objectStorage) status() objectStorageStatus {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/minio/minio-go/v7"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
@@ -242,6 +244,18 @@ func TestCoreP0ABackend(t *testing.T) {
 			}},
 			{"denied", "denied", func(s *readyzObjectStore) { s.err = os.ErrPermission }},
 			{"mismatch", "mismatch", func(s *readyzObjectStore) { s.readData = []byte("wrong") }},
+			{"mismatch plus delete timeout", "mismatch", func(s *readyzObjectStore) {
+				s.readData, s.deleteErr = []byte("wrong"), context.DeadlineExceeded
+			}},
+			{"read 403 plus delete timeout", "denied", func(s *readyzObjectStore) {
+				s.readErr, s.deleteErr = minio.ErrorResponse{StatusCode: 403, Code: "AccessDenied"}, context.DeadlineExceeded
+			}},
+			{"read 503 plus delete 403", "denied", func(s *readyzObjectStore) {
+				s.readErr, s.deleteErr = minio.ErrorResponse{StatusCode: 503}, minio.ErrorResponse{StatusCode: 403, Code: "AccessDenied"}
+			}},
+			{"url error wrapping tls record header", "tls", func(s *readyzObjectStore) {
+				s.err = &url.Error{Op: "Put", URL: "https://storage.invalid", Err: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}}
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				store := &readyzObjectStore{backend: "s3", bucket: "b"}
@@ -617,6 +631,64 @@ func TestCoreP0ABackend(t *testing.T) {
 		}
 	})
 
+	t.Run("disabled member timeout close clears stale staged ask", func(t *testing.T) {
+		app := newTestApp()
+		ctx := t.Context()
+		dc := seedOwnedMachine(app, groupTestOwner, "m-p0a-timeout", "")
+		seedTUISession(t, app, "m-p0a-timeout", "s-p0a-timeout", "claude-code")
+		policy := &p0AMemberPolicy{MCPPlugin: relaytest.MCPPlugin{PluginName: "p0a-timeout-policy"}}
+		p0AAttachPolicy(app, policy)
+		boundary, ok := app.prepareTurnStarted("s-p0a-timeout")
+		if !ok {
+			t.Fatal("could not start turn")
+		}
+		row := groupRow{ID: groupIDWithPrefix("gg_"), Owner: groupTestOwner, Name: "P0A", NextSeq: 1, MaxChars: 200, MaxRounds: 5}
+		g, _, err := app.groups.store.create(ctx, row, func(tx *groupTransaction) error {
+			m := groupMember{ID: "a", Kind: "agent", SessionID: "s-p0a-timeout", MachineID: "m-p0a-timeout", Name: "甲", Vendor: "claude-code"}
+			tx.state.Members[m.ID] = m
+			app.groupOpenTopic(tx, "超时旧问", 5, 5_000_000)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ask := g.Asks["a"]
+		if _, err := app.groupMutate(ctx, groupTestOwner, g.ID, func(tx *groupTransaction) error {
+			current := tx.state.Asks["a"]
+			current.CreatedAt = time.Now().Add(-groupAskTimeout - time.Minute)
+			tx.state.Asks["a"] = current
+			tx.state.touch()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := app.stagedDo(ctx, "s-p0a-timeout", stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{
+			ID: ask.deliveryID(), Text: "超时旧暂存问", Owner: groupTestOwner, Source: "group", At: app.staged.nowMs(),
+		}}, nil); err != nil || !out.OK {
+			t.Fatalf("stage timeout ask: %+v, %v", out, err)
+		}
+		policy.inactive.Store(true)
+		app.groupAdvanceOne(ctx, groupRow{ID: g.ID, Owner: g.Owner}, groupWork{SessionID: "s-p0a-timeout"}, true)
+		after, err := app.groups.store.get(ctx, groupTestOwner, g.ID)
+		if err != nil || after.Asks["a"].State != "failed" || after.Asks["a"].Failure != "timeout" {
+			t.Fatalf("timeout group ask = %+v, %v", after.Asks["a"], err)
+		}
+		list, err := app.staged.snapshot(ctx, "s-p0a-timeout")
+		if err != nil || stagedHas(list.Items, ask.deliveryID()) {
+			t.Fatalf("timeout close left staged ask behind: %+v, %v", list.Items, err)
+		}
+		policy.inactive.Store(false)
+		if err := app.phaseTurnDone(wire.TurnDone{SessionID: "s-p0a-timeout", Generation: boundary.Generation, Code: "success"}); err != nil {
+			t.Fatal(err)
+		}
+		if frames := termDelivers(dc); len(frames) != 0 {
+			t.Fatalf("timeout stale ask sent after re-enable: %+v", frames)
+		}
+		if _, err := app.deliveries.lookup(ctx, groupTestOwner, "s-p0a-timeout", ask.deliveryID()); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("timeout stale ask recorded a delivery: %v", err)
+		}
+	})
+
 	t.Run("disconnect serializes with daemon admission", func(t *testing.T) {
 		app := newTestApp()
 		policy := &p0AMemberPolicy{
@@ -699,9 +771,7 @@ func TestCoreP0ABackend(t *testing.T) {
 		waitPeerClosed(reconnect, true)
 		deadline := time.Now().Add(2 * time.Second)
 		for app.hub.DaemonOnline(machine) && time.Now().Before(deadline) {
-			select {
-			case <-time.After(10 * time.Millisecond):
-			}
+			<-time.After(10 * time.Millisecond)
 		}
 		if app.hub.DaemonOnline(machine) {
 			t.Fatal("disabled machine still online after reconnect")

@@ -16,9 +16,9 @@ import (
 
 type readyzObjectStore struct {
 	ext.ObjectStore
-	data, readData  []byte
-	err, readErr    error
-	backend, bucket string
+	data, readData          []byte
+	err, readErr, deleteErr error
+	backend, bucket         string
 }
 
 func (s *readyzObjectStore) Backend() string {
@@ -46,7 +46,7 @@ func (s *readyzObjectStore) Get(context.Context, string) ([]byte, error) {
 	}
 	return s.data, nil
 }
-func (*readyzObjectStore) Delete(context.Context, string) error { return nil }
+func (s *readyzObjectStore) Delete(context.Context, string) error { return s.deleteErr }
 
 func TestReadyzReportsObjectStorageCode(t *testing.T) {
 	a := newTestApp()
