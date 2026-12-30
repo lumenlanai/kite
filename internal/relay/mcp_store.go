@@ -821,7 +821,9 @@ func replaceAddonCatalog(ctx context.Context, tx *sql.Tx, serviceID, installID, 
 	}
 	// An empty DELETE would take the supremum gap lock under REPEATABLE READ
 	// and deadlock with another service's catalog insert. The parent row is
-	// already locked, so deciding whether to delete is race-free.
+	// already locked, so deciding whether to delete is race-free. Callers in
+	// the same transaction must not do a plain non-locking SELECT before
+	// entering replaceAddonCatalog: the parent row lock must come first.
 	var found int
 	err := tx.QueryRowContext(ctx, "SELECT 1 FROM mcp_service_tools WHERE service_id=? LIMIT 1", serviceID).Scan(&found)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
