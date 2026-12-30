@@ -1,4 +1,4 @@
-// 设置里的关于页与账号时区；时区文案由自动弹框、设置页与「更改时区」弹框共用。.one 结尾的在数量为 1 时用。
+// 设置里的关于页、账号时区，以及智能体接入的手工创建 / 改名 / 撤销弹框（agentAuth.*）；时区文案由自动弹框、设置页与「更改时区」弹框共用。.one 结尾的在数量为 1 时用。
 export const accountSettingsZh = {
   'settings.about.product': '云鸢',
   'settings.about.core': '基于开源核心',
@@ -30,6 +30,24 @@ export const accountSettingsZh = {
   'timezone.differsLabel': '时区不一样',
   'timezone.keep': '保持不变',
   'timezone.goChange': '去更改',
+  'agentAuth.once': '只显示这一次。关闭后无法再次查看。',
+  'agentAuth.other': '在客户端里填入这个地址，用步骤 1 的密钥访问。',
+  'agentAuth.newTitle': '新建接入凭据',
+  'agentAuth.generate': '生成密钥',
+  'agentAuth.createdTitle': '密钥已生成',
+  'agentAuth.step1': '复制密钥',
+  'agentAuth.step2': '接入客户端',
+  'agentAuth.otherClient': '其它',
+  'agentAuth.copyKey': '复制密钥',
+  'agentAuth.copyCmd': '复制命令',
+  'agentAuth.copyUrl': '复制地址',
+  'agentAuth.done': '完成',
+  'agentAuth.notCopied': '密钥还没复制',
+  'agentAuth.lostKey': '关闭后无法再次查看这枚密钥。',
+  'agentAuth.backCopy': '返回复制',
+  'agentAuth.closeAnyway': '仍然关闭',
+  'agentAuth.revokeTitle': '撤销「{name}」？',
+  'agentAuth.saved': '已保存',
 } as const
 
 export const accountSettingsEn: Record<keyof typeof accountSettingsZh, string> = {
@@ -63,4 +81,22 @@ export const accountSettingsEn: Record<keyof typeof accountSettingsZh, string> =
   'timezone.differsLabel': 'Different time zone',
   'timezone.keep': 'Keep',
   'timezone.goChange': 'Change',
+  'agentAuth.once': 'Shown only once. You cannot view it again after closing.',
+  'agentAuth.other': 'Add this address in your client and use the key from step 1.',
+  'agentAuth.newTitle': 'New access credential',
+  'agentAuth.generate': 'Generate key',
+  'agentAuth.createdTitle': 'Key generated',
+  'agentAuth.step1': 'Copy the key',
+  'agentAuth.step2': 'Connect your client',
+  'agentAuth.otherClient': 'Other',
+  'agentAuth.copyKey': 'Copy key',
+  'agentAuth.copyCmd': 'Copy command',
+  'agentAuth.copyUrl': 'Copy address',
+  'agentAuth.done': 'Done',
+  'agentAuth.notCopied': 'Key not copied yet',
+  'agentAuth.lostKey': 'You cannot view this key again after closing.',
+  'agentAuth.backCopy': 'Back to copy',
+  'agentAuth.closeAnyway': 'Close anyway',
+  'agentAuth.revokeTitle': 'Revoke “{name}”?',
+  'agentAuth.saved': 'Saved',
 }
