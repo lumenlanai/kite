@@ -46,7 +46,11 @@ func (p *trashStore) previewStorageTx(ctx context.Context, tx *sql.Tx, owner, ac
 	if err != nil {
 		return storageCleanup{}, err
 	}
-	if err = p.fileAudit(ctx, tx, owner, actorID, "preview", t.ID, t.State); err != nil {
+	auditActor := actorID
+	if actorKind == "user" && actorID == archiveDeleteActor {
+		auditActor = owner
+	}
+	if err = p.fileAudit(ctx, tx, owner, auditActor, "preview", t.ID, t.State); err != nil {
 		return storageCleanup{}, err
 	}
 	return t, nil

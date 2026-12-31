@@ -404,6 +404,8 @@ type Config struct {
 	// DemoActors 是 KITE_RELAY_DEMO_ACTORS 中用逗号分隔的演示账号 sub 白名单。
 	// 命中即启用 R6 演示守门（demo.go）：只读+可聊，拒 shell/机器变更/文件写等高危面。空 = 无演示租户。
 	DemoActors []string
+	// DeviceConfirmCards 是 KITE_DEVICE_CONFIRM_CARDS：应用里可以直接同意的卡类（ps,mr,mg,sc,rlc,rlr,en）。
+	DeviceConfirmCards []string
 
 	// ConnectApps 生态互联应用登记表（KITE_RELAY_CONNECT_APPS，JSON 数组；空 = 本部署未开生态互联）。
 	// 未登记的 appId 一律拒绝——否则任意站点都能把用户导到云鸢授权页冒充生态应用。
@@ -585,6 +587,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		Addr:                       env("KITE_RELAY_ADDR", "0.0.0.0:8789"),
 		WebOrigins:                 splitCSV(env("KITE_RELAY_WEB_ORIGINS", "")),
 		KnowledgeBodyHosts:         splitCSV(env("KITE_RELAY_KNOWLEDGE_BODY_HOSTS", "")),
+		DeviceConfirmCards:         splitCSV(env("KITE_DEVICE_CONFIRM_CARDS", "")),
 		ModelStopCodexTransientMax: envInt("KITE_RELAY_MODEL_STOP_CODEX_TRANSIENT_MAX", 1),
 		ModelStopRetryBase:         envDuration("KITE_RELAY_MODEL_STOP_RETRY_BASE", time.Minute),
 		ModelStopRetryMaxDelay:     envDuration("KITE_RELAY_MODEL_STOP_RETRY_MAX_DELAY", 10*time.Minute),

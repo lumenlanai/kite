@@ -1,0 +1,304 @@
+package relay
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// releaseCardPlugin 是带发布卡的插件的假对端：读卡、给摘要，执行前核销票号。
+type releaseCardPlugin struct {
+	cardPlugin
+	released *int
+}
+
+func (p releaseCardPlugin) RelayDecisions() ext.RelayDecisions { return p }
+func (p releaseCardPlugin) DecisionRoute(id string) string {
+	if strings.HasPrefix(id, "rlc_") {
+		return decisionKindRelease
+	}
+	return p.cardPlugin.DecisionRoute(id)
+}
+
+func (releaseCardPlugin) ReleaseCard(_ context.Context, owner, id string) (ext.DecisionProjection, bool, error) {
+	if owner != "user-alice" || id != "rlc_fixture" {
+		return ext.DecisionProjection{}, false, nil
+	}
+	return ext.DecisionProjection{ID: id, Payload: json.RawMessage(`{"id":"rlc_fixture","kind":"release"}`)}, true, nil
+}
+
+func (releaseCardPlugin) ReleaseCardPreview(context.Context, string, string) (string, bool) {
+	return "release-preview", true
+}
+
+func (p releaseCardPlugin) AnswerReleaseCard(c *gin.Context, _, _ string) {
+	proof, ok := ext.OwnerProofOf(c)
+	if !ok || proof.Consume(c.Request.Context()) != nil {
+		c.Status(http.StatusConflict)
+		return
+	}
+	*p.released++
+	c.Status(http.StatusOK)
+}
+
+// phoneCards 是应用里账号本人的两个动作：读卡拿摘要、带或不带确认票地发请求。
+type phoneCards struct {
+	t        *testing.T
+	app      *App
+	r        http.Handler
+	confirms *fakeConfirm
+}
+
+func (p phoneCards) send(method, path, body, ticket string) *httptest.ResponseRecorder {
+	p.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer phone")
+	if ticket != "" {
+		req.Header.Set("X-Lumenlan-Confirm", ticket)
+	}
+	w := httptest.NewRecorder()
+	p.r.ServeHTTP(w, req)
+	return w
+}
+
+// answer 带一张绑在这份请求体上的确认票作答。
+func (p phoneCards) answer(id, body string) (*httptest.ResponseRecorder, string) {
+	p.t.Helper()
+	ticket := p.confirms.issue("user-alice", "card.answer", id, sha256.Sum256([]byte(body)))
+	return p.send(http.MethodPost, "/v1/decisions/"+id+"/answer", body, ticket), ticket
+}
+
+func (p phoneCards) want(w *httptest.ResponseRecorder, status int, contains string) {
+	p.t.Helper()
+	mcpCheck.Equal(p.t, status, w.Code, w.Body.String())
+	mcpCheck.Contains(p.t, w.Body.String(), contains)
+}
+
+// hash 按卡号读卡，回卡上的 appAnswer 摘要；没给回空串。
+func (p phoneCards) hash(id string) string {
+	p.t.Helper()
+	w := p.send(http.MethodGet, "/v1/decisions/"+id+"?caps=device_confirm.v1", "", "")
+	mcpCheck.Equal(p.t, http.StatusOK, w.Code, w.Body.String())
+	var out struct {
+		Decision struct {
+			AppAnswer *struct{ PreviewHash string }
+		}
+	}
+	mcpCheck.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &out))
+	if out.Decision.AppAnswer == nil {
+		return ""
+	}
+	return out.Decision.AppAnswer.PreviewHash
+}
+
+// gates 是每一类同意都要过的几道门：开关、演示账号、确认票、卡上内容。回卡上的摘要。
+func (p phoneCards) gates(class, id string, body func(hash string) string) string {
+	p.t.Helper()
+	p.app.cfg.DeviceConfirmCards = []string{class}
+	hash := p.hash(id)
+	mcpCheck.NotEmpty(p.t, hash, class)
+
+	p.app.cfg.DeviceConfirmCards = nil
+	mcpCheck.Empty(p.t, p.hash(id), class)
+	off, _ := p.answer(id, body(hash))
+	p.want(off, http.StatusServiceUnavailable, "feature_unavailable")
+	p.app.cfg.DeviceConfirmCards = []string{class}
+
+	demo := p.app.cfg.DemoActors
+	p.app.cfg.DemoActors = []string{"user-alice"}
+	mcpCheck.Empty(p.t, p.hash(id), class)
+	denied, _ := p.answer(id, body(hash))
+	p.want(denied, http.StatusForbidden, "demo_denied")
+	p.app.cfg.DemoActors = demo
+
+	p.want(p.send(http.MethodPost, "/v1/decisions/"+id+"/answer", body(hash), ""), http.StatusForbidden, "confirm_required")
+	stale, _ := p.answer(id, body("stale"))
+	p.want(stale, http.StatusConflict, "preview_stale")
+	return hash
+}
+
+func newPhoneCards(t *testing.T, app *App, r http.Handler, confirms *fakeConfirm) phoneCards {
+	useTestWebAuthn(app, phoneCardAuth{})
+	app.delegatedPolicy = handoffPolicy{}
+	return phoneCards{t: t, app: app, r: r, confirms: confirms}
+}
+
+// 应用里的账号本人移除离线电脑、确认发布：一次本人确认，失败后仍待办的卡一张票只进得去一次。
+func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
+	released := 0
+	confirms := &fakeConfirm{}
+	app, r, _ := setupMCP(t, releaseCardPlugin{cardPlugin: cardPlugin{fakeConfirm: confirms}, released: &released})
+	app.sessionCommands = &sessionCommandJournal{pg: &MySQLStore{db: app.mcp.store.db}}
+	phone := newPhoneCards(t, app, r, confirms)
+
+	machine := "m-card-" + uuid.NewString()
+	_, err := issueOwnedMachineToken(app.authn, machine, "user-alice", MachineScope{})
+	mcpCheck.NoError(t, err)
+	t.Cleanup(func() {
+		for _, q := range []string{"DELETE FROM machines WHERE id=?", "DELETE FROM machine_tokens WHERE machine_id=?"} {
+			_, err := app.mcp.store.db.Exec(q, machine)
+			mcpCheck.NoError(t, err)
+		}
+	})
+	app.bootAt = time.Now().Add(-time.Hour)
+	card, _, err := app.openMachineRemovalCard(t.Context(), "user-alice", "", "Agent", machine)
+	mcpCheck.NoError(t, err)
+
+	// 通用答复通道结不了移除、合并卡。
+	mcpCheck.False(t, app.resolveSessionReview("user-alice", mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: card.ID, Answer: "confirm"}), "app"))
+
+	body := func(hash string) string { return `{"action":"confirm","previewHash":"` + hash + `"}` }
+	hash := phone.gates("mr", card.ID, body)
+	list := phone.send(http.MethodGet, "/v1/decisions?status=pending&kind=all&caps=device_confirm.v1", "", "")
+	phone.want(list, http.StatusOK, `"appAnswer":{"previewHash":"`+hash+`"}`)
+
+	// 电脑回来了：这次没办成，卡仍待办；同一张票不能再用。
+	dc := fakeDaemonConn()
+	app.hub.addDaemon(machine, dc)
+	failed, ticket := phone.answer(card.ID, body(hash))
+	phone.want(failed, http.StatusConflict, "machine_online")
+	app.hub.removeDaemon(machine, dc)
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+card.ID+"/answer", body(hash), ticket), http.StatusConflict, "confirm_used")
+	done, _ := phone.answer(card.ID, body(hash))
+	phone.want(done, http.StatusOK, "")
+	phone.want(phone.send(http.MethodGet, "/v1/decisions/"+card.ID, "", ""), http.StatusOK, `"status":"answered"`)
+	phone.want(phone.send(http.MethodGet, "/v1/decisions/mr_absent", "", ""), http.StatusNotFound, "not_found")
+
+	release := func(hash string) string { return `{"answer":"confirm","previewHash":"` + hash + `"}` }
+	mcpCheck.Empty(t, phone.hash("rlc_fixture"))
+	app.cfg.DeviceConfirmCards = []string{"rlc"}
+	mcpCheck.Equal(t, "release-preview", phone.hash("rlc_fixture"))
+	app.cfg.DeviceConfirmCards = nil
+	off, _ := phone.answer("rlc_fixture", release("release-preview"))
+	phone.want(off, http.StatusServiceUnavailable, "feature_unavailable")
+	app.cfg.DeviceConfirmCards = []string{"rlc"}
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/rlc_fixture/answer", release("release-preview"), ""), http.StatusForbidden, "confirm_required")
+	mcpCheck.Equal(t, 0, released)
+	ok, _ := phone.answer("rlc_fixture", release("release-preview"))
+	phone.want(ok, http.StatusOK, "")
+	mcpCheck.Equal(t, 1, released)
+
+	audits := app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm})
+	outcomes := map[string]int{}
+	for _, entry := range audits {
+		if entry.Target == card.ID && strings.Contains(entry.Detail, "digest=") {
+			outcomes[entry.Result]++
+		}
+	}
+	mcpCheck.Equal(t, 1, outcomes["ok"])
+	mcpCheck.Equal(t, 1, outcomes["failed"])
+}
+
+// 应用里的账号本人同意换权限、接入新电脑。
+func TestAppOwnerConfirmsPermissionAndEnrollCards(t *testing.T) {
+	f := newEnrollCoreFixture(t)
+	confirms := &fakeConfirm{}
+	f.app.deviceConfirm = confirms
+	phone := newPhoneCards(t, f.app, f.r, confirms)
+
+	f.app.permissionLaunch = func(string, string) error { return nil }
+	conn := seedOwnedMachine(f.app, "user-alice", permTestMachine, "")
+	conn.sessionResumeModeCap, conn.sessionResumeModeV2Cap, conn.switchModelCap, conn.sessionShellsCap = true, true, true, true
+	f.app.registry.ApplyReportedAgents(permTestMachine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true,
+		Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"manual", "auto"}}}}, MachineScope{})
+	mustStartLegacySessionFixture(f.app.sessions, wire.SessionStarted{SessionID: permTestSID, MachineID: permTestMachine, StartedBy: "user-alice",
+		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "manual"})
+	startPermissionTurn(t, f.app)
+	ask := askPermission(t, f.app, "user-alice", permTestSID, "auto", "after_turn")
+
+	body := func(hash string) string { return `{"answer":"permission_switch.approve","snapshot":"` + hash + `"}` }
+	hash := phone.gates("ps", ask, body)
+	approved, _ := phone.answer(ask, body(hash))
+	phone.want(approved, http.StatusOK, `"status":"answered"`)
+	control, ok := f.app.sessions.Get(permTestSID)
+	mcpCheck.True(t, ok)
+	mcpCheck.NotNil(t, f.app.permissionControlView(control).Request)
+	phone.want(phone.send(http.MethodGet, "/v1/decisions/"+ask, "", ""), http.StatusOK, `"status":"answered"`)
+
+	started := f.Start(t, "app-card", true)
+	code, raw := f.Submit(t, started.Ticket, 600)
+	mcpCheck.Equal(t, http.StatusCreated, code, string(raw))
+	card := "en_" + started.RequestID
+	approve := func(hash string) string { return `{"answer":"approve","previewHash":"` + hash + `"}` }
+	hash = phone.gates("en", card, approve)
+	accepted, _ := phone.answer(card, approve(hash))
+	phone.want(accepted, http.StatusOK, "new-box")
+	phone.want(phone.send(http.MethodPost, "/v1/machines/enroll-requests/"+started.RequestID+"/outcome", `{"result":"approved"}`, ""), http.StatusNoContent, "")
+	phone.want(phone.send(http.MethodGet, "/v1/decisions/"+card, "", ""), http.StatusOK, `"id":"`+card+`"`)
+
+	// 不同意只要写权限，不要确认票，开关关着也能点。
+	f.app.cfg.DeviceConfirmCards = nil
+	next := f.Start(t, "app-card-reject", true)
+	code, raw = f.Submit(t, next.Ticket, 600)
+	mcpCheck.Equal(t, http.StatusCreated, code, string(raw))
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/en_"+next.RequestID+"/answer", `{"answer":"reject"}`, ""), http.StatusOK, "")
+}
+
+// 应用里清理存储要本人确认；旧版应用删归档那条两步照旧能办。
+func TestAppOwnerConfirmsStorageCleanup(t *testing.T) {
+	pg, ctx := historyTestMySQL(t)
+	confirms := &fakeConfirm{}
+	a := newAppWithBundle(&Config{SessionArchiveLocalDir: t.TempDir()}, zap.NewNop(), AppDeps{DB: pg, Archive: NewMysqlArchiveRepo(pg)}, nil)
+	a.deviceConfirm = confirms
+	router := gin.New()
+	a.RegisterRoutes(router)
+	phone := newPhoneCards(t, a, router, confirms)
+	web := relaytestHTTP(router, "alice")
+
+	archive := func() SessionArchive {
+		t.Helper()
+		row := SessionArchive{ID: storageNewID("arch_"), AccountID: "user-alice", MachineID: "m1", SessionID: storageNewID("s_"),
+			Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
+		row.KeyMD = archiveKey(row.AccountID, row.MachineID, row.SessionID, archiveExtMD)
+		mcpCheck.NoError(t, a.archiveStore.Put(ctx, row.KeyMD, []byte("archive body"), "text/markdown"))
+		mcpCheck.NoError(t, a.archiveRepo.Save(ctx, row))
+		return row
+	}
+	state := func(row SessionArchive) string {
+		t.Helper()
+		var got string
+		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT state FROM session_archives WHERE account_id=? AND id=?", row.AccountID, row.ID).Scan(&got))
+		return got
+	}
+
+	// 删归档：建单后直接确认，不带票也不带摘要。
+	legacy := archive()
+	var ticket storageCleanup
+	deleted := web.Request(http.MethodDelete, "/v1/archives/"+legacy.ID, nil)
+	mcpCheck.NoError(t, json.Unmarshal(deleted.Body.Bytes(), &ticket), deleted.Body.String())
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+ticket.ID+"/answer", `{"answer":"confirm","idempotencyKey":"legacy-delete"}`, ""), http.StatusOK, "")
+	mcpCheck.Equal(t, "trashed", state(legacy))
+
+	// 别的清理单没有确认票办不了。
+	kept := archive()
+	selections := []storageSelection{{Kind: "archive", ID: kept.ID}}
+	own, err := a.storage.previewStorage(ctx, "user-alice", "user", "user-alice", "trash", selections, false)
+	mcpCheck.NoError(t, err)
+	a.cfg.DeviceConfirmCards = []string{"sc"}
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+own.ID+"/answer", `{"answer":"confirm","idempotencyKey":"generic-delete"}`, ""), http.StatusForbidden, "confirm_required")
+	mcpCheck.Equal(t, "active", state(kept))
+
+	asked, err := a.storage.previewStorage(ctx, "user-alice", "agent", "agent-fixture", "trash", selections, false)
+	mcpCheck.NoError(t, err)
+	body := func(hash string) string {
+		return `{"answer":"confirm","idempotencyKey":"card-delete","previewHash":"` + hash + `"}`
+	}
+	hash := phone.gates("sc", asked.ID, body)
+	mcpCheck.Equal(t, "active", state(kept))
+	done, _ := phone.answer(asked.ID, body(hash))
+	phone.want(done, http.StatusOK, "")
+	mcpCheck.Equal(t, "trashed", state(kept))
+}

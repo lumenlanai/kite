@@ -151,7 +151,8 @@ func (a *App) openMachineRemovalCard(ctx context.Context, owner, askerCredential
 	return card, preview, nil
 }
 
-// postMachineIdentityDecisionAnswer 处理 mr_ / mg_ 卡的「确认 / 不同意」。只有用户本人能答，确认还要过操作密码。
+// postMachineIdentityDecisionAnswer 处理 mr_ / mg_ 卡的「确认 / 不同意」。只有用户本人能答；
+// 网页确认要过操作密码，应用确认带逐笔确认票。
 func (a *App) postMachineIdentityDecisionAnswer(c *gin.Context) {
 	id := c.Param("id")
 	owner, err := a.resolveWebActor(c)
@@ -163,8 +164,20 @@ func (a *App) postMachineIdentityDecisionAnswer(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": MachineIdentityDecisionRequiresUser})
 		return
 	}
+	app := !a.isUserWebSession(c)
+	var raw []byte
+	if app {
+		if a.denyDemoCard(c, owner, id) {
+			return
+		}
+		var ok bool
+		if raw, ok = readCardBody(c, cardBodyMax); !ok {
+			return
+		}
+	}
 	var req struct {
-		Action string `json:"action"`
+		Action      string `json:"action"`
+		PreviewHash string `json:"previewHash"`
 	}
 	if c.ShouldBindJSON(&req) != nil || (req.Action != "confirm" && req.Action != "reject") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_arguments"})
@@ -188,7 +201,27 @@ func (a *App) postMachineIdentityDecisionAnswer(c *gin.Context) {
 		a.rejectMachineIdentityCard(c, owner, card)
 		return
 	}
-	if !a.requireOpPassword(c, owner) {
+	var approval *appApproval
+	if app {
+		var ok bool
+		if approval, ok = a.appCardApproval(c, owner, id, raw); !ok {
+			return
+		}
+		var frozen struct {
+			PreviewHash string `json:"previewHash"`
+		}
+		if json.Unmarshal([]byte(card.Context), &frozen) != nil || frozen.PreviewHash == "" {
+			writeMachineIdentityError(c, a.log, errMachineDecisionInvalid)
+			return
+		}
+		if req.PreviewHash != frozen.PreviewHash {
+			a.replyPreview(c, approval, req.PreviewHash, a.decisionViewOf(card))
+			return
+		}
+		if !a.consumeConfirm(c, approval.proof) {
+			return
+		}
+	} else if !a.requireOpPassword(c, owner) {
 		return
 	}
 	switch {
@@ -198,6 +231,13 @@ func (a *App) postMachineIdentityDecisionAnswer(c *gin.Context) {
 		err = a.confirmMachineMergeCard(ctx, owner, card)
 	default:
 		err = errMachineDecisionInvalid
+	}
+	if approval != nil {
+		outcome := ""
+		if err != nil {
+			_, outcome = machineIdentityStatus(err)
+		}
+		a.auditAppResult(c, approval, outcome)
 	}
 	if err != nil {
 		writeMachineIdentityError(c, a.log, err)

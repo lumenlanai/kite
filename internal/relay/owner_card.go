@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -151,7 +152,7 @@ func (a *App) verifyConfirm(ctx context.Context, token, actor string, op ext.Con
 
 // auditConfirm：c 为 nil 表示没有 HTTP 请求（长连接上的点选）。
 func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID, result, reason string) {
-	detail := "action=" + op.Action + " via=app"
+	detail := "action=" + op.Action + " via=app digest=" + hex.EncodeToString(op.Digest[:])
 	if keyID != "" {
 		detail += " key=" + keyID
 	}
@@ -211,7 +212,10 @@ func (a *App) webEntryRefused(id string) bool {
 // markWebEntry 给投影标 webEntry:false：核心判为办不了才标，其余保留投影里插件已经填的值。
 // 只管投影；要不要拒由 webEntryRefused 决定。
 func (a *App) markWebEntry(v *decisionView) {
-	if !a.webEntryRefused(v.ID) {
+	// 「去连接」卡在装了密钥保管应用时，要在它的输入框里选凭据才办得完，受限网页会话换不到它的票。
+	// 只看卡的内容，不进拒绝名单：「不用了」照样能点。
+	vaultConnect := v.OpsCall != nil && v.OpsCall.Kind == "connect" && a.mcpCredentialVault() != nil
+	if !vaultConnect && !a.webEntryRefused(v.ID) {
 		return
 	}
 	v.WebEntry = new(false)

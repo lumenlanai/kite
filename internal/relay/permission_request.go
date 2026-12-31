@@ -329,7 +329,11 @@ type permissionInput struct {
 	When        string              `json:"when"`
 	Acknowledge []string            `json:"acknowledge"`
 	card        string              // 提这次请求的申请卡
+	grant       permissionGrant     // 应用里本人验过票的同意
 }
+
+// permissionGrant 是应用里本人对一张申请卡的同意，只认这张卡、这个人、这段对话。
+type permissionGrant struct{ card, actor, session string }
 
 // permissionRejection 是什么都没记下的拒绝。
 type permissionRejection struct {
@@ -342,12 +346,17 @@ func (e *permissionRejection) Error() string { return e.code }
 func rejectPermission(code string) error { return &permissionRejection{code: code} }
 
 // permissionTarget 读会话并过「看得到、能换」两道判定。
-func (a *App) permissionTarget(identity Identity, sid string) (Session, error) {
+func (a *App) permissionTarget(identity Identity, sid, card string, grant permissionGrant) (Session, error) {
 	s, ok := a.sessions.Get(sid)
 	if !ok || !a.sessionAccessibleTo(identity.Actor, sid) {
 		return Session{}, rejectPermission("session_not_found")
 	}
-	if !a.canSwitchPermission(identity, s) {
+	allowed := a.canSwitchPermission(identity, s)
+	if !allowed && card != "" && grant == (permissionGrant{card: card, actor: identity.Actor, session: s.ID}) {
+		may, err := a.mayOwnPermissionSwitch(identity.Actor, s)
+		allowed = err == nil && may
+	}
+	if !allowed {
 		return Session{}, rejectPermission("not_owner")
 	}
 	return s, nil
@@ -409,7 +418,7 @@ func (a *App) checkPermissionTarget(s Session, mode wire.PermissionMode, when st
 // recordPermissionRequest 校验并记下请求；start 表示这一次要立刻开始换。调用方持 permissionRequestMu。
 func (a *App) recordPermissionRequest(ctx context.Context, identity Identity, sid string, in permissionInput) (*wire.SessionPermissionRequest, bool, bool, error) {
 	fail := func(err error) (*wire.SessionPermissionRequest, bool, bool, error) { return nil, false, false, err }
-	s, err := a.permissionTarget(identity, sid)
+	s, err := a.permissionTarget(identity, sid, in.card, in.grant)
 	if err != nil {
 		return fail(err)
 	}
@@ -492,7 +501,7 @@ func (a *App) cancelPermissionSwitch(identity Identity, sid, requestID string) (
 
 // recordPermissionCancel 记下取消。调用方持 permissionRequestMu；held 是要在锁外放行的占位。
 func (a *App) recordPermissionCancel(identity Identity, sid, requestID string) (*wire.SessionPermissionRequest, *permissionSwitch, error) {
-	s, err := a.permissionTarget(identity, sid)
+	s, err := a.permissionTarget(identity, sid, "", permissionGrant{})
 	if err != nil {
 		return nil, nil, err
 	}

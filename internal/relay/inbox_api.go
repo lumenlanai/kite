@@ -102,6 +102,7 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	}
 	ctx := c.Request.Context()
 	out := []decisionView{}
+	confirmApp := a.wantsDeviceConfirm(c)
 	var unavailableSources []string
 	handoff := a.wantsWebHandoff(c)
 	if (kind == decisionKindAcceptancePlan || kind == "all") && (a.isUserWebSession(c) || handoff) {
@@ -141,7 +142,6 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 			return
 		}
 		a.warnInboxTruncated(decisionKindAsk, len(list), limit)
-		confirmApp := a.wantsDeviceConfirm(c)
 		for _, d := range list {
 			v := a.decisionViewOf(d)
 			if kind == "all" || v.Kind == kind {
@@ -252,6 +252,9 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	}
 	for i := range out {
 		a.markWebEntry(&out[i])
+		if confirmApp {
+			a.attachAppAnswer(ctx, actor, &out[i])
+		}
 	}
 	c.Header("Cache-Control", "no-store")
 	resp := gin.H{"decisions": out, "kinds": sessiontools.WithDecisionKinds(a.extraDecisionKinds()...), "features": a.decisionFeatures()}

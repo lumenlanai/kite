@@ -509,6 +509,10 @@ func (a *App) getDecision(c *gin.Context) {
 		a.getAppDecision(c, actor, id)
 		return
 	}
+	if appCardClass(id) != "" && actor != "" && a.appOwner(c, scopeApprovalsRead) {
+		a.getAppCard(c, actor, id)
+		return
+	}
 	if !isAccessRef(id) || !a.isUserWebSession(c) || actor == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
