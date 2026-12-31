@@ -1715,7 +1715,7 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	want(stopKey(""), 403, "confirm_required")
 	allowed := confirms.issue("user-alice", "agent_key.stop", "rb_fixture", sha256.Sum256([]byte(stop)))
 	first := stopKey(allowed)
-	mcpCheck.NotContains(t, first.Body.String(), "confirm", first.Body.String())
+	mcpCheck.NotContains(t, first.Body.String(), "confirm")
 	mcpCheck.NotContains(t, first.Body.String(), "execution_denied")
 	want(stopKey(allowed), 409, "confirm_used")
 
