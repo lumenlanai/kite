@@ -1,5 +1,7 @@
 package sessiontools
 
+import "github.com/lumenlanai/kite/kit/agenttext"
+
 // 发布推进相关的 MCP 工具。
 //
 // 智能体可以：查各产品的发布状态与门槛、触发演练、报价、请用户确认、暂停、请用户确认退回。
@@ -102,10 +104,7 @@ func ReleaseTools() []Tool {
 		{
 			Name:        ReleaseRequest,
 			Annotations: Mutating(),
-			Description: "凭 quoteId 请用户确认这次发布：用户会收到通知，云鸢「等你决定」里出现一张确认卡，他在手机 App 的卡上确认，或从卡上去网页「发布」页点发布、过了近期登录验证才算确认（卡上也可以选不发了）。**只是请求，不是确认**——" +
-				"确认只能由用户本人在云鸢网页或手机 App 里点，你没有办法代他确认，也不要说他已经同意。同一报价重复请求返回同一条。" +
-				"返回的 run.state 为 awaiting_confirm 时，告诉用户去云鸢手机 App 的确认卡上或网页「发布」页看门槛并确认；之后用 get_release_status 跟进。" +
-				"报价过期得到 quote_expired、门槛在报价之后变了得到 gates_changed：重新报价，不要沿用旧报价号。",
+			Description: agenttext.T(agenttext.ZH, "release.tool.request", nil),
 			InputSchema: obj(map[string]any{"quoteId": str(160)}, "quoteId"),
 		},
 		{
@@ -126,9 +125,7 @@ func ReleaseTools() []Tool {
 		{
 			Name:        ReleaseRollbackRequest,
 			Annotations: Mutating(),
-			Description: "请用户确认把某次发布退回上一版：用户会收到通知，云鸢「等你决定」里出现一张退回确认卡（他也可以选不用退回）。**只是请求，不会退回**，退回只能由用户本人在云鸢网页或手机 App 里确认。" +
-				"只用于刚发布后发现问题的情形。已有一条等用户处理的退回请求时，再请求返回同一条、不再通知；只有这个产品当前线上的那次发布能请求退回，" +
-				"已被新版本取代的会得到 bad_state；没有回退点会得到 no_rollback_point。",
+			Description: agenttext.T(agenttext.ZH, "release.tool.rollback_request", nil),
 			InputSchema: obj(map[string]any{"runId": runID}, "runId"),
 		},
 	}
