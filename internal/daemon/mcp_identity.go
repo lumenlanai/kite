@@ -95,6 +95,8 @@ type mcpIdentityRegistry struct {
 	// onSpawn runs for a session identity before its process starts.
 	// Set once by newMCPServer before any session is issued.
 	onSpawn func(sessionID string)
+	// onRegistered runs once relay has registered the session. Set once, with onSpawn.
+	onRegistered func(sessionID string)
 	// onListed 在一份凭据的连接第一次写出 tools/list 响应之后调用（云鸢工具已接上）。
 	// 由会话主管在起任何会话之前设一次。
 	onListed func(ident *mcpIdentity)
