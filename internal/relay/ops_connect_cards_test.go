@@ -131,7 +131,7 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 		t.Fatalf("card %s not listed", first)
 		return nil
 	}
-	mcpCheck.Nil(t, webEntry())
+	mcpCheck.True(t, webEntry() == nil)
 	installed := app.plugins
 	app.plugins = append([]ext.RelayPlugin{opsVaultPlugin{cardPlugin: cardPlugin{fakeConfirm: &fakeConfirm{}}}}, installed...)
 	mcpCheck.Equal(t, false, webEntry())

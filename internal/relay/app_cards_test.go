@@ -109,17 +109,17 @@ func (p phoneCards) gates(class, id string, body func(hash string) string) strin
 	p.t.Helper()
 	p.app.cfg.DeviceConfirmCards = []string{class}
 	hash := p.hash(id)
-	mcpCheck.NotEmpty(p.t, hash, class)
+	mcpCheck.True(p.t, hash != "", class)
 
 	p.app.cfg.DeviceConfirmCards = nil
-	mcpCheck.Empty(p.t, p.hash(id), class)
+	mcpCheck.Equal(p.t, "", p.hash(id), class)
 	off, _ := p.answer(id, body(hash))
 	p.want(off, http.StatusServiceUnavailable, "feature_unavailable")
 	p.app.cfg.DeviceConfirmCards = []string{class}
 
 	demo := p.app.cfg.DemoActors
 	p.app.cfg.DemoActors = []string{"user-alice"}
-	mcpCheck.Empty(p.t, p.hash(id), class)
+	mcpCheck.Equal(p.t, "", p.hash(id), class)
 	denied, _ := p.answer(id, body(hash))
 	p.want(denied, http.StatusForbidden, "demo_denied")
 	p.app.cfg.DemoActors = demo
@@ -178,7 +178,7 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	phone.want(phone.send(http.MethodGet, "/v1/decisions/mr_absent", "", ""), http.StatusNotFound, "not_found")
 
 	release := func(hash string) string { return `{"answer":"confirm","previewHash":"` + hash + `"}` }
-	mcpCheck.Empty(t, phone.hash("rlc_fixture"))
+	mcpCheck.Equal(t, "", phone.hash("rlc_fixture"))
 	app.cfg.DeviceConfirmCards = []string{"rlc"}
 	mcpCheck.Equal(t, "release-preview", phone.hash("rlc_fixture"))
 	app.cfg.DeviceConfirmCards = nil
@@ -225,7 +225,7 @@ func TestAppOwnerConfirmsPermissionAndEnrollCards(t *testing.T) {
 	phone.want(approved, http.StatusOK, `"status":"answered"`)
 	control, ok := f.app.sessions.Get(permTestSID)
 	mcpCheck.True(t, ok)
-	mcpCheck.NotNil(t, f.app.permissionControlView(control).Request)
+	mcpCheck.True(t, f.app.permissionControlView(control).Pending != nil)
 	phone.want(phone.send(http.MethodGet, "/v1/decisions/"+ask, "", ""), http.StatusOK, `"status":"answered"`)
 
 	started := f.Start(t, "app-card", true)
@@ -278,7 +278,7 @@ func TestAppOwnerConfirmsStorageCleanup(t *testing.T) {
 	legacy := archive()
 	var ticket storageCleanup
 	deleted := web.Request(http.MethodDelete, "/v1/archives/"+legacy.ID, nil)
-	mcpCheck.NoError(t, json.Unmarshal(deleted.Body.Bytes(), &ticket), deleted.Body.String())
+	mcpCheck.NoError(t, json.Unmarshal(deleted.Body.Bytes(), &ticket))
 	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+ticket.ID+"/answer", `{"answer":"confirm","idempotencyKey":"legacy-delete"}`, ""), http.StatusOK, "")
 	mcpCheck.Equal(t, "trashed", state(legacy))
 
