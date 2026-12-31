@@ -12,6 +12,7 @@ import (
 )
 
 type installCodeWebHost interface {
+	denyWebEntry() gin.HandlerFunc
 	getInstallScriptWithCode(*gin.Context)
 	postInstallCode(*gin.Context)
 	postInstallCodeProgress(*gin.Context)
