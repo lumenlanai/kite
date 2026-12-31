@@ -70,4 +70,33 @@ func testDefaultAddonDirKeepsLegacyAndFallsBackToUserState(t *testing.T) {
 			t.Fatalf("addon dir with writable packages and data = %q, want %q", got, layout)
 		}
 	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exeAddons := filepath.Join(filepath.Dir(executable), "addons")
+	exePreload := filepath.Join(exeAddons, "preload")
+	if _, err := os.Stat(exeAddons); !os.IsNotExist(err) {
+		t.Fatalf("test executable already has an addons directory: %v", err)
+	}
+	if err := os.MkdirAll(exePreload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(exeAddons) })
+	customDir := t.TempDir()
+	cfg := Config{}
+	if err := cfg.loadMCPConfig(func(key, fallback string) string {
+		if key == "KITE_ADDON_DIR" {
+			return customDir
+		}
+		return fallback
+	}, mcpPrivateUpstreamPolicy{}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.addonDir != customDir {
+		t.Fatalf("custom addon dir = %q, want %q", cfg.addonDir, customDir)
+	}
+	if cfg.addonPreloadDir != exePreload {
+		t.Fatalf("preload dir with custom addon dir = %q, want %q", cfg.addonPreloadDir, exePreload)
+	}
 }

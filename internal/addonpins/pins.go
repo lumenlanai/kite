@@ -38,7 +38,11 @@ var Official = []Pin{
 }
 
 // Apps pins the built-in app packages shipped with the server release
-// (debug-pages, cloud-computers, action-insights). Their summaries are filled in
-// once the candidate release has been listed in the plugin directory; every
-// entry expects the "builtin" source.
-var Apps = []Pin{}
+// (debug-pages, cloud-computers, action-insights, ops); every entry expects the
+// "builtin" source.
+var Apps = []Pin{
+	{Name: "debug-pages", Version: "1.0.0", ReleaseSHA256: "5814ee181a1ffe47c8d728b05acb94ae74cba532bca41e792886a71129b4cf3a", Source: "builtin"},
+	{Name: "cloud-computers", Version: "1.0.0", ReleaseSHA256: "f09bd1b5ecfa07391e82fb287e9ba1ceb2b83ecdca047694bad15d3e84459663", Source: "builtin"},
+	{Name: "action-insights", Version: "1.1.0", ReleaseSHA256: "a234c80237f3d4ce7a7257cee12c4461fe5a04ae14ba1d139bf837f036f29cba", Source: "builtin"},
+	{Name: "ops", Version: "1.1.2", ReleaseSHA256: "d8a51473de4d78fe9407250a3a14c82a7f58415c7a864518d292d5b5589f8712", Source: "builtin"},
+}

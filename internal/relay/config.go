@@ -1028,11 +1028,11 @@ func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpP
 	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
 	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
 	cfg.addonPreloadDir = ""
+	executable, _ := os.Executable()
 	if cfg.addonDir == "" {
-		executable, _ := os.Executable()
 		cfg.addonDir = defaultAddonDir(executable)
-		cfg.addonPreloadDir = defaultAddonPreloadDir(executable, cfg.addonDir)
 	}
+	cfg.addonPreloadDir = defaultAddonPreloadDir(executable, cfg.addonDir)
 	// A stop switch must not fall back to "running" on a typo.
 	switch strings.ToLower(strings.TrimSpace(getenv("KITE_RELAY_NOTIFY_OUTBOUND_PAUSED", ""))) {
 	case "1", "true", "yes", "on":
