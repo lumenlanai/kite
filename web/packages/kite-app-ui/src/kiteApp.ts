@@ -333,7 +333,12 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       return { ...init, hostContext: ctx, viewState: ctx.viewState ?? null } as HostInit
     })
 
-  const callTool = (name: string, args?: unknown) => host.request(METHODS.toolsCall, { name, arguments: args ?? {} }) as Promise<ToolResult>
+  /** 握手后的请求都等 ready：宿主收到 initialized 之前的请求会被丢掉，不会有回应。 */
+  const request: HostLink['request'] = async (method, params, options) => {
+    await ready
+    return host.request(method, params, options)
+  }
+  const callTool = (name: string, args?: unknown) => request(METHODS.toolsCall, { name, arguments: args ?? {} }) as Promise<ToolResult>
   return {
     ready,
     get hostContext() { return ctx },
@@ -352,14 +357,14 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       return data as T
     },
     async listTools() {
-      const reply = (await host.request(METHODS.toolsList)) as { tools?: ToolInfo[] }
+      const reply = (await request(METHODS.toolsList)) as { tools?: ToolInfo[] }
       return reply.tools ?? []
     },
     async navigate(to) {
-      await host.request(METHODS.navigate, { path: to.path, query: to.query ?? {}, replace: !!to.replace })
+      await request(METHODS.navigate, { path: to.path, query: to.query ?? {}, replace: !!to.replace })
     },
     async back(fallback) {
-      await host.request(METHODS.back, { fallback: { path: fallback.path, query: fallback.query ?? {} } })
+      await request(METHODS.back, { fallback: { path: fallback.path, query: fallback.query ?? {} } })
     },
     onRoute(handler) {
       routeHandlers.add(handler)
@@ -379,14 +384,14 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       return () => handlers.delete(handler)
     },
     async hostOpen(target, params) {
-      const reply = (await host.request(METHODS.hostOpen, { target, ...params })) as { changed?: unknown } | undefined
+      const reply = (await request(METHODS.hostOpen, { target, ...params })) as { changed?: unknown } | undefined
       return { changed: reply?.changed === true }
     },
     async saveState(state) {
-      await host.request(METHODS.setViewState, { state })
+      await request(METHODS.setViewState, { state })
     },
     async openLink(url) {
-      await host.request(METHODS.openLink, { url })
+      await request(METHODS.openLink, { url })
     },
     onFileLoad(handler) {
       fileHandlers.add(handler)
@@ -399,7 +404,7 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
       host.notify(METHODS.fileFailed, { code })
     },
     async openLocal(file) {
-      await host.request(METHODS.fileOpenLocal, { view: file.view, name: file.name, mimeType: file.mimeType, buffer: file.buffer }, { transfer: [file.buffer] })
+      await request(METHODS.fileOpenLocal, { view: file.view, name: file.name, mimeType: file.mimeType, buffer: file.buffer }, { transfer: [file.buffer] })
     },
     close() {
       document.removeEventListener('visibilitychange', tellChanges)
