@@ -124,6 +124,8 @@ func (p phoneCards) gates(class, id string, body func(hash string) string) strin
 	p.want(denied, http.StatusForbidden, "demo_denied")
 	p.app.cfg.DemoActors = demo
 
+	// 网页的操作密码放行窗口开着也一样要确认票。
+	p.app.opPassword.Grant("user-alice")
 	p.want(p.send(http.MethodPost, "/v1/decisions/"+id+"/answer", body(hash), ""), http.StatusForbidden, "confirm_required")
 	stale, _ := p.answer(id, body("stale"))
 	p.want(stale, http.StatusConflict, "preview_stale")
@@ -179,6 +181,12 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	phone.want(done, http.StatusOK, "")
 	phone.want(phone.send(http.MethodGet, "/v1/decisions/"+card.ID, "", ""), http.StatusOK, `"status":"answered"`)
 	phone.want(phone.send(http.MethodGet, "/v1/decisions/mr_absent", "", ""), http.StatusNotFound, "not_found")
+	// 别人的应用按同一个卡号读不到。
+	other := httptest.NewRequest(http.MethodGet, "/v1/decisions/"+card.ID, nil)
+	other.Header.Set("Authorization", "Bearer phone-bob")
+	denied := httptest.NewRecorder()
+	r.ServeHTTP(denied, other)
+	phone.want(denied, http.StatusNotFound, "not_found")
 
 	release := func(hash string) string { return `{"answer":"confirm","previewHash":"` + hash + `"}` }
 	mcpCheck.Equal(t, "", phone.hash("rlc_fixture"))
@@ -241,7 +249,9 @@ func TestAppOwnerConfirmsPermissionAndEnrollCards(t *testing.T) {
 	accepted, _ := phone.answer(card, approve(hash))
 	phone.want(accepted, http.StatusOK, "new-box")
 	phone.want(phone.send(http.MethodPost, "/v1/machines/enroll-requests/"+started.RequestID+"/outcome", `{"result":"approved"}`, ""), http.StatusNoContent, "")
-	phone.want(phone.send(http.MethodGet, "/v1/decisions/"+card, "", ""), http.StatusOK, `"id":"`+card+`"`)
+	read := phone.send(http.MethodGet, "/v1/decisions/"+card, "", "")
+	phone.want(read, http.StatusOK, `"id":"`+card+`"`)
+	mcpCheck.NotContains(t, read.Body.String(), "WDJB-MJHT") // 按卡号读不带机器码
 
 	// 不同意只要写权限，不要确认票，开关关着也能点。
 	f.app.cfg.DeviceConfirmCards = nil

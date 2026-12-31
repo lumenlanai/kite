@@ -1526,6 +1526,9 @@ func (s phoneCardAuth) VerifyIdentity(ctx context.Context, token string) (Identi
 	case "phone-reader":
 		id.Scopes = id.Scopes[:2]
 		return id, nil
+	case "phone-bob":
+		id.Actor = "user-bob"
+		return id, nil
 	case "entry":
 		return Identity{Actor: "user-alice", Kind: credentialWeb, WebEntry: true}, nil
 	}
