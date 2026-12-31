@@ -1,3 +1,4 @@
+// compat: T-48 下游改用云电脑应用后删除本文件里的 startContainerChat 与 useContainerPower，退役版本见过渡台账。
 export { preload } from '../composables/useAuthArt'
 export { startAgentSession } from '../composables/startAgentSession'
 export { startContainerChat } from '../composables/containerStart'

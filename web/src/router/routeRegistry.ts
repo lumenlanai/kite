@@ -27,6 +27,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: '/memory', kind: 'redirect', note: '旧记忆页：落知识页记忆分页' },
   { key: '/archives', kind: 'redirect', note: '旧归档页（v0.27.1 撤）：落行动页；带 ?archive= 的定位到对应会话' },
   { key: '/ops', kind: 'redirect', note: '旧运维页：落 /apps/ops，参数原样带过去（?service= / ?tab= / ?connect=&card= / ?terminal=&server=）' },
+  { key: '/debug', kind: 'redirect', note: '旧调试页：落 /apps/debug-pages，参数与锚点原样带过去（?ask=）' },
   // retired-path-allow-block-end
   { key: 'debug-unavailable', kind: 'page', entry: { via: 'external', why: '调试隧道子域失效后的落地说明' } },
   { key: '/shares', kind: 'dialog' },
@@ -45,7 +46,6 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'apps', kind: 'page', entry: { via: 'link' }, note: '应用管理独立页：复用设置「应用」页签的目录 / 已下载 / 详情视图，顶栏调整与全页入口或设置里「全页打开」进入' },
   { key: 'trust', kind: 'page', entry: { via: 'nav' } },
   { key: 'audit', kind: 'page', entry: { via: 'link' }, note: '窄屏整页；桌面落到 /trust?section=audit' },
-  { key: 'debug', kind: 'page', entry: { via: 'link' } },
   { key: '/delegations', kind: 'redirect' }, // retired-path-ok: 登记旧地址的落地方式，不是页面链接
   { key: '/call-audit', kind: 'redirect' },
   { key: '/:pathMatch(.*)*', kind: 'redirect', note: '兜底' },

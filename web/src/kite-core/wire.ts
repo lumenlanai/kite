@@ -1,4 +1,5 @@
 export type { AgentKeyVersion } from '../wire/events'
+// compat: T-48 下游改用云电脑应用后删除下面四行 Container 类型，退役版本见过渡台账。
 export type { ContainerAgentCapability } from '../wire/events'
 export type { ContainerDisk } from '../wire/events'
 export type { ContainerFeatures } from '../wire/events'

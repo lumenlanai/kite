@@ -86,7 +86,9 @@ it.each([
   { address: '/waiting?session=s_9', original: '/?dialog=waiting&dialogFocus=session:s_9', shows: `${top} [data-decision-id="d1"]` },
   { address: '/?dialog=waiting&dialogFocus=decision:fr_1', shows: `${top} [data-decision-id="fr_1"] [data-testid="flow-card-yes"]` },
   { address: '/keys?request=sr_abcdefgh', shows: '[data-testid="keys-page"]' },
-  { address: '/debug', shows: '[data-testid="debug-hub"]' },
+  { address: '/apps/debug-pages', shows: '[data-testid="app-notice"]' },
+  { address: '/apps/debug-pages?ask=vw_1', shows: '[data-testid="app-notice"]' },
+  { address: '/debug?ask=vw_1', original: '/apps/debug-pages?ask=vw_1', shows: '[data-testid="app-notice"]' },
   { address: '/ops?connect=cloudflare&card=mx_1', original: '/apps/ops?connect=cloudflare&card=mx_1', shows: '[data-testid="ops-add-dialog"]' },
 ])('手机上没登录打开 $address：登录后回到原地址，直接看到那件事', async ({ address, original = address, shows }) => {
   width(390)
@@ -101,7 +103,7 @@ it.each([
   expect(find('[data-testid="download"]')).toBeNull()
   expect(openRequestById.mock.calls).toEqual(address.startsWith('/keys') ? [['sr_abcdefgh']] : []) // 只有一处接管
   // 之后自己走到没有目的的地址，照旧是下载页。
-  for (const plain of ['/actions', '/']) {
+  for (const plain of ['/actions', '/apps/ops', '/']) {
     await router.push(plain)
     await seen('[data-testid="download"]')
   }
@@ -117,7 +119,7 @@ it('手机上直接打开首页仍是下载页，不送去登录', async () => {
 it('已登录的人打开登录页直接去站内的目标，站外写法一律去首页；主动退出后停在登录页', async () => {
   width(1280)
   for (const [redirect, lands] of [
-    ['/debug?ask=vw_1', '/debug?ask=vw_1'],
+    ['/debug?ask=vw_1', '/apps/debug-pages?ask=vw_1'],
     ['//elsewhere.example/a', '/'],
     ['/\\elsewhere.example/a', '/'],
     ['/\t/elsewhere.example/a', '/'],
@@ -148,7 +150,7 @@ it('已登录的人打开登录页直接去站内的目标，站外写法一律�
   for (const how of ['menu', 'idle'] as const) {
     window.__KITE_RUNTIME__ = how === 'idle' ? { idleTimeoutMs: 1, strictAuth: true } : undefined
     const router = await open('/debug', true)
-    await seen('[data-testid="debug-hub"]')
+    await seen('[data-testid="app-notice"]')
     await leave[how]()
     await seen('button.login__btn')
     expect(router.currentRoute.value.name, how).toBe('login')

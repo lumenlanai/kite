@@ -9,6 +9,7 @@ import { rewriteLegacyPath } from '../router/legacyRedirects'
 import { HOST_QUERY } from '../router/hostQuery'
 import { shellsHook } from '@lumenlanai/kite-web/hooks'
 import { isSettingsTab } from '../stores/settingsUi'
+import { pluginSettingsTab } from '@lumenlanai/kite-web/surface'
 
 type CoreNotifyTargetKind =
   | 'machine'
@@ -62,8 +63,13 @@ const enc = encodeURIComponent
  * 合同里写成「设置的某一栏」、网页上其实是独立一页的目的地：地址保持合同原样（/?settings=<栏>），
  * 由路由守卫 settingsIntentLanding 换到那一页（storage.over_quota 的 tab=storage → 存储页，不落「外观」）。
  */
-const SETTINGS_INTENT_PAGES: Record<string, string> = { storage: '/storage' }
-const intentPage = (tab: unknown): string => (typeof tab === 'string' && Object.prototype.hasOwnProperty.call(SETTINGS_INTENT_PAGES, tab) ? SETTINGS_INTENT_PAGES[tab] : '')
+const SETTINGS_INTENT_PAGES: Record<string, string> = {
+  storage: '/storage',
+  // compat: T-45 旧深链落到行动应用；下游自带这一页时仍开设置。命中归零后删除，退役版本见过渡台账。
+  dispatchPolicy: '/apps/action-insights/dispatch',
+  rules: '/apps/action-insights/rules',
+}
+const intentPage = (tab: unknown): string => (typeof tab === 'string' && Object.prototype.hasOwnProperty.call(SETTINGS_INTENT_PAGES, tab) && !pluginSettingsTab(tab) ? SETTINGS_INTENT_PAGES[tab] : '')
 const isSettingsIntent = (tab: unknown): tab is string => typeof tab === 'string' && (isSettingsTab(tab) || !!intentPage(tab))
 
 /**
@@ -95,10 +101,10 @@ export function notifyTargetPath(t: NotifyTarget): string {
       return focus ? `/?dialog=waiting&dialogFocus=${enc(focus)}` : '/?dialog=waiting'
     }
     case 'debugAsk':
-      return t.askId ? `/debug?ask=${enc(t.askId)}` : '/debug'
+      return t.askId ? `/apps/debug-pages?ask=${enc(t.askId)}` : '/apps/debug-pages'
     case 'debug':
       // 调试页消耗类提醒：没有具体哪一次申请。
-      return '/debug'
+      return '/apps/debug-pages'
     case 'share':
       return '/?dialog=shares'
     case 'security':

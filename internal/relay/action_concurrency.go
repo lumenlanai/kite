@@ -419,7 +419,7 @@ func (a *App) setActionConcurrency(ctx context.Context, t AgentTask, n int, by s
 		return errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: t.Owner, SessionID: t.MainSessionID, Result: "limit_set",
-		Detail: fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, prev, n)})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, prev, n))})
 	return nil
 }
 
@@ -442,7 +442,7 @@ func (a *App) lowerActionConcurrency(ctx context.Context, t AgentTask, n int, by
 		return 0, false, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: t.Owner, SessionID: t.MainSessionID, Result: "limit_set",
-		Detail: fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, cur, n)})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s by=%s from=%d to=%d", t.ID, by, cur, n))})
 	return cur, true, nil
 }
 
@@ -481,6 +481,9 @@ func (a *App) agentSetActionConcurrency(ctx context.Context, c agentCredential, 
 		testHookAfterLimitRead()
 	}
 	if p.MaxConcurrent < current {
+		if c.App != nil && c.App.AskFirst {
+			return nil, errAppMustAsk
+		}
 		prev, applied, err := a.lowerActionConcurrency(ctx, t, p.MaxConcurrent, "agent:"+c.ID)
 		if err != nil {
 			return nil, err

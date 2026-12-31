@@ -58,6 +58,10 @@ type actionApprovalPayload struct {
 	Kind        string                     `json:"kind"`
 	TaskID      string                     `json:"taskId"`
 	ActionTitle string                     `json:"actionTitle,omitempty"`
+	// App is filled from the application bridge credential by createConsent,
+	// for app_action cards and for a tool's own card alike.
+	App          *approvalApp `json:"app,omitempty"`
+	Irreversible bool         `json:"irreversible,omitempty"`
 	// Host：提出请求的主对话会话号；开出的成员记作它派的。
 	Host string `json:"host,omitempty"`
 	// start_member
@@ -81,6 +85,16 @@ type approvalInitiator struct {
 	Credential string   `json:"credential,omitempty"`
 	Machines   []string `json:"machines,omitempty"`
 	ClientID   string   `json:"clientId,omitempty"`
+}
+
+// approvalApp identifies the installed application behind an application card
+// or one of its tool's own consent cards.
+type approvalApp struct {
+	InstallID  string `json:"installId"`
+	Permission string `json:"permission"`
+	Tool       string `json:"tool"`
+	Title      string `json:"title"`
+	ThirdParty bool   `json:"thirdParty,omitempty"`
 }
 
 // actionApprovalOutcome 是同意（或不同意）之后实际发生了什么。
@@ -158,6 +172,10 @@ func (a *App) approvalViewOf(id string) *decisionApprovalView {
 		Subject: ap.Payload.Subject, Variant: ap.Payload.Variant, Facts: ap.Payload.Facts,
 		Kind: ap.Kind, ActionID: ap.TaskID, ActionTitle: ap.Payload.ActionTitle, Machine: ap.Payload.MachineName, ContainerName: ap.Payload.ContainerName,
 		Running: ap.Payload.Running, Max: ap.Payload.Max, To: ap.Payload.To, Mode: ap.Payload.Mode, Outcome: ap.Outcome,
+		Irreversible: ap.Payload.Irreversible,
+	}
+	if app := ap.Payload.App; app != nil {
+		v.App = &ext.DecisionApprovalApp{Title: app.Title, ThirdParty: app.ThirdParty}
 	}
 	if v.Outcome != nil && v.Outcome.Receipt != nil {
 		outcome := *v.Outcome
@@ -547,7 +565,14 @@ func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApprova
 			}
 			ap.Outcome = &actionApprovalOutcome{Status: "applying", Attempt: 1}
 			sweep = false
-		} else if sweep {
+		} else {
+			// The normal answer path may execute only after winning the first
+			// execution claim (CAS above). If an outcome already exists another
+			// path (the sweep or an earlier answer) owns it; return without
+			// calling the tool again. Retry and reconcile have their own paths.
+			if !sweep {
+				return
+			}
 			claimed, err := a.actionGrants.claimApprovalReconcile(ctx, ap)
 			if err != nil || !claimed {
 				return
@@ -623,6 +648,10 @@ func approvalDefinition(kind string) approvalKindDef {
 		return approvalKindDef{Run: knownApprovalResult((*App).executeAuthzRevokeApproval), Reconcile: (*App).reconcileAuthzRevokeApproval}
 	case approvalMachinePurpose:
 		return approvalKindDef{Run: knownApprovalResult((*App).executeMachinePurposeApproval), Reconcile: (*App).reconcileMachinePurposeApproval}
+	case approvalAppAction:
+		// Not idempotent: if the process exits mid-execution the sweep records
+		// unknown and never runs it again.
+		return approvalKindDef{Run: knownApprovalResult((*App).executeAppActionApproval)}
 	case approvalStartMember:
 		return approvalKindDef{
 			Idempotent: true,
@@ -659,10 +688,118 @@ func (a *App) executeConsent(ctx context.Context, d AgentDecision, ap actionAppr
 		}
 		return def.Reconcile(a, ctx, d, ap)
 	}
+	if ap.Payload.App != nil {
+		ctx = withSessionToolAgent(ctx, approvalCaller(d, ap))
+	}
 	if err := a.checkApprovalInitiator(ctx, ap); err != nil {
 		return approvalFailure(err), true
 	}
 	return def.Run(a, ctx, d, ap)
+}
+
+type frozenAppAction struct {
+	Tool string          `json:"tool"`
+	Args json.RawMessage `json:"args"`
+	Key  string          `json:"key,omitempty"`
+}
+
+// appActionExecutionKey marks the context of an approved application card
+// while its frozen write runs. Tools must not create another consent card
+// there: any new card would be an orphan after the outer card is marked stale.
+type appActionExecutionKey struct{}
+
+func (a *App) executeAppActionApproval(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
+	out := actionApprovalOutcome{At: time.Now().UTC()}
+	frozen, err := decodeFrozenApproval[frozenAppAction](ap)
+	if err != nil {
+		return approvalFailure(err)
+	}
+	info := ap.Payload.App
+	if info == nil || info.InstallID == "" {
+		out.Status, out.Code = "failed", "invalid_approval"
+		return out
+	}
+	install, err := a.addons.getInstall(ctx, info.InstallID)
+	if err != nil {
+		out.Status, out.Code = "failed", wire.AppErrUnavailable
+		return out
+	}
+	entry, ok := appWriteTable[frozen.Tool]
+	if !ok || entry.run == nil {
+		out.Status, out.Code = "failed", wire.AppErrToolUndeclared
+		return out
+	}
+	identity := appIdentityOf(install)
+	call := appWriteCall{actor: d.Owner, app: identity, tool: frozen.Tool, args: frozen.Args, key: frozen.Key}
+	ctx = context.WithValue(ctx, appActionExecutionKey{}, true)
+	result, err := a.callAppWriteRun(ctx, d.Owner, identity, info.Permission, info.Title, info.ThirdParty, entry, call, false)
+	if errors.Is(err, errAppMustAsk) {
+		out.Status, out.Code = "failed", "preview_stale"
+		return out
+	}
+	if err != nil {
+		return approvalFailure(errors.New(appCallErrorCode(err)))
+	}
+	if ownID, needsOwn := appOwnCardDecisionID(result); needsOwn {
+		if ownID != "" && ownID != d.ID {
+			_, _, _ = a.finishDecision(context.WithoutCancel(ctx), d.Owner, ownID, decisionWithdrawn, "", decisionByAsker, "relay")
+		}
+		out.Status, out.Code = "failed", "preview_stale"
+		return out
+	}
+	out.Status, out.Receipt = "applied", map[string]string{}
+	return out
+}
+
+func appApprovalDoneReply(d AgentDecision, o actionApprovalOutcome) wire.AppCallReply {
+	receipt := o.Receipt
+	if receipt == nil {
+		receipt = map[string]string{}
+	}
+	result, _ := json.Marshal(map[string]any{"decisionId": d.ID, "receipt": receipt})
+	return wire.AppCallReply{Status: "done", Result: result}
+}
+
+func (a *App) appApprovalReply(d AgentDecision, ap actionApproval) wire.AppCallReply {
+	if ap.Outcome != nil {
+		o := *ap.Outcome
+		switch o.Status {
+		case "applied", "started":
+			return appApprovalDoneReply(d, o)
+		case "applying":
+			return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallInProgress}
+		case "declined", "withdrawn":
+			return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallRejected}
+		case "expired":
+			return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallExpired}
+		case "unknown":
+			return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallUnknown}
+		case "failed":
+			code := o.Code
+			if code == "" {
+				code = "mcp_tool_failed"
+			}
+			reply := wire.AppCallReply{Status: "failed", Code: code}
+			if code == wire.AppErrPermissionRequired && ap.Payload.App != nil {
+				reply.Result = appFailureResult(addonProblem{Code: code, Permission: ap.Payload.App.Permission})
+			}
+			return reply
+		}
+	}
+	switch d.Status {
+	case decisionPending:
+		return appNeedsConfirmationReply(d.ID)
+	case decisionWithdrawn:
+		return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallRejected}
+	case decisionExpired:
+		return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallExpired}
+	case decisionAnswered:
+		if d.ResolvedBy == decisionByUser && relayChoiceIs(d, "approval.approve") {
+			return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallInProgress}
+		}
+		return wire.AppCallReply{Status: "failed", Code: wire.AppErrCallRejected}
+	}
+	return wire.AppCallReply{Status: "failed", Code: "mcp_tool_failed"}
 }
 
 func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap actionApproval, outcome actionApprovalOutcome, sweep bool) {
@@ -692,6 +829,7 @@ func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap act
 	if ap.Payload.UploadID != "" && !approvalCanRetry(&outcome) {
 		a.dropDocUpload(d.Owner, ap.Payload.UploadID)
 	}
+	a.auditApprovalAppWrite(ap, outcome)
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: "approval_" + outcome.Status,
 		Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
 	a.broadcastDecision(d.Owner, d)

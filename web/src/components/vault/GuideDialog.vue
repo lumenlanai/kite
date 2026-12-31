@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 连接教程：内容全部来自插件清单，这里只认「文字、链接、代码」三种，一律当纯文本显示，不认是哪一家。
 import { computed, ref } from 'vue'
-import RuleDialogShell from '../settings/RuleDialogShell.vue'
+import SettingsDialogShell from '../settings/SettingsDialogShell.vue'
 import PhraseText from '../PhraseText.vue'
 import { toastError, toastSuccess } from '../../composables/useToast'
 import { t } from '../../i18n'
@@ -25,7 +25,7 @@ const safe = (url: string) => (/^https:\/\//i.test(url) ? url : undefined)
 </script>
 
 <template>
-  <RuleDialogShell :title="title" wide testid="connect-guide" @close="emit('close')">
+  <SettingsDialogShell :title="title" wide testid="connect-guide" @close="emit('close')">
     <p v-if="thirdParty" class="rds-note" data-testid="guide-author">{{ t('vault.guide.author') }}</p>
     <div v-if="guide.ways.length > 1" class="gd-seg" role="radiogroup" :aria-label="t('vault.guide.how')">
       <label v-for="(w, i) in guide.ways" :key="i" :class="{ on: at === i }"><input v-model="at" type="radio" name="guide-way" :value="i" :data-testid="`guide-way-${i}`" />{{ lt(w.title) }}</label>
@@ -45,7 +45,7 @@ const safe = (url: string) => (/^https:\/\//i.test(url) ? url : undefined)
       </li>
     </ol>
     <template #foot><button type="button" class="wb-btn primary" data-testid="guide-done" @click="emit('close')">{{ t('vault.guide.done') }}</button></template>
-  </RuleDialogShell>
+  </SettingsDialogShell>
 </template>
 
 <style scoped>

@@ -17,7 +17,7 @@ nginx 做的转发：`/solo-auth/` 原样转给 relay，使用站点的 Secure �
 
 ## 远程查看页面（可选）
 
-开通后，智能体请你看的调试页可以在网页的「调试」里直接打开；没开通时，「调试」页会提示还打不开。
+开通后，智能体请你看的调试页可以在网页的「调试页」应用里直接打开；没开通时打不开这些页面，也不会自动装上这个应用。
 
 1. 准备一个专用的域名，例如 `debug.example.com`，把 `*.debug.example.com` 解析到这台机器，并申请覆盖 `*.debug.example.com` 的通配证书。
 2. 在 nginx 里为它加一个站点，把所有请求转给 relay。这一段放在 `nginx.conf` 的站点旁边，沿用其中的 `kite_solo_relay` 与 `$kite_solo_connection`：
@@ -65,7 +65,7 @@ Use the desktop programs published by the [Kite GitHub Release workflow](../../.
 
 ## Remote page viewing (optional)
 
-Once this is on, debug pages your agents ask you to look at open straight from Debug in the web app. Until then, Debug says they can't be opened yet.
+Once this is on, debug pages your agents ask you to look at open straight from the Debug pages app in the web app. Until then these pages can't be opened, and the app isn't installed automatically.
 
 1. Pick a dedicated domain such as `debug.example.com`, point `*.debug.example.com` at this machine, and get a wildcard certificate that covers `*.debug.example.com`.
 2. Add an nginx site for it that forwards every request to the relay. Use the `server` block shown in the Chinese section above, next to the site in `nginx.conf`; it reuses `kite_solo_relay` and `$kite_solo_connection` from that file.

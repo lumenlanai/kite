@@ -822,6 +822,8 @@ func (d *notifyPluginDispatcher) authzPendingMessage(ev *PendingEvent) (string, 
 		actionKey = "notify.event.authz.action.file_put"
 	case wire.RemoteActionFileRead:
 		actionKey = "notify.event.authz.action.file_read"
+	case wire.RemoteActionDebugPage:
+		actionKey = "notify.event.authz.action.debug_page"
 	}
 	summary := strings.TrimSpace(ev.Command)
 	if r := []rune(summary); len(r) > 100 {

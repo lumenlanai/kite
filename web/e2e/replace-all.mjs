@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_CORE_MODULE)
 const base = process.env.BASE_URL || 'http://127.0.0.1:5392'
 const out = process.env.OUT
-const routes = (process.env.ROUTES || '/actions,/devices,/mail,/debug,/keys,/knowledge,/trust,/release,/projects').split(',')
+const routes = (process.env.ROUTES || '/actions,/devices,/mail,/keys,/knowledge,/trust,/release,/projects').split(',')
 const widths = (process.env.WIDTHS || '1568,390').split(',').map(Number)
 await mkdir(path.join(out, 'after'), { recursive: true })
 await mkdir(path.join(out, 'diagnostics'), { recursive: true })

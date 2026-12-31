@@ -300,6 +300,7 @@ func (a *App) broadcastDecision(owner string, d AgentDecision) {
 		}
 		return c.actor == owner || isDevEscapeActor(owner)
 	})
+	a.announceAppEvent(owner, "decision", d.ID)
 }
 
 // decisionInjectText 是送回发问会话的那条输入：给智能体看的，带来源标注。正文只写结论，待决项编号放在 Refs 里；

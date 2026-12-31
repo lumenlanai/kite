@@ -243,6 +243,9 @@ type PluginApp struct {
 	Opens        string          `json:"opens"`                  // "/apps/<name>"，网页直接用
 	CanOpen      []string        `json:"canOpen,omitempty"`      // 清单 app.opens：这个应用能打开的其它应用
 	NeedsMachine string          `json:"needsMachine,omitempty"` // 本机来源：运行所在电脑的名字
+	// Layout and Placement come from manifest app.layout / app.placement (1.6).
+	Layout    string   `json:"layout,omitempty"`    // standard | workspace
+	Placement []string `json:"placement,omitempty"` // ["actions"]
 	// FileHandlers are the file types the app's views open.
 	FileHandlers []PluginFileHandler `json:"fileHandlers,omitempty"`
 	// SelectedExtensions are the file types the member chose this app for.

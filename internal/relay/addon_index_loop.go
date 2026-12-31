@@ -35,6 +35,11 @@ func init() {
 
 func (a *App) runAddonIndex(ctx context.Context) {
 	if a.cfg.addonIndexURL == "" {
+		if a.opsEnabled() && a.addons.db != nil {
+			if index, local := a.addonDirectoryNow(); local && index != nil {
+				a.refreshOfficialAddonUpdates(ctx, index)
+			}
+		}
 		return
 	}
 	scheduler := schedule.New(nil)

@@ -30,6 +30,20 @@ type AgentCaller struct {
 	ExpiresAt   time.Time  `json:"expiresAt"`
 	LastUsedAt  *time.Time `json:"lastUsedAt"`
 	Revoked     bool       `json:"revoked"`
+	// App is set by the application write bridge after the permission check.
+	// It is never serialized and never read from outside the relay.
+	App *AppBridge `json:"-"`
+}
+
+// AppBridge names the installed application behind a bridge call.
+type AppBridge struct {
+	InstallID  string
+	Permission string
+	Title      string
+	ThirdParty bool
+	// AskFirst stops a third-party app's own-card tool before it writes; the
+	// bridge turns the call into an application card instead.
+	AskFirst bool
 }
 
 // AgentCredential is the existing public snapshot of a verified agent caller.

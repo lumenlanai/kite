@@ -18,7 +18,6 @@ const card = (id, name) => ({
   id: `at_${id}`, kind: 'access', status: 'pending', question: '', asker: { kind: 'agent', name: 'Codex' }, createdAt: later(-60_000), expiresAt: later(1_800_000), machineId: 'm1',
   access: { sub: 'attach', sourceId: id, cardStatus: 'pending', scope: 'attach.route', origin: { id: 'm2', name, kind: 'machine' }, target: { id: 'm1', name: '书房电脑', kind: 'machine' }, mode: 'tool', onceSeconds: 900, reason: '要在这台电脑上跑一次构建' },
 })
-const tunnel = { id: 't1', machineId: 'm1', machineLabel: '书房电脑', port: 5173, title: '预约页', agent: 'Codex', url: 'https://t1.example.test', createdAt: later(-60_000), expiresAt: later(3_600_000) }
 const cloudflare = { id: 'cloudflare', name: { zh: 'Cloudflare', en: 'Cloudflare' }, blurb: { zh: '', en: '' }, source: 'official', authKind: 'token', fields: [{ key: 'token', label: { zh: '令牌', en: 'Token' }, secret: true }], provides: ['resources'], tools: [], help: { zh: '', en: '' } }
 
 async function open({ width, theme, focus }) {
@@ -45,7 +44,6 @@ async function open({ width, theme, focus }) {
     }
     if (pathname === '/api/decisions') return json({ decisions: state.cards, kinds: ['ask', 'view'], accessPending: { total: state.cards.length, complete: true } })
     if (pathname === '/api/me/ui-prefs') return json({ uiMode: 'easy', focus, locale: 'zh', revision: 1, setBy: 'user' })
-    if (pathname === '/api/debug-tunnels') return json({ tunnels: [tunnel], enabled: true })
     if (pathname === '/api/ops/catalog') return json({ entries: [cloudflare] })
     if (pathname === '/api/ops/overview') return json({ connections: [] })
     return json({ error: 'not_found' }, 404)
@@ -100,11 +98,12 @@ try {
       check(await rest.textContent() === '没有要处理的了', `${scene.name}: 办完后写错 ${await rest.textContent()}`)
       await shot('none')
 
-      await page.goto(`${origin}/debug?mock=0`)
-      await page.getByTestId('dbg-open').waitFor({ timeout: 30000 })
+      // 调试页应用没装：手机上也停在应用页说清楚，不是手机应用下载页。
+      await page.goto(`${origin}/apps/debug-pages?mock=0`)
+      await page.getByTestId('app-notice-go').waitFor({ timeout: 30000 })
       await page.waitForTimeout(500)
       await shot('debug')
-      check(await reachable(page.getByTestId('dbg-open')), `${scene.name}: 调试页的「打开」点不到`)
+      check(await reachable(page.getByTestId('app-notice-go')), `${scene.name}: 调试页应用打不开时的按钮点不到`)
       await page.goto(`${origin}/ops?mock=0&connect=cloudflare&card=mx_1`)
       await page.getByTestId('ops-add-connect').waitFor({ timeout: 30000 })
       await page.waitForTimeout(500)

@@ -149,9 +149,9 @@ func renameResultOf(t AgentTask, changed, promoted bool) renameActionResult {
 	return renameActionResult{ID: t.ID, Title: t.Title, Codename: t.Codename, State: state, DossierRev: t.DossierRev, Rev: t.CodenameRev, Changed: changed, Promoted: promoted}
 }
 
-func (a *App) auditRename(t AgentTask, actor dossierActor, what, from, to string) {
+func (a *App) auditRename(ctx context.Context, t AgentTask, actor dossierActor, what, from, to string) {
 	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: t.Owner, Result: "ok",
-		Detail: fmt.Sprintf("task=%s %s from=%q to=%q by=%s", t.ID, what, from, to, actor.writer())})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s %s from=%q to=%q by=%s", t.ID, what, from, to, actor.writer()))})
 }
 
 func (a *App) renameCodenameAction(ctx context.Context, t AgentTask, actor dossierActor, in renameActionInput, now time.Time) (renameActionResult, error) {
@@ -172,7 +172,7 @@ func (a *App) renameCodenameAction(ctx context.Context, t AgentTask, actor dossi
 		return renameResultOf(renamed, false, false), nil
 	}
 	a.cacheTask(renamed)
-	a.auditRename(t, actor, "codename_renamed", t.Codename, renamed.Codename)
+	a.auditRename(ctx, t, actor, "codename_renamed", t.Codename, renamed.Codename)
 	return renameResultOf(renamed, true, false), nil
 }
 
@@ -199,7 +199,7 @@ func (a *App) renamePlainAction(ctx context.Context, t AgentTask, actor dossierA
 		return renameResultOf(renamed, false, false), err
 	}
 	a.cacheTask(renamed)
-	a.auditRename(t, actor, "title_renamed", t.Title, renamed.Title)
+	a.auditRename(ctx, t, actor, "title_renamed", t.Title, renamed.Title)
 	return renameResultOf(renamed, true, false), nil
 }
 
@@ -229,7 +229,7 @@ func (a *App) promoteAction(ctx context.Context, t AgentTask, actor dossierActor
 		return renameResultOf(promoted, false, false), err
 	}
 	a.cacheTask(promoted)
-	a.auditRename(t, actor, "codename_promoted", t.Title, promoted.Codename)
+	a.auditRename(ctx, t, actor, "codename_promoted", t.Title, promoted.Codename)
 	cur := a.seedGoalFromBrief(ctx, promoted, actor, brief, now)
 	_, _ = a.appendDossierLog(ctx, cur, logKindState, fmt.Sprintf("给会话起了代号「%s」", cur.Codename), actor.writer(), nil)
 	return renameResultOf(cur, true, true), nil

@@ -557,11 +557,15 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 		app := &wire.PluginApp{
 			Entry: manifest.App.Entry, NavDefault: manifest.App.Nav.Default,
 			Uses: append([]string{}, manifest.App.Uses...), Opens: "/apps/" + install.Name,
-			CanOpen: manifest.App.Opens,
-			Views:   make([]wire.PluginAppView, 0, len(manifest.App.Views)),
+			CanOpen: manifest.App.Opens, Layout: manifest.App.Layout,
+			Placement: slices.Clone(manifest.App.Placement),
+			Views:     make([]wire.PluginAppView, 0, len(manifest.App.Views)),
 		}
 		if app.NavDefault == "" {
 			app.NavDefault = "shown"
+		}
+		if app.Layout == "" {
+			app.Layout = "standard"
 		}
 		for _, item := range manifest.App.Views {
 			app.Views = append(app.Views, wire.PluginAppView{Name: item.Name, Title: wire.LocalText(item.Title)})
@@ -1273,15 +1277,13 @@ func newerAddonVersion(next, current string) bool {
 }
 
 func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version, releaseDigest string) (addon.Release, string, error) {
-	a.addons.mu.RLock()
-	catalog := a.addons.catalog
-	a.addons.mu.RUnlock()
-	if catalog.index == nil {
+	index, local := a.addonDirectoryNow()
+	if index == nil {
 		return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
 	var release addon.Release
 	if version != "" {
-		release, _ = catalog.index.Release(name, version)
+		release, _ = index.Release(name, version)
 		if release.Name == "" {
 			return release, "", addonProblem{Code: "not_found"}
 		}
@@ -1294,7 +1296,11 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		}
 	} else {
 		revoked, failed := a.addonRevokedCheck(ctx)
-		release, _ = latestAddonRelease(catalog.index, name, "", revoked)
+		source := wire.PluginSource("")
+		if local {
+			source = "builtin"
+		}
+		release, _ = latestAddonRelease(index, name, source, revoked)
 		if *failed {
 			return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
@@ -1302,6 +1308,18 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 			return release, "", addonProblem{Code: "not_found"}
 		}
 	}
+	if local {
+		if releaseDigest != "" {
+			pin, found := a.localAppPin(release.Name, release.Version)
+			if !found || !strings.EqualFold(pin.ReleaseSHA256, releaseDigest) {
+				return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
+			}
+		}
+		return release, a.localAddonOrigin(release), nil
+	}
+	a.addons.mu.RLock()
+	catalog := a.addons.catalog
+	a.addons.mu.RUnlock()
 	origin, err := url.Parse(release.Artifacts[0].URL)
 	if err != nil {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}

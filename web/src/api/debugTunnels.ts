@@ -51,6 +51,8 @@ export interface DebugTunnel {
   openUrl?: string
   /** 只在刚开出来 / 刚领票的那一刻给一次：带一次性进入票的地址，用它换 cookie。 */
   enterUrl?: string
+  /** 这个地址走 http：只有部署自己的端口池里的页面才会带。 */
+  plainHttp?: boolean
   createdAt: string
   expiresAt: string
 }
@@ -230,28 +232,6 @@ export async function reenterDebugTunnel(tunnelId: string): Promise<DebugTunnel>
 export type DebugProbeStatus = 'ok' | 'unknown' | 'connecting' | 'ended'
 export function isDebugConnectionError(e: unknown): boolean {
   return !!e && typeof e === 'object' && 'name' in e && ['TimeoutError', 'AbortError', 'TypeError'].includes(String(e.name))
-}
-
-/**
- * 给一条开着的隧道续期：有效期从此刻重新算满一整段，浏览器里已有的进入凭证跟着延长。
- *
- * 验证要做很久时，用户自己点一下就够了——不必再花一轮对话让 agent 替他续。
- */
-export async function renewDebugTunnel(tunnelId: string): Promise<DebugTunnel> {
-  if (config.mock) {
-    const list = loadValidationState<DebugTunnel[]>('debugTunnels', mockTunnels())
-    const x = list.find((it) => it.id === tunnelId)
-    if (!x) throw new Error(t('debug.err.notFound'))
-    const fresh = { ...x, expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString() }
-    saveValidationState('debugTunnels', list.map((it) => (it.id === tunnelId ? fresh : it)))
-    return fresh
-  }
-  const resp = await fetch(`${config.apiBase}/debug-tunnels/${encodeURIComponent(tunnelId)}/renew`, {
-    method: 'POST',
-    headers: await authHeaders(),
-  })
-  if (!resp.ok) throw await failure(resp)
-  return (await resp.json()) as DebugTunnel
 }
 
 /** 关掉一条隧道。关掉之后那个地址立刻失效，不会复活。 */

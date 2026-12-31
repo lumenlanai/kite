@@ -25,7 +25,7 @@ func TestManifestContract(t *testing.T) {
 	}{
 		{name: "valid", extra: `,"risk":"read"`, risk: "read"},
 		{name: "major", protocol: "2.0", err: addon.ErrProtocolUnsupported},
-		{name: "minor", protocol: "1.6", err: addon.ErrProtocolUnsupported},
+		{name: "minor", protocol: "1.7", err: addon.ErrProtocolUnsupported},
 		// A version from the future is unsupported, never a field error.
 		{name: "future minor", protocol: "1.9", ext: `,"connect":{}`, err: addon.ErrProtocolUnsupported},
 		{name: "default risk", risk: "unrated"},
@@ -259,7 +259,7 @@ func checkComposedContract(t *testing.T) {
 			t.Errorf("%s -> %.60s: want invalid field %q, got %v", tc.old, tc.new, tc.field, err)
 		}
 	}
-	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.6"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
+	if _, err := addon.Parse([]byte(change(base, `"1.3"`, `"1.7"`)), []byte(mcp)); !errors.Is(err, addon.ErrProtocolUnsupported) {
 		t.Fatalf("a newer protocol = %v", err)
 	}
 	// Older protocols never had these keys, whatever they hold.
@@ -458,7 +458,7 @@ func TestManifestProtocol15TieredRules(t *testing.T) {
 		t.Fatalf("a viewer needs no tool of its own: %v", err)
 	}
 	// A later protocol is unsupported however it shapes a key.
-	for _, protocol := range []string{"1.6", "2.0"} {
+	for _, protocol := range []string{"1.7", "2.0"} {
 		if _, err := parse(protocol, `7`, ``, `"x"`, `[]`); !errors.Is(err, addon.ErrProtocolUnsupported) {
 			t.Fatalf("%s = %v", protocol, err)
 		}
@@ -532,6 +532,102 @@ func TestManifestProtocol15TieredRules(t *testing.T) {
 			if _, err := addon.Parse(plugin, servers); err != nil {
 				t.Fatal(err)
 			}
+		})
+	}
+}
+
+// A1: protocol 1.6 accepts the six new permissions up to twelve and the
+// layout/placement declarations; older protocols reject or drop them.
+func TestManifestProtocol16(t *testing.T) {
+	const mcp = `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}}`
+	const oldPermissions = `"conversations","action_files","ops_view","ops_act","flow_runs","action_insights"`
+	const newPermissions = `"debug_manage","container_manage","dispatch_policy_manage","rules_manage","action_manage","action_files_manage"`
+	newIDs := []string{"debug_manage", "container_manage", "dispatch_policy_manage", "rules_manage", "action_manage", "action_files_manage"}
+	parse := func(protocol, permissions, extra string) (*addon.Manifest, error) {
+		return addon.Parse(fmt.Appendf(nil, `{"name":"mosaic","version":"1.0.0","extensions":{"com.lumenlan.kite":{
+			"protocol":%q,"toolPrefix":"mosaic","displayName":{"en":"Mosaic"},"description":{"zh":"拼图","en":"Mosaic"},
+			"category":"other","tools":{"read":{"risk":"read","label":{"en":"Read"}}},
+			"app":{"entry":"main","uses":["read"],"permissions":[%s]%s,
+				"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}]}}}}`,
+			protocol, permissions, extra), []byte(mcp))
+	}
+	expectField := func(t *testing.T, err error, field string) {
+		t.Helper()
+		var invalid *addon.InputError
+		if !errors.As(err, &invalid) || invalid.Field != field {
+			t.Fatalf("want invalid field %q, got %v", field, err)
+		}
+	}
+	for _, id := range newIDs {
+		t.Run("1.6 accepts "+id, func(t *testing.T) {
+			m, err := parse("1.6", `"`+id+`"`, "")
+			if err != nil || len(m.App.Permissions) != 1 || m.App.Permissions[0] != id {
+				t.Fatalf("1.6 %s: %v %+v", id, err, m)
+			}
+		})
+		t.Run("1.5 rejects "+id, func(t *testing.T) {
+			_, err := parse("1.5", `"`+id+`"`, "")
+			expectField(t, err, "app.permissions")
+		})
+	}
+	old, err := parse("1.5", oldPermissions, "")
+	if err != nil || len(old.App.Permissions) != 6 || old.App.Layout != "standard" || len(old.App.Placement) != 0 {
+		t.Fatalf("1.5 six old permissions: %v %+v", err, old)
+	}
+	all := oldPermissions + "," + newPermissions
+	full, err := parse("1.6", all, `,"layout":"workspace","placement":["actions"]`)
+	if err != nil || len(full.App.Permissions) != 12 || full.App.Layout != "workspace" ||
+		len(full.App.Placement) != 1 || full.App.Placement[0] != "actions" {
+		t.Fatalf("1.6 full manifest: %v %+v", err, full)
+	}
+	standard, err := parse("1.6", `"debug_manage"`, "")
+	if err != nil || standard.App.Layout != "standard" || len(standard.App.Placement) != 0 {
+		t.Fatalf("1.6 default layout: %v %+v", err, standard)
+	}
+	for _, tc := range []struct {
+		name, protocol, permissions, extra, field string
+	}{
+		{"1.6 thirteen permissions", "1.6", all + `,"conversations"`, ``, "app.permissions"},
+		{"1.6 duplicate permission", "1.6", `"action_files","action_files"`, ``, "app.permissions"},
+		{"1.5 seven permissions", "1.5", oldPermissions + `,"debug_manage"`, ``, "app.permissions"},
+		{"1.6 unknown layout", "1.6", `"debug_manage"`, `,"layout":"bogus"`, "app.layout"},
+		{"1.6 case-sensitive layout", "1.6", `"debug_manage"`, `,"layout":"Workspace"`, "app.layout"},
+		{"1.6 placement wrong value", "1.6", `"debug_manage"`, `,"placement":["other"]`, "app.placement"},
+		{"1.6 placement twice", "1.6", `"debug_manage"`, `,"placement":["actions","actions"]`, "app.placement"},
+		{"1.6 placement two values", "1.6", `"debug_manage"`, `,"placement":["actions","other"]`, "app.placement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parse(tc.protocol, tc.permissions, tc.extra)
+			expectField(t, err, tc.field)
+		})
+	}
+	emptyPlacement, err := parse("1.6", `"debug_manage"`, `,"placement":[]`)
+	if err != nil || len(emptyPlacement.App.Placement) != 0 {
+		t.Fatalf("1.6 empty placement: %v %+v", err, emptyPlacement)
+	}
+	for _, protocol := range []string{"1.3", "1.4", "1.5"} {
+		t.Run(protocol+" drops 1.6 keys", func(t *testing.T) {
+			m, err := parse(protocol, `"action_files"`, `,"layout":"bogus","placement":["other","actions"]`)
+			if err != nil || m.App.Layout != "standard" || len(m.App.Placement) != 0 {
+				t.Fatalf("%s kept 1.6 keys: %v %+v", protocol, err, m)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*addon.Manifest)
+		field  string
+	}{
+		{"layout before 1.6", func(m *addon.Manifest) { m.Protocol, m.App.Layout = "1.5", "workspace" }, "app.layout"},
+		{"placement before 1.6", func(m *addon.Manifest) { m.Protocol, m.App.Placement = "1.5", []string{"actions"} }, "app.placement"},
+	} {
+		t.Run("Validate "+tc.name, func(t *testing.T) {
+			m, err := parse("1.6", `"debug_manage"`, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(m)
+			expectField(t, m.Validate(), tc.field)
 		})
 	}
 }

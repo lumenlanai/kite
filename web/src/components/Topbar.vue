@@ -47,7 +47,7 @@ const topbarBadge = surfaceComponent(SURFACE.topbarBadge)
 const { unreadTotal, badgeText, dotKind } = storeToRefs(notify)
 // 「等你决定」的数：智能体问你的事 + 停下来等你的派出会话；0 时不显示入口。
 const waitingCount = useWaitingCount()
-// 想请你看的页面并进「等你决定」入口，只显示一个总数；「调试」标签不再另挂红点（同一件事只数一处）。
+// 想请你看的页面并进「等你决定」入口，只显示一个总数（同一件事只数一处）。
 const inboxCount = useInboxCount()
 // 新事到达：入口自己提示一次——数字跳一下、整块短暂亮一下，不另弹提示层。
 // 同一批里来了几件也只播一次；播放中又来一批，从头再播。
@@ -76,7 +76,6 @@ const routeDialogs = useRouteDialogsStore()
 // 行动入口：有行动停在「等你拍板」上就亮红点——
 // 有东西在等这个人，而他可能正在别的页面上。
 const { waiting: actionWaiting, badgeText: actionBadge } = storeToRefs(actionAttention)
-// 调试入口：有智能体在等你看一眼调试页就亮红点——与行动红点同一件事，有东西在等这个人。
 
 // ── 导航（工作台改版）──
 // 邮件 / 项目 / 发布三格本版不开放入口（对应模块尚未提供可用页面），模块上线时再按频率补回。
@@ -95,9 +94,6 @@ const cloudNavItems = computed<NavItem[]>(() => [
   { to: '/automations', label: t('automations.nav'), match: ['/automations'], testid: 'nav-automations' },
   { to: '/mail', label: t('topbar.tab.mail'), match: ['/mail'], testid: 'nav-mail' },
   { to: '/projects', label: t('topbar.tab.projects'), match: ['/projects'], testid: 'nav-projects' },
-  {
-    to: '/debug', label: t('topbar.tab.debug'), match: ['/debug'], testid: 'nav-debug',
-  },
   { to: '/knowledge', label: t('topbar.tab.knowledge'), match: ['/knowledge', '/memory'], testid: 'nav-knowledge' },
   // 「存储」排在「知识」与「设备」之间：用量与配额、文件浏览、回收站和清理建议。
   { to: '/storage', label: t('topbar.tab.storage'), match: ['/storage'], testid: 'nav-storage' },

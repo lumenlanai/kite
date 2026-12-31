@@ -147,6 +147,7 @@ type wsConn struct {
 	fileTreeWatches           map[string]wire.FileTreeUnwatch
 	notifySessionCategory     bool   // web 在握手时声明支持 session 分类，之后只读
 	decisionKinds             bool   // web 在握手时声明 caps=decision-kinds（认得待看记录 kind=view 与改条件申请 kind=criteria_change 的帧），之后只读
+	appEventsCap              bool   // web 在握手时声明 caps=app.events.v1，收 app.event 帧；之后只读
 	delegated                 bool   // 本连接是委托短票（不是用户本人的网页登录）；握手后只读
 	decisionApp               bool   // Native App with approvals.read, fixed for this authenticated connection.
 	userWeb                   bool   // 握手时按 isUserWebIdentity 判定：用户本人的网页登录（daemon 票、委托票都不是）；握手后只读

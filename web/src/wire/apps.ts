@@ -1,6 +1,16 @@
 import type { LocalText, OpsConnection, OpsCredField, OpsPreview, OpsProvide, OpsToolView } from './events'
 import type { PluginOpsCatalogFields } from './plugins'
 
+export const TypeAppEvent = 'app.event'
+export const CapAppEventsV1 = 'app.events.v1'
+
+export interface AppEvent {
+  topic: 'debug' | 'container' | 'action' | 'decision' | 'fleet'
+  id?: string
+  installs?: string[]
+  missed?: boolean
+}
+
 export interface AppViewTicket {
   url: string
   expiresAt: string
@@ -169,6 +179,7 @@ export const APP_ERROR_CODES = {
   callExpired: 'ops_call_expired',
   toolFailed: 'mcp_tool_failed',
   callInProgress: 'app_call_in_progress',
+  callUnknown: 'app_call_unknown',
   rateLimited: 'app_rate_limited',
   notFound: 'app_not_found',
   disabled: 'app_disabled',

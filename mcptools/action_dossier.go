@@ -28,6 +28,7 @@ const (
 	GetActionResumePack      = "kite_get_action_resume_pack"
 	ListActionInsights       = "kite_list_action_insights"
 	ListActionFiles          = "kite_list_action_files"
+	ListActionDocVersions    = "kite_list_action_doc_versions"
 	ListActionLog            = "kite_list_action_log"
 	ReadActionDoc            = "kite_read_action_doc"
 	CreateActionDraft        = "kite_create_action_draft"
@@ -60,17 +61,18 @@ const (
 
 // 会话内本地 MCP 经 wire.ActionToolRequest 转发时用的方法名（正名即方法名）。
 const (
-	MethodFindAction          = "kite_find_action"
-	MethodGetActionResumePack = "kite_get_action_resume_pack"
-	MethodReadActionDoc       = "kite_read_action_doc"
-	MethodCreateActionDraft   = "kite_create_action_draft"
-	MethodUpdateActionDossier = "kite_update_action_dossier"
-	MethodPutActionDoc        = "kite_put_action_doc"
-	MethodAppendActionLog     = "kite_append_action_log"
-	MethodLaunchAction        = "kite_launch_action"
-	MethodResumeAction        = "kite_resume_action"
-	MethodAdoptActionMembers  = "kite_adopt_action_members"
-	MethodRenameAction        = "kite_rename_action"
+	MethodFindAction            = "kite_find_action"
+	MethodGetActionResumePack   = "kite_get_action_resume_pack"
+	MethodReadActionDoc         = "kite_read_action_doc"
+	MethodListActionDocVersions = "kite_list_action_doc_versions"
+	MethodCreateActionDraft     = "kite_create_action_draft"
+	MethodUpdateActionDossier   = "kite_update_action_dossier"
+	MethodPutActionDoc          = "kite_put_action_doc"
+	MethodAppendActionLog       = "kite_append_action_log"
+	MethodLaunchAction          = "kite_launch_action"
+	MethodResumeAction          = "kite_resume_action"
+	MethodAdoptActionMembers    = "kite_adopt_action_members"
+	MethodRenameAction          = "kite_rename_action"
 
 	MethodAddActionDependency    = "kite_add_action_dependency"
 	MethodRemoveActionDependency = "kite_remove_action_dependency"
@@ -99,7 +101,7 @@ var dossierToolMethods = map[string]string{
 	SubmitForReview: "kite_submit_for_review", DecideSubmission: "kite_decide_submission",
 	RecordIntake: "kite_record_intake", TriageIntake: "kite_triage_intake", RetriageIntake: "kite_retriage_intake", GetActionDigest: "kite_get_action_digest",
 	BindActionProject: "kite_bind_action_project", UnbindActionProject: "kite_unbind_action_project", AddActionCriteriaRefs: "kite_add_action_criteria_refs", RemoveActionCriterionRef: "kite_remove_action_criterion_ref", ListActionProjects: "kite_list_action_projects", DispatchLane: "kite_dispatch_lane",
-	FindAction: MethodFindAction, GetActionResumePack: MethodGetActionResumePack, ReadActionDoc: MethodReadActionDoc, ListActionInsights: ListActionInsights, ListActionFiles: "kite_list_action_files", ListActionLog: "kite_list_action_log",
+	FindAction: MethodFindAction, GetActionResumePack: MethodGetActionResumePack, ReadActionDoc: MethodReadActionDoc, ListActionInsights: ListActionInsights, ListActionFiles: "kite_list_action_files", ListActionDocVersions: MethodListActionDocVersions, ListActionLog: "kite_list_action_log",
 	CreateActionDraft: MethodCreateActionDraft, UpdateActionDossier: MethodUpdateActionDossier, PutActionDoc: MethodPutActionDoc,
 	AppendActionLog: MethodAppendActionLog, LaunchAction: MethodLaunchAction, ResumeAction: MethodResumeAction,
 	AdoptActionMembers: MethodAdoptActionMembers, RenameAction: MethodRenameAction,
@@ -135,7 +137,7 @@ func DossierToolForMethod(method string) string {
 // IsDossier 判断是不是本组工具；IsDossierRead 判断其中只读的四件。
 func IsDossier(name string) bool { return DossierMethod(name) != "" }
 func IsDossierRead(name string) bool {
-	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionInsights || name == ListActionFiles || name == ListActionLog || name == GetActionRetroFacts || name == GetUsageReport || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
+	return (IsStorageTool(name) && StorageMethodRead(name)) || name == ListActionSync || name == ListActionInsights || name == ListActionFiles || name == ListActionDocVersions || name == ListActionLog || name == GetActionRetroFacts || name == GetUsageReport || name == GetSkill || name == GetNoticeRefs || name == GetActionDigest || name == FindAction || name == GetActionResumePack || name == ReadActionDoc || name == ListActionTodos || name == ListActionDependencies || name == ListActionProjects || name == GetBatchBoard || name == ListProjects || name == GetProject
 }
 
 // DossierContentMaxBytes 是 put_action_doc 的 content 上限；更大的文件只有会话内本地 MCP 能用 localPath。
@@ -241,9 +243,14 @@ func DossierTools() []Tool {
 			Name:        FindAction,
 			Annotations: ReadOnly(),
 			Description: "会话（工具里叫 action）：默认仅查有代号的会话；kind=light 仅无代号的会话，kind=all 两者。按代号或关键词查会话。用户提到一个短名（如「牵线」「接着做牵线」）时先用这个：它可能是会话代号（工具里叫 action）。" +
+				agenttext.T(agenttext.ZH, "tool.find_action.recent", nil) +
 				"代号精确命中（含 30 天内的旧代号，matchedBy=alias）只回那一条；否则按代号 / 简介关键词最多回 10 条；没找到如实回空，不要猜。" +
 				"返回代号、状态（draft 定稿未启动 / active 进行中 / unhosted 没人主持 / ended 已结束）、简介、编号、档案修订号。只读。",
-			InputSchema: obj(map[string]any{"query": described(str(200), "代号或关键词。"), "kind": map[string]any{"type": "string", "enum": []string{"codename", "light", "all"}}}, "query"),
+			InputSchema: obj(map[string]any{
+				"query": described(map[string]any{"type": []string{"string", "null"}, "maxLength": 200}, "代号或关键词。"+agenttext.T(agenttext.ZH, "tool.find_action.query_desc", nil)),
+				"kind":  map[string]any{"type": "string", "enum": []string{"codename", "light", "all"}},
+				"limit": described(map[string]any{"type": "integer", "minimum": 1, "maximum": 30}, agenttext.T(agenttext.ZH, "tool.find_action.limit_desc", nil)),
+			}),
 		},
 		{
 			Name:        GetActionResumePack,
@@ -486,6 +493,7 @@ func DossierTools() []Tool {
 		{Name: ListActionSync, Annotations: ReadOnly(), Description: coreText("tool.list_action_sync.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "after": str(64), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
 		{Name: RetryActionSync, Annotations: Mutating(), Description: coreText("tool.retry_action_sync.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "syncId": str(64), "expectedGeneration": map[string]any{"type": "integer", "minimum": 1}}, "syncId", "expectedGeneration")},
 		{Name: ListActionFiles, Annotations: ReadOnly(), Description: "会话（工具里叫 action）：列出会话档案里的文件（文本和二进制），每路径最新版本、无正文。after 用上页 nextAfter，limit 默认50、最多100。link 是固定版本的 kite-action:// 档案引用；downloadPath 是登录态下的下载接口。上传用 put_action_doc（localPath），读取用 read_action_doc。", InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "after": str(255), "dir": described(str(255), agenttext.T(agenttext.ZH, "action.files.dir_param", nil)), "kinds": described(str(255), agenttext.T(agenttext.ZH, "action.files.kinds_param", nil)), "prefix": described(str(255), "只列路径以此前缀开头的文件，先筛选再分页。"), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
+		{Name: ListActionDocVersions, Annotations: ReadOnly(), Description: coreText("tool.list_action_doc_versions.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "path": described(str(255), coreText("tool.list_action_doc_versions.path")), "before": described(map[string]any{"type": "integer", "minimum": 1}, coreText("tool.list_action_doc_versions.before")), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}, "path")},
 		{Name: ListActionLog, Annotations: ReadOnly(), Description: "会话（工具里叫 action）：读取会话的运行记录（主持每做一个裁定、派出、审查、合入留下的条目），旧的在前、新的在后，每条有编号、时刻、类别和正文。续接包里的运行记录只带最近几条、正文也可能被截短，要读更早的或完整正文用它。不带 after 取最新的一页，返回里 earlier=true 表示前面还有更早的；要往前读，就从 after=0 起逐页翻，每页带上一页返回的 nextAfter，直到不再返回 nextAfter。limit 默认 30、最多 100。只读。", InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "after": described(map[string]any{"type": "integer", "minimum": 0}, "游标：返回编号大于它的记录。0 = 从最早一条起；不给 = 取最新的一页。往后翻时用上一页返回的 nextAfter。"), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
 	}...)
 	corrections := map[string]string{

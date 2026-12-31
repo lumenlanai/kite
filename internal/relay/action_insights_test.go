@@ -204,11 +204,12 @@ func TestActionInsightsListRemoteIsolationCursorsAndFacts(t *testing.T) {
 
 func installInsightApp(t *testing.T, app *App, router *gin.Engine, name, permissions string, choices gin.H) string {
 	t.Helper()
+	manifest := shippedInsightManifest(t)
 	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>insight</p>")}
 	decl := `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main",
 		"uses":[],"permissions":` + permissions + `}`
-	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"en":"Insight","zh":"洞察"}`, addonFixtureOptions{
-		name: name, prefix: name, protocol: "1.5", servers: "{}", tools: "{}", app: decl, views: views,
+	serveSignedAddonFixture(t, app, "official", manifest.Version, `,"description":{"en":"Insight","zh":"洞察"}`, addonFixtureOptions{
+		name: name, prefix: name, protocol: manifest.Protocol, servers: "{}", tools: "{}", app: decl, views: views,
 		assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# Insight\n")}})
 	alice := relaytestHTTP(router, "alice")
 	reply := alice.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": name})
@@ -409,6 +410,23 @@ func TestActionInsightsPermissionArbitrationAndBridge(t *testing.T) {
 	}
 }
 
+func shippedInsightManifest(t *testing.T) *addon.Manifest {
+	t.Helper()
+	plugin, err := os.ReadFile("../../web/apps/action-insights/plugin/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp, err := os.ReadFile("../../web/apps/action-insights/plugin/mcp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := addon.Parse(plugin, mcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest
+}
+
 func TestBuiltinActionInsightsPackageInstallable(t *testing.T) {
 	files := map[string][]byte{}
 	for _, name := range []string{"plugin.json", "mcp.json", "skills/action-insights/SKILL.md"} {
@@ -422,8 +440,10 @@ func TestBuiltinActionInsightsPackageInstallable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if manifest.Name != "action-insights" || manifest.App == nil || manifest.App.Nav.Default != "hidden" ||
-		manifest.App.Entry != "main" || len(manifest.AppPermissions()) != 1 || manifest.AppPermissions()[0] != "action_insights" {
+	permissions := manifest.AppPermissions()
+	if manifest.Name != "action-insights" || manifest.Version != "1.1.0" || manifest.Protocol != "1.6" ||
+		manifest.App == nil || manifest.App.Nav.Default != "shown" || manifest.App.Entry != "main" ||
+		len(permissions) != 3 || permissions[0] != "action_insights" || permissions[1] != "dispatch_policy_manage" || permissions[2] != "rules_manage" {
 		t.Fatalf("manifest: %+v", manifest)
 	}
 	viewBody, err := os.ReadFile("../../web/apps/action-insights/dist/index.html")
@@ -441,22 +461,22 @@ func TestBuiltinActionInsightsPackageInstallable(t *testing.T) {
 	}
 	app, _, _ := setupMCP(t)
 	views := map[string][]byte{"com.lumenlan.kite/ui/main.html": viewBody}
-	options := addonFixtureOptions{name: "action-insights", prefix: "actioninsights", protocol: "1.5", views: views}
+	options := addonFixtureOptions{name: "action-insights", prefix: "actioninsights", protocol: manifest.Protocol, views: views}
 	assets := map[string][]byte{
 		"plugin.json": files["plugin.json"], "mcp.json": files["mcp.json"],
 		"skills/action-insights/SKILL.md": files["skills/action-insights/SKILL.md"],
 	}
-	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{
+	serveSignedAddonFixture(t, app, "official", manifest.Version, "", addonFixtureOptions{
 		name: options.name, prefix: options.prefix, protocol: options.protocol, views: views, assets: assets})
 	candidate, err := app.resolveAddonCandidate(t.Context(), addonInstallInput{Name: "action-insights"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if candidate.Manifest.Name != "action-insights" || candidate.Manifest.Protocol != "1.5" || len(candidate.ViewBodies["com.lumenlan.kite/ui/main.html"]) != len(viewBody) || !strings.Contains(candidate.Skill, "kite_list_action_insights") {
+	if candidate.Manifest.Name != "action-insights" || candidate.Manifest.Protocol != manifest.Protocol || len(candidate.ViewBodies["com.lumenlan.kite/ui/main.html"]) != len(viewBody) || !strings.Contains(candidate.Skill, "kite_list_action_insights") {
 		t.Fatalf("candidate: %+v", candidate.Manifest)
 	}
-	serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"en":"Insight","zh":"洞察"}`, addonFixtureOptions{
-		name: "actionskills", prefix: "actioninsights", protocol: "1.5", servers: "{}", tools: "{}", views: views,
+	serveSignedAddonFixture(t, app, "official", manifest.Version, `,"description":{"en":"Insight","zh":"洞察"}`, addonFixtureOptions{
+		name: "actionskills", prefix: "actioninsights", protocol: manifest.Protocol, servers: "{}", tools: "{}", views: views,
 		app: `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[],"permissions":["action_insights"]}`})
 	if _, err := app.resolveAddonCandidate(t.Context(), addonInstallInput{Name: "actionskills"}); err == nil {
 		t.Fatal("install accepted a package without SKILL.md")

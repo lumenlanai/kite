@@ -253,6 +253,10 @@ type App struct {
 	Permissions []string `json:"permissions,omitempty"`
 	// Protocol 1.5: the file types the app's views open.
 	FileHandlers []AppFileHandler `json:"fileHandlers,omitempty"`
+	// Protocol 1.6: how the host lays out the app's view and where the app can
+	// be offered as an entry point.
+	Layout    string   `json:"layout,omitempty"`
+	Placement []string `json:"placement,omitempty"`
 }
 
 // AppFileHandler names the view that opens files with these extensions, and
@@ -630,6 +634,13 @@ func ignoreUnknownKeys(extension json.RawMessage) json.RawMessage {
 			}
 		}
 	}
+	if supported && minor < 6 {
+		for key, value := range raw {
+			if strings.EqualFold(key, "app") {
+				drop(value, "layout", "placement")
+			}
+		}
+	}
 	if supported && minor < 3 {
 		drop(raw, "description", "dependencies", "forwards")
 		for key, value := range raw {
@@ -697,7 +708,7 @@ func protocolMinor(protocol string) (uint64, bool) {
 		return 0, false
 	}
 	minor, err := strconv.ParseUint(v[2], 10, 64)
-	return minor, err == nil && minor <= 5
+	return minor, err == nil && minor <= 6
 }
 
 // Validate checks the manifest and fills defaults, including remote hosts.
@@ -725,6 +736,12 @@ func (m *Manifest) Validate() error {
 	}
 	if minor < 5 && m.App != nil && len(m.App.FileHandlers) > 0 {
 		return &InputError{Field: "app.fileHandlers"}
+	}
+	if minor < 6 && m.App != nil && m.App.Layout != "" && m.App.Layout != "standard" {
+		return &InputError{Field: "app.layout"}
+	}
+	if minor < 6 && m.App != nil && len(m.App.Placement) > 0 {
+		return &InputError{Field: "app.placement"}
 	}
 	if minor >= 3 {
 		if !guideText(m.Extension.Description, maxBlurbRunes) {
@@ -996,6 +1013,15 @@ func (m *Manifest) validateApp(minor uint64) error {
 	if app.Nav.Default != "shown" && app.Nav.Default != "hidden" {
 		return &InputError{Field: "app.nav"}
 	}
+	if app.Layout == "" {
+		app.Layout = "standard"
+	}
+	if app.Layout != "standard" && app.Layout != "workspace" {
+		return &InputError{Field: "app.layout"}
+	}
+	if !distinct(app.Placement, 1, func(id string) bool { return id == "actions" }) {
+		return &InputError{Field: "app.placement"}
+	}
 	// An app with dependencies uses their tools, one with permissions gets the
 	// tools they open, and one that opens files may only show them, so each may
 	// have none of its own.
@@ -1003,7 +1029,11 @@ func (m *Manifest) validateApp(minor uint64) error {
 	if len(app.Uses) < 1 && !ownToolsOptional || len(app.Uses) > 64 {
 		return &InputError{Field: "app.uses"}
 	}
-	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, 6, func(id string) bool { return appPermissionKnown(id, minor) }) ||
+	permissionLimit := 6
+	if minor >= 6 {
+		permissionLimit = 12
+	}
+	if minor < 3 && len(app.Permissions) > 0 || !distinct(app.Permissions, permissionLimit, func(id string) bool { return appPermissionKnown(id, minor) }) ||
 		// Changing a service starts from seeing it.
 		slices.Contains(app.Permissions, "ops_act") && !slices.Contains(app.Permissions, "ops_view") {
 		return &InputError{Field: "app.permissions"}
@@ -1109,6 +1139,9 @@ func appPermissionKnown(id string, minor uint64) bool {
 		return minor >= 4
 	case "action_insights":
 		return minor >= 5
+	case "debug_manage", "container_manage", "dispatch_policy_manage", "rules_manage",
+		"action_manage", "action_files_manage":
+		return minor >= 6
 	}
 	return false
 }

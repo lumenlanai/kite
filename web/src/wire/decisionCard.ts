@@ -7,7 +7,14 @@ export type ApprovalKind =
   | 'companion_start' | 'session_start' | 'session_close' | 'session_remove'
   | 'dispatch_policy' | 'dispatch_grant' | 'bot_delete' | 'bot_write' | 'agent_install'
   | 'machine_update' | 'machine_restart' | 'machine_settings' | 'machine_purpose' | 'authz_revoke' | 'ssh_server'
+  | 'app_action'
   | (string & {})
+
+/** 应用卡来自哪个应用：显示名与是否第三方。 */
+export interface DecisionApprovalApp {
+  title: string
+  thirdParty: boolean
+}
 
 /** 卡上的一条事实：code 查文案，params 填空；tone=warn 的是会打断别人、删掉东西、花掉名额这类要你特别看一眼的。 */
 export interface ApprovalFact {

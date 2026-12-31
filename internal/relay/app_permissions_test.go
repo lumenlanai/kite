@@ -67,7 +67,8 @@ func TestAppPermissions(t *testing.T) {
 	}
 
 	// No permission opens a tool that changes plugins, permissions or
-	// authorization, and only operating connected services opens a write.
+	// authorization. Write tools live under the manage permissions and must be
+	// registered in appWriteTable with a confirmation class.
 	opened := map[string][]string{}
 	for _, permission := range appPermissionTable {
 		for _, tool := range permission.tools {
@@ -82,7 +83,25 @@ func TestAppPermissions(t *testing.T) {
 	}
 	mcpCheck.Equal(t, map[string][]string{"conversations": {"kite_get_linked_work", "kite_read_conversation"},
 		"action_files": {"kite_list_action_files"}, "action_insights": {"kite_list_action_insights", "kite_find_action", "kite_get_action_retro_facts",
-			"kite_get_usage_report", "kite_read_action_doc", "kite_list_action_files", "kite_list_action_log"}, "flow_runs": nil}, opened)
+			"kite_get_usage_report", "kite_read_action_doc", "kite_list_action_files", "kite_list_action_log"}, "flow_runs": nil,
+		"debug_manage": {"kite_list_debug_pages", "kite_list_listening_ports", "kite_check_debug_page", "kite_list_machines",
+			"kite_renew_debug_page", "kite_close_debug_page", "kite_dismiss_debug_request"},
+		"container_manage": {"kite_list_containers", "kite_get_container", "kite_list_machines",
+			"kite_rename_container", "kite_export_container", "kite_restore_container",
+			"kite_create_container", "kite_start_container", "kite_stop_container", "kite_restart_container", "kite_remove_container"},
+		"dispatch_policy_manage": {"kite_get_dispatch_policy", "kite_update_dispatch_policy"},
+		"rules_manage": {"kite_list_rules", "kite_find_action", "kite_write_rule", "kite_update_rule", "kite_merge_rules",
+			"kite_retire_rule", "kite_restore_rule"},
+		"action_manage": {"kite_find_action", "kite_get_action_digest", "kite_list_action_todos", "kite_list_action_dependencies",
+			"kite_list_action_projects", "kite_list_action_options", "kite_get_action_defaults", "kite_get_decision",
+			"kite_list_decisions", "kite_list_machines", "kite_create_action_draft", "kite_rename_action", "kite_set_action_todo_state",
+			"kite_reply_action_todo", "kite_add_action_dependency", "kite_remove_action_dependency", "kite_launch_action",
+			"kite_resume_action", "kite_end_action", "kite_update_action_dossier", "kite_set_action_concurrency",
+			"kite_set_action_defaults", "kite_propose_action_criteria_change", "kite_request_action_criterion_drop",
+			"kite_request_action_force_end"},
+		"action_files_manage": {"kite_list_action_files", "kite_read_action_doc", "kite_list_storage_trash",
+			"kite_get_storage_cleanup", "kite_list_action_doc_versions", "kite_restore_storage_items", "kite_put_action_doc",
+			"kite_preview_storage_cleanup", "kite_request_dossier_expansion"}}, opened)
 
 	publish := func(source, name, version, permissions string) {
 		serveSignedAddonFixture(t, app, source, version, `,"description":{"en":"Peek","zh":"看看"}`,

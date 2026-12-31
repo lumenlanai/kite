@@ -810,12 +810,35 @@ func setAddonLinkedState(ctx context.Context, tx *sql.Tx, service, install, stat
 	return err
 }
 
+// testHookAddonCatalogWritten runs only in tests: it pauses a preparation
+// transaction after the child catalog rows are written, before the service row
+// is updated.
+var testHookAddonCatalogWritten func()
+
 func replaceAddonCatalog(ctx context.Context, tx *sql.Tx, serviceID, installID, state string, tools []mcpCatalogTool) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_service_tools WHERE service_id=?", serviceID); err != nil {
+	if err := lockServiceRow(ctx, tx, serviceID); err != nil {
 		return err
+	}
+	// An empty DELETE would take the supremum gap lock under REPEATABLE READ
+	// and deadlock with another service's catalog insert. The parent row is
+	// already locked, so deciding whether to delete is race-free. Callers in
+	// the same transaction must not do a plain non-locking SELECT before
+	// entering replaceAddonCatalog: the parent row lock must come first.
+	var found int
+	err := tx.QueryRowContext(ctx, "SELECT 1 FROM mcp_service_tools WHERE service_id=? LIMIT 1", serviceID).Scan(&found)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_service_tools WHERE service_id=?", serviceID); err != nil {
+			return err
+		}
 	}
 	if err := writeMCPCatalog(ctx, tx, serviceID, tools); err != nil {
 		return err
+	}
+	if testHookAddonCatalogWritten != nil {
+		testHookAddonCatalogWritten()
 	}
 	return setAddonLinkedState(ctx, tx, serviceID, installID, state)
 }

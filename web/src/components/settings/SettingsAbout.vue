@@ -7,7 +7,7 @@ import { useSettingsUiStore } from '../../stores/settingsUi'
 import ContactDialog from '../ContactDialog.vue'
 import { t } from '../../i18n'
 import { coreRelease } from '../../util/coreRelease'
-import { routeVisible, userMenuVisible } from '@lumenlanai/kite-web/surface'
+import { SURFACE, routeVisible, surfaceComponent, userMenuVisible } from '@lumenlanai/kite-web/surface'
 
 const router = useRouter()
 const settingsUi = useSettingsUiStore()
@@ -16,6 +16,8 @@ const core = coreRelease()
 const contactOpen = ref(false)
 const showHelp = routeVisible('/help')
 const showContact = userMenuVisible('contact')
+// 运营开关由版本给组件，没有就不出现。
+const SettingsOpsSwitch = surfaceComponent(SURFACE.opsSwitch)
 
 // 帮助中心是整页路由（/help）——跳转即离开当前页，故须先关设置弹框，否则回来时它还浮着。
 // 按地址跳：帮助页由公网插件登记，核心里没有这个名字。
@@ -41,10 +43,12 @@ function goHelp() {
     </div>
 
     <ContactDialog v-if="contactOpen" @close="contactOpen = false" />
+    <component :is="SettingsOpsSwitch" v-if="SettingsOpsSwitch" />
   </div>
 </template>
 
 <style scoped>
+.sab { display: grid; gap: 14px; min-width: 0; }
 .sab-row {
   display: flex;
   flex-direction: column;
@@ -65,7 +69,6 @@ function goHelp() {
 .sab-acts {
   display: flex;
   gap: 8px;
-  margin-top: 14px;
 }
 .sab-btn {
   font: inherit;

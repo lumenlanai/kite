@@ -22,7 +22,7 @@ export type PluginState = PluginView['state']
 export type PluginCredentialState = PluginView['credentialState']
 export type PluginCategory = 'ops' | 'product' | 'other'
 
-export interface PluginCatalogQuery { q?: string; category?: 'all' | PluginCategory; cursor?: string; kind?: 'app' | 'plugin'; ext?: string }
+export interface PluginCatalogQuery { q?: string; category?: 'all' | PluginCategory; cursor?: string; kind?: 'app' | 'plugin'; ext?: string; /** 先重新读一次目录，再列。 */ refresh?: boolean }
 export interface PluginListQuery { kind?: 'app' | 'plugin' | 'package' | 'custom_tools' | 'custom_guide' }
 /** 从目录里的一条（name / version）或从地址（url）读取安装前的预览。 */
 export type PluginInspectInput = { name: string; version?: string } | { url: string }
@@ -254,6 +254,7 @@ export const pluginsApi = {
     if (q.cursor) p.set('cursor', q.cursor)
     if (q.kind) p.set('kind', q.kind)
     if (q.ext) p.set('ext', q.ext)
+    if (q.refresh) p.set('refresh', 'true')
     const s = p.toString()
     return call('GET', `/plugins/catalog${s ? `?${s}` : ''}`)
   },

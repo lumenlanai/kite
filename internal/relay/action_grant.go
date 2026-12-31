@@ -608,6 +608,9 @@ func dispatcherOf(c agentCredential) actionDispatcher {
 // mayEndAction：谁能结束这条行动——当前主对话、记下的派发者，或用户本人（网页，不走这里）。
 // 行动自己的其它成员（含已交接的前主对话）不行；远程凭据只有当它就是派发这条行动的那一枚才行。
 func (a *App) mayEndAction(ctx context.Context, c agentCredential, t AgentTask) bool {
+	if c.App != nil && t.Owner == c.Owner {
+		return true
+	}
 	caller := callerSessionOf(c)
 	if caller != "" && t.MainSessionID == caller {
 		return true

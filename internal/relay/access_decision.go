@@ -642,6 +642,7 @@ func (a *App) broadcastAccessDecision(owner string, dv decisionView) {
 		}
 		return c.decisionKinds && (c.userWeb || c.decisionApp) && c.actor == owner
 	})
+	a.announceAppEvent(owner, "decision", dv.ID)
 }
 
 func accessNoticeKey(id string) string { return "access:" + id }

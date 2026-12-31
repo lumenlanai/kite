@@ -18,14 +18,16 @@ type addonRuntime struct {
 	addonOpsOverlay      func([]ext.OpsCatalogEntry) []ext.OpsCatalogEntry
 	addonRunner          atomic.Pointer[addonRunnerClient]
 	// runnerLife, when set, ends the child runner; shutdown keeps it past the signal.
-	runnerLife       context.Context
-	addonPinsForTest []addonpins.Pin
-	addonKeysForTest addonsig.KeySet
-	addonBackfill    addonBackfillState
-	addonLocal       addonLocalCalls
-	appTickets       appTicketStore
-	appCallRate      appRateLimiter
-	appStateRate     appRateLimiter
+	runnerLife          context.Context
+	addonPinsForTest    []addonpins.Pin
+	addonAppPinsForTest []addonpins.Pin
+	addonKeysForTest    addonsig.KeySet
+	addonBackfill       addonBackfillState
+	addonLocal          addonLocalCalls
+	appTickets          appTicketStore
+	appCallRate         appRateLimiter
+	appStateRate        appRateLimiter
+	appNews             appNews // application change notices
 }
 
 func (a *App) opsPins() []addonpins.Pin {

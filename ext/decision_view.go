@@ -229,11 +229,21 @@ type DecisionApprovalView struct {
 	To       int                    `json:"to,omitempty"`
 	Mode     string                 `json:"mode,omitempty"`
 	Outcome  *ActionApprovalOutcome `json:"outcome,omitempty"`
+	// App names the installed application behind an app_action card.
+	App          *DecisionApprovalApp `json:"app,omitempty"`
+	Irreversible bool                 `json:"irreversible,omitempty"`
+}
+
+// DecisionApprovalApp says which application an app_action card came from.
+type DecisionApprovalApp struct {
+	Title      string `json:"title"`
+	ThirdParty bool   `json:"thirdParty"`
 }
 
 type DecisionApprovalFact struct {
 	Code   string            `json:"code"`
 	Params map[string]string `json:"params,omitempty"`
+	Tone   string            `json:"tone,omitempty"` // warn or empty
 }
 
 type DecisionActionAsk struct {

@@ -69,7 +69,7 @@ const rows: CenterNotification[] = [
     source: { legacyId: 'n_mock_share', payload: { machineId: 'PC-D', shareDisposition: 'manage' } } }),
   mk(4, { product: 'kite', category: 'session', type: 'debug.tunnel.ask', title: 'claude 想请你看一眼调试页', body: '结算页改完了，看一眼优惠券那块。',
     source: { legacyId: 'n_mock_debug', actionState: 'pending', payload: { machineId: 'PC-A', machineLabel: 'PC-A', agent: 'claude', port: 5173, path: '/checkout', title: '结算页' } },
-    actions: [{ id: 'debug.open', label: 'debug.ask.open', kind: 'product_action', route: '/debug?ask=n_mock_debug' }, { id: 'debug.ignore', label: 'debug.ask.ignore', kind: 'product_action', route: '/debug?ask=n_mock_debug' }] }),
+    actions: [{ id: 'debug.open', label: 'debug.ask.open', kind: 'product_action', route: '/apps/debug-pages?ask=n_mock_debug' }, { id: 'debug.ignore', label: 'debug.ask.ignore', kind: 'product_action', route: '/apps/debug-pages?ask=n_mock_debug' }] }),
   mk(20, { product: 'kite', category: 'session', type: 'decision.requested', title: '主持在等你拍板：要不要先发预览版', urgent: true,
     source: { legacyId: 'n_mock_decision', actionState: 'pending', payload: { decisionId: 'dec_mock_1' } },
     actions: [{ id: 'decision.open', label: 'waiting.open', kind: 'product_action', route: '/?dialog=waiting&dialogFocus=decision%3Adec_mock_1' }] }),
@@ -114,7 +114,7 @@ if (targetsDemo()) {
   rows.unshift(mk(0.35, { product: 'kite', category: 'share', type: 'share.granted', title: '[存量] 小鹿把「测试机」分享给了你', deepLink: { productRoute: '/fleet?notify=share' }, source: { legacyId: 'n_mock_share_old', payload: { machineId: 'PC-E', shareDisposition: 'historical' } } }))
   pair(0.4, '主持在等你拍板', { category: 'session', type: 'decision.requested' }, { kind: 'decision', decisionId: 'dec_mock_1' }, { decisionId: 'dec_mock_1' }, '/fleet?dialog=waiting&dialogFocus=decision%3Adec_mock_1')
   pair(0.5, '有一份评审在等你', { category: 'session', type: 'review.request' }, { kind: 'decision', decisionId: 'dec_mock_2' }, { decisionId: 'dec_mock_2' }, '/fleet?dialog=waiting&dialogFocus=decision%3Adec_mock_2')
-  pair(0.6, 'claude 想请你看一眼调试页', { category: 'system', type: 'debug.quota' }, { kind: 'debugAsk', askId: 'n_mock_debug' }, { route: '/debug' }, '/debug')
+  pair(0.6, 'claude 想请你看一眼调试页', { category: 'system', type: 'debug.quota' }, { kind: 'debugAsk', askId: 'n_mock_debug' }, { route: '/debug' }, '/apps/debug-pages')
   pair(0.7, '会话有结果了', { category: 'session', type: 'turn.done' }, { kind: 'action', actionProjectId: 'ap_mock_1' }, { actionProjectId: 'ap_mock_1' }, '/actions?project=ap_mock_1')
   pair(0.8, 'claude 在 PC-A 上做完了', { category: 'session', type: 'session.done' }, { kind: 'session', sessionId: 's_demo2' }, { sessionId: 's_demo2' }, '/session?session=s_demo2')
   if (extraNotices) {

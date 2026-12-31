@@ -31,10 +31,20 @@ func main() {
 }
 
 func preload(out string) error {
-	pins := addonpins.Official
-	for _, pin := range pins {
-		if pin.ReleaseSHA256 == "" {
-			return fmt.Errorf("未钉摘要：%s", pin.Name)
+	type pinned struct {
+		pin    addonpins.Pin
+		source string
+	}
+	var pins []pinned
+	for _, pin := range addonpins.Official {
+		pins = append(pins, pinned{pin: pin, source: "official"})
+	}
+	for _, pin := range addonpins.Apps {
+		pins = append(pins, pinned{pin: pin, source: "builtin"})
+	}
+	for _, item := range pins {
+		if item.pin.ReleaseSHA256 == "" {
+			return fmt.Errorf("未钉摘要：%s", item.pin.Name)
 		}
 	}
 	out = filepath.Clean(out)
@@ -60,8 +70,9 @@ func preload(out string) error {
 		return nil
 	}}
 	keys := addonsig.Official()
-	for _, pin := range pins {
-		if err := preloadRelease(client, keys, staging, pin); err != nil {
+	for _, item := range pins {
+		pin := item.pin
+		if err := preloadRelease(client, keys, staging, pin, item.source); err != nil {
 			return fmt.Errorf("%s %s: %w", pin.Name, pin.Version, err)
 		}
 	}
@@ -71,7 +82,7 @@ func preload(out string) error {
 	return os.Rename(staging, out)
 }
 
-func preloadRelease(client *http.Client, keys addonsig.KeySet, out string, pin addonpins.Pin) error {
+func preloadRelease(client *http.Client, keys addonsig.KeySet, out string, pin addonpins.Pin, source string) error {
 	address := addon.PackageOrigin + "/v1/packages/" + pin.Name + "/" + pin.Version + "/release.json"
 	body, err := fetch(client, address, 1<<20)
 	if err != nil {
@@ -81,7 +92,7 @@ func preloadRelease(client *http.Client, keys addonsig.KeySet, out string, pin a
 	if err != nil {
 		return err
 	}
-	release, err := addon.VerifyPinnedRelease(body, signature, pin.Name, pin.Version, pin.ReleaseSHA256, keys)
+	release, err := addon.VerifyPinnedRelease(body, signature, pin.Name, pin.Version, pin.ReleaseSHA256, source, keys)
 	if err != nil {
 		return err
 	}

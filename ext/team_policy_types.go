@@ -49,7 +49,9 @@ type DispatchAgentOptionsView struct {
 	OptionLabels map[string]DispatchModelOptionLabel `json:"optionLabels,omitempty"`
 	Agent        string                              `json:"agent"`
 	Models       []string                            `json:"models"`
-	Efforts      []string                            `json:"efforts"`
+	// ModelLabels maps each entry of Models to its display name; absent when no name can be read.
+	ModelLabels map[string]string `json:"modelLabels,omitempty"`
+	Efforts     []string          `json:"efforts"`
 	// ModelEfforts 是按模型给的深度（opencode 2.x、DeepSeek）：opencode 非空时 Efforts 为空；DeepSeek 的 Efforts 是默认模型那一份。界面须按所选模型取。
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
 	// KeyReason 只在 DeepSeek 的保存密钥当前不能用时出现，取值同 DispatchTierMachineView.KeyReason。

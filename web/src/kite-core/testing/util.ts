@@ -10,7 +10,6 @@ export { fakeTeamBackend } from '../../test/teamBackend'
 
 export function mockCoreRouteViews(blank: { default: { render: () => null } }) {
   vi.doMock('../../views/ActionCenterView.vue', () => blank)
-  vi.doMock('../../views/DebugHubView.vue', () => blank)
 }
 
 export function mockMediaQuoteApi(mocks: Pick<typeof decisionApi, 'answerMediaQuoteDecision' | 'listInbox'>) {

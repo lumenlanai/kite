@@ -6,7 +6,7 @@
 //   3. iframe 任何第二次 load（应用把自己导航走了）立即关端口、丢弃挂起的结果，状态转 left；
 //   4. 首次 load 之后 1 秒还没收到 ui/initialize，或 10 秒内没有 initialized：没有响应。
 import { APP_ERROR_CODES, APP_RPC_CODES, APP_RPC_METHODS } from '../wire/apps'
-import type { AppCallReply, OpsNeedsConfirmation } from '../wire/apps'
+import type { AppCallReply, AppEvent, OpsNeedsConfirmation } from '../wire/apps'
 import type { OpsRisk } from '../wire/events'
 import { AppApiError, type appsApi } from '../api/apps'
 import { isHostReservedQuery } from '../router/hostQuery'
@@ -28,6 +28,10 @@ interface HostContextInput {
   runs?: Omit<FlowRunEvent, 'installs'>[]
   /** 连接断过几次又接上：变了就说明可能漏过更新。 */
   runsSync?: number
+  /** 各类内容变过几次、上次下发以来变过哪几个；编号为空表示全部重读。 */
+  changes?: Partial<Record<AppEvent['topic'], { n: number; ids: string[] }>>
+  /** 应用里可见的页签。 */
+  pages?: string[]
 }
 
 interface BridgeOptions {
@@ -175,6 +179,8 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
       ...(c.terminals ? { 'com.lumenlan.kite/terminals': c.terminals } : {}),
       ...(c.runs ? { runs: c.runs } : {}),
       ...(c.runsSync ? { runsSync: c.runsSync } : {}),
+      ...(c.changes ? { changes: c.changes } : {}),
+      ...(c.pages ? { pages: c.pages } : {}),
     }
   }
 
@@ -300,10 +306,10 @@ export function createAppBridge(o: BridgeOptions): AppBridge {
     if (closed) return undefined
     if (got.status === 'done') return got.result ?? {}
     const code = got.code ?? APP_ERROR_CODES.toolFailed
-    const why = (got.result as { structuredContent?: { permission?: unknown; serviceId?: unknown; risk?: unknown } } | undefined)?.structuredContent
+    const why = (got.result as { structuredContent?: { current?: unknown; references?: unknown; candidates?: unknown; permission?: unknown; serviceId?: unknown; risk?: unknown } } | undefined)?.structuredContent
     const permission = code === APP_ERROR_CODES.permissionRequired ? why?.permission : undefined
     if (code === APP_ERROR_CODES.opsNotAllowed && typeof why?.serviceId === 'string' && why.risk !== 'read') o.policyOff(why.serviceId, why.risk as OpsRisk)
-    throw failure(code, { ...(typeof permission === 'string' ? { permission } : {}), ...(got.detail ? { detail: got.detail } : {}) })
+    throw failure(code, { ...(typeof permission === 'string' ? { permission } : {}), ...(why?.current ? { current: why.current } : {}), ...(why?.references ? { references: why.references } : {}), ...(why?.candidates ? { candidates: why.candidates } : {}), ...(got.detail ? { detail: got.detail } : {}) })
   }
 
   // 需要确认：宿主画卡，卡落定（同意 / 不同意 / 别处处理）后取结果；「稍后」则卡留在「等你决定」。

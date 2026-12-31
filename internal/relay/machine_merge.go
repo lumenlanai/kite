@@ -535,6 +535,7 @@ func (a *App) publishMachineMerged(owner, from, into string) {
 	a.registry.Remove(from)
 	a.upgradeScheduler.forget(from)
 	a.closeMachineDebugTunnels(from, "machine_merged")
+	a.announceFleetChange(owner, from)
 	a.observeJourney("machine_merged", owner, from, "", "", "completed", "user_merged")
 	a.broadcastFleet()
 }
