@@ -32,8 +32,14 @@ var (
 	approvalCollapsedRE = regexp.MustCompile(`^\s*[↑↓] \d+ more lines?$`)
 	approvalCountdownRE = regexp.MustCompile(`will automatically block this request in (\d+):(\d{2})`)
 	// 扩大后续权限的项。裸的「Yes」只同意这一次。
-	approvalWidensRE = regexp.MustCompile(`(?i)^(yes\b\W+\S|approve\b.*\b(session|always)\b)|don[’']t ask again|\balways\b`)
+	approvalWidensRE = regexp.MustCompile(`(?i)^yes\b\W+\S|don[’']t ask again|\balways\b`)
 )
+
+// approvalWidens：以 Approve 开头的项，只有单独的「Approve」和「Approve once」是只同意这一次。
+func approvalWidens(label string) bool {
+	lower := strings.ToLower(strings.TrimSpace(label))
+	return approvalWidensRE.MatchString(label) || strings.HasPrefix(lower, "approve") && lower != "approve" && lower != "approve once"
+}
 
 func approvalDenyLabel(label string) bool {
 	return label == "No" || strings.HasPrefix(label, "No, ") || label == "Reject"
@@ -96,5 +102,45 @@ func (w *permissionWait) setApproval(a *menuApproval) {
 	w.risk, w.riskNote = a.risk, a.note
 	if w.autoDenyAt == 0 && a.autoDeny > 0 {
 		w.autoDenyAt = time.Now().Add(a.autoDeny).UnixMilli()
+	}
+}
+
+// permissionMenuFrame 是钩子卡的菜单帧。收起的框带不带可点项，看发帧这一刻服务端认不认得审批标记：
+// 不认得就仍按认不出发，不让它多出智能体点得动的项。
+func (s *ptySession) permissionMenuFrame(w *permissionWait) (wire.Frame, error) {
+	offered := w.offered
+	if w.collapsed && !s.sup.menuApprovalAck.Load() {
+		offered = []wire.TermMenuOption{}
+	}
+	return wire.NewFrame(wire.TypeTermMenu, wire.TermMenu{SessionID: s.sessionID, MenuID: w.id, Style: wire.TermMenuStyleNumbered,
+		Prompt: truncateACPRunes(w.record.Tool+"\n"+w.detail, 499), Options: offered, HighlightIndex: -1, Approval: w.approval})
+}
+
+// resendMenus 在认过服务端能力之后，给停在菜单上的会话补发当前帧：服务端重启后手上没有帧。
+// 已经答过、已经收起的不补。
+func (p *ProcSupervisor) resendMenus() {
+	p.mu.Lock()
+	var sessions []*ptySession
+	for _, candidate := range p.sessions {
+		if s, ok := candidate.(*ptySession); ok {
+			sessions = append(sessions, s)
+		}
+	}
+	p.mu.Unlock()
+	for _, s := range sessions {
+		s.convMu.Lock()
+		w := s.permWait
+		if w != nil && w.options != nil && !w.taken && w.goneAt.IsZero() {
+			if f, err := s.permissionMenuFrame(w); err == nil {
+				p.emit(f) // 和开卡同一条发送路径，只入队
+			}
+		}
+		s.convMu.Unlock()
+		if w == nil {
+			s.menuMu.Lock()
+			s.lastMenuSig = ""
+			s.menuMu.Unlock()
+			s.detectMenuScreen(nil)
+		}
 	}
 }

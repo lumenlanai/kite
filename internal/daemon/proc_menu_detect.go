@@ -196,7 +196,7 @@ func offeredMenuOptions(m detectedMenu) ([]wire.TermMenuOption, int) {
 			}
 			continue
 		}
-		widens := m.approval != nil && approvalWidensRE.MatchString(o.label)
+		widens := m.approval != nil && approvalWidens(o.label)
 		offered = append(offered, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked, Widens: widens})
 	}
 	if m.userOnly {

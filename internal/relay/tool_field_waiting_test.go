@@ -67,7 +67,7 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	}
 	// 菜单帧少了第 3 项（切到自动档）：带着的项委托票照旧，缺的那一项拿对话卡编号也点不到。
 	dc.menuApprovalCap = true // 电脑端会打审批标记时，没打标记的菜单就是普通菜单
-	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "card", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
 	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click)
 	cmd.OptionIndex = 2
 	hidden, _ := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
@@ -119,12 +119,13 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 type menuGateAuth struct{ stubWebAuthn }
 
 func (menuGateAuth) VerifyIdentity(_ context.Context, token string) (Identity, error) {
-	id := Identity{Actor: "userA", Kind: ext.CredentialDelegated, SessionKey: token, Scopes: []string{scopeWSConnect, scopeApprovalsRead}}
+	// 权限名照真实委托票的写法写死，不取被测常量。
+	id := Identity{Actor: "userA", Kind: ext.CredentialDelegated, SessionKey: token, Scopes: []string{"kite:ws.connect", "kite:approvals.read"}}
 	switch token {
 	case "web":
 		return Identity{Actor: "userA", Kind: credentialWeb}, nil
 	case "phone":
-		id.Scopes = append(id.Scopes, "sessions.write")
+		id.Scopes = append(id.Scopes, "kite:sessions.write")
 		return id, nil
 	case "phone-readonly", "agent":
 		return id, nil
@@ -167,11 +168,11 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 	}
 	requests := 0
 	// click 返回原因码（放行为空）与到电脑端的帧数。
-	click := func(conn *websocket.Conn, menuID string, index int) (string, int) {
+	click := func(conn *websocket.Conn, menuID string, index int, picks ...int) (string, int) {
 		t.Helper()
 		requests++
 		id := fmt.Sprintf("click-%d", requests)
-		if err := conn.WriteJSON(mustFrame(t, wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: menuID, OptionIndex: index, RequestID: id})); err != nil {
+		if err := conn.WriteJSON(mustFrame(t, wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: menuID, OptionIndex: index, Picks: picks, RequestID: id})); err != nil {
 			t.Fatal(err)
 		}
 		// 电脑端没声明会回结局时，放行的点选没有回帧；紧跟一个非法点选当分界。
@@ -248,13 +249,13 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 
 	// 高风险：网页本人照常过；应用里的本人只能拒绝；其他人一律不行。
 	show(hookID, "high", true, "Yes", "No")
+	agentCheck("high", hookID, 0, "user_confirmation_required")
 	expect("web approves high", web, hookID, 0, "")
 	expect("phone denies high", phone, hookID, 1, "")
 	expect("phone approves high", phone, hookID, 0, "confirm_required")
 	expect("old phone approves high", oldPhone, hookID, 0, "execution_denied")
 	expect("read-only phone denies", readonly, hookID, 1, "user_confirmation_required")
 	expect("agent connection", agent, hookID, 0, "user_confirmation_required")
-	agentCheck("high", hookID, 0, "user_confirmation_required")
 	if s, _ := a.sessions.Get("s-q"); !a.sessionToolViewOf(s, a.sessionPendingIndexFor("userA")).Waiting.Menu.OwnerOnly {
 		t.Fatal("agent does not see ownerOnly")
 	}
@@ -273,6 +274,33 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 	// 普通终端菜单的编号会重复：没列出的项没有逐笔确认这条路。
 	expect("phone unlisted on terminal menu", phone, "m-normal", 7, "user_confirmation_required")
 
+	// 拒绝不看风险：普通框、没有可点项也能拒绝；一次选几项不算拒绝。
+	const emptyID = wire.ConvPermissionMenuPrefix + "1123456789abcdef0123456789abcdef"
+	show(emptyID, "normal", false)
+	expect("phone denies ordinary box without options", phone, emptyID, 1, "")
+	expect("phone approves box without options", phone, emptyID, 0, "confirm_required")
+	if reason, frames := click(phone, emptyID, 1, 0); reason != "confirm_required" || frames != 0 {
+		t.Fatalf("picks are not a denial: %q %d", reason, frames)
+	}
+
+	// 编号对不上就不是同一框。没有帧：
+	a.handleDaemonFrame("m-q", mustFrame(t, wire.TypeTermMenu, wire.TermMenu{SessionID: "s-q"}))
+	expect("no frame: phone on hook card", phone, hookID, 1, "confirm_required")
+	expect("no frame: agent connection", agent, hookID, 1, "user_confirmation_required")
+	expect("no frame: phone on terminal menu", phone, "m-normal", 0, "user_confirmation_required")
+	expect("no frame: web", web, hookID, 0, "")
+	// 刚换框：点的还是旧编号，新框的项与拒绝都不借给它。
+	show(emptyID, "normal", false, "Yes", "No")
+	expect("swapped: phone denies old card", phone, hookID, 1, "confirm_required")
+	expect("swapped: agent on old card", agent, hookID, 0, "user_confirmation_required")
+	// 对话卡编号按菜单签名对。
+	show("m-normal", "normal", false, "Yes", "No")
+	expect("conv borrows another frame: agent", agent, "conv:3:0ld", 0, "user_confirmation_required")
+	expect("conv borrows another frame: phone", phone, "conv:3:0ld", 1, "user_confirmation_required")
+	expect("unrecognized conv card", agent, "conv:3:manual", 0, "user_confirmation_required")
+	expect("conv matching frame: agent", agent, "conv:3:m-normal", 0, "")
+	expect("conv matching frame: phone", phone, "conv:3:m-normal", 0, "")
+
 	// 普通提问菜单照旧。
 	show("m-ask", "", false, "Red", "Blue")
 	agentCheck("plain question", "m-ask", 0, "")
@@ -290,6 +318,8 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 		expect("old computer web", web, "m-old", 0, "")
 		expect("old computer phone", phone, "m-old", 0, "")
 	}
+	expect("old computer, stale id: agent", agent, "m-gone", 0, "user_confirmation_required")
+	expect("old computer, stale id: phone", phone, hookID, 0, "confirm_required")
 	show("m-ask", "", false, "Red", "Blue")
 	agentCheck("plain question on old computer", "m-ask", 0, "")
 }

@@ -251,6 +251,19 @@ func (p *Projection) menuGoneLocked(menuID string) {
 	}
 }
 
+// SetWaitingAutoDeny 只给仍开着的等待卡补自动拒绝时刻；已收起的不动。
+func (p *Projection) SetWaitingAutoDeny(menuID string, at int64) {
+	p.mu.Lock()
+	if card := p.st.get(p.waitingID(menuID)); card != nil && card.State == wire.ConvWaitOpen {
+		it := *card
+		it.AutoDenyAt = at
+		p.st.put(it)
+	}
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
 // MenuBack 菜单再次被认出（屏幕一时认不出造成的误判消失）：重新算「等批准」。
 func (p *Projection) MenuBack(menuID string) {
 	p.mu.Lock()

@@ -1120,6 +1120,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	if l.sup != nil {
 		l.sup.shellsEnabled.Store(false)
 		l.sup.menuApprovalAck.Store(false)
+		defer l.sup.menuApprovalAck.Store(false) // 断线立即清零
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+l.cfg.Token)
@@ -1875,6 +1876,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.sup.menuApprovalAck.Store(wire.HasCap(ack.Caps, wire.CapMenuApprovalV1))
 		go l.sup.resendShells()
 		go l.sup.resendConvSubtasks()
+		go l.sup.resendMenus()
 		go l.jobs.ResendActive() // 发布任务：补报断线期间错过的状态（nil 安全）
 		// Persisted TUI restore itself waits on the started barrier. Trigger it only after an
 		// accepted hello ACK is being read, never synchronously before Run/ConnectOnce. restoreOnce

@@ -136,6 +136,7 @@ const (
 	ScopeApprovalsWrite                            = "kite:approvals.write"
 	ScopeFleetRead                                 = "kite:fleet.read"
 	ScopeMachinesWrite                             = "kite:machines.write"
+	ScopeSessionsWrite                             = "kite:sessions.write"
 	ScopeWSConnect                                 = "kite:ws.connect"
 	SecretMCPWaitMax                               = 50 * time.Second
 	StorageCleanupMaxAttempts                      = 8

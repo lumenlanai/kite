@@ -26,8 +26,9 @@ func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
 		seconds, _ := strconv.Atoi(match[2])
 		a.autoDeny = time.Duration(minutes)*time.Minute + time.Duration(seconds)*time.Second
 	}
-	high := !commandBox && (strings.Contains(joined, "will automatically block this request in") ||
-		slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, "Dangerous ") }))
+	// 危险提示与倒计时一律高风险，折行的规则说明吞不掉它们。
+	high := strings.Contains(joined, "will automatically block this request in") ||
+		slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, "Dangerous ") })
 	for i := 0; commandBox && i < len(rows); i++ {
 		if rows[i] == "/permissions to update rules" {
 			continue
@@ -104,4 +105,15 @@ func claudeCollapsedBox(screen []byte, command string) (detectedMenu, bool) {
 		options:  []menuOpt{{index: 0, key: "1", label: "Yes"}, {index: 1, key: "2", label: "No"}},
 		approval: claudeWarningArea(lines[closing+1:question], true),
 	}, true
+}
+
+// claudeCountdown 只从按边界解析出的警示区读倒计时；命令正文、旧输出里的同样文字不算。没有返回 0。
+func claudeCountdown(screen []byte) time.Duration {
+	lines := strings.Split(convCanonicalScreen(screen), "\n")
+	question := convUniqueTitle(lines, "Do you want to proceed?")
+	closing := lastCommandBorder(lines[:max(question, 0)])
+	if closing < 0 {
+		return 0
+	}
+	return claudeWarningArea(lines[closing+1:question], true).autoDeny
 }

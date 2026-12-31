@@ -55,6 +55,7 @@ type permissionWait struct {
 	approval       *wire.TermApproval
 	risk, riskNote string
 	autoDenyAt     int64 // 首次看到倒计时时换算
+	collapsed      bool  // 这一框被终端收起过
 	opened         bool
 	taken          bool // 已经作答
 	lost           bool // 钩子的连接断了
@@ -641,10 +642,7 @@ func (s *ptySession) freezePermissionOptions(w *permissionWait, screen []byte) b
 	w.approval = termApproval(m.approval, m, collapsed)
 	w.setApproval(m.approval)
 	w.offered, _ = offeredMenuOptions(m)
-	// 服务端不认得审批标记时，收起的框仍按认不出发：不能让它多出智能体点得动的项。
-	if collapsed && !s.sup.menuApprovalAck.Load() {
-		w.offered = []wire.TermMenuOption{}
-	}
+	w.collapsed = collapsed
 	return true
 }
 
@@ -752,8 +750,7 @@ func (s *ptySession) openPermissionLocked(w *permissionWait, screen []byte) {
 		w.risk = wire.ApprovalRiskUnknown
 	}
 	// 先发菜单帧、后开卡：relay 按这一帧判谁能答。
-	if f, err := wire.NewFrame(wire.TypeTermMenu, wire.TermMenu{SessionID: s.sessionID, MenuID: w.id, Style: wire.TermMenuStyleNumbered,
-		Prompt: truncateACPRunes(w.record.Tool+"\n"+w.detail, 499), Options: w.offered, HighlightIndex: -1, Approval: w.approval}); err == nil {
+	if f, err := s.permissionMenuFrame(w); err == nil {
 		s.sup.emit(f)
 	}
 	if !s.convProj.OpenWaiting(w.spec()) {
@@ -781,12 +778,12 @@ func (s *ptySession) noteCountdownLocked(w *permissionWait, screen []byte) {
 	if w.autoDenyAt != 0 || w.otherSignal || w.taken {
 		return
 	}
-	text := strings.Join(strings.Fields(convCanonicalScreen(screen)), " ")
-	if !approvalCountdownRE.MatchString(text) {
+	left := claudeCountdown(screen)
+	if left <= 0 {
 		return
 	}
-	w.setApproval(&menuApproval{risk: w.risk, note: w.riskNote, autoDeny: claudeWarningArea([]string{text}, false).autoDeny})
-	s.convProj.OpenWaiting(w.spec())
+	w.autoDenyAt = time.Now().Add(left).UnixMilli()
+	s.convProj.SetWaitingAutoDeny(w.id, w.autoDenyAt)
 }
 
 // ── 作答 ─────────────────────────────────────────────────────────────────────

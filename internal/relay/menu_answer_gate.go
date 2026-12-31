@@ -10,10 +10,7 @@ import (
 // 谁能答一个终端菜单，只在这里判。网页本人什么都能答；应用里的本人能点列出的项和「拒绝」；
 // 智能体与其他委托方只能点普通命令里不扩大权限的项，以及与命令审批无关的菜单。
 
-const (
-	menuReasonUserConfirmation = "user_confirmation_required"
-	scopeSessionsWrite         = "sessions.write"
-)
+const menuReasonUserConfirmation = "user_confirmation_required"
 
 // menuAnswerGate 返回拒绝原因码，空串表示放行。menu / shown 是会话此刻停着的菜单帧；
 // legacy 表示那台电脑不打审批标记，命令审批靠编号与选项形状认。看标记，不看 options 是否为空。
@@ -21,28 +18,35 @@ func menuAnswerGate(origin *wsConn, cmd wire.TermMenuSelect, menu wire.TermMenu,
 	if origin != nil && !origin.delegated {
 		return ""
 	}
-	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，按同一份菜单帧判。
+	// Codex 的接口授权卡没有自己的菜单帧，维持原状。其余编号都要和此刻的帧对得上。
+	codex := strings.HasPrefix(cmd.MenuID, "conv:codex:")
+	same := shown && (codex || menuFrameMatches(cmd.MenuID, menu.MenuID))
 	hook := strings.HasPrefix(cmd.MenuID, wire.ConvPermissionMenuPrefix)
-	same := shown && (cmd.MenuID == menu.MenuID || strings.HasPrefix(cmd.MenuID, "conv:"))
-	listed := -1
-	if same {
-		listed = slices.IndexFunc(menu.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })
+	// 应用里的本人：委托连接，但能读待决项且能写对话。
+	owner := origin != nil && origin.decisionApp && origin.appWrite
+	// 对不上或没有帧（刚换框、服务端刚重启帧还没到）：不借用任何标记或选项。
+	if !same && !codex {
+		if owner && hook {
+			return wire.MenuReasonConfirmRequired
+		}
+		return menuReasonUserConfirmation
 	}
-	// 由授权钩子作答的卡：手上没有同一编号的菜单帧（relay 刚重启、帧还没到）时，同样算没列出。
-	unlisted := hook && (!shown || cmd.MenuID != menu.MenuID) || shown && (len(menu.Options) == 0 || same && listed < 0)
+	listed := -1
 	var approval *wire.TermApproval
 	if same {
+		listed = slices.IndexFunc(menu.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })
 		approval = menu.Approval
 	}
+	unlisted := same && (len(menu.Options) == 0 || listed < 0)
 	// 旧电脑上的命令审批：对智能体按认不出处理。
 	oldApproval := legacy && approval == nil && (hook || same && looksLikeApproval(menu))
-	// 应用里的本人：委托连接，但能读待决项且能写对话。
-	if origin != nil && origin.decisionApp && origin.appWrite {
-		risky := approval != nil && approval.Risk != wire.ApprovalRiskNormal
+	if owner {
+		// 同一框里唯一的那个「拒绝」，不看风险直接过。
+		if approval != nil && approval.DenyIndex != nil && *approval.DenyIndex == cmd.OptionIndex && len(cmd.Picks) == 0 {
+			return ""
+		}
 		switch {
-		case risky && approval.DenyIndex != nil && *approval.DenyIndex == cmd.OptionIndex:
-			return "" // 拒绝直接过
-		case !risky && !unlisted:
+		case !unlisted && (approval == nil || approval.Risk == wire.ApprovalRiskNormal):
 			return ""
 		case hook:
 			// 只有每次等待随机生成的编号能做逐笔确认；终端菜单的编号由内容算出、会重复。
@@ -54,6 +58,15 @@ func menuAnswerGate(origin *wsConn, cmd wire.TermMenuSelect, menu wire.TermMenu,
 		return menuReasonUserConfirmation
 	}
 	return ""
+}
+
+// menuFrameMatches：点的编号和菜单帧是不是同一框。对话卡编号 conv:<代>:<菜单签名> 按签名对；
+// 认不全的那种（conv:<代>:manual）和谁都对不上。
+func menuFrameMatches(menuID, frameID string) bool {
+	if strings.HasPrefix(menuID, "conv:") && !strings.HasPrefix(menuID, wire.ConvPermissionMenuPrefix) {
+		menuID = menuID[strings.LastIndexByte(menuID, ':')+1:]
+	}
+	return menuID == frameID
 }
 
 // looksLikeApproval：至少一个以 Yes 开头、至少一个以 No 开头，且帧里没有提问菜单的结构标记。
