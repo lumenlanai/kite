@@ -133,6 +133,52 @@ func (p phoneCards) gates(class, id string, body func(hash string) string) strin
 	return hash
 }
 
+// confirmTrail 从查操作记录的三个接口各取一次：本人看得到自己的确认（挂在电脑上的那张卡带归属，
+// 账号级的那张留空），别的账号、以及确认发生在其电脑上的主人都看不到。
+func (p phoneCards) confirmTrail(card, machine, session, accountCard, otherMachine string) {
+	p.t.Helper()
+	// 本人在别人分享来的电脑上点过确认；另有一条同样不带电脑的其他记录。
+	p.app.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: "user-alice", MachineID: otherMachine, Target: "shared-" + otherMachine, Result: "ok"})
+	p.app.audit.Log(AuditEntry{Kind: AuditScopeDenied, Actor: "user-alice", Target: "plain-" + otherMachine, Result: "denied"})
+	read := func(token, path string) (out []struct {
+		Kind, Event, Target, MachineID, SessionID, Result string
+	}) {
+		p.t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		p.r.ServeHTTP(w, req)
+		mcpCheck.Equal(p.t, http.StatusOK, w.Code, w.Body.String())
+		var body struct{ Entries json.RawMessage }
+		mcpCheck.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &body))
+		mcpCheck.NoError(p.t, json.Unmarshal(body.Entries, &out))
+		return out
+	}
+	for _, path := range []string{"/v1/audit?limit=1000", "/v1/authz/audit?limit=100", "/v1/audit/threads?limit=100"} {
+		threads := strings.Contains(path, "threads")
+		results, targets := map[string]bool{}, map[string]bool{}
+		for _, e := range read("alice", path) {
+			mcpCheck.True(p.t, e.Target != "plain-"+otherMachine || path != "/v1/audit?limit=1000", "other kinds stay hidden")
+			if e.Kind != "decision.confirm" && e.Event != "decision.confirm" {
+				continue
+			}
+			results[e.Result], targets[e.Target] = true, true
+			if e.Target == card {
+				mcpCheck.Equal(p.t, machine+"/"+session, e.MachineID+"/"+e.SessionID, path)
+			}
+			if e.Target == accountCard {
+				mcpCheck.Equal(p.t, "/", e.MachineID+"/"+e.SessionID, path)
+			}
+		}
+		mcpCheck.True(p.t, results["ok"] && results["denied"], path, fmt.Sprint(results))
+		// 上层列表不回对象，只看结局。
+		mcpCheck.True(p.t, threads || targets[card] && targets[accountCard] && targets["shared-"+otherMachine], path, fmt.Sprint(targets))
+		for _, e := range read("bob", path) {
+			mcpCheck.True(p.t, e.Kind != "decision.confirm" && e.Event != "decision.confirm", path, e.Target)
+		}
+	}
+}
+
 func newPhoneCards(t *testing.T, app *App, r http.Handler, confirms *fakeConfirm) phoneCards {
 	useTestWebAuthn(app, phoneCardAuth{})
 	app.delegatedPolicy = handoffPolicy{}
@@ -238,6 +284,17 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	// 每次核销记一条 ok（两次执行），办成的那次再记一条结局；没办成的那次结局记 failed。
 	mcpCheck.Equal(t, 3, outcomes["ok"])
 	mcpCheck.Equal(t, 1, outcomes["failed"])
+
+	theirs := "m-bob-" + uuid.NewString()
+	_, err = NewMysqlAuthn(&MySQLStore{db: app.mcp.store.db, ctx: t.Context()}, "", "", MachineScope{}).IssueOwnedChecked(theirs, "user-bob", MachineScope{})
+	mcpCheck.NoError(t, err)
+	t.Cleanup(func() {
+		for _, q := range []string{"DELETE FROM machines WHERE id=?", "DELETE FROM machine_tokens WHERE machine_id=?"} {
+			_, err := app.mcp.store.db.Exec(q, theirs)
+			mcpCheck.NoError(t, err)
+		}
+	})
+	phone.confirmTrail(card.ID, machine, "", "rlc_fixture", theirs)
 }
 
 // 应用里的账号本人同意换权限、接入新电脑。
@@ -305,6 +362,7 @@ func TestAppOwnerConfirmsPermissionAndEnrollCards(t *testing.T) {
 	code, raw = f.Submit(t, next.Ticket, 600)
 	mcpCheck.Equal(t, http.StatusCreated, code, string(raw))
 	phone.want(phone.send(http.MethodPost, "/v1/decisions/en_"+next.RequestID+"/answer", `{"answer":"reject"}`, ""), http.StatusOK, "")
+	phone.confirmTrail(ask, permTestMachine, permTestSID, card, "m2")
 }
 
 // 应用里清理存储要本人确认；旧版应用删归档那条两步照旧能办。

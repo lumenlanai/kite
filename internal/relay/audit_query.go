@@ -15,7 +15,11 @@ func auditMatchesScope(e AuditEntry, q AuditQuery) bool {
 	if e.SessionID != "" && slices.Contains(q.RestrictedMachines, e.MachineID) && !slices.Contains(q.AllowedSessions, e.SessionID) {
 		return false
 	}
-	if q.Scoped && (q.Actor == "" || e.Actor != q.Actor) && !slices.Contains(q.MachineIDs, e.MachineID) &&
+	own := slices.Contains(q.OwnKinds, e.Kind)
+	if own && e.Actor != q.OwnActor {
+		return false
+	}
+	if q.Scoped && !own && (q.Actor == "" || e.Actor != q.Actor) && !slices.Contains(q.MachineIDs, e.MachineID) &&
 		!slices.Contains(q.AllowedActors, e.Actor) && !slices.Contains(q.AllowedTargets, e.Target) {
 		return false
 	}
@@ -57,8 +61,21 @@ func auditSQLWhere(q AuditQuery) ([]string, []any) {
 		}
 		where = append(where, clause+")")
 	}
+	ownIn := "kind IN (" + strings.TrimSuffix(strings.Repeat("?,", len(q.OwnKinds)), ",") + ")"
+	ownArgs := make([]any, 0, len(q.OwnKinds))
+	for _, kind := range q.OwnKinds {
+		ownArgs = append(ownArgs, string(kind))
+	}
+	if len(q.OwnKinds) > 0 {
+		where = append(where, "(NOT "+ownIn+" OR actor = ?)")
+		args = append(append(args, ownArgs...), q.OwnActor)
+	}
 	if q.Scoped {
 		scope := []string{}
+		if len(q.OwnKinds) > 0 {
+			scope = append(scope, ownIn) // 上一条已限定是本人做的
+			args = append(args, ownArgs...)
+		}
 		if q.Actor != "" {
 			scope = append(scope, "actor = ?")
 			args = append(args, q.Actor)
@@ -152,6 +169,8 @@ func (a *App) auditOwnerQuery(owner string, includeActor bool) (AuditQuery, erro
 		if includeActor {
 			q.Actor = owner
 		}
+		// 手机上的确认有的不落在任何电脑上：本人按「是我做的」查，别人一律看不到。
+		q.OwnKinds, q.OwnActor = []AuditKind{AuditDecisionConfirm}, owner
 		for id := range owned {
 			q.MachineIDs = append(q.MachineIDs, id)
 		}

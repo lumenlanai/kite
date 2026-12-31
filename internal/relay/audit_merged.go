@@ -374,6 +374,15 @@ func (a *App) buildAuditMerged(ctx context.Context, owner string, w auditReadWin
 				pendingSteps = append(pendingSteps, pending{threadID: auditThreadActionID(projectID), step: step})
 				continue
 			}
+			groupKey := "record|" + string(row.Kind) + "|" + row.MachineID
+			if row.Kind == AuditDecisionConfirm {
+				// 同意、没通过、没办成说的是三句话，不能折进一行。
+				if step.Result == "failed" {
+					groupKey = ""
+				} else {
+					groupKey += "|" + step.Result
+				}
+			}
 			// 手动接管机器、机器分享、机群解锁、越权被拒、应用连接授权：不挂在任何一件事下面。
 			standalone = append(standalone, auditThreadDTO{
 				ID:        auditThreadKindRecord + ":" + string(row.Kind) + ":" + row.At.UTC().Format(time.RFC3339Nano) + ":" + auditIDSafe(row.Target),
@@ -384,7 +393,7 @@ func (a *App) buildAuditMerged(ctx context.Context, owner string, w auditReadWin
 				Origin:    auditOriginSelf,
 				MachineID: row.MachineID,
 				Result:    defaultAuditResult(row.Result),
-				groupKey:  "record|" + string(row.Kind) + "|" + row.MachineID,
+				groupKey:  groupKey,
 			})
 			out.counts.Standalone++
 		}

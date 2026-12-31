@@ -159,12 +159,39 @@ func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID
 	if reason != "" {
 		detail += " reason=" + reason
 	}
-	entry := AuditEntry{Kind: AuditDecisionConfirm, Actor: actor, Target: op.Resource, Result: result, Detail: detail}
+	ctx := context.Background()
+	if c != nil {
+		ctx = context.WithoutCancel(c.Request.Context())
+	}
+	machineID, sessionID := a.confirmScope(ctx, actor, op)
+	entry := AuditEntry{Kind: AuditDecisionConfirm, Actor: actor, Target: op.Resource, Result: result, Detail: detail,
+		MachineID: machineID, SessionID: sessionID}
 	if c == nil {
 		a.audit.Log(entry)
 		return
 	}
 	a.logAudit(c, entry)
+}
+
+// confirmScope 回这次确认落在哪台电脑、哪个对话；账号级的事认不出就留空，不猜。
+func (a *App) confirmScope(ctx context.Context, actor string, op ext.ConfirmOp) (machineID, sessionID string) {
+	switch {
+	case op.Action == ext.ConfirmMenuAnswer:
+		sessionID, _, _ = strings.Cut(op.Resource, "/")
+	case op.Action == ext.ConfirmCardAnswer && a.decisions != nil:
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		// 按本人读卡：别人的卡号带不出它的归属。
+		if d, found, err := a.decisions.GetDecision(ctx, actor, op.Resource); err == nil && found {
+			machineID, sessionID = d.MachineID, d.SessionID
+		}
+	}
+	if machineID == "" && sessionID != "" {
+		if s, ok := a.sessions.Get(sessionID); ok {
+			machineID = s.MachineID
+		}
+	}
+	return machineID, sessionID
 }
 
 // menuAnswerDigest 是命令作答的内容摘要：各段前置 4 字节大端长度。
