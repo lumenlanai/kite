@@ -77,6 +77,13 @@ func (a *mysqlAudit) ListAuditEntries(q AuditQuery) ([]AuditEntry, error) {
 			machineQuery.MachineIDs, machineQuery.MachineID = nil, id
 			queries = append(queries, machineQuery)
 		}
+		// 团队口径不带 Actor：本人那几类单独取一趟，没有电脑编号的才不会漏。
+		if q.Actor != q.OwnActor && len(q.OwnKinds) > 0 {
+			ownQuery := q
+			ownQuery.Scoped, ownQuery.MachineIDs = false, nil
+			ownQuery.Actor, ownQuery.Kinds = q.OwnActor, q.OwnKinds
+			queries = append(queries, ownQuery)
+		}
 	}
 	out := []AuditEntry{}
 	limit := auditReadWindow{MaxRows: q.MaxRows}.rowLimit()
@@ -103,6 +110,12 @@ func auditEntryRangeSQL(q, part AuditQuery) (string, []any) {
 	if q.Scoped && part.Actor == "" && q.Actor != "" {
 		where = append(where, "actor<>?")
 		args = append(args, q.Actor)
+	}
+	if q.Scoped && part.Actor == "" && q.Actor != q.OwnActor {
+		for _, kind := range q.OwnKinds { // 已由本人那一趟取过
+			where = append(where, "kind<>?")
+			args = append(args, string(kind))
+		}
 	}
 	// Calls belong to their actor even when targeting a visible machine.
 	where = append(where, "(kind NOT IN ('call.headless','call.delegate') OR actor=? OR ?)")
