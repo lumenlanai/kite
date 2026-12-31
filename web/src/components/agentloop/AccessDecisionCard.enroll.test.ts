@@ -99,6 +99,7 @@ it('没换掉的按钮被服务端以受限登录拒绝：浮层说人话，卡�
   const decisions = useDecisionsStore()
   decisions.items = [card('pending', { webEntry: false })]
   const w = mount(AccessDecisionCard, { props: { decision: decisions.items[0]! } })
+  await vi.advanceTimersByTimeAsync(2000) // 卡刚出现时按钮有一小段防误点
   await w.get('.ac-yes').trigger('click')
   await flushPromises()
   expect(fetched).toHaveBeenCalledTimes(1)
