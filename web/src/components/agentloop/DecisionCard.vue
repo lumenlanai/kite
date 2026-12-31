@@ -12,6 +12,7 @@ import { splitTail } from '../../util/cjkText'
 import { agoText } from '../../util/agoText'
 import { locale, t, type MessageKey } from '../../i18n'
 import { vFullText } from '../../directives/fullText'
+import { decisionAskerName } from '../../util/decisionAsker'
 import { decisionKindOf } from '../../util/decisionKind'
 import ServerAccessCard from '../devices/ServerAccessCard.vue'
 import OpsSwitchCard from '../devices/OpsSwitchCard.vue'
@@ -168,12 +169,9 @@ function reloadPage() {
   location.reload()
 }
 
-// 会话发问时 relay 可能拿会话标题当名字（形如「claude · repo」）：与机群树同样去掉冗余的工具名前缀。
 const askerName = computed(() => {
   if (d.value.asker?.kind === 'product' && d.value.release?.product === 'kite') return t('notifyCenter.product.kite')
-  const raw = d.value.asker?.name?.trim()
-  if (!raw) return t('decision.fallbackAsker')
-  return d.value.asker.kind === 'session' ? sessionTreeLabel({ id: '', title: raw }) : raw
+  return decisionAskerName(d.value)
 })
 // 发问的会话：优先用机群里它此刻的名字（可能被改过名），其次用待决项里带的标题；都没有就不显示这一行。
 const sessionName = computed(() => {
