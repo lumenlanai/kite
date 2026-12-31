@@ -152,6 +152,15 @@ describe('Codex 工具授权卡', () => {
       expect(glossOption(`Yes, and always allow ${host}`, 'zh')).toContain('以后都允许访问这个网站')
       expect(glossOption(`No, and always block ${host}`, 'zh')).toContain('以后都禁止访问这个网站')
     }
+    expect(glossOption('Yes, and always allow https://docs.example.net/guide', 'zh')).toContain('以后都允许访问这个网站')
+    // 放开目录的那一句不能说成网站；认不准的（含文件名）保持原文。
+    for (const path of ['/work/repo', '~/repo', './src', '../shared dir', 'C:\\work\\repo']) {
+      const label = `Yes, and always allow access to ${path} from this project`
+      expect(glossOption(label, 'zh')).toBe(`${label}（同意，以后在这个项目里都允许访问这个目录）`)
+    }
+    for (const label of ['Yes, and always allow main.py', 'No, and always block build.sh', 'Yes, and always allow access to the network', 'Yes, and always allow example.com and run it']) {
+      expect(glossOption(label, 'zh')).toBe(label)
+    }
     expect(glossOption('Yes', 'zh')).toBe('Yes（同意）')
     expect(glossOption("Yes, and don't ask again", 'zh')).toContain('同类操作不再询问')
     expect(glossOption('Yes, with an unknown condition', 'zh')).toBe('Yes, with an unknown condition')
