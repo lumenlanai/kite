@@ -20,10 +20,12 @@ func menuAnswerGate(origin *wsConn, cmd wire.TermMenuSelect, menu wire.TermMenu,
 	}
 	// Codex 的接口授权卡没有自己的菜单帧，维持原状。其余编号都要和此刻的帧对得上。
 	codex := strings.HasPrefix(cmd.MenuID, "conv:codex:")
-	same := shown && (codex || menuFrameMatches(cmd.MenuID, menu.MenuID))
 	hook := strings.HasPrefix(cmd.MenuID, wire.ConvPermissionMenuPrefix)
 	// 应用里的本人：委托连接，但能读待决项且能写对话。
 	owner := origin != nil && origin.decisionApp && origin.appWrite
+	// 旧电脑发不出对话卡编号：应用里的本人照旧按此刻的帧看项（那边没有审批标记可借错，写入前电脑端还会核对编号）。
+	oldCard := legacy && owner && !hook && strings.HasPrefix(cmd.MenuID, "conv:") && !strings.HasSuffix(cmd.MenuID, ":manual")
+	same := shown && (codex || oldCard || menuFrameMatches(cmd.MenuID, menu))
 	// 对不上或没有帧（刚换框、服务端刚重启帧还没到）：不借用任何标记或选项。
 	if !same && !codex {
 		if owner && hook {
@@ -60,13 +62,9 @@ func menuAnswerGate(origin *wsConn, cmd wire.TermMenuSelect, menu wire.TermMenu,
 	return ""
 }
 
-// menuFrameMatches：点的编号和菜单帧是不是同一框。对话卡编号 conv:<代>:<菜单签名> 按签名对；
-// 认不全的那种（conv:<代>:manual）和谁都对不上。
-func menuFrameMatches(menuID, frameID string) bool {
-	if strings.HasPrefix(menuID, "conv:") && !strings.HasPrefix(menuID, wire.ConvPermissionMenuPrefix) {
-		menuID = menuID[strings.LastIndexByte(menuID, ':')+1:]
-	}
-	return menuID == frameID
+// menuFrameMatches：点的编号和菜单帧是不是同一框。终端菜单与钩子卡认 MenuID，对话卡认帧里带的卡编号。
+func menuFrameMatches(menuID string, m wire.TermMenu) bool {
+	return menuID == m.MenuID || m.ConvMenuID != "" && menuID == m.ConvMenuID
 }
 
 // looksLikeApproval：至少一个以 Yes 开头、至少一个以 No 开头，且帧里没有提问菜单的结构标记。

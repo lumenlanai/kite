@@ -258,6 +258,8 @@ type ptySession struct {
 	// 签名不变不重发，配合 16ms flush 合批 → 稳态零冗余 term.menu 帧。
 	menuMu      sync.Mutex
 	lastMenuSig string
+	// lastMenuConvID 是上一帧带的对话卡编号。
+	lastMenuConvID string
 
 	// 会话智能命名：真 TUI 裸字节镜像 daemon 不解析对话，但 claude 把 AI 生成标题
 	// 写进 transcript jsonl 的 ai-title 行。armed（仅 claude 会话置真，热路径无锁 gate）时，emitOutput 在

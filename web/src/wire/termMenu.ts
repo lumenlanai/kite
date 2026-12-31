@@ -31,4 +31,6 @@ export interface TermMenu {
   multi?: boolean
   /** 命令审批框的标记；普通提问与其他菜单没有。 */
   approval?: { risk: 'normal' | 'high' | 'unknown'; ownerOnly: boolean; denyIndex?: number }
+  /** 同一框在对话里那张确认卡的编号；电脑端对得上记录时才带。 */
+  convMenuId?: string
 }

@@ -115,6 +115,9 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 		}
 		if opened {
 			s.convWaitID = id
+			if !manual {
+				s.relinkMenuFrame(id)
+			}
 		}
 		return
 	}

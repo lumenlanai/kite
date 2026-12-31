@@ -56,4 +56,7 @@ type TermMenu struct {
 	Multi bool `json:"multi,omitempty"`
 	// Approval：有它表示这是一个命令审批框，没有表示普通提问或其他菜单。只在电脑端产生，服务端原样转发。
 	Approval *TermApproval `json:"approval,omitempty"`
+	// ConvMenuID 是同一框在对话里那张确认卡的编号（conv:<代>:<签名>，签名按完整命令或工具参数算，与 MenuID 不同）。
+	// 电脑端对得上记录时才带；服务端靠它认出点卡和点菜单是同一框。
+	ConvMenuID string `json:"convMenuId,omitempty"`
 }

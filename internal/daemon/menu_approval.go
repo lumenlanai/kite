@@ -84,16 +84,38 @@ func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
 		ev.Prompt = m.prompt
 		ev.Multi = m.multi
 		ev.Approval = termApproval(m.approval, m, false)
-		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
-		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
+		// 和对话卡同一份核对结果：带上那张卡的编号；标记也取同一帧画面的，编号与风险不会错配。
+		if signal := s.convSignal.Load(); signal != nil {
 			if verified, _, matched := detectTrustedConvMenu(s.convVendor, s.conversationScreen(), signal); matched {
-				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
+				ev.ConvMenuID = convInteractionID(verified, signal)
+				if verified.approval != nil {
+					ev.Approval = termApproval(verified.approval, verified, false)
+				}
+				if signal.tool != nil { // 工具确认框：让读菜单的智能体也看得到是哪个工具、什么参数
+					ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
+				}
 			}
 		}
 		ev.Options, ev.HighlightIndex = offeredMenuOptions(m)
 	}
+	s.menuMu.Lock()
+	s.lastMenuConvID = ev.ConvMenuID
+	s.menuMu.Unlock()
 	if f, err := wire.NewFrame(wire.TypeTermMenu, ev); err == nil {
 		s.sup.emit(f)
+	}
+}
+
+// relinkMenuFrame：菜单帧可能先于证明发出、没带这张卡的编号，而去抖按菜单签名不会重发；开卡后补发一次。
+func (s *ptySession) relinkMenuFrame(cardID string) {
+	s.menuMu.Lock()
+	stale := s.lastMenuSig != "" && s.lastMenuConvID != cardID
+	if stale {
+		s.lastMenuSig = ""
+	}
+	s.menuMu.Unlock()
+	if stale {
+		go s.detectMenuScreen(nil) // 调用方持 convMu
 	}
 }
 

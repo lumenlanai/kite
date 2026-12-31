@@ -67,7 +67,7 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 	}
 	// 菜单帧少了第 3 项（切到自动档）：带着的项委托票照旧，缺的那一项拿对话卡编号也点不到。
 	dc.menuApprovalCap = true // 电脑端会打审批标记时，没打标记的菜单就是普通菜单
-	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "card", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", ConvMenuID: "conv:1:card", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
 	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click)
 	cmd.OptionIndex = 2
 	hidden, _ := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
@@ -222,9 +222,10 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 		return "", sent()
 	}
 	const hookID = wire.ConvPermissionMenuPrefix + "0123456789abcdef0123456789abcdef"
+	convID := "" // 帧里带的对话卡编号（电脑端算好的，对服务端是不透明的串）
 	show := func(menuID, risk string, ownerOnly bool, labels ...string) {
 		t.Helper()
-		menu := wire.TermMenu{SessionID: "s-q", MenuID: menuID, Options: []wire.TermMenuOption{}}
+		menu := wire.TermMenu{SessionID: "s-q", MenuID: menuID, ConvMenuID: convID, Options: []wire.TermMenuOption{}}
 		for i, label := range labels {
 			menu.Options = append(menu.Options, wire.TermMenuOption{Index: i, Label: label, Widens: label == "Yes, and don’t ask again"})
 		}
@@ -293,13 +294,23 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 	show(emptyID, "normal", false, "Yes", "No")
 	expect("swapped: phone denies old card", phone, hookID, 1, "confirm_required")
 	expect("swapped: agent on old card", agent, hookID, 0, "user_confirmation_required")
-	// 对话卡编号按菜单签名对。
+	// 对话卡认帧里带的卡编号。
+	convID = "conv:3:9f2a"
 	show("m-normal", "normal", false, "Yes", "No")
-	expect("conv borrows another frame: agent", agent, "conv:3:0ld", 0, "user_confirmation_required")
-	expect("conv borrows another frame: phone", phone, "conv:3:0ld", 1, "user_confirmation_required")
+	expect("conv card: agent", agent, "conv:3:9f2a", 0, "")
+	expect("conv card: phone approves", phone, "conv:3:9f2a", 0, "")
+	expect("conv card: phone denies", phone, "conv:3:9f2a", 1, "")
+	expect("another card: agent", agent, "conv:3:77c1", 0, "user_confirmation_required")
+	expect("another card: phone", phone, "conv:3:77c1", 1, "user_confirmation_required")
 	expect("unrecognized conv card", agent, "conv:3:manual", 0, "user_confirmation_required")
-	expect("conv matching frame: agent", agent, "conv:3:m-normal", 0, "")
-	expect("conv matching frame: phone", phone, "conv:3:m-normal", 0, "")
+	expect("unrecognized conv card: phone", phone, "conv:3:manual", 0, "user_confirmation_required")
+	convID = "conv:4:5b0d"
+	show("m-normal", "high", true, "Yes", "No")
+	expect("high conv card: phone approves", phone, "conv:4:5b0d", 0, "user_confirmation_required")
+	expect("high conv card: phone denies", phone, "conv:4:5b0d", 1, "")
+	convID = ""
+	show("m-normal", "normal", false, "Yes", "No")
+	expect("frame without card id: phone", phone, "conv:4:5b0d", 0, "user_confirmation_required")
 
 	// 普通提问菜单照旧。
 	show("m-ask", "", false, "Red", "Blue")
@@ -318,6 +329,11 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 		expect("old computer web", web, "m-old", 0, "")
 		expect("old computer phone", phone, "m-old", 0, "")
 	}
+	show("m-old", "", false, "Yes", "No")
+	expect("old computer conv card: phone approves", phone, "conv:3:9f2a", 0, "")
+	expect("old computer conv card: phone denies", phone, "conv:3:9f2a", 1, "")
+	expect("old computer conv card: agent", agent, "conv:3:9f2a", 0, "user_confirmation_required")
+	expect("old computer unrecognized card: phone", phone, "conv:3:manual", 0, "user_confirmation_required")
 	expect("old computer, stale id: agent", agent, "m-gone", 0, "user_confirmation_required")
 	expect("old computer, stale id: phone", phone, hookID, 0, "confirm_required")
 	show("m-ask", "", false, "Red", "Blue")
