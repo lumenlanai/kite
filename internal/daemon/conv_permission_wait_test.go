@@ -373,8 +373,8 @@ func TestPermissionBoxRiskMarks(t *testing.T) {
 
 	// 完整可见的普通框智能体可答；「以后不再询问」这类项单独标出。
 	card, menu = open(permScreenFixture(t, "bash-four-options"), "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' ")
-	if a := menu.Approval; a == nil || a.Risk != "normal" || a.OwnerOnly || card.Risk != "normal" || len(menu.Options) != 4 ||
-		menu.Options[0].Widens || !menu.Options[1].Widens || !menu.Options[2].Widens || menu.Options[3].Widens {
+	if a := menu.Approval; a == nil || a.Risk != "normal" || a.OwnerOnly || card.Risk != "normal" || len(menu.Options) != 3 || // 切自动档那一项本来就不带
+		menu.Options[0].Widens || !menu.Options[1].Widens || menu.Options[2].Widens {
 		t.Fatalf("four options: approval %+v options %+v", a, menu.Options)
 	}
 }
