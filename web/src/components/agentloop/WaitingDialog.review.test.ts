@@ -6,7 +6,9 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { effectScope, ref, watch } from 'vue'
 import { config } from '../../api/config'
+import * as decisionsApi from '../../api/decisions'
 import { locale } from '../../i18n'
+import { dismissToast, useToasts } from '../../composables/useToast'
 import { useInboxCount } from '../../composables/useWaitingCount'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
@@ -161,3 +163,21 @@ it('keeps a quote answered here in the deck until it is acknowledged, whichever 
   }
   wrapper = undefined
 })
+
+for (const [lang, named, unnamed] of [['zh', '已答复，运维 会收到。', '已答复，应用 会收到。'], ['en', 'Answer sent to 运维.', 'Answer sent to An app.']] as const) {
+  it(`${lang}: names the app, not an agent, after answering a card raised by an app`, async () => {
+    locale.value = lang
+    const { items } = useToasts()
+    vi.spyOn(decisionsApi, 'answerDecision').mockResolvedValue(null)
+    for (const [title, want] of [['运维', named], ['', unnamed]] as const) {
+      const id = `ap_${title || 'none'}`
+      const w = await open([{ id, kind: 'ask', status: 'pending', question: 'q', options: ['同意', '不同意'], optionCodes: ['approval.approve', 'approval.decline'], asker: { kind: 'agent', name: '' }, createdAt: '2026-12-30T00:00:00Z',
+        approval: { kind: 'app_action', variant: 'container_stop', actionId: '', running: 0, max: 0, app: { title, thirdParty: true } } } as DecisionView])
+      await w.get('[data-testid="decision-approve"]').trigger('click')
+      await flushPromises()
+      expect(items.value.map((x) => x.message)).toContain(want)
+      w.unmount()
+      for (const x of [...items.value]) dismissToast(x.id)
+    }
+  })
+}
