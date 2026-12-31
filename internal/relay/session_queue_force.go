@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/kit/textx"
 	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -117,12 +118,12 @@ func (a *App) forceQueuedNow(ctx context.Context, actor, sid, key string) (queue
 
 func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) (res queueForceResult, err error) {
 	defer func() {
-		result := "sent"
+		result, detail := "sent", ""
 		if err != nil {
-			result = err.Error()
+			result, detail = "failed", textx.TruncForAudit("reason="+err.Error())
 		}
 		if a.audit != nil {
-			a.audit.Log(AuditEntry{Kind: "session.queue.force", Actor: actor, MachineID: s.MachineID, SessionID: s.ID, Result: result})
+			a.audit.Log(AuditEntry{Kind: "session.queue.force", Actor: actor, MachineID: s.MachineID, SessionID: s.ID, Result: result, Detail: detail})
 		}
 	}()
 	if a.hub == nil || !a.hub.DaemonOnline(s.MachineID) {

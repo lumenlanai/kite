@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -152,12 +153,35 @@ func (a *mysqlAudit) writer(ctx context.Context) *recoveringAuditChain {
 	return a.chain
 }
 
+const (
+	auditResultMaxChars = 16
+	auditDetailMaxBytes = 65535 // migration 0002：detail 为 TEXT（MySQL 上限 65535 字节）
+)
+
 func (a *mysqlAudit) normalizeEntry(e AuditEntry) AuditEntry {
 	if e.At.IsZero() {
 		e.At = a.now()
 	}
 	e.At = e.At.Truncate(time.Microsecond)
 	e.Result = defaultAuditResult(e.Result)
+	if runes := []rune(e.Result); len(runes) > auditResultMaxChars {
+		original := e.Result
+		e.Result = string(runes[:auditResultMaxChars])
+		e.Detail = "result=" + original + "; " + e.Detail
+		if len(e.Detail) > auditDetailMaxBytes {
+			detail := []byte(e.Detail)[:auditDetailMaxBytes]
+			for len(detail) > 0 && !utf8.Valid(detail) {
+				detail = detail[:len(detail)-1]
+			}
+			e.Detail = string(detail)
+		}
+		if a.pg != nil && a.pg.log != nil {
+			a.pg.log.Warn("kite-relay: 审计 result 超过 16 个字符，已截断并把原值写入 Detail",
+				zap.String("kind", string(e.Kind)),
+				zap.String("result", e.Result),
+				zap.String("originalResult", original))
+		}
+	}
 	return e
 }
 
