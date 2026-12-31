@@ -325,6 +325,10 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	unlockSupervisor := sync.OnceFunc(link.sup.mu.Unlock)
 	defer unlockSupervisor()
 	reserved, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: "fixture-start", RunID: "fixture-run"})
+	// Only an accepted start may announce the session as registered.
+	registered := make(chan string, 4)
+	link.sup.mcpIdentities = newMCPIdentityRegistry()
+	link.sup.mcpIdentities.onRegistered = func(sessionID string) { registered <- sessionID }
 	reservation := make(chan error, 1)
 	go func() { reservation <- link.reserveAndAwaitSessionStartedWithTimeout(ctx, reserved, 2*time.Second) }()
 	select {
@@ -400,6 +404,9 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	if err := <-reservation; err != nil {
 		t.Fatalf("start barrier after ACK: %v", err)
 	}
+	if len(registered) != 1 || <-registered != "fixture-start" {
+		t.Fatal("accepted start was not announced as registered")
+	}
 	select {
 	case <-outputs:
 	case <-time.After(3 * time.Second):
@@ -423,6 +430,9 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	}
 	if err := <-reservation; err == nil {
 		t.Fatal("rejected start reported success")
+	}
+	if len(registered) != 0 {
+		t.Fatal("rejected start was announced as registered")
 	}
 	select {
 	case <-outputs:
