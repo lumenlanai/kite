@@ -46,10 +46,10 @@ func TestSessionSecretEligibleProjection(t *testing.T) {
 		startDaemonFrameLog(conn)
 		return conn
 	}
-	started := func(conn *websocket.Conn, id string, eligible bool, reason, mode string) {
+	started := func(conn *websocket.Conn, runID, id string, eligible bool, reason, mode string) {
 		t.Helper()
 		frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{
-			SessionID: id, MachineID: machine, Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA",
+			SessionID: id, RunID: runID, MachineID: machine, Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA",
 			SecretEligible: eligible, SecretReason: reason, PermissionMode: mode,
 		})
 		writeDaemonFrame(t, conn, frame)
@@ -71,8 +71,8 @@ func TestSessionSecretEligibleProjection(t *testing.T) {
 
 	conn := connect(a)
 	waitFor(t, func() bool { return web.DaemonSupportsSecretEligible(machine) }, "hello 后能力位未生效")
-	started(conn, "s_yes", true, "", "bypassPermissions")
-	started(conn, "s_no", false, "permission_mode", "plan")
+	started(conn, "", "s_yes", true, "", "bypassPermissions")
+	started(conn, "", "s_no", false, "permission_mode", "plan")
 	expect(a, "s_yes", true, "", "bypassPermissions", "启动")
 	expect(a, "s_no", false, "permission_mode", "plan", "启动")
 	if _, ok := sessions.GetSession("s_yes"); !ok {
@@ -115,7 +115,11 @@ func TestSessionSecretEligibleProjection(t *testing.T) {
 	expect(restarted, "s_no", false, "permission_mode", "plan", "没报")
 
 	// 更新的启动信息生效后，被顶掉的旧连接的 hello 状态不再应用。
-	started(next, "s_no", true, "", "auto")
+	current, _ := restarted.sessions.Get("s_no")
+	if current.PhaseLegacy {
+		current.RunID = "" // 旧式生命周期的帧不带 runId
+	}
+	started(next, current.RunID, "s_no", true, "", "auto")
 	expect(restarted, "s_no", true, "", "auto", "更新的启动")
 	stale := []wire.SessionLiveState{{SessionID: "s_no", SecretEligible: &no, SecretReason: "permission_mode", PermissionMode: "plan"}}
 	restarted.applyHelloSessionStatesFrom(machine, older, stale)
