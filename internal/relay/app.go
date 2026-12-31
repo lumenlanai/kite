@@ -3581,10 +3581,15 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		ev.MachineID = machineID
 		// 补记结果审计（谁 对哪个 workspace 执行了什么写命令、结果如何）——响应帧不带 actor，靠发起锚找回。
 		if ctx, ok := a.takeGitExec(ev.ReqID); ok {
+			result := gitExecResult(ev)
+			detail := textx.TruncForAudit(ctx.workspace)
+			if ev.Refused != "" {
+				detail = "refused=" + ev.Refused + "; " + detail
+			}
 			a.audit.Log(AuditEntry{
 				Kind: AuditGitExec, MachineID: machineID, SessionID: ctx.sessionID, Actor: ctx.actor,
-				Target: gitExecTarget(ctx.op, ctx.branch), Result: gitExecResult(ev),
-				Detail: textx.TruncForAudit(ctx.workspace),
+				Target: gitExecTarget(ctx.op, ctx.branch), Result: result,
+				Detail: detail,
 			})
 		}
 		if ef, e := wire.NewFrame(wire.TypeGitExecResponse, ev); e == nil {
@@ -5853,13 +5858,13 @@ func gitExecTarget(op, branch string) string {
 	return textx.TruncForAudit(op)
 }
 
-// gitExecResult 把 daemon 响应折算成审计 Result 稳定串（ok / refused:<reason> / error / unknown）。
+// gitExecResult 把 daemon 响应折算成审计 Result 稳定串（ok / refused / error / unknown）。
 func gitExecResult(ev wire.GitExecResponse) string {
 	switch {
 	case ev.Ok:
 		return "ok"
 	case ev.Refused != "":
-		return "refused: " + ev.Refused
+		return "refused"
 	case ev.Error != "":
 		return "error"
 	default:

@@ -736,6 +736,10 @@ func (a *App) auditRemote(kind AuditKind, originMachine, claimedActor, targetMac
 		machineForAudit = originMachine
 	}
 	detail := fmt.Sprintf("origin=%s claimed=%s", originMachine, claimedActor)
+	if result == wire.RemoteStatusOpPasswordRequired {
+		result = "denied"
+		detail = "code=op_password_required; " + detail
+	}
 	if command != "" {
 		detail += " cmd=" + command
 	}
