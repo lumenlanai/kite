@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -189,13 +190,17 @@ type RowScanner = interface {
 	Scan(dest ...any) error
 }
 
+// ErrPermissionAlreadySet：要换到的档位就是对话现在的档位。
+var ErrPermissionAlreadySet = errors.New("permission_already_set")
+
 // Sessions 是会话侧服务。
 type Sessions interface {
 	SessionReader
 	// SwitchPermission 受理一次换模式即返回：nil 表示槽位已占、停止指令已送到 daemon 连接，
 	// 不表示已切换成功。结论由 relay 在后台得出，经 session.permission_switch 帧与对话状态体现；
 	// 同步返回的错误只有受理前的拒绝：session_not_found / machine_offline / resume_unsupported /
-	// mode_not_receivable / switch_in_progress。
+	// mode_not_receivable / switch_in_progress，以及 ErrPermissionAlreadySet：对话已在目标档位、
+	// 又没有换档在进行时回它，什么都没做。
 	SwitchPermission(ctx context.Context, owner, sessionID string, mode wire.PermissionMode) error
 	// CardPermissionSwitch 查某张卡提的那次换档；对话里的记录已被后来的换档盖掉时回 false。
 	CardPermissionSwitch(sessionID, cardID string) (CardSwitch, bool)

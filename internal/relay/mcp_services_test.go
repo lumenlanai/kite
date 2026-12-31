@@ -1835,6 +1835,12 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	refused := httptest.NewRecorder()
 	mounted.ServeHTTP(refused, install)
 	want(refused, 403, "web_entry_restricted")
+
+	// 受限网页会话建不出长期智能体凭据；普通网页会话照常。
+	credential := `{"name":"entry-probe","scopes":["machines.read"],"days":7}`
+	want(send("entry", "/v1/agent-auth/credentials", credential, ""), 403, "web_entry_restricted")
+	mcpCheck.NotContains(t, web.Request("GET", "/v1/agent-auth/credentials", nil).Body.String(), "entry-probe")
+	want(web.Request("POST", "/v1/agent-auth/credentials", gin.H{"name": "entry-probe", "scopes": []string{"machines.read"}, "days": 7}), 201, "entry-probe")
 }
 
 func TestMCPChangesNeedUserDecision(t *testing.T) {

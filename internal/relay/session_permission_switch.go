@@ -209,10 +209,11 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 	conn, online := a.hub.DaemonConn(session.MachineID)
 	caps := a.reportedDispatchCaps(session.MachineID, session.Agent)
 	unlock()
-	reject := func(code string) error {
-		a.auditPermissionSwitch(owner, session, mode, code)
-		return errors.New(code)
+	refuse := func(err error) error {
+		a.auditPermissionSwitch(owner, session, mode, err.Error())
+		return err
 	}
+	reject := func(code string) error { return refuse(errors.New(code)) }
 	switch {
 	case !online:
 		return reject("machine_offline")
@@ -225,7 +226,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 	card, _ := ctx.Value(ext.PermissionSwitchCardKey{}).(string)
 	ph, err := a.recordCardPermissionSwitch(owner, name, card, sid, mode)
 	if err != nil {
-		return reject(err.Error())
+		return refuse(err)
 	}
 	// Once the stop has been sent, finish or roll it back even if the browser disconnected.
 	if err := a.launchPermission(context.WithoutCancel(ctx), sid, ph.requestID); err != nil {
@@ -257,6 +258,11 @@ func (a *App) recordCardPermissionSwitch(owner, name, card, sid string, mode wir
 	ph.user, ph.name, ph.original = false, name, wire.PermissionMode(s.PermissionMode)
 	if _, ok := a.holdPermissionSwitch(sid, ph); !ok {
 		return nil, errors.New(errSwitchInProgress)
+	}
+	// 占位拿到之后再读一次：没有别的换档在进行、对话又已在目标档位，就不停它。
+	if now, ok := a.sessions.Get(sid); ok && now.Running && now.EndedAt == nil && now.PermissionMode == string(mode) {
+		a.restorePermissionHold(sid, nil)
+		return nil, ext.ErrPermissionAlreadySet
 	}
 	record.Pending = next
 	if err := a.sessions.SetPermissionRecord(sid, &record); err != nil {
