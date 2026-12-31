@@ -234,6 +234,7 @@ func (a *App) accessEnrollPendingView(owner string, rec enrollRecord, now time.T
 		SessionID: rec.SessionID, Asker: decisionAsker{Kind: "agent", Name: rec.Origin.Name}, Access: acc,
 	}
 	dv.ExpiresAt = &exp
+	dv.WebEntry = webEntryOf(dv.ID)
 	return dv
 }
 
@@ -262,6 +263,7 @@ func (a *App) accessEnrollTerminalView(owner string, rec enrollRecord) decisionV
 	if dv.Status == decisionAnswered {
 		dv.AnsweredAt, dv.AnsweredBy = &resolved, "user"
 	}
+	dv.WebEntry = webEntryOf(dv.ID)
 	return dv
 }
 
@@ -490,8 +492,8 @@ func (a *App) listAccessDecisions(c *gin.Context, owner string, pendingOnly bool
 }
 
 // getDecision 是 GET /v1/decisions/:id：按卡号取一张卡的权威现态（原端点回 404 / 409 后，网页据它收卡）。
-// 只接受 at_ / az_，其余编号回 not_found。处理函数里显式要求用户本人的网页登录与 owner——不依赖委托路由矩阵恰好
-// 没有登记它；越权一律 404，不带原文。
+// 本人网页接 at_ / az_ 与 ak_；应用里的本人接 ak_ 与 sm_ / sk_ / mc_。其余回 not_found。处理函数里显式核身份与
+// owner——不依赖委托路由矩阵恰好没有登记它；越权一律 404，不带原文。
 func (a *App) getDecision(c *gin.Context) {
 	actor, err := a.resolveWebActor(c)
 	if err != nil {
@@ -501,6 +503,10 @@ func (a *App) getDecision(c *gin.Context) {
 	id := c.Param("id")
 	if a.decisionHooks().DecisionRoute(id) == decisionRouteAgentKey {
 		a.getAgentKeyDecisionHTTP(c, actor, id)
+		return
+	}
+	if isAppReadableCard(id) && actor != "" && a.appOwner(c, scopeApprovalsRead) {
+		a.getAppDecision(c, actor, id)
 		return
 	}
 	if !isAccessRef(id) || !a.isUserWebSession(c) || actor == "" {

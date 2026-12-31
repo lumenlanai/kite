@@ -45,6 +45,7 @@
     "debug.tunnel.deliver",
     "debug.tunnel.denied",
     "debug.tunnel.open",
+    "decision.confirm",
     "demo.denied",
     "dispatch.policy",
     "file.delete",

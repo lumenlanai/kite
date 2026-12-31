@@ -30,6 +30,10 @@ func (h hostSessions) SwitchPermission(ctx context.Context, owner, sessionID str
 	return h.a.switchSessionPermission(ctx, owner, sessionID, mode)
 }
 
+func (h hostSessions) CardPermissionSwitch(sessionID, cardID string) (ext.CardSwitch, bool) {
+	return h.a.cardPermissionSwitch(sessionID, cardID)
+}
+
 func (h hostSessions) SessionRuns() ext.SessionRunRepo { return h.a.sessionRuns }
 
 func (h hostSessions) GetSession(sessionID string) (ext.Session, bool) {

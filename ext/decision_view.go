@@ -92,6 +92,8 @@ type DecisionView struct {
 	OpsCall      *wire.OpsCallView `json:"opsCall,omitempty"`
 	SkillChange  json.RawMessage   `json:"skillChange,omitempty"`
 	MachineQuota json.RawMessage   `json:"machineQuota,omitempty"`
+	// WebEntry=false：这张卡在「打开即已登录」的网页里办不了，要走普通登录页。能办的不带这个字段。
+	WebEntry *bool `json:"webEntry,omitempty"`
 }
 
 type DecisionCriteriaText struct {

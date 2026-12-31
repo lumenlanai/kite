@@ -141,9 +141,16 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 			return
 		}
 		a.warnInboxTruncated(decisionKindAsk, len(list), limit)
+		confirmApp := a.wantsDeviceConfirm(c)
 		for _, d := range list {
 			v := a.decisionViewOf(d)
 			if kind == "all" || v.Kind == kind {
+				if confirmApp {
+					// 正文读不到时这张照列、只是不带正文；应用按卡号读时再报错。
+					if err := a.enrichMCPChangeView(ctx, d, &v); err != nil && a.log != nil {
+						a.log.Warn("补技能正文失败", zap.String("decision", d.ID), zap.Error(err))
+					}
+				}
 				out = append(out, v)
 			}
 		}
@@ -198,20 +205,9 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		}
 		out = append(out, list...)
 	}
-	if a.agentKeys != nil && (a.isUserWebSession(c) || handoff) && (kind == "all" || kind == "agent_key.fill" || kind == "agent_key.stop") {
-		list, err := a.listAgentKeyDecisions(ctx, actor, handoff || status == "pending", kind)
-		switch {
-		case err != nil && handoff:
-			// 附带列出的来源读不到，不连累手机应用本来就看得到的卡。
-			unavailableSources = append(unavailableSources, "agent_keys")
-		case err != nil:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
-			return
-		case handoff:
-			out = append(out, a.webHandoffViews(ctx, actor, list)...)
-		default:
-			out = append(out, list...)
-		}
+	out, unavailableSources, failed := a.addAgentKeyDecisions(c, actor, kind, status, handoff, out, unavailableSources)
+	if failed {
+		return
 	}
 	// 老行动里在等你答复的提问：只有本人网页或手机应用用户委托身份列得到（其它委托票、远程凭据不列；答复也只给本人）。
 	withActionAsks := (kind == decisionKindActionAsk || kind == "all") && a.decisionUser(c, scopeApprovalsRead)
@@ -255,7 +251,7 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	}
 	c.Header("Cache-Control", "no-store")
-	resp := gin.H{"decisions": out, "kinds": sessiontools.WithDecisionKinds(a.extraDecisionKinds()...)}
+	resp := gin.H{"decisions": out, "kinds": sessiontools.WithDecisionKinds(a.extraDecisionKinds()...), "features": a.decisionFeatures()}
 	if len(unavailableSources) > 0 {
 		resp["unavailableSources"] = unavailableSources
 	}
@@ -264,6 +260,39 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		resp["accessPending"] = gin.H{"total": accessPending, "complete": true}
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// addAgentKeyDecisions 把密钥卡接到收件箱后面。认得逐笔确认的应用拿完整卡（卡上能办）；只会去网页办的应用仍拿精简卡。
+// failed=true 时已经写好错误响应。
+func (a *App) addAgentKeyDecisions(c *gin.Context, actor, kind, status string, handoff bool, out []decisionView, unavailable []string) (_ []decisionView, _ []string, failed bool) {
+	fullKeys := a.isUserWebSession(c) || a.wantsDeviceConfirm(c)
+	if a.agentKeys == nil || !fullKeys && !handoff || kind != "all" && kind != "agent_key.fill" && kind != "agent_key.stop" {
+		return out, unavailable, false
+	}
+	handoff = handoff && !fullKeys
+	ctx := c.Request.Context()
+	list, err := a.listAgentKeyDecisions(ctx, actor, handoff || status == "pending", kind)
+	switch {
+	case err != nil && handoff:
+		// 附带列出的来源读不到，不连累手机应用本来就看得到的卡。
+		unavailable = append(unavailable, "agent_keys")
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
+		return nil, nil, true
+	case handoff:
+		out = append(out, a.webHandoffViews(ctx, actor, list)...)
+	default:
+		out = append(out, list...)
+	}
+	return out, unavailable, false
+}
+
+// decisionFeatures 是此刻真正就绪的能力。应用据它决定卡上能不能直接办。
+func (a *App) decisionFeatures() []string {
+	if a.deviceConfirmReady() {
+		return []string{wire.CapDeviceConfirmV1}
+	}
+	return []string{}
 }
 
 // warnInboxTruncated：某一类待决卡取满了单次上限——多半还有更多没列出来。网页拿这份当「全部在等你的」，
