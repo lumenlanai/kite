@@ -187,7 +187,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	agents.GET("/reviews", a.getAgentReviews)
 	agents.POST("/reviews/:id/answer", a.postAgentReviewAnswer)
 	agents.GET("/credentials", a.getAgentCredentials)
-	agents.POST("/credentials", a.denyDemo("agent-auth.create"), a.postAgentCredential)
+	agents.POST("/credentials", a.denyWebEntry(), a.denyDemo("agent-auth.create"), a.postAgentCredential)
 	agents.PATCH("/credentials/:id", a.patchAgentCredential)
 	agents.DELETE("/credentials/:id", a.deleteAgentCredential)
 
