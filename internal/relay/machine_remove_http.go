@@ -218,10 +218,15 @@ func (a *App) postMachineIdentityDecisionAnswer(c *gin.Context) {
 			a.replyPreview(c, approval, req.PreviewHash, a.decisionViewOf(card))
 			return
 		}
-		if !a.consumeConfirm(c, approval.proof) {
-			return
-		}
 	} else if !a.requireOpPassword(c, owner) {
+		return
+	}
+	// 已拒绝、撤下或过期的卡什么都不动：执行函数要到收掉对话和工单之后才认得出来。
+	if !machineCardLive(card, time.Now()) {
+		writeMachineIdentityError(c, a.log, errMachineDecisionInvalid)
+		return
+	}
+	if approval != nil && !a.consumeConfirm(c, approval.proof) {
 		return
 	}
 	switch {
@@ -264,6 +269,17 @@ func (a *App) rejectMachineIdentityCard(c *gin.Context, owner string, card Agent
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"decision": a.decisionViewOf(card)})
+}
+
+// machineCardLive：还在等本人且没过期，或已经执行过（重发要回原结果）。
+func machineCardLive(d AgentDecision, now time.Time) bool {
+	switch d.Status {
+	case decisionPending:
+		return d.ExpiresAt != nil && now.Before(*d.ExpiresAt)
+	case decisionAnswered:
+		return d.Answer != "" && !machineCardRejected(d)
+	}
+	return false
 }
 
 func machineCardRejected(d AgentDecision) bool {

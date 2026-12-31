@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -188,6 +189,31 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	r.ServeHTTP(denied, other)
 	phone.want(denied, http.StatusNotFound, "not_found")
 
+	// 先拒绝再同意：电脑和它上面的对话不动，票也不核销。
+	spare := "m-spare-" + uuid.NewString()
+	_, err = NewMysqlAuthn(&MySQLStore{db: app.mcp.store.db, ctx: t.Context()}, "", "", MachineScope{}).IssueOwnedChecked(spare, "user-alice", MachineScope{})
+	mcpCheck.NoError(t, err)
+	t.Cleanup(func() {
+		for _, q := range []string{"DELETE FROM machines WHERE id=?", "DELETE FROM machine_tokens WHERE machine_id=?"} {
+			_, err := app.mcp.store.db.Exec(q, spare)
+			mcpCheck.NoError(t, err)
+		}
+	})
+	sid := "s-spare-" + uuid.NewString()
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: sid, MachineID: spare, StartedBy: "user-alice", Agent: "claude", Vendor: "claude-code", Workspace: "~/work"})
+	declined, preview, err := app.openMachineRemovalCard(t.Context(), "user-alice", "", "Agent", spare)
+	mcpCheck.NoError(t, err)
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+declined.ID+"/answer", `{"action":"reject"}`, ""), http.StatusOK, "")
+	late, _ := phone.answer(declined.ID, body(preview.PreviewHash))
+	phone.want(late, http.StatusConflict, "invalid_confirmation")
+	kept, ok2 := app.sessions.Get(sid)
+	mcpCheck.True(t, ok2 && kept.EndedAt == nil, "session ended")
+	_, err = app.buildMachineRemovalPreview(t.Context(), "user-alice", spare)
+	mcpCheck.NoError(t, err)
+	for _, entry := range app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm}) {
+		mcpCheck.True(t, entry.Target != declined.ID || entry.Result != "ok", "ticket consumed", entry.Detail)
+	}
+
 	release := func(hash string) string { return `{"answer":"confirm","previewHash":"` + hash + `"}` }
 	mcpCheck.Equal(t, "", phone.hash("rlc_fixture"))
 	app.cfg.DeviceConfirmCards = []string{"rlc"}
@@ -228,12 +254,32 @@ func TestAppOwnerConfirmsPermissionAndEnrollCards(t *testing.T) {
 		Caps: &wire.AgentCaps{Resume: true, PermissionModes: []string{"manual", "auto"}}}}, MachineScope{})
 	mustStartLegacySessionFixture(f.app.sessions, wire.SessionStarted{SessionID: permTestSID, MachineID: permTestMachine, StartedBy: "user-alice",
 		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "manual"})
-	startPermissionTurn(t, f.app)
-	ask := askPermission(t, f.app, "user-alice", permTestSID, "auto", "after_turn")
+	f.app.sessions.SetBackgroundShells(permTestSID, 1)
+	ask := askPermission(t, f.app, "user-alice", permTestSID, "auto", "now")
 
 	body := func(hash string) string { return `{"answer":"permission_switch.approve","snapshot":"` + hash + `"}` }
 	hash := phone.gates("ps", ask, body)
-	approved, _ := phone.answer(ask, body(hash))
+	// 看过之后后果变了：回现状和新摘要（请求不带 caps），按新的一份重新确认。
+	f.app.sessions.SetBackgroundShells(permTestSID, 2)
+	changed, _ := phone.answer(ask, body(hash))
+	var stale struct {
+		Code     string
+		Decision struct {
+			AppAnswer *struct{ PreviewHash string }
+		}
+	}
+	mcpCheck.NoError(t, json.Unmarshal(changed.Body.Bytes(), &stale))
+	mcpCheck.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	mcpCheck.Equal(t, "preview_stale", stale.Code, changed.Body.String())
+	mcpCheck.True(t, stale.Decision.AppAnswer != nil && stale.Decision.AppAnswer.PreviewHash != hash, changed.Body.String())
+	denials := 0
+	for _, entry := range f.app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm}) {
+		if entry.Target == ask && strings.Contains(entry.Detail, "reason=preview_stale") {
+			denials++
+		}
+	}
+	mcpCheck.Equal(t, 2, denials) // 过门时一次，这次一次
+	approved, _ := phone.answer(ask, body(stale.Decision.AppAnswer.PreviewHash))
 	phone.want(approved, http.StatusOK, `"status":"answered"`)
 	control, ok := f.app.sessions.Get(permTestSID)
 	mcpCheck.True(t, ok)
@@ -296,6 +342,14 @@ func TestAppOwnerConfirmsStorageCleanup(t *testing.T) {
 	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+ticket.ID+"/answer", `{"answer":"confirm","idempotencyKey":"legacy-delete"}`, ""), http.StatusOK, "")
 	mcpCheck.Equal(t, "trashed", state(legacy))
 
+	// 演示账号删不了归档。
+	demo := archive()
+	a.cfg.DemoActors = []string{"user-alice"}
+	mcpCheck.Equal(t, http.StatusForbidden, web.Request(http.MethodDelete, "/v1/archives/"+demo.ID, nil).Code)
+	a.cfg.DemoActors = nil
+	denials := a.audit.Query(AuditQuery{Kind: AuditDemoDenied})
+	mcpCheck.True(t, len(denials) == 1 && denials[0].Detail == "archive.delete", "demo audit")
+
 	// 别的清理单没有确认票办不了。
 	kept := archive()
 	selections := []storageSelection{{Kind: "archive", ID: kept.ID}}
@@ -315,4 +369,36 @@ func TestAppOwnerConfirmsStorageCleanup(t *testing.T) {
 	done, _ := phone.answer(asked.ID, body(hash))
 	phone.want(done, http.StatusOK, "")
 	mcpCheck.Equal(t, "trashed", state(kept))
+
+	// 外部引用查得到与查不到的翻转：卡上写的、摘要绑的、执行时认的是同一份。
+	refsDown := false
+	a.storage.externalRefs = func(context.Context, string, []storageSelection) (map[string][]storageFileRef, bool) {
+		return nil, refsDown
+	}
+	purge := func(row SessionArchive, unknown bool) storageCleanup {
+		t.Helper()
+		got, err := a.storage.previewStorage(ctx, "user-alice", "agent", "agent-fixture", "purge", []storageSelection{{Kind: "archive", ID: row.ID}}, unknown)
+		mcpCheck.NoError(t, err)
+		return got
+	}
+	confirm := func(hash string, ack bool) string {
+		return fmt.Sprintf(`{"answer":"confirm","idempotencyKey":"card-purge","previewHash":%q,"acknowledgeReferences":%t}`, hash, ack)
+	}
+
+	// 建单时查不到、后来查得到：卡上仍写查不到，带「我知道」办得成。
+	before := purge(archive(), true)
+	card := phone.send(http.MethodGet, "/v1/decisions/"+before.ID+"?caps=device_confirm.v1", "", "")
+	phone.want(card, http.StatusOK, `"externalRefsUnknown":true`)
+	known, _ := phone.answer(before.ID, confirm(phone.hash(before.ID), true))
+	phone.want(known, http.StatusOK, "")
+
+	// 看卡时查得到、提交时查不到：回现状和新摘要，票没有核销。
+	after := purge(archive(), false)
+	seen := phone.hash(after.ID)
+	refsDown = true
+	lost, ticketID := phone.answer(after.ID, confirm(seen, false))
+	phone.want(lost, http.StatusConflict, "preview_stale")
+	mcpCheck.True(t, phone.hash(after.ID) != seen, "digest unchanged")
+	refsDown = false
+	phone.want(phone.send(http.MethodPost, "/v1/decisions/"+after.ID+"/answer", confirm(seen, false), ticketID), http.StatusOK, "")
 }

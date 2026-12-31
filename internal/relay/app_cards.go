@@ -110,6 +110,9 @@ func previewDigest(parts ...any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// storageAppRefsUnknown：建单时或此刻查不到引用，都算查不到。执行时认的是建单那一份，不能在卡上改写成查得到。
+func storageAppRefsUnknown(t storageCleanup, now bool) bool { return t.ExternalRefsUnknown || now }
+
 // storageAppDigest 绑清理单的项目指纹和引用是否查不到。
 func storageAppDigest(itemsHash string, refsUnknown bool) string {
 	return previewDigest(itemsHash, refsUnknown)
@@ -145,8 +148,9 @@ func (a *App) appCardPreview(ctx context.Context, owner, class string, v *decisi
 		if v.Storage == nil || v.Storage.State != "awaiting_user" || a.storage == nil {
 			return "", false
 		}
-		// 引用按此刻查：卡上写的与摘要绑的是同一份。
-		_, unknown := a.storage.references(ctx, owner, v.Storage.Selections)
+		// 卡上写的与摘要绑的是同一份。
+		_, now := a.storage.references(ctx, owner, v.Storage.Selections)
+		unknown := storageAppRefsUnknown(*v.Storage, now)
 		v.Storage.ExternalRefsUnknown = unknown
 		return storageAppDigest(v.Storage.Hash, unknown), true
 	case "en":

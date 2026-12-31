@@ -315,7 +315,7 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 	}
 	reply := func(status int, code string, card AgentDecision) {
 		view := a.decisionViewOf(card)
-		if app && a.wantsDeviceConfirm(c) {
+		if app {
 			a.attachAppAnswer(ctx, actor, &view)
 		}
 		body := gin.H{"decision": view}
@@ -398,12 +398,11 @@ func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d
 		}
 		d.Context = string(encoded)
 		a.broadcastDecision(d.Owner, d)
-		code := errSwitchAckRequired
 		if approval != nil {
-			code = codePreviewStale
-			a.auditConfirm(c, approval.actor, approval.op, approval.proof.KeyID, "denied", code)
+			a.replyPreview(c, approval, snapshot, a.decisionViewOf(d))
+			return false
 		}
-		reply(http.StatusConflict, code, d)
+		reply(http.StatusConflict, errSwitchAckRequired, d)
 		return false
 	}
 	switch {
@@ -439,7 +438,10 @@ func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d
 				outcome = refused.code
 			}
 		}
-		a.auditAppResult(c, approval, outcome)
+		// 内容变了的那一种由下面的回包记审计，这里不重复记。
+		if outcome != errSwitchAckRequired {
+			a.auditAppResult(c, approval, outcome)
+		}
 	}
 	if err == nil {
 		return true

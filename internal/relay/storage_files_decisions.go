@@ -195,16 +195,19 @@ func (a *App) answerStorageDecision(c *gin.Context) {
 		return
 	}
 	external, unknown := a.storage.references(c.Request.Context(), owner, t.Selections)
+	if approval != nil {
+		// 应用先比看到的那一份，内容变了回现状；网页只认此刻查得到查不到。
+		unknown = storageAppRefsUnknown(t, unknown)
+		if in.PreviewHash != storageAppDigest(t.Hash, unknown) {
+			a.replyPreview(c, approval, in.PreviewHash, storageDecisionView(t))
+			return
+		}
+	}
 	if unknown && t.Mode == "purge" && !in.AcknowledgeReferences {
 		storageWriteError(c, storageErr("storage_references_ack_required"))
 		return
 	}
 	if approval != nil {
-		if in.PreviewHash != storageAppDigest(t.Hash, unknown) {
-			view := storageDecisionView(t)
-			a.replyPreview(c, approval, in.PreviewHash, view)
-			return
-		}
 		if !ids.ValidIdemKey(in.IdempotencyKey) {
 			storageWriteError(c, storageErr("storage_invalid_request"))
 			return
