@@ -160,7 +160,9 @@ func TestReviewBriefAnswerAndOldFrame(t *testing.T) {
 		t.Fatalf("old frame did not create its card: %+v %v", stored, err)
 	}
 	entries := a.audit.Query(AuditQuery{Kind: AuditReviewRequest, MachineID: machine})
-	if !slices.ContainsFunc(entries, func(entry AuditEntry) bool { return entry.Result == "review_without_points" }) {
+	if !slices.ContainsFunc(entries, func(entry AuditEntry) bool {
+		return entry.Result == "no_points" && strings.Contains(entry.Detail, "reason=review_without_points")
+	}) {
 		t.Fatalf("old-frame audit missing: %+v", entries)
 	}
 }

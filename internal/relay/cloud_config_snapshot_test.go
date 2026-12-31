@@ -3,7 +3,11 @@ package relay
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/relay/relaytest/testfixture"
 )
@@ -11,6 +15,56 @@ import (
 func TestConfigKeySnapshot(t *testing.T) {
 	writeSnapshot(t, "../../contracts/relay-core-config-keys.json", "UPDATE_CORE_CONFIG_KEYS", testfixture.ConfigKeys(t, ".", "relay"))
 	t.Run("default addon directory keeps legacy and falls back to user state", testDefaultAddonDirKeepsLegacyAndFallsBackToUserState)
+	t.Run("unreadable addon preload directory warns without blocking startup", testUnreadableAddonPreloadDirWarns)
+}
+
+func testUnreadableAddonPreloadDirWarns(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a mode 000 directory")
+	}
+	root := t.TempDir()
+	exe := filepath.Join(root, "bin", "kite-relay")
+	preload := filepath.Join(root, "bin", "addons", "preload")
+	if err := os.MkdirAll(preload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(preload, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(preload, 0o755) })
+	_, readErr := os.ReadDir(preload)
+	if readErr == nil {
+		t.Fatal("expected unreadable preload directory")
+	}
+	got, warning := defaultAddonPreloadDirWithWarning(exe, t.TempDir())
+	if got != "" {
+		t.Fatalf("unreadable preload dir = %q, want empty", got)
+	}
+	if defaultAddonPreloadDir(exe, t.TempDir()) != "" {
+		t.Fatal("defaultAddonPreloadDir returned an unreadable directory")
+	}
+	if !strings.Contains(warning, preload) || !strings.Contains(warning, readErr.Error()) {
+		t.Fatalf("warning = %q, want full path %q and error %q", warning, preload, readErr)
+	}
+	core, logs := observer.New(zap.WarnLevel)
+	app := NewAppWithDeps(&Config{addonPreloadWarning: warning}, zap.New(core), AppDeps{})
+	if app == nil {
+		t.Fatal("unreadable preload directory blocked startup")
+	}
+	entries := logs.All()
+	if len(entries) == 0 {
+		t.Fatal("unreadable preload directory produced no warning log")
+	}
+	found := false
+	for _, entry := range entries {
+		if strings.Contains(entry.Message, preload) || strings.Contains(entry.Message, warning) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("warning log does not name %q: %+v", preload, entries)
+	}
 }
 
 func testDefaultAddonDirKeepsLegacyAndFallsBackToUserState(t *testing.T) {

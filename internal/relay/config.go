@@ -117,6 +117,7 @@ type Config struct {
 	addonIndexURL        string
 	addonDir             string
 	addonPreloadDir      string
+	addonPreloadWarning  string
 	addonRunnerMode      string
 	addonRunnerURL       string
 	addonRunnerTokenFile string
@@ -1007,32 +1008,50 @@ func defaultAddonDir(executable string) string {
 // defaultAddonPreloadDir returns a readable preload directory shipped beside
 // the executable when the read-only addons directory beside it was skipped.
 func defaultAddonPreloadDir(executable, addonDir string) string {
+	preload, _ := defaultAddonPreloadDirWithWarning(executable, addonDir)
+	return preload
+}
+
+// defaultAddonPreloadDirWithWarning also reports an existing but unreadable
+// preload directory, naming the full path and read error instead of silently
+// returning an empty string.
+func defaultAddonPreloadDirWithWarning(executable, addonDir string) (string, string) {
 	if executable == "" {
-		return ""
+		return "", ""
 	}
 	legacy := filepath.Join(filepath.Dir(executable), "addons")
 	if addonDir == legacy {
-		return ""
+		return "", ""
 	}
 	preload := filepath.Join(legacy, "preload")
 	if info, err := os.Stat(preload); err != nil || !info.IsDir() {
-		return ""
+		return "", ""
 	}
 	if _, err := os.ReadDir(preload); err != nil {
-		return ""
+		return "", preload + ": " + err.Error()
 	}
-	return preload
+	return preload, ""
+}
+
+func warnAddonPreloadConfig(cfg *Config, log *zap.Logger) {
+	if cfg != nil && cfg.addonPreloadWarning != "" {
+		log.Warn("relay: 预载目录不可读，随包应用不会加载: " + cfg.addonPreloadWarning)
+	}
 }
 
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {
 	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
 	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
 	cfg.addonPreloadDir = ""
+	cfg.addonPreloadWarning = ""
 	executable, _ := os.Executable()
 	if cfg.addonDir == "" {
 		cfg.addonDir = defaultAddonDir(executable)
 	}
 	cfg.addonPreloadDir = defaultAddonPreloadDir(executable, cfg.addonDir)
+	if cfg.addonPreloadDir == "" {
+		cfg.addonPreloadDir, cfg.addonPreloadWarning = defaultAddonPreloadDirWithWarning(executable, cfg.addonDir)
+	}
 	// A stop switch must not fall back to "running" on a typo.
 	switch strings.ToLower(strings.TrimSpace(getenv("KITE_RELAY_NOTIFY_OUTBOUND_PAUSED", ""))) {
 	case "1", "true", "yes", "on":

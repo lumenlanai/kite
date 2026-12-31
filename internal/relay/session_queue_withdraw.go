@@ -72,7 +72,14 @@ func (a *App) withdrawNativeQueue(ctx context.Context, actor string, s Session) 
 		if res.Reason != "" {
 			code = res.Reason
 		}
-		a.audit.Log(AuditEntry{Kind: "session.queue.withdraw", Actor: actor, MachineID: s.MachineID, SessionID: s.ID, Result: code})
+		result, detail := code, ""
+		switch code {
+		case wire.QueueWithdrawUnsupported:
+			result, detail = "unsupported", "reason="+code
+		case wire.QueueWithdrawUnconfirmed:
+			result, detail = "unconfirmed", "reason="+code
+		}
+		a.audit.Log(AuditEntry{Kind: "session.queue.withdraw", Actor: actor, MachineID: s.MachineID, SessionID: s.ID, Result: result, Detail: detail})
 	}
 	if res.Outcome != wire.QueueWithdrawn {
 		switch res.Reason {

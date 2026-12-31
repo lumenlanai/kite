@@ -282,6 +282,7 @@ stage_version() {
     [[ -f "$package/kite-relay" && ! -L "$package/kite-relay" && -x "$package/kite-relay" &&
         -f "$package/VERSION" && $(<"$package/VERSION") == "$tag" && -f "$package/web/index.html" ]] || return 1
     chmod 0755 "$package" "$package/kite-relay" || return
+    [[ ! -d "$package/addons" ]] || chmod -R a+rX "$package/addons" || return
     cp -a "$package/web/." "$files/" || return
     chmod 0755 "$files" && chmod -R a+rX "$files" || return
     mkdir "$package/distribution" || return

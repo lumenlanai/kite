@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -630,7 +632,7 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 		DecisionID string            `json:"decisionId"`
 		Receipt    map[string]string `json:"receipt"`
 	}
-	mcpCheck.NoError(t, json.Unmarshal(done.Result, &doneBody))
+	appToolResultPayload(t, done, &doneBody)
 	mcpCheck.Equal(t, first.CallID, doneBody.DecisionID)
 	mcpCheck.True(t, doneBody.Receipt != nil)
 
@@ -663,7 +665,7 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 		DecisionID string            `json:"decisionId"`
 		Receipt    map[string]string `json:"receipt"`
 	}
-	mcpCheck.NoError(t, json.Unmarshal(startedGot.Result, &startedBody))
+	appToolResultPayload(t, startedGot, &startedBody)
 	mcpCheck.Equal(t, startedReply.CallID, startedBody.DecisionID)
 	mcpCheck.Equal(t, "tk_started", startedBody.Receipt["taskId"])
 
@@ -817,7 +819,7 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 			DecisionID string            `json:"decisionId"`
 			Receipt    map[string]string `json:"receipt"`
 		}
-		mcpCheck.NoError(t, json.Unmarshal(ownOKGot.Result, &ownOKBody))
+		appToolResultPayload(t, ownOKGot, &ownOKBody)
 		mcpCheck.Equal(t, ownOK.CallID, ownOKBody.DecisionID)
 		mcpCheck.Equal(t, endTaskID, ownOKBody.Receipt["taskId"])
 		mcpCheck.Equal(t, 1, countAudit(AuditTaskEnd, "", "ok", "task="+endTaskID+" "))
@@ -1024,6 +1026,71 @@ func TestAppActionCardRunsOnce(t *testing.T) {
 	totalAfterStale, pendingAfterStale := decisionCounts()
 	mcpCheck.Equal(t, totalBeforeStale+1, totalAfterStale)
 	mcpCheck.Equal(t, pendingBeforeStale, pendingAfterStale)
+
+	t.Run("declined app_action audit writes to MySQL without 1406", func(t *testing.T) {
+		pg, ok := app.db.(*MySQLStore)
+		if !ok || pg == nil || pg.db == nil {
+			t.Skip("MySQL test database not configured")
+		}
+		truncateExtra(t, pg, "audit_chain_anchor")
+		_, err := pg.db.ExecContext(ctx, `TRUNCATE TABLE audit_log`)
+		mcpCheck.NoError(t, err)
+		core, logs := observer.New(zap.WarnLevel)
+		auditPG := &MySQLStore{db: pg.db, log: zap.New(core), ctx: pg.ctx}
+		mysqlAudit := NewMysqlAudit(auditPG)
+		mysqlAudit.auditHMACKey = []byte("declined-app-action-audit")
+		oldAudit := app.audit
+		app.audit = mysqlAudit
+		t.Cleanup(func() { app.audit = oldAudit })
+		mu.Lock()
+		stopGone = false
+		mu.Unlock()
+
+		declinedReply := postAppWrite(t, web, cardA, "kite_stop_container", "decline-mysql-audit", stopArgs)
+		mcpCheck.Equal(t, "needs_confirmation", declinedReply.Status, declinedReply.Code)
+		mcpCheck.Equal(t, http.StatusOK, answerAppApproval(t, web, declinedReply.CallID, "approval.decline"))
+		_, got := appGetCall(t, web, cardA, declinedReply.CallID)
+		mcpCheck.Equal(t, wire.AppErrCallRejected, got.Code)
+
+		entries, err := mysqlAudit.QueryChecked(AuditQuery{Kind: AuditActionGrant, Target: declinedReply.CallID, Limit: 10})
+		mcpCheck.NoError(t, err)
+		found := false
+		for _, entry := range entries {
+			if entry.Result == "declined" && strings.Contains(entry.Detail, "kind=app_action") {
+				found = true
+			}
+		}
+		mcpCheck.True(t, found, "declined approval audit missing: %+v", entries)
+		var long int
+		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE CHAR_LENGTH(result) > 16`).Scan(&long))
+		mcpCheck.Equal(t, 0, long)
+		for _, entry := range logs.All() {
+			if strings.Contains(entry.Message, "审计落库失败") || strings.Contains(entry.Message, "Data too long") || strings.Contains(entry.Message, "1406") {
+				t.Fatalf("audit write failed: %+v", entry)
+			}
+		}
+		verified, broke, err := mysqlAudit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, verified && broke == 0)
+	})
+}
+
+func appToolResultPayload(t *testing.T, reply wire.AppCallReply, out any) {
+	t.Helper()
+	var envelope struct {
+		Content           []struct{ Type, Text string } `json:"content"`
+		StructuredContent json.RawMessage               `json:"structuredContent"`
+	}
+	mcpCheck.NoError(t, json.Unmarshal(reply.Result, &envelope))
+	mcpCheck.True(t, len(envelope.Content) == 1 && envelope.Content[0].Type == "text", string(reply.Result))
+	mcpCheck.True(t, len(envelope.StructuredContent) > 0, string(reply.Result))
+	var textBody, structuredBody any
+	mcpCheck.NoError(t, json.Unmarshal([]byte(envelope.Content[0].Text), &textBody))
+	mcpCheck.NoError(t, json.Unmarshal(envelope.StructuredContent, &structuredBody))
+	mcpCheck.Equal(t, textBody, structuredBody)
+	raw, err := json.Marshal(structuredBody)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NoError(t, json.Unmarshal(raw, out))
 }
 
 func appReplyCardID(t *testing.T, reply wire.AppCallReply) string {
@@ -1032,7 +1099,19 @@ func appReplyCardID(t *testing.T, reply wire.AppCallReply) string {
 		DecisionID string `json:"decisionId"`
 		CallID     string `json:"callId"`
 	}
-	mcpCheck.NoError(t, json.Unmarshal(reply.Result, &body))
+	var envelope struct {
+		Content           []struct{ Type, Text string } `json:"content"`
+		StructuredContent json.RawMessage               `json:"structuredContent"`
+	}
+	mcpCheck.NoError(t, json.Unmarshal(reply.Result, &envelope))
+	switch {
+	case len(envelope.StructuredContent) > 0:
+		mcpCheck.NoError(t, json.Unmarshal(envelope.StructuredContent, &body))
+	case len(envelope.Content) > 0 && envelope.Content[0].Type == "text":
+		mcpCheck.NoError(t, json.Unmarshal([]byte(envelope.Content[0].Text), &body))
+	default:
+		mcpCheck.NoError(t, json.Unmarshal(reply.Result, &body))
+	}
 	if body.DecisionID != "" {
 		return body.DecisionID
 	}
