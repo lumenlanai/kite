@@ -94,6 +94,14 @@ func (s *ptySession) syncApprovalLocked(signal *convSignal) {
 		// 同一次授权钩子下的两个编号是同一框重画；认不全的那一框分不出是不是新框。
 		redrawn := !manual && signal != nil && strings.HasPrefix(s.convWaitID, fmt.Sprintf("conv:%d:", signal.generation))
 		spec := convproj.WaitingSpec{Kind: kind, MenuID: id, Detail: m.prompt} // 已核实的完整命令
+		if a := m.approval; a != nil {
+			spec.Risk, spec.RiskNote = a.risk, a.note
+			if a.autoDeny > 0 {
+				spec.AutoDenyAt = time.Now().Add(a.autoDeny).UnixMilli()
+			}
+		} else if manual {
+			spec.Risk = wire.ApprovalRiskUnknown
+		}
 		if call := signal.tool; call != nil && (ok || call.titled(convCanonicalScreen(screen))) {
 			spec.Tool = call.Name
 		}

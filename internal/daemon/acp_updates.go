@@ -906,9 +906,9 @@ func permissionOptionNames(opts []acpPermissionOption) []map[string]string {
 
 // openWaitLocked：展示一个新开的 wait（view 事件 + 投影的等待卡）。
 func (s *acpSession) openWaitLocked(w *dshWait) {
-	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: w.id, Prompt: w.title, Queued: w.queued}
+	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: w.id, Prompt: w.title, Queued: w.queued, Risk: wire.ApprovalRiskNormal}
 	if w.kind == dshWaitAsk {
-		spec.Kind = wire.ConvWaitQuestion
+		spec.Kind, spec.Risk = wire.ConvWaitQuestion, ""
 		spec.Multi = w.multi
 	}
 	for i, o := range w.options {

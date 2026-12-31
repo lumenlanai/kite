@@ -6360,49 +6360,6 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 	return ""
 }
 
-// selectTermMenuAs 应答 PTY 会话里探测到的选项菜单：路由 daemon 注入按键，daemon 注入前按
-// menuId 重探防过期。网页 term.menu.select 与 MCP answer_session_menu 同一处判定。
-// 补齐与 term.input 相同的两道门：到期锁输入、跨机观察镜像只读期——点选本质就是注入按键，
-// 此前少这两道，等于从菜单这一侧绕过了按键那一侧的闸。
-func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSelect) string {
-	if code := checkTermMenuPayload(cmd); code != "" {
-		return code
-	}
-	machineID, ok := a.sessions.MachineOf(cmd.SessionID)
-	if !ok {
-		return "not_found"
-	}
-	// 会话级 scope：term.menu.select 是会话级写（注入按键），grantee 不得对 grant 外会话点选。
-	if !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
-		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
-		return "not_found"
-	}
-	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") || !a.allowSessionInput(actor, machineID, cmd.SessionID) {
-		return "execution_denied"
-	}
-	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
-		return "observe_only"
-	}
-	// 菜单帧里没带可点的项（整框或其中一项）：只收用户本人网页连接上的点选（委托票、没有连接来源的调用都不算）。
-	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，一并按这份菜单帧判。
-	// 由授权钩子作答的卡（conv:hook:）：手上没有同一编号的菜单帧（relay 刚重启、帧还没到）时，同样只收本人点选。
-	m, shown := a.currentSessionMenu(cmd.SessionID)
-	if (origin == nil || origin.delegated) && (strings.HasPrefix(cmd.MenuID, wire.ConvPermissionMenuPrefix) && (!shown || cmd.MenuID != m.MenuID) ||
-		shown && (len(m.Options) == 0 || (cmd.MenuID == m.MenuID || strings.HasPrefix(cmd.MenuID, "conv:")) && !slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex }))) {
-		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=user_confirmation_required"})
-		return "user_confirmation_required"
-	}
-	a.noteUserTouchedSession(cmd.SessionID) // 鉴权都过了：用户在答菜单
-	f, err := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
-	if err != nil {
-		return "internal"
-	}
-	if !a.routeToDaemon(machineID, f) {
-		return "machine_offline"
-	}
-	return ""
-}
-
 // replayWebInitialStart returns the existing creation response before applying
 // new-start quota or online gates; a retry must not consume another slot.
 // sessionErrorIsNotice：带这些码的 session.error 只是提示（对话照常在跑），不是起会话或运行失败。

@@ -852,6 +852,7 @@
   "review.debug_tunnel_request.3": "等待的页面元素选择器不能超过 200 字节",
   "review.debug_tunnel_request.4": "等待的页面元素选择器不能带控制字符",
   "review.shots_invalid": "截图参数不对：视口请选择手机或电脑，等待元素请用有效的 CSS 选择器。",
+  "tool.answer_menu.owner_only": "菜单带 ownerOnly=true 时（高风险、认不出或显示不全的命令确认）只能由用户本人回答；标 widens 的选项（以后不再询问这类）也只能由本人选。代点会返回 user_confirmation_required，请用户本人处理，不要改用逐键输入代答。",
   "tool.answer_menu.reject_reason": " 成员的授权请求被拒绝后，可另发一条排队消息说明理由。",
   "dispatch_policy.key_reason": "machines[].missing 含 key 时，原因见 keyReason。",
   "journey.outbox_open_failed": "诊断队列无法打开",

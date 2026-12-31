@@ -1,0 +1,120 @@
+package relay
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+// 谁能答一个终端菜单，只在这里判。网页本人什么都能答；应用里的本人能点列出的项和「拒绝」；
+// 智能体与其他委托方只能点普通命令里不扩大权限的项，以及与命令审批无关的菜单。
+
+const (
+	menuReasonUserConfirmation = "user_confirmation_required"
+	scopeSessionsWrite         = "sessions.write"
+)
+
+// menuAnswerGate 返回拒绝原因码，空串表示放行。menu / shown 是会话此刻停着的菜单帧；
+// legacy 表示那台电脑不打审批标记，命令审批靠编号与选项形状认。看标记，不看 options 是否为空。
+func menuAnswerGate(origin *wsConn, cmd wire.TermMenuSelect, menu wire.TermMenu, shown, legacy bool) string {
+	if origin != nil && !origin.delegated {
+		return ""
+	}
+	// 对话卡编号（conv:）和终端菜单是同一框、同一套项号，按同一份菜单帧判。
+	hook := strings.HasPrefix(cmd.MenuID, wire.ConvPermissionMenuPrefix)
+	same := shown && (cmd.MenuID == menu.MenuID || strings.HasPrefix(cmd.MenuID, "conv:"))
+	listed := -1
+	if same {
+		listed = slices.IndexFunc(menu.Options, func(o wire.TermMenuOption) bool { return o.Index == cmd.OptionIndex })
+	}
+	// 由授权钩子作答的卡：手上没有同一编号的菜单帧（relay 刚重启、帧还没到）时，同样算没列出。
+	unlisted := hook && (!shown || cmd.MenuID != menu.MenuID) || shown && (len(menu.Options) == 0 || same && listed < 0)
+	var approval *wire.TermApproval
+	if same {
+		approval = menu.Approval
+	}
+	// 旧电脑上的命令审批：对智能体按认不出处理。
+	oldApproval := legacy && approval == nil && (hook || same && looksLikeApproval(menu))
+	// 应用里的本人：委托连接，但能读待决项且能写对话。
+	if origin != nil && origin.decisionApp && origin.appWrite {
+		risky := approval != nil && approval.Risk != wire.ApprovalRiskNormal
+		switch {
+		case risky && approval.DenyIndex != nil && *approval.DenyIndex == cmd.OptionIndex:
+			return "" // 拒绝直接过
+		case !risky && !unlisted:
+			return ""
+		case hook:
+			// 只有每次等待随机生成的编号能做逐笔确认；终端菜单的编号由内容算出、会重复。
+			return wire.MenuReasonConfirmRequired
+		}
+		return menuReasonUserConfirmation
+	}
+	if unlisted || oldApproval || approval != nil && (approval.OwnerOnly || listed >= 0 && menu.Options[listed].Widens) {
+		return menuReasonUserConfirmation
+	}
+	return ""
+}
+
+// looksLikeApproval：至少一个以 Yes 开头、至少一个以 No 开头，且帧里没有提问菜单的结构标记。
+func looksLikeApproval(m wire.TermMenu) bool {
+	starts := func(prefix string) bool {
+		return slices.ContainsFunc(m.Options, func(o wire.TermMenuOption) bool { return strings.HasPrefix(o.Label, prefix) })
+	}
+	return !menuIsQuestion(m) && starts("Yes") && starts("No")
+}
+
+// menuOwnerOnly：智能体读到菜单时就知道要不要请用户本人来。
+func (a *App) menuOwnerOnly(machineID string, m wire.TermMenu) bool {
+	if len(m.Options) == 0 {
+		return true
+	}
+	if m.Approval != nil {
+		return m.Approval.OwnerOnly
+	}
+	return (a.hub == nil || !a.hub.DaemonSupportsMenuApproval(machineID)) && (strings.HasPrefix(m.MenuID, wire.ConvPermissionMenuPrefix) || looksLikeApproval(m))
+}
+
+// selectTermMenuAs 应答 PTY 会话里探测到的选项菜单：路由 daemon 注入按键，daemon 注入前按
+// menuId 重探防过期。网页 term.menu.select 与 MCP answer_session_menu 同一处判定。
+// 补齐与 term.input 相同的两道门：到期锁输入、跨机观察镜像只读期——点选本质就是注入按键，
+// 此前少这两道，等于从菜单这一侧绕过了按键那一侧的闸。
+func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSelect) string {
+	if code := checkTermMenuPayload(cmd); code != "" {
+		return code
+	}
+	machineID, ok := a.sessions.MachineOf(cmd.SessionID)
+	if !ok {
+		return "not_found"
+	}
+	// 会话级 scope：term.menu.select 是会话级写（注入按键），grantee 不得对 grant 外会话点选。
+	if !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
+		a.denyCrossTenant(actor, machineID, cmd.SessionID, "term.menu.select")
+		return "not_found"
+	}
+	if !a.activeSessionExecutionAllowed(actor, cmd.SessionID, "term.menu.select") || !a.allowSessionInput(actor, machineID, cmd.SessionID) {
+		return "execution_denied"
+	}
+	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
+		return "observe_only"
+	}
+	m, shown := a.currentSessionMenu(cmd.SessionID)
+	legacy := a.hub == nil || !a.hub.DaemonSupportsMenuApproval(machineID)
+	if code := menuAnswerGate(origin, cmd, m, shown, legacy); code != "" {
+		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=" + code})
+		// 旧版应用不认得这两个码：回它认得的「没有提交」，按钮才会解锁。
+		if origin != nil && origin.decisionApp && !origin.deviceConfirmCap {
+			return "execution_denied"
+		}
+		return code
+	}
+	a.noteUserTouchedSession(cmd.SessionID) // 鉴权都过了：用户在答菜单
+	f, err := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
+	if err != nil {
+		return "internal"
+	}
+	if !a.routeToDaemon(machineID, f) {
+		return "machine_offline"
+	}
+	return ""
+}

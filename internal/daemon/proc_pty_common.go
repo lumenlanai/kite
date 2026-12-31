@@ -1697,28 +1697,6 @@ func (s *ptySession) detectMenuScreen(data []byte) {
 	s.emitMenu(m, ok)
 }
 
-// emitMenu 把探测结果构造成 wire.TermMenu 上行（只直播不落库，对标 term.output）。
-// ok=false → Options=nil、MenuID=""（菜单消失，web 清 chips）。
-func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
-	ev := wire.TermMenu{SessionID: s.sessionID, HighlightIndex: -1, Options: []wire.TermMenuOption{}}
-	if ok {
-		ev.MenuID = menuSig(m)
-		ev.Style = m.style
-		ev.Prompt = m.prompt
-		ev.Multi = m.multi
-		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
-		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
-			if verified, _, matched := detectTrustedConvMenu(s.convVendor, s.conversationScreen(), signal); matched {
-				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
-			}
-		}
-		ev.Options, ev.HighlightIndex = offeredMenuOptions(m)
-	}
-	if f, err := wire.NewFrame(wire.TypeTermMenu, ev); err == nil {
-		s.sup.emit(f)
-	}
-}
-
 // SelectMenu 把 web 的菜单点选翻译成裸字节注入 PTY（取代草案「复用 no-op AnswerQuestion」）：
 // 编号菜单发数字 + 回车；箭头菜单据当前高亮位发若干方向键 + 回车。注入前**重探校验 menuID**（stale guard）：
 // 菜单已变/已消失即不注入、发一帧空 term.menu 让 web 清 chips（红线：绝不盲注到错位置）。

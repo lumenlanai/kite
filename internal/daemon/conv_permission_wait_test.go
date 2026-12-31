@@ -32,6 +32,20 @@ type permRig struct {
 	socket, key, events string
 }
 
+type failingKeys struct {
+	approvalKeys
+	calls *int
+}
+
+func (k failingKeys) Write([]byte) (int, error) {
+	*k.calls++
+	return 0, os.ErrClosed
+}
+
+type failingConn struct{ net.Conn }
+
+func (failingConn) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
 type permHook struct {
 	out  bytes.Buffer
 	done chan error
@@ -288,6 +302,83 @@ func TestPermissionHookAnswersCard(t *testing.T) {
 	}
 }
 
+// 审批框的风险标记：被终端收起一截的框认得出；警示区不认措辞；命令对不上就按认不出；
+// 服务端没声明认得标记时，收起的框仍不带可点项。
+func TestPermissionBoxRiskMarks(t *testing.T) {
+	command := "set -eu\n"
+	for i := 1; i <= 17; i++ {
+		command += fmt.Sprintf("echo step %02d\n", i)
+	}
+	command += "rm -rf /srv/demo/build-artifacts"
+	warning := " │ Dangerous rm operation on working directory or its ancestor:\n │ /srv/demo/build-artifacts\n" +
+		" ⚠ Claude Code will automatically block this request in 1:49, to avoid holding\n up an unattended session"
+	r := newPermRig(t)
+	open := func(screen, run string) (wire.ConvItem, wire.TermMenu) {
+		t.Helper()
+		r.open()
+		_, card := r.held(screen, "Bash", map[string]any{"command": run})
+		var menu wire.TermMenu
+		r.until("menu frame", func() bool {
+			for len(r.menus) > 0 {
+				frame := <-r.menus
+				_ = frame.Decode(&menu)
+			}
+			return menu.MenuID == card.MenuID
+		})
+		return *card, menu
+	}
+	marked := func(name string, menu wire.TermMenu, risk string, ownerOnly bool, options int) {
+		t.Helper()
+		a := menu.Approval
+		if a == nil || a.Risk != risk || a.OwnerOnly != ownerOnly || a.DenyIndex == nil || *a.DenyIndex != 1 || len(menu.Options) != options {
+			t.Fatalf("%s: approval %+v options %+v", name, a, menu.Options)
+		}
+	}
+
+	// 服务端没声明：标记照带，可点项照旧是空的。
+	_, menu := open(permScreenFixture(t, "bash-collapsed-dangerous"), command)
+	marked("old server", menu, "high", true, 0)
+
+	r.sup.menuApprovalAck.Store(true)
+	before := time.Now()
+	card, menu := open(permScreenFixture(t, "bash-collapsed-dangerous"), command)
+	marked("collapsed dangerous", menu, "high", true, 2)
+	note := "Dangerous rm operation on working directory or its ancestor:\n/srv/demo/build-artifacts\n" +
+		"⚠ Claude Code will automatically block this request in 1:49, to avoid holding\nup an unattended session"
+	if card.Risk != "high" || card.RiskNote != note || card.AutoDenyAt < before.Add(109*time.Second).UnixMilli() || card.AutoDenyAt > time.Now().Add(109*time.Second).UnixMilli() {
+		t.Fatalf("collapsed dangerous card: risk=%q note=%q autoDenyAt=%d", card.Risk, card.RiskNote, card.AutoDenyAt)
+	}
+
+	// 另一种警示措辞、没有倒计时。
+	card, menu = open(permScreenFixture(t, "bash-collapsed-dangerous", warning, " ⚠ This command removes files outside the project"), command)
+	marked("other wording", menu, "high", true, 2)
+	if card.RiskNote != "⚠ This command removes files outside the project" || card.AutoDenyAt != 0 {
+		t.Fatalf("other wording card: note=%q autoDenyAt=%d", card.RiskNote, card.AutoDenyAt)
+	}
+
+	// 收起的普通框：风险 normal，但只给本人。
+	ordinary := permScreenFixture(t, "bash-collapsed-dangerous", warning, " Rule Bash(echo:*) from shared project settings says to ask.\n /permissions to update rules")
+	card, menu = open(ordinary, command)
+	marked("collapsed ordinary", menu, "normal", true, 2)
+	if card.Risk != "normal" || card.RiskNote != "" {
+		t.Fatalf("collapsed ordinary card: risk=%q note=%q", card.Risk, card.RiskNote)
+	}
+
+	// 屏上最后一行命令和钩子给的差一个字：按认不出处理。
+	card, menu = open(ordinary, strings.TrimSuffix(command, "s")+"z")
+	marked("mismatched command", menu, "unknown", true, 0)
+	if card.Risk != "unknown" {
+		t.Fatalf("mismatched command card: %q", card.Risk)
+	}
+
+	// 完整可见的普通框智能体可答；「以后不再询问」这类项单独标出。
+	card, menu = open(permScreenFixture(t, "bash-four-options"), "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' ")
+	if a := menu.Approval; a == nil || a.Risk != "normal" || a.OwnerOnly || card.Risk != "normal" || len(menu.Options) != 4 ||
+		menu.Options[0].Widens || !menu.Options[1].Widens || !menu.Options[2].Widens || menu.Options[3].Widens {
+		t.Fatalf("four options: approval %+v options %+v", a, menu.Options)
+	}
+}
+
 // T2：绝不自动允许；没接住就回原来的路径。
 func TestPermissionHookFallsBack(t *testing.T) {
 	refusing := fmt.Sprintf("/tmp/kite-pw-%d", time.Now().UnixNano()) // macOS 限制 socket 路径长度
@@ -420,6 +511,26 @@ func TestPermissionHookSettles(t *testing.T) {
 			slices.Sort(got)
 			if !slices.Equal(got, []string{"", wire.MenuReasonAnswerTaken}) || strings.Count(r.output(h), permAllowed) != 1 {
 				t.Fatalf("reasons %v out %q", got, h.out.String())
+			}
+		},
+		"failed key write is not repeated": func(t *testing.T, r *permRig) {
+			calls := 0
+			r.ps.be = failingKeys{approvalKeys: approvalKeys{written: r.keys}, calls: &calls}
+			_, card := r.held(permScreenFixture(t, "bash-four-options"), "Bash", map[string]any{"command": "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' "})
+			first, second := r.pick(card.MenuID, 1), r.pick(card.MenuID, 1)
+			if first != wire.MenuReasonWriteFailed || second != wire.MenuReasonAnswerTaken || calls != 1 {
+				t.Fatalf("reasons %q %q writes %d", first, second, calls)
+			}
+			r.elapse() // 框还在：交给读屏那条路，不能卡死
+			r.until("handed over", func() bool { return !r.ps.permHeld.Load() })
+		},
+		"reply that never reaches the hook": func(t *testing.T, r *permRig) {
+			h, card := r.held(screen, "Bash", permEcho)
+			r.ps.convMu.Lock()
+			r.ps.permWait.conn = failingConn{r.ps.permWait.conn}
+			r.ps.convMu.Unlock()
+			if reason := r.pick(card.MenuID, 0); reason != wire.MenuReasonNotWritten || r.output(h) != "" || r.ps.permHeld.Load() {
+				t.Fatalf("reason %q out %q", reason, h.out.String())
 			}
 		},
 		"box gone": func(t *testing.T, r *permRig) {

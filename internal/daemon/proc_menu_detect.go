@@ -51,6 +51,8 @@ type detectedMenu struct {
 	multi          bool // 单问题多选：选项带勾选框，末尾有 Submit 行
 	// userOnly：无编号的工具确认框，只收用户本人在对话卡上的点选。终端菜单帧不带可点项。
 	userOnly bool
+	// approval：命令审批框；普通提问与其他菜单为 nil。
+	approval *menuApproval
 }
 
 // 编号菜单行：可选高亮标记（❯ / >）+ 1~2 位数字 + . 或 ) + 空格 + 非空文案。
@@ -156,13 +158,16 @@ func detectClaudeMenu(tail []byte) (m detectedMenu, ok bool) {
 		return convClickableMenu(p.menu), p.ok
 	}
 	lines := splitVisibleLines(tail)
-	if m, ok := detectNumbered(lines); ok {
-		return m, true
+	m, ok = detectNumbered(lines)
+	if !ok {
+		m, ok = detectArrow(lines)
 	}
-	if m, ok := detectArrow(lines); ok {
-		return m, true
+	// 确认框的页脚在、框却没认全（被收起、无标题）：仍是命令审批，风险认不出。
+	text := strings.TrimRight(convCanonicalScreen(tail), " \n")
+	if ok && claudeApprovalFooter(strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])) {
+		m.approval = &menuApproval{risk: wire.ApprovalRiskUnknown}
 	}
-	return detectedMenu{}, false
+	return m, ok
 }
 
 // detectClaudeMenuFull 是给智能体与作答流程看的完整菜单：提问面板里的自由输入行、Chat 行、多选与提交行都在，
@@ -191,7 +196,8 @@ func offeredMenuOptions(m detectedMenu) ([]wire.TermMenuOption, int) {
 			}
 			continue
 		}
-		offered = append(offered, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked})
+		widens := m.approval != nil && approvalWidensRE.MatchString(o.label)
+		offered = append(offered, wire.TermMenuOption{Index: o.index, Key: o.key, Label: o.label, Kind: o.kind, Checked: o.checked, Widens: widens})
 	}
 	if m.userOnly {
 		highlight = -1
@@ -244,7 +250,9 @@ func detectKimiMenu(tail []byte) (detectedMenu, bool) {
 	}
 	switch {
 	case approvalHint && approvalHeader != "":
-		return collectKimiNumbered(lines, kimiApprovalOptionRe, approvalHeader)
+		m, ok := collectKimiNumbered(lines, kimiApprovalOptionRe, approvalHeader)
+		m.approval = &menuApproval{risk: wire.ApprovalRiskNormal} // Kimi 的审批没有警示区
+		return m, ok
 	case questionHint && questionHeader && questionPrompt != "":
 		return collectKimiNumbered(lines, kimiQuestionOptionRe, questionPrompt)
 	default:
