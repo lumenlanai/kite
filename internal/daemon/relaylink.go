@@ -3514,6 +3514,7 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 			return sessionStartRejectedError{reason: outcome.reason}
 		}
 		if ctx.Err() == nil {
+			l.sup.mcpIdentities.registered(sessionID)
 			return nil
 		}
 		err = ctx.Err()

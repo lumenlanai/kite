@@ -42,8 +42,10 @@ type mcpServiceState struct {
 	dropHubTools  func(string)
 	retrying      map[string]bool
 	retryDelays   []time.Duration
-	emitters      map[string]map[*mcpServiceEmitter]struct{}
-	version       uint64
+	// identityRetrying marks the identity reads being retried.
+	identityRetrying map[identityRetryKey]bool
+	emitters         map[string]map[*mcpServiceEmitter]struct{}
+	version          uint64
 	// disconnected is closed when the connection changes (invalidate): pending retries stop at once.
 	disconnected chan struct{}
 	// refetch reads the remote catalogs again for every running session: set by the MCP
@@ -89,6 +91,19 @@ func (s *mcpServiceState) dropLocked() {
 	s.changes.Add(1)
 }
 
+var defaultCatalogRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// retryPlanLocked returns what ends a retry early (the connection changing) and its backoff.
+func (s *mcpServiceState) retryPlanLocked() (<-chan struct{}, []time.Duration) {
+	if s.disconnected == nil {
+		s.disconnected = make(chan struct{})
+	}
+	if s.retryDelays == nil {
+		return s.disconnected, defaultCatalogRetryDelays
+	}
+	return s.disconnected, s.retryDelays
+}
+
 // retryMCPServices reads a failed catalog again until it loads, then announces it. A new
 // connection changes the version and ends the retries; hello.ack reads it afresh.
 func (s *mcpServer) retryMCPServices(id string, version, gen uint64) {
@@ -102,14 +117,7 @@ func (s *mcpServer) retryMCPServices(id string, version, gen uint64) {
 		state.retrying = make(map[string]bool)
 	}
 	state.retrying[id] = true
-	if state.disconnected == nil {
-		state.disconnected = make(chan struct{})
-	}
-	disconnected := state.disconnected
-	delays := state.retryDelays
-	if delays == nil {
-		delays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
-	}
+	disconnected, delays := state.retryPlanLocked()
 	state.mu.Unlock()
 	go func() {
 		defer func() {
