@@ -145,17 +145,8 @@ func Run(opts Options) {
 
 	r, err := New(ctx, cfg, AssembleOptions{Log: log, Stop: stop, Plugins: plugins})
 	if err != nil {
-		// 写入租约拿不到时 New 已记日志并关掉连接，直接返回。
-		if errors.Is(err, errWriterLeaseUnavailable) {
-			return
-		}
-		// 启动途中被要求停止，探测随 ctx 取消而出错：按正常停止退出。
-		if ctx.Err() != nil {
-			log.Info("kite-relay: 启动途中收到停止信号", zap.Error(err))
-			return
-		}
-		// 其余启动失败 New 不记日志，在这里写明原因并以失败码退出。
-		log.Fatal("kite-relay: 启动失败", zap.Error(err))
+		exitOnStartupError(ctx, log, err)
+		return
 	}
 	defer r.Close()
 
@@ -183,4 +174,19 @@ func Run(opts Options) {
 		log.Warn("kite-relay: 关停超时", zap.Error(err))
 	}
 	r.flushAfterShutdown()
+}
+
+// exitOnStartupError 处理 New 的错误：正常停止时返回，其余失败结束进程。
+func exitOnStartupError(ctx context.Context, log *zap.Logger, err error) {
+	// 写入租约拿不到时 New 已记日志并关掉连接，直接返回。
+	if errors.Is(err, errWriterLeaseUnavailable) {
+		return
+	}
+	// 启动途中被要求停止，探测随 ctx 取消而出错：按正常停止退出。
+	if ctx.Err() != nil {
+		log.Info("kite-relay: 启动途中收到停止信号", zap.Error(err))
+		return
+	}
+	// 其余启动失败 New 不记日志，在这里写明原因并以失败码退出。
+	log.Fatal("kite-relay: 启动失败", zap.Error(err))
 }
