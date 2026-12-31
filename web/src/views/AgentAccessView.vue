@@ -3,14 +3,18 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { t } from '../i18n'
 import { agentText } from '../util/agentAuthText'
 import { config } from '../api/config'
-import { agentAPI, grantableScopes, type AgentCredential } from '../api/agentAuth'
+import { AgentAuthError, agentAPI, grantableScopes, type AgentCredential } from '../api/agentAuth'
 import { releasesHook } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
+import ReloginButton from '../components/ReloginButton.vue'
+import { toastError } from '../composables/useToast'
+import { useAuthStore } from '../stores/auth'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 import McpServicesPanel from '../components/mcp/McpServicesPanel.vue'
 import SkillPanel from '../components/mcp/SkillPanel.vue'
 import WbTabs from '../components/WbTabs.vue'
 import '../components/mcp/mcpSurface.css'
+const auth = useAuthStore()
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)
 const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.read']), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
 const token = ref(''), revoking = ref<AgentCredential | null>(null), renaming = ref<AgentCredential | null>(null), newName = ref('')
@@ -70,7 +74,7 @@ async function load() {
 async function create() {
  if (busy.value) return
  busy.value = true; error.value = false
- try { if (config.mock) { token.value = 'example-for-layout-only'; creating.value = false; return }; const result = await agentAPI<{access_token: string}>('/credentials', 'POST', { name: name.value, scopes: scopes.value, machines: limited.value ? machines.value : [], days: days.value }); token.value = result.access_token; creating.value = false; await load() } catch { error.value = true } finally { busy.value = false }
+ try { if (config.mock) { token.value = 'example-for-layout-only'; creating.value = false; return }; const result = await agentAPI<{access_token: string}>('/credentials', 'POST', { name: name.value, scopes: scopes.value, machines: limited.value ? machines.value : [], days: days.value }); token.value = result.access_token; creating.value = false; await load() } catch (e) { if (e instanceof AgentAuthError && e.state === 'restricted') toastError(t('error.webEntryRestricted')); else error.value = true } finally { busy.value = false }
 }
 async function revoke() {
  if (!revoking.value || busy.value) return
@@ -102,7 +106,7 @@ onMounted(() => { void load(); void releases?.probe() })
   </template>
   <SkillPanel v-else-if="tab === 'skills'" />
   <section v-else class="aa-agent" :aria-label="t('agentAuth.intro')" data-testid="agent-auth">
-  <header class="mcs-head"><p class="mcs-desc">{{ t('agentAuth.introBody') }}</p><button type="button" class="mcs-primary" data-testid="agent-create" @click="creating = true; token = ''">{{ t('agentAuth.create') }}</button></header>
+  <header class="mcs-head"><p class="mcs-desc">{{ t('agentAuth.introBody') }}</p><ReloginButton v-if="auth.webEntry" class="mcs-primary" /><button v-else type="button" class="mcs-primary" data-testid="agent-create" @click="creating = true; token = ''">{{ t('agentAuth.create') }}</button></header>
   <div class="invite" data-testid="agent-invite"><input ref="sentenceInput" :value="sentence" readonly :aria-label="t('agentAuth.intro')"><button @click="copy">{{ t(copied ? 'common.copied' : 'common.copy') }}</button></div>
   <p v-if="error" role="alert">{{ t('agentAuth.errorBody') }} <button @click="load">{{ t('agentAuth.retry') }}</button></p>
   <p v-if="loading">{{ t('agentAuth.loading') }}</p>

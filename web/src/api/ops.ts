@@ -51,6 +51,7 @@ const BY_CODE: Record<string, MessageKey> = {
   ops_credential_unusable: 'ops.add.credentialUnusableNote',
   mcp_name_conflict: 'ops.err.nameConflict',
   ops_already_connected: 'ops.err.alreadyConnected',
+  web_entry_restricted: 'error.webEntryRestricted',
   mcp_vault_unreachable: 'ops.err.vaultUnreachable',
   mcp_credential_gone: 'ops.err.credentialGone',
   server_quote_expired: 'ops.err.quoteExpired',

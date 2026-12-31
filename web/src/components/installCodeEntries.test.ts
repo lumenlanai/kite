@@ -6,6 +6,7 @@ import { installAuthProvider } from '@lumenlanai/kite-web/auth'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { config } from '../api/config'
 import { locale } from '../i18n'
+import { installTestSession } from '../test/auth.fixture'
 import { useInstallCommand } from '../composables/useInstallCommand'
 import DeviceActivate from './DeviceActivate.vue'
 import OnboardModal from './OnboardModal.vue'
@@ -74,6 +75,20 @@ it('空设备页（非单人版）：仍走 /machines，仍有手动输码入口
   release()
   await flushPromises()
   expect([calls, w.find('.wizard-link').exists()]).toEqual([['POST /api/machines'], true])
+})
+
+it.each([true, false])('受限登录里的添加电脑与空设备页（单人版 %s）：不发请求，只给「重新登录后办理」；换到普通票才取命令', async (solo) => {
+  setCap(solo)
+  const session = installTestSession(true)
+  release()
+  for (const w of [mountModal(), track(mount(DeviceActivate, { global: { plugins: [pinia] } }))]) {
+    await flushPromises()
+    expect([calls, w.findAll('[data-testid="relogin"]').length, w.find('[data-testid="install-cmd"]').exists()]).toEqual([[], 1, false])
+  }
+  session.renew(false)
+  await flushPromises()
+  expect(calls[0]).toBe(solo ? 'POST /api/install-codes' : 'POST /api/machines')
+  expect(mounted.some((w) => w.find('[data-testid="relogin"]').exists())).toBe(false)
 })
 
 it('添加电脑弹框（单人版）：一个步骤、无编号、无信任步骤，状态条在底部固定区，没有分享', async () => {

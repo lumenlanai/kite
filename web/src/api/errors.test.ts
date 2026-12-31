@@ -26,6 +26,7 @@ describe('humanizeError', () => {
     ['host_carrier_conflict', '二选一'],
     ['confirmation_expired', '已过期'],
     ['confirmation_not_found', '找不到'],
+    ['web_entry_restricted', '请重新登录后办理'],
   ])('应用发起一场会话的新码 %s → 说人话，不泄露码', (code, word) => {
     const out = humanizeError(`{"error":"${code}"}`, '操作失败')
     expect(out).toContain(word)

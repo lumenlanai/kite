@@ -105,6 +105,7 @@ export const accessDecisionMessages = {
     'note.gone': '这条请求已经处理过了，或者已经过期。',
     'note.failed': '这次没处理成功，请再点一次。',
     'note.network': '网络不通，请稍后再点一次。',
+    'note.web_entry_restricted': '请重新登录后办理',
     fallbackMachine: '一台电脑',
     fallbackAgent: '一个智能体',
     // 一台电脑请求接入你的账号
@@ -223,6 +224,7 @@ export const accessDecisionMessages = {
     'note.gone': 'This request was already handled, or it has expired.',
     'note.failed': 'That didn’t go through. Please try again.',
     'note.network': 'No connection. Please try again shortly.',
+    'note.web_entry_restricted': 'Sign in again to do this',
     fallbackMachine: 'a computer',
     fallbackAgent: 'an agent',
     'enroll.title': 'A computer is asking to join your account',
