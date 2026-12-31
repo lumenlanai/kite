@@ -3,7 +3,7 @@
 // 提问（waitKind=question，含多选、自己填写、聊聊这个问题）不在这里，一律是 ChatQuestionCard。
 // 认得出是菜单却拿不到选项：给问题原文，如实说要在极客模式里回答，并给一键换过去（不静默、不给终端入口）。答完收成一行。
 // 问题一行；要批准的命令另起一块等宽代码，不混进问题的标题字号里。
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import DecisionCard, { type LocalDecisionHooks } from '../agentloop/DecisionCard.vue'
 import { interpolate, locale } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
@@ -53,6 +53,36 @@ const question = computed(() => {
   if (toolName.value) return interpolate(words.value.waitTool, { tool: toolName.value })
   return props.entry.prompt || (props.entry.waitKind === 'approval' ? words.value.waitRun : '')
 })
+// 长命令：有风险提醒的整段展开；其余超出的收起，块底写还有几行（算不准就写「展开全部」），点一下整段展开。
+const cmd = ref<HTMLElement | null>(null)
+const opened = ref(false)
+/** 收起时看不到的行数；0 = 没超出，null = 超出了但算不准。 */
+const hidden = ref<number | null>(0)
+const expanded = computed(() => opened.value || props.entry.risk === 'high')
+const moreText = computed(() => {
+  if (hidden.value === null) return words.value.waitShowAll
+  return hidden.value === 1 ? words.value.waitMoreLine : interpolate(words.value.waitMoreLines, { n: String(hidden.value) })
+})
+function measure() {
+  const el = cmd.value
+  if (!el || expanded.value) return
+  const over = el.scrollHeight - el.clientHeight
+  if (over <= 1) {
+    hidden.value = 0
+    return
+  }
+  const line = parseFloat(getComputedStyle(el).lineHeight)
+  hidden.value = line > 0 ? Math.max(1, Math.round(over / line)) : null
+}
+// 宽度变了会重新折行，要重量一次。
+const resized = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
+watch(() => props.entry.id, () => (opened.value = false))
+watch([cmd, () => props.entry.detail], () => {
+  resized?.disconnect()
+  if (cmd.value) resized?.observe(cmd.value)
+  measure()
+}, { flush: 'post' })
+onBeforeUnmount(() => resized?.disconnect())
 const plainOptions = computed(() => props.entry.options)
 const optionText = (label: string) => {
   const key = field.value ? toolFieldOptionKey(label) : undefined
@@ -98,7 +128,10 @@ const local = computed<LocalDecisionHooks>(() => ({
         </dl>
       </template>
       <template v-else-if="entry.detail" #detail>
-        <pre v-if="entry.waitKind === 'approval'" class="cwc-cmd" data-testid="chat-waiting-command"><code>{{ entry.detail }}</code></pre>
+        <div v-if="entry.waitKind === 'approval'" class="cwc-cmd">
+          <pre data-testid="chat-waiting-command"><code ref="cmd" :class="{ 'cwc-clip': !expanded }">{{ entry.detail }}</code></pre>
+          <button v-if="!expanded && hidden !== 0" type="button" class="cwc-more" data-testid="chat-waiting-command-more" @click="opened = true">{{ moreText }}</button>
+        </div>
         <p v-else class="cwc-detail">{{ entry.detail }}</p>
       </template>
       <template v-if="!entry.options.length" #foot>
@@ -125,9 +158,17 @@ const local = computed<LocalDecisionHooks>(() => ({
 
 <style scoped>
 .cwc { min-width: 0; margin: 4px 0; }
-.cwc-cmd {
-  margin: 0; padding: 8px 11px; max-height: 160px; overflow: auto; border-radius: 8px; background: var(--paper-3);
+.cwc-cmd { flex: none; min-width: 0; border-radius: 8px; background: var(--paper-3); }
+.cwc-cmd pre {
+  margin: 0; padding: 8px 11px;
   font: 12.5px/1.5 var(--mono); font-weight: 400; color: var(--ink); white-space: pre-wrap; word-break: break-all;
+}
+.cwc-cmd code { display: block; font: inherit; }
+/* 收起时正好 7 整行（行高 1.5），不露半行。 */
+.cwc-cmd code.cwc-clip { max-height: 10.5em; overflow: hidden; }
+.cwc-more {
+  display: block; width: 100%; padding: 6px 11px; border: 0; border-top: 1px solid var(--line-2); background: none;
+  font: inherit; font-size: 12.5px; font-weight: 600; color: var(--azure-ink); cursor: pointer;
 }
 .cwc-field { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 13px; }
 .cwc-field dt { color: var(--ink-2); }

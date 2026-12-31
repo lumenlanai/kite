@@ -37,6 +37,8 @@ const modes = computed(() => {
   const listed = (d.value.options ?? []).filter((o) => o.startsWith('secret_mode.switch:')).map((o) => o.slice('secret_mode.switch:'.length))
   const rec = c.value.recommended
   return listed.slice().sort((a, b) => (a === rec ? -1 : b === rec ? 1 : 0)).map((mode) => ({ mode, label: secretModeLabel(caps.value, mode) }))
+    // 叫法相同的对用户是同一件事，只留排在前面的那个（推荐档已排最前）。
+    .filter((m, i, all) => all.findIndex((x) => x.label === m.label) === i)
 })
 
 function pick(mode: string) {

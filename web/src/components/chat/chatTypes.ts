@@ -120,6 +120,8 @@ export type ChatEntry =
       /** 工具确认卡的工具名；detail 是它的参数。 */
       tool?: string
       detail?: string
+      /** 接入端对这次确认的风险判断；'high' 是有风险提醒。 */
+      risk?: string
       options: { index: number; label: string; hint?: string }[]
       /** 多选题：勾选后一起提交。 */
       multi?: boolean
