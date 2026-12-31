@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"io/fs"
 	"slices"
 	"strings"
@@ -185,6 +186,72 @@ func TestAuditChainMySQL(t *testing.T) {
 	if ok, broke, err := restarted.VerifyChain(); !ok || broke != 0 || err != nil {
 		t.Fatalf("verify after full prune: ok=%t brokeAt=%d err=%v", ok, broke, err)
 	}
+}
+
+func TestAuditResultNormalizationMySQL(t *testing.T) {
+	dsn := mysqlDSN(t)
+	pg, done := openTestMySQL(t, dsn)
+	defer done()
+	truncateExtra(t, pg, "audit_chain_anchor", "action_approvals")
+	audit := NewMysqlAudit(pg)
+	audit.auditHMACKey = []byte("audit-result-normalization-key")
+
+	t.Run("declined approval lands as declined", func(t *testing.T) {
+		ctx := context.Background()
+		a := newTestApp()
+		a.audit = audit
+		a.actionGrants.db = pg.db
+		const owner = "userA"
+		const apID = "ap_audit_result_declined"
+		taskID := seedCodenameTask(t, a, "审计结果")
+		ap := actionApproval{DecisionID: apID, Owner: owner, TaskID: taskID, Kind: approvalRaiseLimit,
+			Payload: actionApprovalPayload{To: 3}, CreatedAt: time.Now().UTC()}
+		if err := a.actionGrants.putApproval(ctx, ap); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pg.db.ExecContext(ctx, "DELETE FROM action_approvals WHERE decision_id=?", apID) })
+		mustCreateChoiceCard(t, a, AgentDecision{ID: apID, Owner: owner, TaskID: taskID, SessionID: "sLead",
+			Question: "调高？", Options: relayChoiceLabels("approval")})
+		mustAnswerOK(t, decisionChoiceRouter(a, owner), apID, "approval.decline")
+		var result, detail string
+		if err := pg.db.QueryRowContext(ctx,
+			`SELECT result, detail FROM audit_log WHERE kind=? AND target=? ORDER BY chain_seq DESC LIMIT 1`,
+			string(AuditActionGrant), apID).Scan(&result, &detail); err != nil {
+			t.Fatalf("审批拒绝审计未落库: %v", err)
+		}
+		if result != "declined" {
+			t.Fatalf("审批拒绝 result = %q, want declined (detail=%q)", result, detail)
+		}
+		if !strings.Contains(detail, "task="+taskID) || !strings.Contains(detail, "kind=") ||
+			!strings.Contains(detail, "code=") || !strings.Contains(detail, "session=") {
+			t.Fatalf("审批拒绝 Detail 丢了原有字段: %q", detail)
+		}
+	})
+
+	t.Run("overlong result keeps original in detail", func(t *testing.T) {
+		const original = "0123456789abcdefghijklmnopqrst"
+		const wantResult = "0123456789abcdef"
+		const tail = "tail=1"
+		if err := audit.LogChecked(AuditEntry{At: time.Now().UTC(), Kind: AuditSessionPrompt, Actor: "alice",
+			Target: "oversize-audit-result", Result: original, Detail: tail}); err != nil {
+			t.Fatalf("超长 result 写入失败: %v", err)
+		}
+		var result, detail string
+		if err := pg.db.QueryRowContext(context.Background(),
+			`SELECT result, detail FROM audit_log WHERE kind=? AND target=? ORDER BY chain_seq DESC LIMIT 1`,
+			string(AuditSessionPrompt), "oversize-audit-result").Scan(&result, &detail); err != nil {
+			t.Fatalf("超长 result 审计未落库: %v", err)
+		}
+		if result != wantResult {
+			t.Fatalf("截断后 result = %q, want %q", result, wantResult)
+		}
+		if detail != "result="+original+"; "+tail {
+			t.Fatalf("Detail = %q, want 原值在开头并保留旧 Detail", detail)
+		}
+		if ok, brokeAt, err := audit.VerifyChain(); err != nil || !ok || brokeAt != 0 {
+			t.Fatalf("归一后验链失败: ok=%v brokeAt=%d err=%v", ok, brokeAt, err)
+		}
+	})
 }
 
 // 注：原 TestStepUpRepoMySQL（step-up secret 加密落库 round-trip）已删——step-up TOTP 子系统退役

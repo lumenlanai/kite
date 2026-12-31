@@ -516,7 +516,7 @@ func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApprova
 	if changed {
 		ap.Outcome, ap.SettledAt = &outcome, &outcome.At
 		a.actionGrants.invalidateApprovalCA2(d.ID)
-		a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: "approval_" + outcome.Status,
+		a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: outcome.Status,
 			Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
 		if sweep {
 			a.deliverDecisionDirect(d) // 补做 / 对账出了结果：再告诉主对话一次（带结果）
@@ -1007,7 +1007,7 @@ func (a *App) retryApproval(ctx context.Context, c agentCredential, decisionID s
 		return nil, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID,
-		Result: "approval_retry_" + out.Status, Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, out.Code, out.SessionID)})
+		Result: out.Status, Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s retry=1", ap.TaskID, ap.Kind, out.Code, out.SessionID)})
 	return map[string]any{"decisionId": d.ID, "status": out.Status, "approval": out}, nil
 }
 

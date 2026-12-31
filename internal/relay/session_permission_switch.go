@@ -624,8 +624,12 @@ func (a *App) finishPermissionSwitch(ph *permissionSwitch, killCtx context.Conte
 }
 
 func (a *App) auditPermissionSwitch(owner string, session Session, mode wire.PermissionMode, code string) {
+	result, detail := "ok", "permission_switch mode="+string(mode)
+	if code != "" {
+		result, detail = "failed", detail+" reason="+code
+	}
 	a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: session.MachineID, SessionID: session.ID,
-		Actor: owner, Result: orDefault(code, "ok"), Detail: "permission_switch mode=" + string(mode)})
+		Actor: owner, Result: result, Detail: detail})
 }
 
 // 换档结果提示没被收下时的补发：间隔依次如下，从首次发出起总共不超过 permissionNoticeWindow。
