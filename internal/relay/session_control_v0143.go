@@ -182,6 +182,8 @@ type sessionWaitingMenu struct {
 	Prompt  string                `json:"prompt,omitempty"`
 	MenuID  string                `json:"menuId"`
 	Options []wire.TermMenuOption `json:"options"`
+	// OwnerOnly：只能由用户本人回答，智能体别试。
+	OwnerOnly bool `json:"ownerOnly"`
 	// Multi：多选题，答时用 optionIndexes 一次给全。
 	Multi bool `json:"multi,omitempty"`
 }
@@ -276,7 +278,7 @@ func (a *App) sessionToolViewOf(s Session, idx sessionPendingIndex) sessionToolV
 		q, hasQuestion := a.currentSessionQuestions(s.ID)
 		m, hasMenu := a.currentSessionMenu(s.ID)
 		if hasMenu && (!hasQuestion || q.Mode == "queued") {
-			view.Waiting = &sessionWaiting{Reason: "menu", Menu: &sessionWaitingMenu{MenuID: m.MenuID, Prompt: m.Prompt, Options: m.Options, Multi: m.Multi}}
+			view.Waiting = &sessionWaiting{Reason: "menu", Menu: &sessionWaitingMenu{MenuID: m.MenuID, Prompt: m.Prompt, Options: m.Options, Multi: m.Multi, OwnerOnly: a.menuOwnerOnly(s.MachineID, m)}}
 		} else if hasQuestion {
 			view.Waiting = &sessionWaiting{Reason: "question", BatchID: q.BatchID, Count: q.Count, Questions: q.Questions, QuestionsComplete: &q.Complete, OpenKeys: q.OpenKeys, QuestionMode: q.Mode}
 			if q.Card != nil {
@@ -727,6 +729,9 @@ func (a *App) answerSessionToolMenu(ctx context.Context, owner string, s Session
 		return a.answerQuestionCard(ctx, owner, s, legacyMenuAsCard(m, cmd, card.WaitID, p))
 	}
 	res, supported, code := a.selectTermMenuAwait(ctx, owner, cmd)
+	if code == menuReasonUserConfirmation {
+		return nil, hintedError{code: code, hint: agenttext.T(agenttext.ZH, "runtime.session_tool.confirm_in_person", nil)}
+	}
 	if code != "" {
 		return nil, errors.New(code)
 	}
@@ -751,7 +756,7 @@ func (a *App) answerSessionToolMenu(ctx context.Context, owner string, s Session
 	}
 	a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: owner, MachineID: s.MachineID, SessionID: s.ID, Result: status, Detail: detail})
 	confirmed := status != wire.TermMenuUnconfirmed && a.awaitMemberMenuChange(ctx, s.ID, p.MenuID)
-	out := map[string]any{"status": status, "sessionId": s.ID, "menuId": p.MenuID, "optionIndex": cmd.OptionIndex, "confirmed": confirmed, "executionConfirmed": false}
+	out := map[string]any{"status": status, "sessionId": s.ID, "menuId": p.MenuID, "optionIndex": cmd.OptionIndex, "ownerOnly": false, "confirmed": confirmed, "executionConfirmed": false}
 	if len(cmd.Picks) > 0 {
 		out["optionIndexes"] = cmd.Picks
 	}

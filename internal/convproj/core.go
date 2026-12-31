@@ -1425,6 +1425,9 @@ type WaitingSpec struct {
 	Multi     bool                // 单问题多选：提交时带要勾上的选项
 	ActionID  string              // 缺省：确认命令的卡按命令原文认记录里在跑的那条，其余取最近一条还在跑的动作
 	Tool      string              // 工具确认卡的工具名
+	// 审批卡的风险、警示原文与自动拒绝时刻（见 wire.ConvItem）。
+	Risk, RiskNote string
+	AutoDenyAt     int64
 	// Queued 是非阻塞提问卡（DSH 的 ask_user）：不占输入框，不让会话进入「等你」状态，跨轮保留；
 	// 没有开着的一轮时也能放出来（它不依附于某一轮）。
 	Queued bool
@@ -1454,7 +1457,7 @@ func (p *Projection) openWaitingLocked(w WaitingSpec) bool {
 	}
 	id := p.waitingID(w.MenuID)
 	it := wire.ConvItem{ID: id, Kind: wire.ConvKindWaiting, State: wire.ConvWaitOpen, WaitKind: w.Kind, ActionID: action, MenuID: w.MenuID,
-		Prompt: p.cut(w.Prompt, maxPromptText), Detail: p.cut(w.Detail, MaxWaitDetail), Options: w.Options, Questions: w.Questions, Multi: w.Multi, WaitQueued: w.Queued, Tool: w.Tool}
+		Prompt: p.cut(w.Prompt, maxPromptText), Detail: p.cut(w.Detail, MaxWaitDetail), Options: w.Options, Questions: w.Questions, Multi: w.Multi, WaitQueued: w.Queued, Tool: w.Tool, Risk: w.Risk, RiskNote: w.RiskNote, AutoDenyAt: w.AutoDenyAt}
 	if cur := p.st.get(id); cur != nil {
 		it.At = cur.At
 	} else {

@@ -1637,13 +1637,15 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 		relay.cfg.ConvStoreOff = storeOff
 		socket := openDaemonWS(t, relay, machine)
 		log := startDaemonFrameLog(socket)
-		caps := map[bool][]string{true: {"conv.store.v1"}}
+		caps := map[bool][]string{true: {"conv.store.v1", wire.CapMenuApprovalV1}}
 		agents := []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}
 		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps[storeOff], RunningSessions: []string{sid}}))
 		isType := func(typ wire.Type) func(wire.Frame) bool { return func(f wire.Frame) bool { return f.Type == typ } }
 		var ack wire.HelloAck
 		mcpCheck.NoError(t, log.wait(t, isType(wire.TypeHelloAck), 3*time.Second).Decode(&ack))
 		mcpCheck.False(t, slices.Contains(ack.Caps, "conv.store.v1"))
+		mcpCheck.True(t, slices.Contains(ack.Caps, wire.CapMenuApprovalV1), "relay declares approval marks")
+		mcpCheck.Equal(t, storeOff, relay.hub.DaemonSupportsMenuApproval(machine))
 		waitFor(t, func() bool {
 			stream, err := relay.convStore.stream(t.Context(), sid)
 			return err == nil && stream.State == "detached"

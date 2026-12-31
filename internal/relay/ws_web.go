@@ -108,6 +108,8 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	// 替经用户确认的帧（改条件申请的同意 / 不同意）只认这一位。daemon 登录票在上面握手时已拒，这里是纵深。
 	conn.userWeb = a.isUserWebIdentity(id)
 	conn.decisionApp = a.appDecisionIdentity(id, scopeApprovalsRead)
+	conn.appWrite = conn.decisionApp && hasScope(id.Scopes, scopeSessionsWrite)
+	conn.deviceConfirmCap = webWantsCap(c, wire.CapDeviceConfirmV1)
 	conn.decisionKinds = wantsDecisionKinds(c) && (!id.IsDelegated() || hasScope(id.Scopes, scopeFleetRead))
 	// 捕获来源 IP / UA，供本连接下行命令审计透传（移动 / 微信 UA 可辨）。
 	conn.sourceIP = c.ClientIP()
