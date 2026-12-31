@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +20,19 @@ type unregisteredDelegate struct {
 	mu         sync.Mutex
 	registered map[string]bool
 	asked      map[string]int
+	// holds 扣住这个会话的下一次回答（按发问时的状态作答）；earlyNo 让登记前的回答是「没有」而不是拒绝。
+	holds   map[string]chan struct{}
+	earlyNo map[string]bool
+	gen     atomic.Uint64
+}
+
+func (d *unregisteredDelegate) remoteConnectionGeneration() uint64 { return d.gen.Load() }
+
+func (d *unregisteredDelegate) hold(sid string) chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.holds[sid] = make(chan struct{})
+	return d.holds[sid]
 }
 
 func (d *unregisteredDelegate) ActionCall(_ context.Context, sid, method string, _ json.RawMessage) (wire.ActionToolResponse, error) {
@@ -26,9 +40,17 @@ func (d *unregisteredDelegate) ActionCall(_ context.Context, sid, method string,
 		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{}`)}, nil
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.asked[sid]++
-	if !d.registered[sid] {
+	registered, earlyNo, hold := d.registered[sid], d.earlyNo[sid], d.holds[sid]
+	delete(d.holds, sid)
+	d.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	if !registered && earlyNo {
+		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"role":""}`)}, nil
+	}
+	if !registered {
 		return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied, ErrorCode: "action_identity_denied"}, nil
 	}
 	data := `{"role":"","canEnrollMachines":true}`
@@ -56,7 +78,9 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 		const list = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n"
 		const changed = `"method":"notifications/tools/list_changed"`
 		const gated = `"name":"kite_start_machine_enrollment"`
-		d := &unregisteredDelegate{mockDelegate: &mockDelegate{}, registered: map[string]bool{}, asked: map[string]int{}}
+		d := &unregisteredDelegate{mockDelegate: &mockDelegate{}, registered: map[string]bool{}, asked: map[string]int{},
+			holds: map[string]chan struct{}{}, earlyNo: map[string]bool{"stale-no": true}}
+		d.gen.Store(1)
 		s := newMCPServer(d, nil)
 		// start 走起会话的真实次序：签发身份（随即预取），之后智能体连上来。
 		start := func(sid string, role wire.ActionRole) (*mcpIdentity, func() string, func() string) {
@@ -82,7 +106,15 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 				}
 			}
 			write(helloLine(sid, key))
-			return ident, func() string { write(list); return receive() }, receive
+			listTools := func() string {
+				write(list)
+				for {
+					if line := receive(); !strings.Contains(line, changed) {
+						return line
+					}
+				}
+			}
+			return ident, listTools, receive
 		}
 
 		_, listTools, receive := start("late", "")
@@ -98,6 +130,13 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 		if !strings.Contains(listTools(), gated) {
 			t.Fatal("tool missing after the identity became readable")
 		}
+		synctest.Wait()
+		s.mcpServices.mu.Lock()
+		retrying := len(s.mcpServices.identityRetrying)
+		s.mcpServices.mu.Unlock()
+		if retrying != 0 {
+			t.Fatal("retry kept its slot after it was answered")
+		}
 
 		// 登记确认后立即重读：不靠定时重问，首次列出就带上。
 		s.mcpServices.retryDelays = []time.Duration{}
@@ -109,6 +148,53 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 			t.Fatal("tool missing from the first list after registration")
 		}
 		s.mcpServices.retryDelays = nil
+
+		// 登记确认时还有登记前的读取在途（首次预取，或最后一档重试）：登记后照样另读一次，
+		// 晚到的旧回答不管是拒绝还是「没有」都不算数。
+		registerWhileReading := func(sid string, lastRetry bool) {
+			var held chan struct{}
+			if !lastRetry {
+				held = d.hold(sid)
+			}
+			_, listTools, _ := start(sid, "")
+			if lastRetry {
+				held = d.hold(sid)
+				time.Sleep(time.Second) // poll-ok: synctest fake clock, starts the only retry
+				synctest.Wait()
+			}
+			d.register(sid)
+			s.identities.registered(sid)
+			synctest.Wait()
+			if !strings.Contains(listTools(), gated) {
+				t.Fatalf("%s: registration did not read again while an older read was in flight", sid)
+			}
+			close(held)
+			synctest.Wait()
+			if !strings.Contains(listTools(), gated) {
+				t.Fatalf("%s: the late answer from before registration won", sid)
+			}
+		}
+		registerWhileReading("in-flight", false)
+		registerWhileReading("stale-no", false)
+		s.mcpServices.retryDelays = []time.Duration{time.Second}
+		registerWhileReading("last-retry", true)
+		s.mcpServices.retryDelays = nil
+
+		// 旧连接的失败晚到，新连接第一次读失败后仍要重试。
+		held := d.hold("reconnect")
+		_, listTools, _ = start("reconnect", "")
+		d.gen.Store(2)
+		s.mcpServices.invalidate()
+		close(held)
+		synctest.Wait()
+		s.prefetchRemoteCatalog("reconnect") // 新连接接通后的补读
+		synctest.Wait()
+		d.register("reconnect")
+		time.Sleep(time.Minute) // poll-ok: synctest fake clock, runs the retries
+		synctest.Wait()
+		if !strings.Contains(listTools(), gated) {
+			t.Fatal("a late failure from the old connection suppressed the retry on the new one")
+		}
 
 		_, listTools, _ = start("member", wire.ActionRoleWorker)
 		d.register("member")

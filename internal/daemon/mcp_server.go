@@ -915,7 +915,7 @@ type fleetCache struct {
 }
 
 func (s *mcpServer) catalogGeneration() uint64 {
-	if link, ok := s.del.(*RelayLink); ok {
+	if link, ok := s.del.(interface{ remoteConnectionGeneration() uint64 }); ok {
 		return link.remoteConnectionGeneration()
 	}
 	return 0
@@ -994,7 +994,7 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		return pending
 	}
 	if facts, ok := s.relayIdentities[sessionID]; !ok || facts.gen != gen || now.Sub(facts.at) >= time.Minute {
-		add(catalogReadKey{sessionID: sessionID, kind: "identity", gen: gen}, func(ctx context.Context) {
+		add(s.identityReadKey(sessionID, gen), func(ctx context.Context) {
 			s.fetchRelayIdentity(ctx, sessionID, gen)
 		})
 	}
@@ -1038,11 +1038,12 @@ func (s *mcpServer) cachedRelayIdentity(sessionID string) (relayIdentity, bool) 
 // fetchRelayIdentity 问一次 relay 并记下回答。握手时已按旧回答（或本地事实）列过工具，
 // 新回答让工具面变了就发 list_changed。
 func (s *mcpServer) fetchRelayIdentity(ctx context.Context, sessionID string, gen uint64) (relayIdentity, bool) {
+	epoch := s.identities.lookup(sessionID).registrationEpoch()
 	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
 	defer cancel()
 	r, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
 	if err != nil || r.Status != wire.ActionToolStatusOK {
-		s.identityReadFailed(sessionID, gen, r, err)
+		s.identityReadFailed(sessionID, gen, epoch, r, err)
 		return relayIdentity{}, false
 	}
 	var v struct {
@@ -1060,15 +1061,10 @@ func (s *mcpServer) fetchRelayIdentity(ctx context.Context, sessionID string, ge
 		facts.caps = localSessionCapabilities{canRestart: v.CanRestartMachine, canInstall: v.CanInstallAgents, canEnroll: v.CanEnrollMachines}
 	}
 	local := s.identities.lookup(sessionID).localActionRole()
-	s.catalogMu.Lock()
-	prev, had := s.relayIdentities[sessionID]
-	if s.relayIdentities == nil {
-		s.relayIdentities = make(map[string]relayIdentity)
+	prev, had, current := s.storeRelayIdentity(sessionID, epoch, facts)
+	if !current {
+		return relayIdentity{}, false
 	}
-	if s.catalogGeneration() == gen {
-		s.relayIdentities[sessionID] = facts
-	}
-	s.catalogMu.Unlock()
 	before := handshakeView(prev, had && prev.gen == gen, local)
 	if before != handshakeView(facts, true, local) {
 		s.mcpServices.emit(sessionID)
@@ -1116,8 +1112,9 @@ func (s *mcpServer) sessionIdentity(ctx context.Context) identityView {
 	}
 	gen := s.catalogGeneration()
 	asked := time.Now()
+	key := s.identityReadKey(sessionID, gen)
 	s.catalogMu.Lock()
-	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "identity", gen: gen}, sessionID, func(ctx context.Context) {
+	done := s.startReadLocked(key, sessionID, func(ctx context.Context) {
 		s.fetchRelayIdentity(ctx, sessionID, gen)
 	})
 	s.catalogMu.Unlock()

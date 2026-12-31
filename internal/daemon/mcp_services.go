@@ -42,8 +42,8 @@ type mcpServiceState struct {
 	dropHubTools  func(string)
 	retrying      map[string]bool
 	retryDelays   []time.Duration
-	// identityRetrying marks the identities being read again, by the connection they started on.
-	identityRetrying map[*mcpIdentity]<-chan struct{}
+	// identityRetrying marks the identity reads being retried.
+	identityRetrying map[identityRetryKey]bool
 	emitters         map[string]map[*mcpServiceEmitter]struct{}
 	version          uint64
 	// disconnected is closed when the connection changes (invalidate): pending retries stop at once.

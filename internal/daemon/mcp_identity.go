@@ -51,8 +51,9 @@ var errMCPIdentityRejected = errors.New("mcp session identity rejected")
 // mcpIdentity 是一个会话当前有效的身份凭据。只存密钥的哈希，原文只在 issue 时交给调用方一次。
 type mcpIdentity struct {
 	liveConns          atomic.Int32
-	identityFailures   atomic.Int32 // failed identity reads, for the log
-	toolsListedAt      atomic.Int64 // Unix nanoseconds at the first tools/list response flush.
+	identityFailures   atomic.Int32  // failed identity reads, for the log
+	registrations      atomic.Uint64 // times relay has registered the session
+	toolsListedAt      atomic.Int64  // Unix nanoseconds at the first tools/list response flush.
 	toolsListReady     chan struct{}
 	firstPromptAt      atomic.Int64 // Unix milliseconds at the first UserPromptSubmit.
 	firstPromptSettled atomic.Bool

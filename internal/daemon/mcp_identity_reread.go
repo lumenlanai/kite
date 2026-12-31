@@ -19,12 +19,49 @@ func (r *mcpIdentityRegistry) registered(sessionID string) {
 	}
 }
 
+// identityRetryKey 区分重试链：换了连接或登记过一次之后，旧链不挡新链。
+type identityRetryKey struct {
+	ident      *mcpIdentity
+	gen, epoch uint64
+}
+
+func (ident *mcpIdentity) registrationEpoch() uint64 {
+	if ident == nil {
+		return 0
+	}
+	return ident.registrations.Load()
+}
+
+// identityReadKey 带上登记次数：登记后的读取不并进登记前还没结束的那一次。
+func (s *mcpServer) identityReadKey(sessionID string, gen uint64) catalogReadKey {
+	return catalogReadKey{sessionID: sessionID, kind: "identity", gen: gen, entryGen: s.identities.lookup(sessionID).registrationEpoch()}
+}
+
+// storeRelayIdentity 记下一次回答。读取发出后会话又登记过（current=false）的，回答作废。
+func (s *mcpServer) storeRelayIdentity(sessionID string, epoch uint64, facts relayIdentity) (prev relayIdentity, had, current bool) {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if s.identities.lookup(sessionID).registrationEpoch() != epoch {
+		return relayIdentity{}, false, false
+	}
+	prev, had = s.relayIdentities[sessionID]
+	if s.relayIdentities == nil {
+		s.relayIdentities = make(map[string]relayIdentity)
+	}
+	if s.catalogGeneration() == facts.gen {
+		s.relayIdentities[sessionID] = facts
+	}
+	return prev, had, true
+}
+
 // rereadRegistered 让登记前的回答失效并重读；读到的工具面变了会发 list_changed。
 func (s *mcpServer) rereadRegistered(sessionID string) {
-	if s.identities.lookup(sessionID) == nil {
+	ident := s.identities.lookup(sessionID)
+	if ident == nil {
 		return
 	}
 	s.catalogMu.Lock()
+	ident.registrations.Add(1)
 	if facts, ok := s.relayIdentities[sessionID]; ok {
 		facts.at = time.Time{}
 		s.relayIdentities[sessionID] = facts
@@ -34,7 +71,7 @@ func (s *mcpServer) rereadRegistered(sessionID string) {
 }
 
 // identityReadFailed 记一条读取失败（只记返回码与第几次，不记内容）并安排重读。
-func (s *mcpServer) identityReadFailed(sessionID string, gen uint64, r wire.ActionToolResponse, err error) {
+func (s *mcpServer) identityReadFailed(sessionID string, gen, epoch uint64, r wire.ActionToolResponse, err error) {
 	ident := s.identities.lookup(sessionID)
 	if ident == nil {
 		return
@@ -42,31 +79,40 @@ func (s *mcpServer) identityReadFailed(sessionID string, gen uint64, r wire.Acti
 	s.log.Info("MCP session identity read failed", zap.String("session", sessionID),
 		zap.String("status", r.Status), zap.String("errorCode", r.ErrorCode), zap.NamedError("transport", err),
 		zap.Int32("attempt", ident.identityFailures.Add(1)))
-	s.retryRelayIdentity(ident, gen)
+	s.retryRelayIdentity(identityRetryKey{ident: ident, gen: gen, epoch: epoch})
 }
 
-// retryRelayIdentity 按退避档位重读身份。同一份凭据在一条连接上只有一路；读到回答、凭据作废、
-// relay 连接换代或档位用完即停。
-func (s *mcpServer) retryRelayIdentity(ident *mcpIdentity, gen uint64) {
-	sessionID := ident.sessionID
+// retryRelayIdentity 按退避档位重读身份。同一个键只有一路；读到回答、凭据作废、连接换代、
+// 会话重新登记或档位用完即停。过期的失败不起重试。
+func (s *mcpServer) retryRelayIdentity(key identityRetryKey) {
+	ident, sessionID := key.ident, key.ident.sessionID
+	// catalogGeneration 取链路锁，断线路径持着它来取 state.mu：必须在锁外问。
+	stale := func() bool {
+		return s.catalogGeneration() != key.gen || ident.registrationEpoch() != key.epoch
+	}
+	if stale() {
+		return
+	}
 	state := s.mcpServices
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	disconnected, delays := state.retryPlanLocked()
-	if state.identityRetrying[ident] == disconnected {
+	if state.identityRetrying[key] {
 		return
 	}
 	if state.identityRetrying == nil {
-		state.identityRetrying = make(map[*mcpIdentity]<-chan struct{})
+		state.identityRetrying = make(map[identityRetryKey]bool)
 	}
-	state.identityRetrying[ident] = disconnected
+	state.identityRetrying[key] = true
+	disconnected, delays := state.retryPlanLocked()
 	failedAt := time.Now()
+	answered := func() bool {
+		facts, ok := s.cachedRelayIdentity(sessionID)
+		return ok && facts.at.After(failedAt)
+	}
 	go func() {
 		defer func() {
 			state.mu.Lock()
-			if state.identityRetrying[ident] == disconnected {
-				delete(state.identityRetrying, ident)
-			}
+			delete(state.identityRetrying, key)
 			state.mu.Unlock()
 		}()
 		for _, delay := range delays {
@@ -77,18 +123,19 @@ func (s *mcpServer) retryRelayIdentity(ident *mcpIdentity, gen uint64) {
 				return
 			case <-timer.C:
 			}
-			if s.identities.lookup(sessionID) != ident || s.catalogGeneration() != gen {
+			if s.identities.lookup(sessionID) != ident || stale() || answered() {
 				return
 			}
-			if facts, ok := s.cachedRelayIdentity(sessionID); ok && facts.at.After(failedAt) {
-				return
-			}
+			readKey := s.identityReadKey(sessionID, key.gen)
 			s.catalogMu.Lock()
-			done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "identity", gen: gen}, sessionID, func(ctx context.Context) {
-				s.fetchRelayIdentity(ctx, sessionID, gen)
+			done := s.startReadLocked(readKey, sessionID, func(ctx context.Context) {
+				s.fetchRelayIdentity(ctx, sessionID, key.gen)
 			})
 			s.catalogMu.Unlock()
 			<-done
+			if answered() {
+				return
+			}
 		}
 	}()
 }
