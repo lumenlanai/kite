@@ -60,10 +60,28 @@ func Config(t *testing.T, opts Options) (*relay.Config, []ext.RelayPlugin, error
 		dsn = relaytest.MySQLDSN(t)
 	}
 	t.Setenv("KITE_RELAY_DB_DSN", dsn)
+	// A second relay in the same test, or a child process, inherits the directory.
+	if os.Getenv(objectDirEnv) == "" {
+		t.Setenv(objectDirEnv, objectDir(t))
+	}
 	for key, value := range opts.Env {
 		t.Setenv(key, value)
 	}
 	return relay.Configure(opts.Edition, opts.Plugins)
+}
+
+const objectDirEnv = "KITE_RELAY_OBJECT_LOCAL_DIR"
+
+// objectDir prefers memory-backed storage: the relay's startup probe fsyncs under a
+// fixed deadline, which a busy CI disk can miss.
+func objectDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "kite-relay-objects-")
+	if err != nil {
+		return t.TempDir()
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func New(t *testing.T, opts Options) *Relay {
