@@ -9,8 +9,6 @@ import { rewriteLegacyPath } from '../router/legacyRedirects'
 import { HOST_QUERY } from '../router/hostQuery'
 import { shellsHook } from '@lumenlanai/kite-web/hooks'
 import { isSettingsTab } from '../stores/settingsUi'
-import { useAppsStore } from '../stores/apps'
-import { pageNeedsUpdate } from '../apps/appPages'
 import { pluginSettingsTab } from '@lumenlanai/kite-web/surface'
 
 type CoreNotifyTargetKind =
@@ -80,6 +78,11 @@ async function insightsPage(tab: unknown): Promise<string> {
   const page = own(SETTINGS_INTENT_APP_PAGES, tab)
   if (!page) return ''
   try {
+    // 只在真遇到这两条旧深链时才取应用列表与页面版本表，预览页等轻入口不因它们多拉模块。
+    const [{ useAppsStore }, { pageNeedsUpdate }] = await Promise.all([
+      import('../stores/apps'),
+      import('../apps/appPages'),
+    ])
     const apps = useAppsStore()
     // 上次没读成（例如登录前）也再读一次，不拿那张空表下结论。
     if (!apps.known) await apps.load(apps.loaded)
