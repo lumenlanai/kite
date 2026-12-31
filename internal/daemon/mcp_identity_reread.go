@@ -63,7 +63,7 @@ func (s *mcpServer) retryRelayIdentity(sessionID string, gen uint64) {
 	failedAt := time.Now()
 	go func() {
 		for _, delay := range delays {
-			time.Sleep(delay)
+			time.Sleep(delay) // poll-ok: relay 确认登记（rereadRegistered）是主信号，这里只兜读取失败
 			if s.identities.lookup(sessionID) != ident || s.catalogGeneration() != gen {
 				break
 			}
