@@ -430,6 +430,7 @@ func TestPermissionBoxRiskMarks(t *testing.T) {
 // 服务端重启后手上没有菜单帧：电脑端重连、认过能力后补发停在菜单上的当前帧，带不带可点项按这一刻算。
 func TestPermissionMenuResentAfterReconnect(t *testing.T) {
 	frames := make(chan wire.TermMenu, 256)
+	var r *permRig // 连上之前就建好
 	var connections atomic.Int32
 	drop := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -456,7 +457,9 @@ func TestPermissionMenuResentAfterReconnect(t *testing.T) {
 				return
 			}
 			var menu wire.TermMenu
-			if frame.Type == wire.TypeTermMenu && frame.Decode(&menu) == nil {
+			if frame.Type == wire.TypeTermMenuResult {
+				r.results <- frame
+			} else if frame.Type == wire.TypeTermMenu && frame.Decode(&menu) == nil {
 				frames <- menu
 			}
 		}
@@ -465,7 +468,7 @@ func TestPermissionMenuResentAfterReconnect(t *testing.T) {
 	link := NewRelayLinkWithProbe(t.Context(), &Config{MachineID: "m-resend", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"),
 		Workspace: t.TempDir(), Heartbeat: time.Second}, zap.NewNop(),
 		func(context.Context, []string, agentDiscoveryFunc) []wire.AgentInfo { return nil })
-	r := newPermRigOn(t, link.sup)
+	r = newPermRigOn(t, link.sup)
 	var done chan error
 	connect := func() {
 		done = make(chan error, 1)
