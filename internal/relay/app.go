@@ -5858,20 +5858,6 @@ func gitExecTarget(op, branch string) string {
 	return textx.TruncForAudit(op)
 }
 
-// gitExecResult 把 daemon 响应折算成审计 Result 稳定串（ok / refused / error / unknown）。
-func gitExecResult(ev wire.GitExecResponse) string {
-	switch {
-	case ev.Ok:
-		return "ok"
-	case ev.Refused != "":
-		return "refused"
-	case ev.Error != "":
-		return "error"
-	default:
-		return "unknown"
-	}
-}
-
 // refuseGitExec 把一条 relay 侧拒绝的 git.exec 直接回投发起 web 连接（refused 已知，无需等 web 超时），
 // 让 web 快速回退注入路。origin 为 nil（内部 handleWebCommand / 测试路径）时静默跳过（web 侧超时兜底）。
 func (a *App) refuseGitExec(origin *wsConn, cmd wire.GitExecRequest, refused string) {
