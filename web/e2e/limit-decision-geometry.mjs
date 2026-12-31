@@ -2,6 +2,8 @@
 // ① 其它卡（牌堆顶的卡、后面的卡、整个弹框）的位置与高度前后不变；
 // ② 两张新卡本身没有横向溢出、文字行没有末行孤字；
 // ③ 换档卡点了模式后卡离开，受理浮层不在文档流里，弹框与牌堆其余盒子不变。
+// ④ 受限登录：新电脑接入卡、去连接卡、忘记操作密码、添加电脑里换成「重新登录后办理」，点了没跳成时浮层出现，
+//    卡与弹框的位置和大小前后不变，按钮不溢出。
 // 1440 / 390 两种宽度 × 浅 / 深 × 中 / 英。在 dev mock 页上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、CHROME_BIN、GATE_OUT。
 // 有断言失败时退出码为 1；测量结果写进 GATE_OUT/assertions.json，截图同目录。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -33,6 +35,85 @@ const modeCard = (now) => ({
     reason: 'permission_mode', currentMode: 'bypassPermissions', modes: [{ mode: 'auto', label: 'auto' }, { mode: 'acceptEdits', label: 'acceptEdits' }], recommended: 'auto', resumable: true,
   },
 })
+
+const enrollCard = (now) => ({
+  id: 'en_gate', kind: 'access', status: 'pending', question: '', webEntry: false, asker: { kind: 'agent', name: '' }, createdAt: now, expiresAt: new Date(Date.now() + 540_000).toISOString(), machineId: '',
+  access: {
+    sub: 'enroll', sourceId: 'gate', cardStatus: 'pending', origin: { id: 's1', name: 'Studio setup', kind: 'session' }, target: { id: '', name: 'studio-mini', kind: 'machine' },
+    enroll: { hostname: 'studio-mini', os: 'darwin', platform: 'arm64', networkAddr: '203.0.113.24', expiresAt: new Date(Date.now() + 540_000).toISOString() },
+  },
+})
+const connectCard = (now) => ({
+  id: 'mx_gate', kind: 'ops_call', status: 'pending', question: '', webEntry: false, asker: { kind: 'agent', name: 'Codex' }, createdAt: now, expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  opsCall: { callId: 'mx_gate', serviceId: '', serviceName: 'Cloud A', tool: 'connect', toolLabel: '', risk: 'write', status: 'awaiting_confirmation', kind: 'connect', catalogId: 'cloud_a', who: { kind: 'agent', name: 'Codex' }, createdAt: now, expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
+})
+
+// 受限登录：开发页的示例登录没有这种票，直接把登录状态置成受限，并让退出失败（停在原页，看浮层）。
+const restrict = (page) => page.evaluate(() => {
+  const pinia = [...document.querySelectorAll('*')].map((e) => e.__vue_app__).find(Boolean).config.globalProperties.$pinia
+  window.__gatePinia = pinia
+  pinia._s.get('auth').webEntry = true
+  pinia._s.get('auth').relogin = async () => { throw new Error('offline') }
+})
+const RELOGIN = { zh: '重新登录后办理', en: 'Sign in again to continue' }
+const FAILED = { zh: '没能重新登录', en: 'start sign-in' }
+
+/** 在 root 里点「重新登录后办理」：浮层出现前后 root 与按钮的盒子不变，按钮不溢出，之后仍可点。 */
+async function checkRelogin(page, root, lang, label, name) {
+  const button = page.locator(`${root} [data-testid="relogin"]`)
+  await button.waitFor({ timeout: 10000 })
+  await page.waitForTimeout(700)
+  const boxes = () => page.evaluate((sel) => [sel, `${sel} [data-testid="relogin"]`].map((s) => {
+    const e = document.querySelector(s)
+    const b = e.getBoundingClientRect()
+    return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), over: e.scrollWidth - e.clientWidth }
+  }), root)
+  const before = await boxes()
+  check((await button.count()) === 1 && (await button.innerText()).trim() === RELOGIN[lang], `${label} ${name}: 按钮文字或个数不对`)
+  await page.screenshot({ path: path.join(out, `${label}-relogin-${name}.png`) })
+  await button.click()
+  const toast = page.getByTestId('toast').filter({ hasText: FAILED[lang] }).first()
+  await toast.waitFor({ timeout: 5000 }).catch(() => check(false, `${label} ${name}: 没跳成时没有浮层`))
+  await page.waitForTimeout(400)
+  const after = await boxes()
+  check(JSON.stringify(before) === JSON.stringify(after), `${label} ${name}: 浮层出现前后位置或大小变了 ${JSON.stringify([before, after])}`)
+  check(after.every((b) => b.over <= 1), `${label} ${name}: 横向溢出 ${JSON.stringify(after)}`)
+  check(await button.isEnabled(), `${label} ${name}: 没跳成后按钮不能再点`)
+  await page.screenshot({ path: path.join(out, `${label}-relogin-${name}-toast.png`) })
+  return { before, after }
+}
+
+async function checkRestricted(page, lang, label) {
+  await openDeck(page)
+  await page.waitForTimeout(1800)
+  await page.evaluate((cards) => cards.forEach((c) => window.__KITE_MOCK_PUSH_DECISION__(c)), [enrollCard(new Date().toISOString()), connectCard(new Date().toISOString())])
+  await restrict(page)
+  await page.waitForTimeout(800)
+  check(!(await page.getByTestId('notify-bell').count()), `${label}: 受限登录里还有通知铃铛`)
+  const boxes = {}
+  const TOP = '[data-testid="waiting-deck-top"]'
+  for (const [name, sel] of [['enroll', '[data-testid="enroll-host"]'], ['connect', '[data-variant="connect"]']]) {
+    let shown = false
+    for (let i = 0; i < 20 && !(shown = (await page.locator(`${TOP} ${sel}`).count()) > 0); i++) {
+      const next = page.getByTestId('waiting-deck-next')
+      if (!(await next.isVisible()) || (await next.isDisabled())) break
+      await next.click()
+      await page.waitForTimeout(450)
+    }
+    check(shown, `${label}: 受限登录里没找到 ${name} 卡`)
+    if (shown) boxes[name] = await checkRelogin(page, TOP, lang, label, name)
+  }
+  check((await page.locator(`${TOP} [data-testid="ops-call-reject"]`).count()) === 1, `${label}: 去连接卡上「不用了」不见了`)
+  await page.goto(new URL('/devices?mock=1', origin).href)
+  await page.getByTestId('dev-add').waitFor({ timeout: 30000 })
+  await restrict(page)
+  await page.getByTestId('dev-add').click()
+  boxes.add = await checkRelogin(page, '[data-testid="install-dialog"]', lang, label, 'add-computer')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => { void window.__gatePinia._s.get('opPassword').runChallenge(true) })
+  boxes.forgot = await checkRelogin(page, '.opw-forgot', lang, label, 'forgot-password')
+  return boxes
+}
 
 // 牌堆里与「其它卡」有关的盒子：弹框、牌堆顶、后面几张。
 const measure = (page) => page.evaluate(() => {
@@ -146,7 +227,8 @@ try {
       check(same(picked.after.backs, picked.before.backs.slice(0, picked.after.backs.length)), `${label}: 答换档卡后后面的卡位置或大小变了 ${JSON.stringify([picked.before.backs, picked.after.backs])}`)
       check(/Fix deploy/.test(picked.toast.text) && ['fixed', 'absolute'].includes(picked.toast.position), `${label}: 受理浮层不对 ${JSON.stringify(picked.toast)}`)
       check(!(await page.locator('[data-kind="secret_mode"][data-testid="decision-card"]').count()), `${label}: 换档卡点了模式后还在牌堆里`)
-      results.push({ label, before, after, cards, picked })
+      const restricted = await checkRestricted(page, lang.name, label)
+      results.push({ label, before, after, cards, picked, restricted })
     } finally {
       await ctx.close()
     }

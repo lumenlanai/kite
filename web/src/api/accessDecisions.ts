@@ -23,7 +23,13 @@ export type AccessAnswer = 'once' | 'always' | 'reject'
  * network = 网络不通；failed = 其它失败（卡留着，可以再点）；
  * refused = 只出现在接入卡：这次没批成，原因（码）已经报给 relay、记在卡上，卡留着可以重试。
  */
-export type AccessActResult = 'ok' | 'gone' | 'cancelled' | 'network' | 'failed' | 'refused'
+export type AccessActResult = 'ok' | 'gone' | 'cancelled' | 'network' | 'failed' | 'refused' | 'web_entry_restricted'
+
+/** 没办成的回执归成哪一类：已不在、受限登录里办不了（要重新登录）、其它。 */
+async function failureOf(resp: Response): Promise<AccessActResult> {
+  if (resp.status === 404 || resp.status === 409) return 'gone'
+  return rec(await resp.json().catch(() => ({}))).error === 'web_entry_restricted' ? 'web_entry_restricted' : 'failed'
+}
 
 async function authHeaders(): Promise<Record<string, string>> {
   const token = await accessToken()
@@ -84,14 +90,14 @@ async function answerEnroll(sourceId: string, how: AccessAnswer): Promise<Access
   try {
     if (how === 'reject') {
       const rj = await postJSON(enrollPath(sourceId, 'reject'))
-      if (!rj.ok) return rj.status === 404 || rj.status === 409 ? 'gone' : 'failed'
+      if (!rj.ok) return failureOf(rj)
       const code = rec(await rj.json().catch(() => ({}))).userCode
       // 账号那一步失败不影响卡上的「已拒绝」：电脑端的机器码过期时同样接入失败。
       if (typeof code === 'string' && code) await postJSON(accountDevice('deny'), { userCode: code }).catch(() => undefined)
       return 'ok'
     }
     const ap = await postJSON(enrollPath(sourceId, 'approve'))
-    if (!ap.ok) return ap.status === 404 || ap.status === 409 ? 'gone' : 'failed'
+    if (!ap.ok) return failureOf(ap)
     const reply = (await ap.json().catch(() => ({}))) as EnrollApproveReply
     if (!reply.userCode) return 'failed'
     const fail = async (code: DecisionAccessEnrollCode): Promise<AccessActResult> => ((await reportEnrollOutcome(sourceId, { result: 'failed', code })) ? 'refused' : 'network')
@@ -160,9 +166,7 @@ export async function answerAccess(acc: Pick<DecisionAccess, 'sub' | 'sourceId' 
     if (isOpPwCancelled(e)) return 'cancelled'
     return 'network'
   }
-  if (resp.ok) return 'ok'
-  if (resp.status === 404 || resp.status === 409) return 'gone'
-  return 'failed'
+  return resp.ok ? 'ok' : failureOf(resp)
 }
 
 /** 按卡号取一张授权卡的权威现态。null = 不存在（已被清理、不是本人的、或编号不对）；网络失败抛出。 */

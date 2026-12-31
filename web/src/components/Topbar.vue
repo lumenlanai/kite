@@ -37,6 +37,8 @@ const decisions = useDecisionsStore()
 const route = useRoute()
 const settingsUi = useSettingsUiStore()
 const webCaps = useWebCapsStore()
+// 受限登录里不给通知中心。
+const notifyShown = computed(() => webCaps.notificationCenter !== false && !auth.webEntry)
 const { online, running, vendorFilter, vendorOptions } = storeToRefs(fleet)
 const { connected, stale, reconnecting } = storeToRefs(conn)
 const { user } = storeToRefs(auth)
@@ -379,7 +381,7 @@ function toggleMore() {
 
       <!-- 通知中心铃铛：单色 SVG，未读角标（红点=安全/账单失败，否则中性点；零未读不渲）。 -->
       <button
-        v-if="webCaps.notificationCenter !== false"
+        v-if="notifyShown"
         type="button"
         class="pill icon-pill bell-pill"
         :title="t('notify.title')"
@@ -456,7 +458,7 @@ function toggleMore() {
     </div>
     <ContactDialog v-if="contactOpen" @close="contactOpen = false" />
     <component :is="TrafficPanelSlot" v-if="TrafficPanelSlot" />
-    <NotificationCenter v-if="webCaps.notificationCenter !== false" />
+    <NotificationCenter v-if="notifyShown" />
   </div>
 </template>
 

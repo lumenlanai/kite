@@ -6,14 +6,17 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { useDecisionsStore } from '../../stores/decisions'
+import { useAuthStore } from '../../stores/auth'
 import { agoText } from '../../util/agoText'
 import { quotaSubText } from '../../util/limitDecision'
 import { vFullText } from '../../directives/fullText'
 import { t } from '../../i18n'
+import ReloginButton from '../ReloginButton.vue'
 import type { DecisionView } from '../../wire/events'
 
 const props = defineProps<{ decision: DecisionView }>()
 const decisions = useDecisionsStore()
+const auth = useAuthStore()
 const router = useRouter()
 const gate = useUsageGate()
 
@@ -48,8 +51,11 @@ function dismiss() {
     <p class="mqc-line" data-testid="mqc-count">{{ count }}</p>
     <div class="mqc-foot">
       <button type="button" class="dc-opt dc-yes" data-testid="mqc-manage" @click="manage">{{ t('mq.manage') }}</button>
+      <ReloginButton v-if="auth.cardNeedsRelogin(d)" class="dc-opt" :card="d.id" />
+      <template v-else>
       <button v-if="canUpgrade" type="button" class="dc-opt" data-testid="mqc-upgrade" @click="upgrade">{{ t('mq.upgrade') }}</button>
       <button type="button" class="dc-opt" :disabled="busy" data-testid="mqc-dismiss" @click="dismiss">{{ t('mq.dismiss') }}</button>
+      </template>
     </div>
   </article>
 </template>

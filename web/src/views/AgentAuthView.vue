@@ -5,8 +5,12 @@ import { t } from '../i18n'
 import { agentText } from '../util/agentAuthText'
 import { config } from '../api/config'
 import { AgentAuthError, agentAPI, grantableScopes, normalizePairingCode, type AgentRequest } from '../api/agentAuth'
+import ReloginButton from '../components/ReloginButton.vue'
+import { toastError } from '../composables/useToast'
+import { useAuthStore } from '../stores/auth'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 const route = useRoute()
+const auth = useAuthStore()
 const code = ref(normalizePairingCode(String(route.query.code || '')))
 const state = ref('input'), busy = ref(false), framed = ref(false)
 const request = ref<AgentRequest | null>(null)
@@ -17,7 +21,7 @@ const time = computed(() => `${Math.floor(remaining.value / 60)}:${String(remain
 const minutes = computed(() => Math.max(0, Math.floor((now.value - Date.parse(request.value?.createdAt || '')) / 60000)))
 const timer = setInterval(() => { now.value = Date.now(); if (state.value === 'pending' && remaining.value === 0) state.value = 'expired' }, 1000)
 onUnmounted(() => clearInterval(timer))
-function fail(e: unknown) { state.value = e instanceof AgentAuthError ? e.state : 'error' }
+function fail(e: unknown) { if (e instanceof AgentAuthError && e.state === 'restricted') { toastError(t('error.webEntryRestricted')); return }; state.value = e instanceof AgentAuthError ? e.state : 'error' }
 async function lookup() {
   if (busy.value || framed.value) return
   if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code.value)) { state.value = 'input'; return }
@@ -50,7 +54,7 @@ onMounted(() => {
       <AgentGrantFields v-model:scopes="scopes" v-model:machines="machines" v-model:days="days" v-model:limited="limited" :requested="request.scopes" />
       <p class="warning">{{ t('agentAuth.warning') }}</p>
       <p v-if="!scopes.length">{{ t('agentAuth.minimum') }}</p><p v-if="limited && !machines.length">{{ t('agentAuth.selectMachine') }}</p>
-      <div class="decisions"><button :disabled="busy" @click="decide('deny')">{{ t('agentAuth.deny') }}</button><button class="primary" :disabled="busy || !scopes.length || (limited && !machines.length)" @click="decide('allow')">{{ busy ? t('agentAuth.loading') : t('agentAuth.allow') }}</button></div>
+      <div class="decisions"><button :disabled="busy" @click="decide('deny')">{{ t('agentAuth.deny') }}</button><ReloginButton v-if="auth.webEntry" class="primary" /><button v-else class="primary" :disabled="busy || !scopes.length || (limited && !machines.length)" @click="decide('allow')">{{ busy ? t('agentAuth.loading') : t('agentAuth.allow') }}</button></div>
       <p>{{ t('agentAuth.delivery') }}</p><RouterLink to="/settings/agents">{{ t('agentAuth.revokeHint') }}</RouterLink>
     </template>
     <template v-else-if="state === 'input' && !framed"><h1>{{ t('agentAuth.input') }}</h1><p>{{ t('agentAuth.inputBody') }}</p><form @submit.prevent="lookup"><input :value="code" :aria-label="t('agentAuth.input')" autocomplete="off" @input="code = normalizePairingCode(($event.target as HTMLInputElement).value)"><button>{{ t('agentAuth.continue') }}</button></form></template>

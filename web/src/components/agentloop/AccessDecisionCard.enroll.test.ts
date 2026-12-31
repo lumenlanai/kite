@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { config } from '../../api/config'
+import { dismissToast, useToasts } from '../../composables/useToast'
+import { useDecisionsStore } from '../../stores/decisions'
+import { installTestSession } from '../../test/auth.fixture'
 import { locale } from '../../i18n'
 import type { DecisionView } from '../../wire/events'
 import AccessDecisionCard from './AccessDecisionCard.vue'
@@ -20,7 +25,7 @@ const fact = (w: VueWrapper, id: string) => w.get(`[data-testid="${id}"]`).text(
 const INTERNAL = /enroll\.|machine_quota_exceeded|sourceId|undefined|NaN|\[object|en_\w+/
 
 beforeEach(() => { vi.useFakeTimers(); setActivePinia(createPinia()) })
-afterEach(() => { vi.useRealTimers(); locale.value = 'zh' })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); for (const x of [...useToasts().items.value]) dismissToast(x.id); locale.value = 'zh' })
 
 it('待同意、没批成可重试、已接入、已过期四种状态，中英文都说人话', async () => {
   const views: [string, DecisionView][] = [
@@ -58,4 +63,44 @@ it('待同意、没批成可重试、已接入、已过期四种状态，中英�
   expect(en.expired!.w.get('[data-testid="access-outcome"]').text()).toBe('This request expired. The computer was not connected')
   for (const k of Object.keys(en)) expect(en[k]!.t).not.toMatch(INTERNAL)
   expect(en.retry!.t).not.toMatch(/请求接入|同意接入|拒绝|重试/)
+})
+
+const toasts = () => useToasts().items.value.map((x) => x.message)
+const footer = (w: VueWrapper) => w.findAll('.ac-foot button').map((b) => b.text())
+
+it('受限登录里换成「重新登录后办理」：先退出再登录、回到这张卡；没跳成可以再点；换到普通票按钮恢复', async () => {
+  let offline = true
+  const session = installTestSession(true, {
+    login: async (returnTo) => { session.calls.push(`login ${returnTo}`); if (offline) throw new Error('offline') },
+  })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/fleet', component: { render: () => null } }] })
+  await router.push('/fleet?tab=a')
+  const w = mount(AccessDecisionCard, { props: { decision: card('pending', { webEntry: false }) }, global: { plugins: [router] } })
+  expect(footer(w)).toEqual(['重新登录后办理'])
+  const back = ['logout', 'login /fleet?tab=a&dialog=waiting&dialogFocus=decision%3Aen_pending']
+  await w.get('[data-testid="relogin"]').trigger('click')
+  await flushPromises()
+  expect([session.calls, toasts()]).toEqual([back, ['没能重新登录，请再试一次']])
+  offline = false
+  await w.get('[data-testid="relogin"]').trigger('click')
+  await flushPromises()
+  expect(session.calls).toEqual([...back, ...back])
+
+  session.renew(false)
+  await nextTick()
+  expect(footer(w)).toEqual(['拒绝', '同意接入'])
+})
+
+it('没换掉的按钮被服务端以受限登录拒绝：浮层说人话，卡留着，不退出', async () => {
+  config.mock = false
+  const { calls } = installTestSession(false)
+  const fetched = vi.fn(async () => new Response('{"error":"web_entry_restricted","code":"web_entry_restricted"}', { status: 403 }))
+  vi.stubGlobal('fetch', fetched)
+  const decisions = useDecisionsStore()
+  decisions.items = [card('pending', { webEntry: false })]
+  const w = mount(AccessDecisionCard, { props: { decision: decisions.items[0]! } })
+  await w.get('.ac-yes').trigger('click')
+  await flushPromises()
+  expect(fetched).toHaveBeenCalledTimes(1)
+  expect([toasts(), calls, decisions.count]).toEqual([['请重新登录后办理'], [], 1])
 })

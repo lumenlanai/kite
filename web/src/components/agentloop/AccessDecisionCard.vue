@@ -29,11 +29,14 @@ import { useFleetStore } from '../../stores/fleet'
 import { ADMIN_TERMINAL_STATES, adminStatePill } from '../../api/adminRuns'
 import AccessRevealedText from './AccessRevealedText.vue'
 import AccessTextViewer from './AccessTextViewer.vue'
+import ReloginButton from '../ReloginButton.vue'
+import { useAuthStore } from '../../stores/auth'
 
 // 授权终端弹框带着终端模拟器，点了「确认并执行」才加载。
 const AdminTerminalDialog = defineAsyncComponent(() => import('../AdminTerminalDialog.vue'))
 const props = defineProps<{ decision: DecisionView }>()
 const decisions = useDecisionsStore()
+const auth = useAuthStore()
 
 /** 换到这张卡之后至少等这么久按钮才可点（设计 6.4.4）。 */
 const COOLDOWN_MS = 600
@@ -489,7 +492,10 @@ onBeforeUnmount(() => {
     <p v-if="enrollCode" class="ac-note" data-tone="warn" role="status" data-testid="enroll-code">{{ tail(enrollCode)[0] }}<span class="dc-nw">{{ tail(enrollCode)[1] }}</span></p>
     <p v-if="outcome" class="ac-note" :data-tone="outcome.tone" role="status" data-testid="access-outcome">{{ tail(outcome.text)[0] }}<span class="dc-nw">{{ tail(outcome.text)[1] }}</span></p>
 
-    <div v-if="live && isEnroll" class="ac-foot" role="group">
+    <div v-if="live && auth.cardNeedsRelogin(d)" class="ac-foot ac-foot-end">
+      <ReloginButton class="ac-btn ac-yes" :card="d.id" />
+    </div>
+    <div v-else-if="live && isEnroll" class="ac-foot" role="group">
       <button type="button" class="ac-btn ac-reject" :disabled="!canReject" :data-source="acc.sourceId" data-testid="access-reject" @click="act('reject', $event)">
         {{ acting === 'reject' ? w('working') : w('reject') }}
       </button>
