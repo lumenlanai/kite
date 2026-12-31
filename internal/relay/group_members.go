@@ -230,7 +230,7 @@ func (p groupHumanPort) AddHuman(ctx context.Context, owner, id string, who ext.
 		return "", err
 	}
 	a.groupStateChanged(ctx, state)
-	a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: owner, Detail: "group external member via " + principal.Via, Result: "group_member_joined"})
+	a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: owner, Detail: "group external member via " + principal.Via, Result: "joined"})
 	return memberID, nil
 }
 

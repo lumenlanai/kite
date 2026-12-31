@@ -5656,7 +5656,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if !a.machineOwnerExempt(actor, sess.MachineID) {
 			a.audit.Log(AuditEntry{
 				Kind: AuditGitExec, MachineID: sess.MachineID, SessionID: cmd.SessionID, Actor: actor,
-				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied: grantee write",
+				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied", Detail: "rule=grantee_write",
 			})
 			a.refuseGitExec(origin, cmd, wire.GitExecRefusedScope)
 			return
@@ -5665,7 +5665,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if !wire.IsAllowedGitOp(cmd.Op) {
 			a.audit.Log(AuditEntry{
 				Kind: AuditGitExec, MachineID: sess.MachineID, SessionID: cmd.SessionID, Actor: actor,
-				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied: whitelist",
+				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied", Detail: "rule=whitelist",
 			})
 			a.refuseGitExec(origin, cmd, wire.GitExecRefusedWhitelist)
 			return

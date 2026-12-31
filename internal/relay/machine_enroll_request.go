@@ -855,10 +855,14 @@ func (a *App) postEnrollRequestOutcome(c *gin.Context) {
 		return
 	}
 	result := "approved"
+	detail := "host=" + textx.SanitizeForNotify(rec.Hostname, 120)
 	if req.Result == enrollOutcomeFailed {
-		result = "failed:" + req.Code
+		result = "failed"
+		if req.Code != "" {
+			detail += " code=" + req.Code
+		}
 	}
-	a.logAudit(c, AuditEntry{Kind: AuditMachineEnrollRequest, Actor: actor, SessionID: rec.SessionID, Target: rec.ID, Result: result, Detail: "host=" + textx.SanitizeForNotify(rec.Hostname, 120)})
+	a.logAudit(c, AuditEntry{Kind: AuditMachineEnrollRequest, Actor: actor, SessionID: rec.SessionID, Target: rec.ID, Result: result, Detail: detail})
 	if !rec.terminal() {
 		a.pushEnrollDecision(rec.Owner, rec.ID)
 	}
