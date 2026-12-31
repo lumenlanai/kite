@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -115,7 +116,12 @@ func (a *App) ownerForCard(c *gin.Context, op ext.ConfirmOp) (ext.OwnerProof, bo
 				a.log.Warn("记录确认票失败，这次不执行", zap.Error(err))
 			}
 		}
-		a.auditConfirm(c, actor, op, ticket.KeyID, result, reason)
+		if err == nil {
+			// 这条只说明票用掉了；办完另有结局记录，合并视图据此只算一次。
+			a.auditConfirm(c, actor, op, ticket.KeyID, result, reason, confirmStepAccepted)
+		} else {
+			a.auditConfirm(c, actor, op, ticket.KeyID, result, reason)
+		}
 		return err
 	}}, true
 }
@@ -151,7 +157,7 @@ func (a *App) verifyConfirm(ctx context.Context, token, actor string, op ext.Con
 }
 
 // auditConfirm：c 为 nil 表示没有 HTTP 请求（长连接上的点选）。
-func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID, result, reason string) {
+func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID, result, reason string, notes ...string) {
 	detail := "action=" + op.Action + " via=app digest=" + hex.EncodeToString(op.Digest[:])
 	if keyID != "" {
 		detail += " key=" + keyID
@@ -159,12 +165,84 @@ func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID
 	if reason != "" {
 		detail += " reason=" + reason
 	}
-	entry := AuditEntry{Kind: AuditDecisionConfirm, Actor: actor, Target: op.Resource, Result: result, Detail: detail}
+	for _, note := range notes {
+		detail += " " + note
+	}
+	ctx := context.Background()
+	if c != nil {
+		ctx = context.WithoutCancel(c.Request.Context())
+	}
+	machineID, sessionID := a.confirmScope(ctx, actor, op)
+	entry := AuditEntry{Kind: AuditDecisionConfirm, Actor: actor, Target: op.Resource, Result: result, Detail: detail,
+		MachineID: machineID, SessionID: sessionID}
 	if c == nil {
 		a.audit.Log(entry)
 		return
 	}
 	a.logAudit(c, entry)
+}
+
+const confirmStepAccepted = "step=accepted"
+
+// foldConfirmAttempts：同一次确认（本人、对象、摘要、密钥相同）后面有结局记录时，去掉核销那条。
+// 没有结局的照常留着；更早的记录没有标记，原样返回。
+func foldConfirmAttempts(rows []AuditEntry) []AuditEntry {
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(x, y int) int { return rows[x].At.Compare(rows[y].At) })
+	open, folded := map[string][]int{}, map[int]bool{}
+	for _, i := range order {
+		row := rows[i]
+		if row.Kind != AuditDecisionConfirm {
+			continue
+		}
+		fields := map[string]string{}
+		for _, field := range strings.Fields(row.Detail) {
+			name, value, _ := strings.Cut(field, "=")
+			fields[name] = value
+		}
+		// 拿用过的票再点一次，不是前一次核销的结局。
+		if reason := fields["reason"]; fields["key"] == "" || reason == ext.ErrConfirmUsed.Error() || reason == wire.MenuReasonConfirmUnavailable {
+			continue
+		}
+		attempt := strings.Join([]string{row.Actor, row.Target, fields["digest"], fields["key"]}, "\x00")
+		if strings.HasSuffix(row.Detail, confirmStepAccepted) {
+			open[attempt] = append(open[attempt], i)
+		} else if waiting := open[attempt]; len(waiting) > 0 {
+			folded[waiting[len(waiting)-1]] = true
+			open[attempt] = waiting[:len(waiting)-1]
+		}
+	}
+	out := make([]AuditEntry, 0, len(rows)-len(folded))
+	for i, row := range rows {
+		if !folded[i] {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// confirmScope 回这次确认落在哪台电脑、哪个对话；账号级的事认不出就留空，不猜。
+func (a *App) confirmScope(ctx context.Context, actor string, op ext.ConfirmOp) (machineID, sessionID string) {
+	switch {
+	case op.Action == ext.ConfirmMenuAnswer:
+		sessionID, _, _ = strings.Cut(op.Resource, "/")
+	case op.Action == ext.ConfirmCardAnswer && a.decisions != nil:
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		// 按本人读卡：别人的卡号带不出它的归属。
+		if d, found, err := a.decisions.GetDecision(ctx, actor, op.Resource); err == nil && found {
+			machineID, sessionID = d.MachineID, d.SessionID
+		}
+	}
+	if machineID == "" && sessionID != "" {
+		if s, ok := a.sessions.Get(sessionID); ok {
+			machineID = s.MachineID
+		}
+	}
+	return machineID, sessionID
 }
 
 // menuAnswerDigest 是命令作答的内容摘要：各段前置 4 字节大端长度。

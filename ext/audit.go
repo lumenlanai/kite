@@ -60,11 +60,15 @@ type AuditQuery struct {
 	RestrictedMachines []string
 	AllowedSessions    []string
 	// Actor and MachineIDs form an OR visibility scope, ANDed with other filters.
-	Actor                string
-	MachineIDs           []string
-	Scoped               bool
-	AllowedActors        []string
-	AllowedTargets       []string
+	Actor          string
+	MachineIDs     []string
+	Scoped         bool
+	AllowedActors  []string
+	AllowedTargets []string
+	// OwnKinds are visible only to the person who did them: rows of these kinds need
+	// Actor == OwnActor and are never exposed through machine ownership.
+	OwnKinds             []AuditKind
+	OwnActor             string
 	ExactActor           string
 	Kinds                []AuditKind
 	Result               string

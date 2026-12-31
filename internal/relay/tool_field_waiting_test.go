@@ -312,6 +312,9 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 	}
 	ticket = allow()
 	expect("phone approves high with its ticket", phone, hookID, 0, "")
+	if rows := a.audit.Query(AuditQuery{Kind: AuditDecisionConfirm, Result: "ok"}); len(rows) != 1 || rows[0].SessionID != "s-q" || rows[0].MachineID != "m-q" {
+		t.Fatalf("menu confirm audit lost its conversation: %+v", rows)
+	}
 	expect("ticket for another option", phone, hookID, 5, "confirm_invalid")
 	expect("read-only phone with a ticket", readonly, hookID, 0, "user_confirmation_required")
 	expect("agent with a ticket", agent, hookID, 0, "user_confirmation_required")
