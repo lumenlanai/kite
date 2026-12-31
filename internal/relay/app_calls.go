@@ -787,10 +787,7 @@ func appToolDoneReply(result any) wire.AppCallReply {
 	if err != nil {
 		return appFailureReply(err)
 	}
-	reply, _ := json.Marshal(gin.H{
-		"content":           []gin.H{{"type": "text", "text": string(encoded)}},
-		"structuredContent": json.RawMessage(encoded),
-	})
+	reply, _ := json.Marshal(gin.H{"content": []gin.H{{"type": "text", "text": string(encoded)}}})
 	return wire.AppCallReply{Status: "done", Result: reply}
 }
 

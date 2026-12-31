@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,30 +23,62 @@ func testUnreadableAddonPreloadDirWarns(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read a mode 000 directory")
 	}
-	root := t.TempDir()
-	exe := filepath.Join(root, "bin", "kite-relay")
-	preload := filepath.Join(root, "bin", "addons", "preload")
-	if err := os.MkdirAll(preload, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(preload, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(preload, 0o755) })
-	_, readErr := os.ReadDir(preload)
-	if readErr == nil {
-		t.Fatal("expected unreadable preload directory")
-	}
-	got, warning := defaultAddonPreloadDirWithWarning(exe, t.TempDir())
-	if got != "" {
-		t.Fatalf("unreadable preload dir = %q, want empty", got)
-	}
-	if defaultAddonPreloadDir(exe, t.TempDir()) != "" {
-		t.Fatal("defaultAddonPreloadDir returned an unreadable directory")
-	}
-	if !strings.Contains(warning, preload) || !strings.Contains(warning, readErr.Error()) {
-		t.Fatalf("warning = %q, want full path %q and error %q", warning, preload, readErr)
-	}
+	t.Run("preload directory unreadable", func(t *testing.T) {
+		root := t.TempDir()
+		exe := filepath.Join(root, "bin", "kite-relay")
+		preload := filepath.Join(root, "bin", "addons", "preload")
+		if err := os.MkdirAll(preload, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(preload, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(preload, 0o755) })
+		_, readErr := os.ReadDir(preload)
+		if readErr == nil {
+			t.Fatal("expected unreadable preload directory")
+		}
+		got, warning := defaultAddonPreloadDirWithWarning(exe, t.TempDir())
+		if got != "" {
+			t.Fatalf("unreadable preload dir = %q, want empty", got)
+		}
+		if !strings.Contains(warning, preload) || !strings.Contains(warning, readErr.Error()) {
+			t.Fatalf("warning = %q, want full path %q and error %q", warning, preload, readErr)
+		}
+		checkAddonPreloadWarning(t, warning, preload)
+	})
+	t.Run("parent addons directory unreadable", func(t *testing.T) {
+		root := t.TempDir()
+		exe := filepath.Join(root, "bin", "kite-relay")
+		addons := filepath.Join(root, "bin", "addons")
+		preload := filepath.Join(addons, "preload")
+		if err := os.MkdirAll(preload, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(addons, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(addons, 0o755) })
+		_, statErr := os.Stat(preload)
+		if statErr == nil {
+			t.Fatal("expected os.Stat permission error under unreadable addons directory")
+		}
+		if !errors.Is(statErr, os.ErrPermission) {
+			t.Fatalf("stat error = %v, want permission error", statErr)
+		}
+		got, warning := defaultAddonPreloadDirWithWarning(exe, t.TempDir())
+		if got != "" {
+			t.Fatalf("unreadable addons parent dir = %q, want empty", got)
+		}
+		if !strings.Contains(warning, preload) || !strings.Contains(warning, statErr.Error()) {
+			t.Fatalf("warning = %q, want full path %q and error %q", warning, preload, statErr)
+		}
+		checkAddonPreloadWarning(t, warning, preload)
+	})
+}
+
+func checkAddonPreloadWarning(t *testing.T, warning, preload string) {
+	t.Helper()
 	core, logs := observer.New(zap.WarnLevel)
 	app := NewAppWithDeps(&Config{addonPreloadWarning: warning}, zap.New(core), AppDeps{})
 	if app == nil {
@@ -95,8 +128,8 @@ func testDefaultAddonDirKeepsLegacyAndFallsBackToUserState(t *testing.T) {
 	if err := os.MkdirAll(preload, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := defaultAddonPreloadDir(packagedExe, want); got != preload {
-		t.Fatalf("read-only preload dir = %q, want %q", got, preload)
+	if got, warning := defaultAddonPreloadDirWithWarning(packagedExe, want); got != preload || warning != "" {
+		t.Fatalf("read-only preload dir = %q, warning=%q, want %q and no warning", got, warning, preload)
 	}
 	layoutRoot := t.TempDir()
 	layoutExe := filepath.Join(layoutRoot, "bin", "kite-relay")

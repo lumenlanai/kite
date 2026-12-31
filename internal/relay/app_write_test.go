@@ -1083,14 +1083,8 @@ func appToolResultPayload(t *testing.T, reply wire.AppCallReply, out any) {
 	}
 	mcpCheck.NoError(t, json.Unmarshal(reply.Result, &envelope))
 	mcpCheck.True(t, len(envelope.Content) == 1 && envelope.Content[0].Type == "text", string(reply.Result))
-	mcpCheck.True(t, len(envelope.StructuredContent) > 0, string(reply.Result))
-	var textBody, structuredBody any
-	mcpCheck.NoError(t, json.Unmarshal([]byte(envelope.Content[0].Text), &textBody))
-	mcpCheck.NoError(t, json.Unmarshal(envelope.StructuredContent, &structuredBody))
-	mcpCheck.Equal(t, textBody, structuredBody)
-	raw, err := json.Marshal(structuredBody)
-	mcpCheck.NoError(t, err)
-	mcpCheck.NoError(t, json.Unmarshal(raw, out))
+	mcpCheck.True(t, len(envelope.StructuredContent) == 0, string(reply.Result))
+	mcpCheck.NoError(t, json.Unmarshal([]byte(envelope.Content[0].Text), out))
 }
 
 func appReplyCardID(t *testing.T, reply wire.AppCallReply) string {
@@ -1100,16 +1094,12 @@ func appReplyCardID(t *testing.T, reply wire.AppCallReply) string {
 		CallID     string `json:"callId"`
 	}
 	var envelope struct {
-		Content           []struct{ Type, Text string } `json:"content"`
-		StructuredContent json.RawMessage               `json:"structuredContent"`
+		Content []struct{ Type, Text string } `json:"content"`
 	}
 	mcpCheck.NoError(t, json.Unmarshal(reply.Result, &envelope))
-	switch {
-	case len(envelope.StructuredContent) > 0:
-		mcpCheck.NoError(t, json.Unmarshal(envelope.StructuredContent, &body))
-	case len(envelope.Content) > 0 && envelope.Content[0].Type == "text":
+	if len(envelope.Content) > 0 && envelope.Content[0].Type == "text" {
 		mcpCheck.NoError(t, json.Unmarshal([]byte(envelope.Content[0].Text), &body))
-	default:
+	} else {
 		mcpCheck.NoError(t, json.Unmarshal(reply.Result, &body))
 	}
 	if body.DecisionID != "" {

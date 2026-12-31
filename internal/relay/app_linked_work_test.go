@@ -288,8 +288,7 @@ func TestLinkedWorkScope(t *testing.T) {
 	for _, hidden := range []string{secret, "private musing", "hidden-command", "hidden-path", "hidden-query"} {
 		mcpCheck.NotContains(t, string(reply.Result), hidden)
 	}
-	// content[0].text and structuredContent carry the same truncated payload.
-	mcpCheck.True(t, len(reply.Result) < 7000, "text is cut")
+	mcpCheck.True(t, len(reply.Result) < 3000, "text is cut")
 
 	// Its action's files are names and sizes only.
 	var folder wire.AppFileLayer
