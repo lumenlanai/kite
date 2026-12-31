@@ -147,6 +147,12 @@ func (a *App) startRelayPlugins(installed []ext.RelayPlugin) {
 		if families, ok := p.(ext.DecisionFamilyProvider); ok {
 			a.decisionFamilies = append(a.decisionFamilies, families.DecisionFamilies()...)
 		}
+		if verifier, ok := p.(ext.DeviceConfirmVerifier); ok {
+			a.deviceConfirm = verifier
+		}
+		if ruler, ok := p.(ext.AppCardRuler); ok {
+			a.appCardRuler = ruler
+		}
 		a.registerPluginTools(p)
 		if target, ok := p.(ext.ContainerTargets); ok {
 			a.containerTargets = target

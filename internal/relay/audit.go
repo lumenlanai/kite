@@ -30,8 +30,10 @@ const (
 	AuditActionGrant       AuditKind = "task.grant"        // 行动内派任务对话的授权票：签发 / 收回 / 凭票起会话（牵线 H-3）
 	AuditDispatchPolicy    AuditKind = "dispatch.policy"   // 用户（或经用户同意的智能体）改账号派活分档（牵线 H-2）
 	AuditTokenRevoke       AuditKind = "token.revoke"
-	AuditDemoDenied        AuditKind = "demo.denied"    // 演示凭证受限操作被拒（R6，demo.go）
-	AuditMachineRemove     AuditKind = "machine.remove" // 用户网页永久移除机器（吊销+标 removed+删记录）
+	AuditDemoDenied        AuditKind = "demo.denied" // 演示凭证受限操作被拒（R6，demo.go）
+	// AuditDecisionConfirm：应用里的本人凭确认票办事（ok）或被拒（denied，Detail 带原因码）。
+	AuditDecisionConfirm AuditKind = "decision.confirm"
+	AuditMachineRemove   AuditKind = "machine.remove" // 用户网页永久移除机器（吊销+标 removed+删记录）
 
 	// C13 接入新电脑的授权进「等你决定」：凭证签发 / 电脑端提交 / 同意 / 拒绝 / 过期 / 入册 /
 	// 他人编号入册。Result 记具体动作，正文只写主机名，不出现凭证与机器码。

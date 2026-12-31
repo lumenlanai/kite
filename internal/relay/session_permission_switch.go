@@ -222,7 +222,8 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		return reject("mode_not_receivable")
 	}
 	name, _ := ctx.Value(ext.PermissionSwitchSecretNameKey{}).(string)
-	ph, err := a.recordCardPermissionSwitch(owner, name, sid, mode)
+	card, _ := ctx.Value(ext.PermissionSwitchCardKey{}).(string)
+	ph, err := a.recordCardPermissionSwitch(owner, name, card, sid, mode)
 	if err != nil {
 		return reject(err.Error())
 	}
@@ -234,7 +235,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 }
 
 // recordCardPermissionSwitch 记下密钥卡的这次换档，服务端重启后按同一份记录收口。
-func (a *App) recordCardPermissionSwitch(owner, name, sid string, mode wire.PermissionMode) (*permissionSwitch, error) {
+func (a *App) recordCardPermissionSwitch(owner, name, card, sid string, mode wire.PermissionMode) (*permissionSwitch, error) {
 	a.permissionRequestMu.Lock()
 	defer a.permissionRequestMu.Unlock()
 	s, ok := a.sessions.Get(sid)
@@ -248,7 +249,7 @@ func (a *App) recordCardPermissionSwitch(owner, name, sid string, mode wire.Perm
 	if record.Pending != nil {
 		return nil, errors.New(errSwitchInProgress)
 	}
-	next := &permissionRequest{Actor: owner, BaseRunID: s.RunID, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
+	next := &permissionRequest{Actor: owner, Card: card, BaseRunID: s.RunID, FromNative: approvedNativeDefault(s), SessionPermissionRequest: wire.SessionPermissionRequest{
 		RequestID: newPermissionRequestID(), Mode: mode, From: approvedPermission(s),
 		When: wire.PermissionWhenNow, State: wire.PermissionRequestApplying, At: a.sessions.now().UTC(),
 	}}
@@ -263,6 +264,26 @@ func (a *App) recordCardPermissionSwitch(owner, name, sid string, mode wire.Perm
 		return nil, errors.New("request_unavailable")
 	}
 	return ph, nil
+}
+
+// cardPermissionSwitch 按卡号读对话上的换档记录。没有占位而记录还在：结局还没写进库，仍算受理中。
+func (a *App) cardPermissionSwitch(sid, card string) (ext.CardSwitch, bool) {
+	s, ok := a.sessions.Get(sid)
+	if !ok || card == "" || s.PermissionRecord == nil {
+		return ext.CardSwitch{}, false
+	}
+	r := s.PermissionRecord
+	switch {
+	case r.Pending != nil && r.Pending.Card == card:
+		return ext.CardSwitch{State: ext.CardSwitchAccepted}, true
+	case r.Last == nil || r.Last.Card != card:
+		return ext.CardSwitch{}, false
+	case r.Last.State == wire.PermissionRequestApplied:
+		return ext.CardSwitch{State: ext.CardSwitchApplied}, true
+	case r.Last.State == wire.PermissionRequestUnconfirmed:
+		return ext.CardSwitch{State: ext.CardSwitchUnconfirmed}, true
+	}
+	return ext.CardSwitch{State: ext.CardSwitchFailed, Reason: r.Last.Reason}, true
 }
 
 // launchPermissionSwitch 是用户换档的启动接缝，在所有锁外调用。

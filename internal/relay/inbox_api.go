@@ -141,9 +141,13 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 			return
 		}
 		a.warnInboxTruncated(decisionKindAsk, len(list), limit)
+		confirmApp := a.wantsDeviceConfirm(c)
 		for _, d := range list {
 			v := a.decisionViewOf(d)
 			if kind == "all" || v.Kind == kind {
+				if confirmApp {
+					a.enrichMCPChangeView(ctx, d, &v)
+				}
 				out = append(out, v)
 			}
 		}
@@ -198,7 +202,9 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		}
 		out = append(out, list...)
 	}
-	if a.agentKeys != nil && (a.isUserWebSession(c) || handoff) && (kind == "all" || kind == "agent_key.fill" || kind == "agent_key.stop") {
+	// 认得逐笔确认的应用拿完整卡（卡上能办）；只会去网页办的应用仍拿精简卡。
+	if fullKeys := a.isUserWebSession(c) || a.wantsDeviceConfirm(c); a.agentKeys != nil && (fullKeys || handoff) && (kind == "all" || kind == "agent_key.fill" || kind == "agent_key.stop") {
+		handoff := handoff && !fullKeys
 		list, err := a.listAgentKeyDecisions(ctx, actor, handoff || status == "pending", kind)
 		switch {
 		case err != nil && handoff:
@@ -255,7 +261,12 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	}
 	c.Header("Cache-Control", "no-store")
-	resp := gin.H{"decisions": out, "kinds": sessiontools.WithDecisionKinds(a.extraDecisionKinds()...)}
+	// features：此刻真正就绪的能力。应用据它决定卡上能不能直接办。
+	features := []string{}
+	if a.deviceConfirmReady() {
+		features = append(features, wire.CapDeviceConfirmV1)
+	}
+	resp := gin.H{"decisions": out, "kinds": sessiontools.WithDecisionKinds(a.extraDecisionKinds()...), "features": features}
 	if len(unavailableSources) > 0 {
 		resp["unavailableSources"] = unavailableSources
 	}

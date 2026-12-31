@@ -230,6 +230,11 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 			for _, family := range a.decisionFamilies {
 				if strings.HasPrefix(d.ID, family.Prefix) {
 					v.Kind, v.ExtraField, v.ExtraContext, v.Context = family.Family, family.ContextField, json.RawMessage(d.Context), ""
+					if family.Project != nil {
+						if projected := family.Project(ext.AgentDecision(d)); len(projected) > 0 {
+							v.ExtraContext = projected
+						}
+					}
 					break
 				}
 			}
@@ -271,6 +276,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	if isMCPChangeRef(d.ID) {
 		fillMCPChangeView(&v, d)
 	}
+	v.WebEntry = webEntryOf(d.ID)
 	return v
 }
 

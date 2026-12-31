@@ -244,8 +244,8 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.GET("/auth/op-password/status", a.getOpPwStatus)
 	// 忘记操作密码 → 短信重置：转发 account「敏感操作短信码」发/验 → ResetPIN。
 	if a.webAuthn == nil || a.webAuthn.Caps().StepUp {
-		web.POST("/auth/op-password/reset/send", a.denyDemo("op_password.reset"), a.postOpPwResetSend)
-		web.POST("/auth/op-password/reset/verify", a.denyDemo("op_password.reset"), a.postOpPwResetVerify)
+		web.POST("/auth/op-password/reset/send", a.denyWebEntry(), a.denyDemo("op_password.reset"), a.postOpPwResetSend)
+		web.POST("/auth/op-password/reset/verify", a.denyWebEntry(), a.denyDemo("op_password.reset"), a.postOpPwResetVerify)
 	}
 	// 审计取证：导出 / 链校验限审计管理员（三权分立，与系统管理员分账户分权）。
 	auditExportGate := a.requireRole(RoleAuditAdmin)
@@ -415,9 +415,9 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.POST("/machines/:id/restart", a.denyDemo("machine.restart"), a.postRestartDaemon) // 远程重启 daemon（owner 守门 + 能力预判 + 审计）
 	// 接入新电脑的授权卡：卡上按钮直接调这三条；重活（账号服务 device approve）由
 	// 用户本人的网页拿自己的登录票完成，relay 不代批。入册得到 machineId 之后卡片按它跳设备页。
-	web.POST("/machines/enroll-requests/:id/approve", a.postEnrollRequestApprove)
-	web.POST("/machines/enroll-requests/:id/reject", a.postEnrollRequestReject)
-	web.POST("/machines/enroll-requests/:id/outcome", a.postEnrollRequestOutcome)
+	web.POST("/machines/enroll-requests/:id/approve", a.denyWebEntry(), a.postEnrollRequestApprove)
+	web.POST("/machines/enroll-requests/:id/reject", a.denyWebEntry(), a.postEnrollRequestReject)
+	web.POST("/machines/enroll-requests/:id/outcome", a.denyWebEntry(), a.postEnrollRequestOutcome)
 	// 调试隧道：把这台机器上的一个本机调试端口开成公网可看的地址。
 	// owner 守门 + 在线/能力预判 + 端口策略 + 审计；地址本身的门在 tunnelEdge（凭据不在这条路上）。
 	if !a.teamPolicy().TeamTunnelDisabled() {

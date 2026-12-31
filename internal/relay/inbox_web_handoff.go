@@ -27,6 +27,7 @@ type webHandoffCard struct {
 	SessionTitle string         `json:"sessionTitle,omitempty"`
 	Asker        *decisionAsker `json:"asker,omitempty"`
 	Handoff      string         `json:"handoff"`
+	WebEntry     *bool          `json:"webEntry,omitempty"`
 }
 
 // wantsWebHandoff：手机应用里的账号本人，且声明认得这些卡。智能体的远程凭据先排除。
@@ -48,7 +49,7 @@ func (a *App) webHandoffViews(ctx context.Context, owner string, views []decisio
 	for _, v := range views {
 		card := webHandoffCard{
 			ID: v.ID, Kind: v.Kind, Status: v.Status, CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt,
-			SessionID: v.SessionID, Handoff: "web",
+			SessionID: v.SessionID, Handoff: "web", WebEntry: webEntryOf(v.ID),
 		}
 		switch v.Kind {
 		case decisionKindAcceptancePlan:

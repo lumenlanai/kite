@@ -246,7 +246,8 @@ func (p permissionSwitchTestPlugin) DecisionRoute(id string) string {
 }
 func (p permissionSwitchTestPlugin) AnswerPluginDecision(c *gin.Context, owner, id, answer string) {
 	mode := wire.PermissionMode(strings.TrimPrefix(answer, "secret_mode.switch:"))
-	if err := p.app.Sessions().SwitchPermission(c.Request.Context(), owner, "s-switch", mode); err != nil {
+	ctx := context.WithValue(c.Request.Context(), ext.PermissionSwitchCardKey{}, id)
+	if err := p.app.Sessions().SwitchPermission(ctx, owner, "s-switch", mode); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
@@ -346,6 +347,10 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			if sw, ok := nextPermissionSwitchFrame(t, web, time.Second); !ok || sw.State != wire.PermissionSwitchSwitching || sw.Mode != "auto" || sw.From != "bypassPermissions" || sw.SwitchID == "" {
 				t.Fatalf("switching frame = %+v, %v", sw, ok)
 			}
+			// 受理只说明停机指令发出去了：按卡号读到的是受理中，不是已换上。
+			if got, found := a.Sessions().CardPermissionSwitch(sid, cardID); !found || got.State != "accepted" {
+				t.Fatalf("card switch right after acceptance = %+v %v", got, found)
+			}
 			// C8：切换中，智能体读到的会话快照带 permissionSwitch。
 			if view, _ := a.Sessions().GetSession(sid); view.PermissionSwitch == nil || view.PermissionSwitch.State != wire.PermissionSwitchSwitching {
 				t.Fatalf("snapshot during switch = %+v", view.PermissionSwitch)
@@ -394,6 +399,10 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			}
 			if view, _ := a.Sessions().GetSession(sid); view.PermissionSwitch != nil {
 				t.Fatalf("snapshot still switching: %+v", view.PermissionSwitch)
+			}
+			wantCard := map[bool]string{true: "applied", false: "failed"}[tc.code == ""]
+			if got, found := a.Sessions().CardPermissionSwitch(sid, cardID); !found || got.State != wantCard {
+				t.Fatalf("card switch after the end = %+v %v, want %s", got, found, wantCard)
 			}
 			after, _ := a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpExpire}, nil)
 			wantMode, wantItems := queued.List.Mode, 0

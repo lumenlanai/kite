@@ -2028,6 +2028,8 @@ type TermMenuSelect struct {
 	Text string `json:"text,omitempty"`
 	// Picks 是多选要勾上的选项编号（TermMenuOption / ConvOption 的 Index）；多选必带，单选带了会被拒。
 	Picks []int `json:"picks,omitempty"`
+	// Confirm 是应用里的本人带的逐笔确认票。服务端核对后清空：不转给电脑，不进日志。
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // DirEntry 是目录列表中的一项。列表只包含目录。

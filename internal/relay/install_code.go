@@ -20,7 +20,7 @@ type installCodeWebHost interface {
 func mountInstallCodeRoutes(r ext.Router, web *gin.RouterGroup, a installCodeWebHost) {
 	r.GET("/v1/install/c.sh", a.getInstallScriptWithCode)
 	r.GET("/v1/install/c.ps1", a.getInstallScriptWithCode)
-	web.POST("/install-codes", a.postInstallCode)
+	web.POST("/install-codes", a.denyWebEntry(), a.postInstallCode)
 	web.POST("/install-codes/progress", a.postInstallCodeProgress)
 }
 

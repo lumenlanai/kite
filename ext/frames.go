@@ -2,6 +2,7 @@ package ext
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -69,6 +70,8 @@ type DecisionFamily struct {
 	FreeText     bool
 	ContextField string
 	Choices      []DecisionChoice
+	// Project 可选：按卡的现态算出 ContextField 下发的内容（例如补版本号、换档进度）。nil 或返回空时原样下发卡内容。
+	Project func(AgentDecision) json.RawMessage
 }
 
 type DecisionFamilyProvider interface {

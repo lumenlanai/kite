@@ -73,7 +73,7 @@ func (a *App) listAgentKeyDecisions(ctx context.Context, owner string, pending b
 }
 
 func (a *App) dismissAgentKeyDecisionHTTP(c *gin.Context, owner, id string) {
-	if !a.isUserWebSession(c) || isDelegatedRequest(c) {
+	if !a.isUserWebSession(c) && !a.appOwner(c, scopeApprovalsWrite) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "execution_denied"})
 		return
 	}

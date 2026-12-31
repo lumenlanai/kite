@@ -197,6 +197,8 @@ type Sessions interface {
 	// 同步返回的错误只有受理前的拒绝：session_not_found / machine_offline / resume_unsupported /
 	// mode_not_receivable / switch_in_progress。
 	SwitchPermission(ctx context.Context, owner, sessionID string, mode wire.PermissionMode) error
+	// CardPermissionSwitch 查某张卡提的那次换档；对话里的记录已被后来的换档盖掉时回 false。
+	CardPermissionSwitch(sessionID, cardID string) (CardSwitch, bool)
 	DecisionKinds() []string
 	MachineOf(sessionID string) (string, bool)
 	DoneDurable(sessionID, code string, resumable bool) (transitioned, refined bool, err error)
@@ -374,6 +376,8 @@ type Decisions interface {
 	NormalizeRelayChoice(d AgentDecision, raw string, extensions ...DecisionFamily) (string, error)
 	LookupReviewDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error)
 	UpdatePending(ctx context.Context, owner, id, body string, options []string) (bool, error)
+	// UpdatePendingIf 只在卡仍待答且内容仍等于 oldBody 时改写；false 表示没改（别处已改或已结）。
+	UpdatePendingIf(ctx context.Context, owner, id, oldBody, body string, options []string) (bool, error)
 	SettleReview(ctx context.Context, owner, id, status, answer, by, via string, audit *AuditEntry, apply func(*sql.Tx, AgentDecision) error) (AgentDecision, bool, error)
 	PendingOwnerDecisions(ctx context.Context, owner string) ([]AgentDecision, error)
 	DecisionViaOfRequest(c *gin.Context) string

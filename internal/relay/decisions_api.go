@@ -31,6 +31,9 @@ func (a *App) getDecisions(c *gin.Context) {
 
 // postDecisionAnswer 用户答复一条待决项：与 WS review.response 走同一处（resolveSessionReview）。
 func (a *App) postDecisionAnswer(c *gin.Context) {
+	if a.webEntryRefused(c.Param("id")) && rejectWebEntry(c) {
+		return
+	}
 	if isOpsDecision(c.Param("id")) {
 		a.answerOpsDecision(c)
 		return
@@ -71,13 +74,8 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 		return
 	}
 	if route == ext.DecisionRoutePlugin {
-		if !a.requireOwnerWebDecision(c) {
-			return
-		}
-		if strings.HasPrefix(id, "sa_") {
-			a.decisionHooks().AnswerPluginDecision(c, actor, id, "")
-			return
-		}
+		a.answerPluginCard(c, actor, id)
+		return
 	}
 	if a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindCreateConfirm {
 		a.decisionHooks().AnswerCreateConfirmDecision(c, actor, c.Param("id"))
@@ -122,10 +120,6 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 	}
 	if c.ShouldBindJSON(&req) != nil || strings.TrimSpace(req.Answer) == "" || len(req.Answer) > 16000 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "answer_required"})
-		return
-	}
-	if route == ext.DecisionRoutePlugin {
-		a.decisionHooks().AnswerPluginDecision(c, actor, id, req.Answer)
 		return
 	}
 	if a.decisionHooks().DecisionRoute(id) == decisionRouteContainer {
@@ -208,6 +202,9 @@ func (a *App) postDecisionDismiss(c *gin.Context) {
 		return
 	}
 	id := c.Param("id")
+	if a.webEntryRefused(id) && rejectWebEntry(c) {
+		return
+	}
 	if strings.HasPrefix(id, machineQuotaPrefix) {
 		if a.requireOwnerWebDecision(c) {
 			a.dismissMachineQuotaCard(c, actor, id)
@@ -215,9 +212,7 @@ func (a *App) postDecisionDismiss(c *gin.Context) {
 		return
 	}
 	if a.decisionHooks().DecisionRoute(id) == ext.DecisionRoutePlugin {
-		if a.requireOwnerWebDecision(c) {
-			a.decisionHooks().DismissPluginDecision(c, actor, id)
-		}
+		a.dismissPluginCard(c, actor, id)
 		return
 	}
 	if isAcceptancePlanRef(c.Param("id")) || a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindCreateConfirm || a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindMediaQuote {

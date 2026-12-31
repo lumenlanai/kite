@@ -83,6 +83,8 @@ type App struct {
 	toolNamesOnce             sync.Once
 	toolNames                 []string
 	decisionFamilies          []ext.DecisionFamily
+	deviceConfirm             ext.DeviceConfirmVerifier // nil = 没装验票，需要确认的动作一律拒
+	appCardRuler              ext.AppCardRuler
 	contributedTools          map[string]installedMCPTool
 	gatedTools                map[string]installedMCPTool
 	gatedOrder                []string

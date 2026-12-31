@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -133,6 +134,47 @@ func (menuGateAuth) VerifyIdentity(_ context.Context, token string) (Identity, e
 	return Identity{}, ErrWebTokenInvalid
 }
 
+// fakeConfirm 是验票实现的假对端：只认它发出过的票，且动作、对象、摘要、本人都得对上。
+type fakeConfirm struct {
+	mu            sync.Mutex
+	issued        map[string]fakeTicket
+	off, unusable bool
+}
+
+type fakeTicket struct {
+	actor string
+	op    ext.ConfirmOp
+}
+
+func (f *fakeConfirm) issue(actor, action, resource string, digest [32]byte) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.issued == nil {
+		f.issued = map[string]fakeTicket{}
+	}
+	token := fmt.Sprintf("ticket-%d-%d", time.Now().UnixNano(), len(f.issued))
+	f.issued[token] = fakeTicket{actor: actor, op: ext.ConfirmOp{Action: action, Resource: resource, Digest: digest}}
+	return token
+}
+
+func (f *fakeConfirm) DeviceConfirmReady() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.off
+}
+
+func (f *fakeConfirm) VerifyConfirm(_ context.Context, token, actor string, op ext.ConfirmOp) (ext.ConfirmTicket, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unusable {
+		return ext.ConfirmTicket{}, ext.ErrConfirmUnavailable
+	}
+	if got, ok := f.issued[token]; !ok || got.actor != actor || got.op != op {
+		return ext.ConfirmTicket{}, ext.ErrConfirmInvalid
+	}
+	return ext.ConfirmTicket{JTI: token, KeyID: "key-fixture"}, nil
+}
+
 // 谁能答审批菜单：按来访连接与 MCP 两个真实入口各点一次，数实际到电脑端的帧。
 func TestMenuAnswerGateByCaller(t *testing.T) {
 	a := newTestApp()
@@ -142,6 +184,8 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.delegatedPolicy = handoffPolicy{}
+	confirms := &fakeConfirm{}
+	a.deviceConfirm = confirms
 	useTestWebAuthn(a, menuGateAuth{})
 	router := gin.New()
 	router.GET("/v1/web/connect", a.handleWebConnect)
@@ -161,18 +205,22 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 	sent := func() (n int) {
 		for _, f := range collectDaemonFrames(dc) {
 			if f.Type == wire.TypeTermMenuSelect {
+				if strings.Contains(string(f.Payload), "confirm") {
+					t.Errorf("ticket forwarded to the computer: %s", f.Payload)
+				}
 				n++
 			}
 		}
 		return n
 	}
 	requests := 0
+	ticket := "" // 下一次点选随带的确认票
 	// click 返回原因码（放行为空）与到电脑端的帧数。
 	click := func(conn *websocket.Conn, menuID string, index int, picks ...int) (string, int) {
 		t.Helper()
 		requests++
 		id := fmt.Sprintf("click-%d", requests)
-		if err := conn.WriteJSON(mustFrame(t, wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: menuID, OptionIndex: index, Picks: picks, RequestID: id})); err != nil {
+		if err := conn.WriteJSON(mustFrame(t, wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: menuID, OptionIndex: index, Picks: picks, RequestID: id, Confirm: ticket})); err != nil {
 			t.Fatal(err)
 		}
 		// 电脑端没声明会回结局时，放行的点选没有回帧；紧跟一个非法点选当分界。
@@ -254,6 +302,23 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 	expect("web approves high", web, hookID, 0, "")
 	expect("phone denies high", phone, hookID, 1, "")
 	expect("phone approves high", phone, hookID, 0, "confirm_required")
+	// 命令作答的摘要口径用固定向量钉住（与签名端同一份）。
+	vector := menuAnswerDigest("sess_0001", "conv:hook:9f2c", 12)
+	if got := base64.RawURLEncoding.EncodeToString(vector[:]); got != "6ancc5MX75f6VbujhwcW7VnjsZBSIpuLtoCpQp-5BrU" {
+		t.Fatalf("menu answer digest = %s", got)
+	}
+	allow := func() string {
+		return confirms.issue("userA", "menu.answer", "s-q/"+hookID, menuAnswerDigest("s-q", hookID, 0))
+	}
+	ticket = allow()
+	expect("phone approves high with its ticket", phone, hookID, 0, "")
+	expect("ticket for another option", phone, hookID, 5, "confirm_invalid")
+	expect("read-only phone with a ticket", readonly, hookID, 0, "user_confirmation_required")
+	expect("agent with a ticket", agent, hookID, 0, "user_confirmation_required")
+	confirms.unusable = true
+	expect("ticket cannot be checked", phone, hookID, 0, "confirm_unavailable")
+	confirms.unusable = false
+	ticket = ""
 	expect("old phone approves high", oldPhone, hookID, 0, "execution_denied")
 	expect("read-only phone denies", readonly, hookID, 1, "user_confirmation_required")
 	expect("agent connection", agent, hookID, 0, "user_confirmation_required")
@@ -274,10 +339,16 @@ func TestMenuAnswerGateByCaller(t *testing.T) {
 
 	// 普通终端菜单的编号会重复：没列出的项没有逐笔确认这条路。
 	expect("phone unlisted on terminal menu", phone, "m-normal", 7, "user_confirmation_required")
+	// 普通终端菜单的编号会重复：带着对得上的票也不放行。
+	ticket = confirms.issue("userA", "menu.answer", "s-q/m-normal", menuAnswerDigest("s-q", "m-normal", 7))
+	expect("terminal menu with a valid ticket", phone, "m-normal", 7, "user_confirmation_required")
 
 	// 拒绝不看风险：普通框、没有可点项也能拒绝；一次选几项不算拒绝。
 	const emptyID = wire.ConvPermissionMenuPrefix + "1123456789abcdef0123456789abcdef"
 	show(emptyID, "normal", false)
+	ticket = allow()
+	expect("ticket moved to another wait", phone, emptyID, 0, "confirm_invalid")
+	ticket = ""
 	expect("phone denies ordinary box without options", phone, emptyID, 1, "")
 	expect("phone approves box without options", phone, emptyID, 0, "confirm_required")
 	if reason, frames := click(phone, emptyID, 1, 0); reason != "confirm_required" || frames != 0 {

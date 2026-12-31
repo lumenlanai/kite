@@ -40,6 +40,8 @@ type Principal struct {
 	SessionKey string
 	ExpiresAt  time.Time
 	Issuer     any `json:"-"`
+	// WebEntry：这张票来自「从应用打开网页就已登录」的受限会话。需要本人拍板的几类事一律先拒。
+	WebEntry bool
 }
 
 func (p Principal) IsDelegated() bool { return p.Kind == CredentialDelegated }

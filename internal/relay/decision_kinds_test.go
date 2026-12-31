@@ -933,7 +933,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		t.Errorf("phone list: %s", raw)
 	}
 	want := map[string]map[string]any{
-		"acceptance_plan": {"question": "有一份验收方案等你确认", "createdAt": "0001-01-01T00:00:00Z", "expiresAt": "2099-01-02T03:04:05Z", "asker": map[string]any{"kind": "agent", "name": "Acceptance app"}},
+		"acceptance_plan": {"question": "有一份验收方案等你确认", "createdAt": "0001-01-01T00:00:00Z", "expiresAt": "2099-01-02T03:04:05Z", "asker": map[string]any{"kind": "agent", "name": "Acceptance app"}, "webEntry": false},
 		"agent_key.fill":  {"question": "智能体请你填写一个密钥", "asker": map[string]any{"kind": "agent", "name": ""}},
 		"agent_key.stop":  {"question": "智能体请你停用一个密钥", "asker": map[string]any{"kind": "agent", "name": ""}},
 		"access":          {"question": "有一项管理员操作等你确认", "sessionId": "s-handoff", "sessionTitle": "整理服务器", "asker": map[string]any{"kind": "agent", "name": "Fixture"}},
@@ -1015,9 +1015,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		{ids["acceptance_plan"], "answer", 403, "answer_in_app"},
 		{ids["acceptance_plan"], "dismiss", 409, "decision_kind_mismatch"},
 		{ids["agent_key.fill"], "answer", 409, "decision_kind_mismatch"},
-		{ids["agent_key.fill"], "dismiss", 403, "execution_denied"},
 		{ids["agent_key.stop"], "answer", 409, "decision_kind_mismatch"},
-		{ids["agent_key.stop"], "dismiss", 403, "execution_denied"},
 		{ids["access"], "answer", 409, "decision_kind_mismatch"},
 		{ids["access"], "dismiss", 409, "decision_kind_mismatch"},
 		// 报价的答复由云版处理；核心这份没装它，照旧回找不到。
@@ -1029,6 +1027,13 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 			t.Errorf("%s %s: %d %s", tc.op, tc.id, w.Code, w.Body.String())
 		}
 	}
+
+	// 不认卡内确认的应用也能收掉密钥卡：只要待决写权限。
+	if w := f.web(http.MethodPost, "/v1/decisions/"+ids["agent_key.stop"]+"/dismiss", "phone", `{}`); w.Code != http.StatusOK {
+		t.Errorf("phone dismiss: %d %s", w.Code, w.Body.String())
+	}
+	pushed(phoneConn)
+	pushed(webConn)
 
 	// 网页本人结掉一张：两边都收到同一编号的新状态，手机那份仍不带卡片内容。
 	if w := f.web(http.MethodPost, "/v1/decisions/"+ids["agent_key.fill"]+"/dismiss", "web", `{}`); w.Code != http.StatusOK {
