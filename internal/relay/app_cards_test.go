@@ -201,7 +201,8 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 			outcomes[entry.Result]++
 		}
 	}
-	mcpCheck.Equal(t, 1, outcomes["ok"])
+	// 每次核销记一条 ok（两次执行），办成的那次再记一条结局；没办成的那次结局记 failed。
+	mcpCheck.Equal(t, 3, outcomes["ok"])
 	mcpCheck.Equal(t, 1, outcomes["failed"])
 }
 
