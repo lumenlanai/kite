@@ -1698,7 +1698,7 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	id, _ = update("Swept body")
 	claim(id, time.Now().Add(-91*time.Second))
 	mcpCheck.NoError(t, app.settleStaleMCPClaims(t.Context()))
-	want(phone.Request("GET", "/v1/decisions?status=pending", nil), 200, id)
+	want(phone.Request("GET", "/v1/decisions?status=pending&kind=all", nil), 200, id)
 	want(web.Request("POST", "/v1/decisions/"+id+"/answer", gin.H{"answer": "reject"}), 200, `"status":"rejected"`)
 	// 新建卡中断、同名已在但内容不同：结果不明，不放回去再建。
 	id, _ = preview(gin.H{"op": "create", "scope": "user", "skill": gin.H{"name": "taken", "title": "Taken", "summary": "Guide", "body": "Proposed"}})
@@ -1721,7 +1721,7 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	// 删除卡冻结时没带正文，应用读卡时补上。
 	removal, _ := preview(gin.H{"scope": "user", "op": "delete", "skillId": skillID})
 	want(phone.Request("GET", "/v1/decisions/"+removal, nil), 200, `"bodyBefore":"Fifth body"`)
-	mcpCheck.NotContains(t, web.Request("GET", "/v1/decisions?status=pending", nil).Body.String(), `"bodyBefore"`)
+	mcpCheck.NotContains(t, web.Request("GET", "/v1/decisions?status=pending&kind=all", nil).Body.String(), `"bodyBefore"`)
 	// 正文只给应用本人，不进智能体的工具结果。
 	agentRead := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetSkillChange, gin.H{"decisionId": removal})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, agentRead.Status, agentRead.Message)
