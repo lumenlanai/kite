@@ -249,6 +249,12 @@ function useMockLaunch(): boolean {
   return new URLSearchParams(location.search).get('mockLaunch') === '1'
 }
 
+// ?mockRules=empty|full|over（仅 dev，视觉门用）：守则页的示例形态——empty 没有守则；full 在用刚好 20 条；over 在用 22 条（超过上限）；不带参数是一份常见示例。
+function useMockRules(): string {
+  if (import.meta.env.PROD) return ''
+  return new URLSearchParams(location.search).get('mockRules') ?? ''
+}
+
 // ?mockMax=unlimited（仅 dev，视觉门用）：会员接口与套餐目录扮演「Max 档并发不限」（maxConcurrent: 999 + concurrentUnlimited）；
 // unlimited-catalog 只让套餐目录里的 Max 不限。
 function useMockMax(): string {
@@ -381,6 +387,7 @@ export const config = {
   mockTiers: useMockTiers(),
   mockKey: useMockKeyIssue(),
   mockKeyFill: useMockKeyFill(),
+  mockRules: useMockRules(),
   mockGates: useMockGates(),
   mockSessionSync: useMockSessionSync(),
   mockLaunch: useMockLaunch(),

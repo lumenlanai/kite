@@ -9,6 +9,8 @@ import { rewriteLegacyPath } from '../router/legacyRedirects'
 import { HOST_QUERY } from '../router/hostQuery'
 import { shellsHook } from '@lumenlanai/kite-web/hooks'
 import { isSettingsTab } from '../stores/settingsUi'
+import { useAppsStore } from '../stores/apps'
+import { pageNeedsUpdate } from '../apps/appPages'
 import { pluginSettingsTab } from '@lumenlanai/kite-web/surface'
 
 type CoreNotifyTargetKind =
@@ -65,20 +67,38 @@ const enc = encodeURIComponent
  */
 const SETTINGS_INTENT_PAGES: Record<string, string> = {
   storage: '/storage',
-  // compat: T-45 旧深链落到行动应用；下游自带这一页时仍开设置。命中归零后删除，退役版本见过渡台账。
-  dispatchPolicy: '/apps/action-insights/dispatch',
-  rules: '/apps/action-insights/rules',
 }
-const intentPage = (tab: unknown): string => (typeof tab === 'string' && Object.prototype.hasOwnProperty.call(SETTINGS_INTENT_PAGES, tab) && !pluginSettingsTab(tab) ? SETTINGS_INTENT_PAGES[tab] : '')
+const INSIGHTS_APP = 'action-insights'
+// compat: T-45 旧深链：行动应用里有这一页就去那边，否则开设置里的这一页；下游自带这一页时始终开设置。见过渡台账。
+const SETTINGS_INTENT_APP_PAGES: Record<string, string> = { dispatchPolicy: '/dispatch', rules: '/rules' }
+const own = (map: Record<string, string>, tab: unknown): string => (typeof tab === 'string' && Object.prototype.hasOwnProperty.call(map, tab) && !pluginSettingsTab(tab) ? map[tab]! : '')
+const intentPage = (tab: unknown): string => own(SETTINGS_INTENT_PAGES, tab)
 const isSettingsIntent = (tab: unknown): tab is string => typeof tab === 'string' && (isSettingsTab(tab) || !!intentPage(tab))
+
+/** 行动应用此刻打得开、装着的这一版也有这一页时给出它的地址；应用列表读不到时按打不开算。 */
+async function insightsPage(tab: unknown): Promise<string> {
+  const page = own(SETTINGS_INTENT_APP_PAGES, tab)
+  if (!page) return ''
+  try {
+    const apps = useAppsStore()
+    // 上次没读成（例如登录前）也再读一次，不拿那张空表下结论。
+    if (!apps.known) await apps.load(apps.loaded)
+    const app = apps.byName(INSIGHTS_APP)
+    const usable = app?.state === 'active' && app.plugin.appState !== 'blocked' && !pageNeedsUpdate(INSIGHTS_APP, page, app.plugin.version ?? '')
+    return usable ? `/apps/${INSIGHTS_APP}${page}` : ''
+  } catch {
+    return ''
+  }
+}
 
 /**
  * 路由守卫：?settings=<落点页> 在导航时就换到那一页，别的 query 与锚点照带。
  * 不能等 App 落地后再跳：从外面打开 /?settings=storage 时，首页守卫会在同一时刻把地址换到行动页 / 设备页，
  * App 里那次跳转被它中止，而 settings 的值没变、监听不会再触发，就停在了行动页。
  */
-export function settingsIntentLanding(to: RouteLocationNormalized): RouteLocationRaw | true {
-  const page = intentPage(to.query[HOST_QUERY.settings])
+export async function settingsIntentLanding(to: RouteLocationNormalized): Promise<RouteLocationRaw | true> {
+  const tab = to.query[HOST_QUERY.settings]
+  const page = intentPage(tab) || await insightsPage(tab)
   if (!page) return true
   const query = { ...to.query }
   delete query[HOST_QUERY.settings]
