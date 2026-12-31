@@ -466,7 +466,7 @@ func TestPermissionMenuResentAfterReconnect(t *testing.T) {
 	}))
 	defer server.Close()
 	link := NewRelayLinkWithProbe(t.Context(), &Config{MachineID: "m-resend", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"),
-		Workspace: t.TempDir(), Heartbeat: time.Second}, zap.NewNop(),
+		Workspace: t.TempDir(), Heartbeat: time.Second, MenuDetect: true}, zap.NewNop(),
 		func(context.Context, []string, agentDiscoveryFunc) []wire.AgentInfo { return nil })
 	r = newPermRigOn(t, link.sup)
 	var done chan error
