@@ -756,8 +756,7 @@ func appApprovalDoneReply(d AgentDecision, o actionApprovalOutcome) wire.AppCall
 	if receipt == nil {
 		receipt = map[string]string{}
 	}
-	result, _ := json.Marshal(map[string]any{"decisionId": d.ID, "receipt": receipt})
-	return wire.AppCallReply{Status: "done", Result: result}
+	return appToolDoneReply(map[string]any{"decisionId": d.ID, "receipt": receipt})
 }
 
 func (a *App) appApprovalReply(d AgentDecision, ap actionApproval) wire.AppCallReply {
@@ -830,8 +829,12 @@ func (a *App) finishApprovalOutcome(ctx context.Context, d AgentDecision, ap act
 		a.dropDocUpload(d.Owner, ap.Payload.UploadID)
 	}
 	a.auditApprovalAppWrite(ap, outcome)
-	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: "approval_" + outcome.Status,
-		Detail: fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)})
+	detail := fmt.Sprintf("task=%s kind=%s code=%s session=%s", ap.TaskID, ap.Kind, outcome.Code, outcome.SessionID)
+	if outcome.Attempt > 1 {
+		detail += " retry=1"
+	}
+	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: d.Owner, SessionID: d.SessionID, Target: d.ID, Result: outcome.Status,
+		Detail: detail})
 	a.broadcastDecision(d.Owner, d)
 	if !d.selfWithdrawn() {
 		a.emitDecisionEvent(d.Owner, d, sessiontools.EventDecisionSettled, outcome)

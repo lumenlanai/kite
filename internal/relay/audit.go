@@ -201,8 +201,8 @@ const (
 
 	// AuditGitExec —— 会话 git 卡受控写命令直执行：daemon 侧新开的极窄
 	// git 写命令面（fetch/pull/push/switch）是新增 RCE 邻接面（即便白名单），每条须可查可追责——
-	// 谁 对哪个会话/workspace 执行了什么写命令、结果如何（ok / refused:clean|whitelist|timeout /
-	// error），含 relay 侧拒（grantee 禁写 / 白名单外）。kind 是 varchar 列，新增常量值不需 DB 迁移。
+	// 谁 对哪个会话/workspace 执行了什么写命令、结果如何（ok / refused / error），含 relay 侧拒
+	// （grantee 禁写 / 白名单外）。kind 是 varchar 列，新增常量值不需 DB 迁移。
 	AuditGitExec AuditKind = "git.exec"
 
 	// 通用调用审计：headless 一次性调用与第三方通用委托 HTTP 契约调用都要留痕。

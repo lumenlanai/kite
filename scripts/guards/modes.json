@@ -1,5 +1,6 @@
 {
   "G-ADDON": "enforce",
+  "G-AUDIT": "enforce",
   "G-R2": "enforce",
   "G-R2-api": "enforce",
   "G-N1": "enforce",
