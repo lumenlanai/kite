@@ -107,7 +107,8 @@ type Session struct {
 	// **已持久化**（sessions.tui 列）：relay 重启 Hydrate
 	// 回填时仍取回真值，已结束 TUI 会话不再被误当 headless 渲染。
 	TUI bool `json:"tui,omitempty"`
-	// SecretEligible 是 daemon 按核对记录给出的逐会话结论；旧 daemon 不报。**不入库**：重启后为 false，按不开放处理。
+	// SecretEligible 是 daemon 按核对记录给出的逐会话结论；旧 daemon 不报。**不入库**：服务端重启后先是 false
+	// （按不开放处理），电脑重连时在 hello 里补报后恢复（SecretReason、PermissionMode 同）；旧 daemon 不补报。
 	SecretEligible bool   `json:"secretEligible,omitempty"`
 	SecretReason   string `json:"secretReason,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
@@ -1917,6 +1918,28 @@ func (s *SessionStore) applyDaemonLastCommand(machineID, sessionID string, comma
 	}
 	command.Text = termmark.SafeText(command.Text)
 	return s.setLastCommand(sessionID, machineID, command)
+}
+
+// restoreLaunchFacts 按电脑重连时的补报恢复不入库的启动结论；没报的项保持现值。
+func (s *SessionStore) restoreLaunchFacts(machineID string, state wire.SessionLiveState) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[state.SessionID]
+	if sess == nil || sess.MachineID != machineID || sess.EndedAt != nil {
+		return false
+	}
+	eligible, reason, mode := sess.SecretEligible, sess.SecretReason, sess.PermissionMode
+	if state.SecretEligible != nil {
+		eligible, reason = *state.SecretEligible, state.SecretReason
+	}
+	if state.PermissionMode != "" {
+		mode = state.PermissionMode
+	}
+	if eligible == sess.SecretEligible && reason == sess.SecretReason && mode == sess.PermissionMode {
+		return false
+	}
+	sess.SecretEligible, sess.SecretReason, sess.PermissionMode = eligible, reason, mode
+	return true
 }
 
 func (s *SessionStore) SetSyncState(id, state string, atMs int64) bool {
