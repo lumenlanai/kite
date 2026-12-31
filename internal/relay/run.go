@@ -145,7 +145,12 @@ func Run(opts Options) {
 
 	r, err := New(ctx, cfg, AssembleOptions{Log: log, Stop: stop, Plugins: plugins})
 	if err != nil {
-		return // 写入租约拿不到：New 已记日志并关掉连接，与原先在这里直接返回相同
+		// 写入租约拿不到时 New 已记日志并关掉连接，直接返回；
+		// 其余启动失败 New 不记日志，在这里写明原因并以失败码退出。
+		if !errors.Is(err, errWriterLeaseUnavailable) {
+			log.Fatal("kite-relay: 启动失败", zap.Error(err))
+		}
+		return
 	}
 	defer r.Close()
 

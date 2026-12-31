@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -224,6 +225,11 @@ func TestCoreP0ABackend(t *testing.T) {
 	})
 
 	t.Run("object store config error still refuses startup", func(t *testing.T) {
+		if os.Getenv("KITE_TEST_RUN_RELAY") != "" {
+			os.Args = []string{"kite-relay"}
+			Run(Options{})
+			return
+		}
 		plugin := &p0APlugin{MCPPlugin: relaytest.MCPPlugin{PluginName: "p0a-store-bad"}, caps: ext.Caps{ObjectStoreOptional: true}, openErr: errors.New("credential file unreadable")}
 		if _, err := New(context.Background(), &Config{}, AssembleOptions{Log: zap.NewNop(), Stop: func() {}, Plugins: []ext.RelayPlugin{plugin}}); err == nil || !strings.Contains(err.Error(), "object storage startup") {
 			t.Fatalf("open error did not refuse startup: %v", err)
@@ -232,6 +238,21 @@ func TestCoreP0ABackend(t *testing.T) {
 		if _, err := newObjectStore(cfg, nil, zap.NewNop()); err == nil {
 			t.Fatal("unreadable S3 credential file should fail to open storage")
 		}
+		// 进程入口：不给任何配置，且默认对象目录建不出来（HOME 是个文件）。
+		home := filepath.Join(t.TempDir(), "home")
+		if err := os.WriteFile(home, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(runCtx, os.Args[0], "-test.run=^TestCoreP0ABackend$/^object_store_config_error_still_refuses_startup$")
+		cmd.Env = []string{"HOME=" + home, "KITE_TEST_RUN_RELAY=1"}
+		output, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() <= 0 || !strings.Contains(string(output), "object storage startup") {
+			t.Fatalf("relay process with unusable object directory: %v\n%s", err, output)
+		}
+		t.Logf("relay process output:\n%s", output)
 	})
 
 	t.Run("object store fatal probe errors refuse startup", func(t *testing.T) {
