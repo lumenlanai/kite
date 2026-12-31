@@ -243,12 +243,24 @@ func (a *App) withdrawPermissionAsks(sid string, mode wire.PermissionMode) {
 	}
 }
 
-// answerPermissionAsk 是申请卡唯一的答复入口：对话主人本人的网页登录。
+// answerPermissionAsk 是申请卡唯一的答复入口：对话主人本人的网页登录，或应用里验过票的本人。
 func (a *App) answerPermissionAsk(c *gin.Context) {
 	actor, err := a.resolveWebActor(c)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
+	}
+	id := c.Param("id")
+	app := a.appCardAnswering(c)
+	var raw []byte
+	if app {
+		if a.denyDemoCard(c, actor, id) {
+			return
+		}
+		var ok bool
+		if raw, ok = readCardBody(c, 4<<10); !ok {
+			return
+		}
 	}
 	var req struct {
 		Answer   string `json:"answer"`
@@ -260,7 +272,18 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	id := c.Param("id")
+	set, _ := relayChoiceSetByFamily(decisionKindPermissionSwitch)
+	var approval *appApproval
+	if app {
+		if stored, err := normalizeChoiceInSet(set, req.Answer); err == nil {
+			if code, _ := choiceCodeOf(set, stored); code == "permission_switch.approve" {
+				var ok bool
+				if approval, ok = a.appCardApproval(c, actor, id, raw); !ok {
+					return
+				}
+			}
+		}
+	}
 	d, found, err := a.decisions.GetDecision(ctx, actor, id)
 	if err == nil && found {
 		// 按对话上锁，锁内重读卡。
@@ -279,12 +302,23 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 	}
 	identity := a.permissionIdentity(c)
 	s, known := a.sessions.Get(d.SessionID)
-	if !known || !a.canSwitchPermission(identity, s) {
+	allowed := known && a.canSwitchPermission(identity, s)
+	if app && known {
+		if allowed, err = a.mayOwnPermissionSwitch(actor, s); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "request_unavailable"})
+			return
+		}
+	}
+	if !allowed {
 		c.JSON(http.StatusForbidden, gin.H{"error": "not_owner"})
 		return
 	}
 	reply := func(status int, code string, card AgentDecision) {
-		body := gin.H{"decision": a.decisionViewOf(card)}
+		view := a.decisionViewOf(card)
+		if app {
+			a.attachAppAnswer(ctx, actor, &view)
+		}
+		body := gin.H{"decision": view}
 		if code != "" {
 			body["error"] = code
 		}
@@ -294,7 +328,6 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 		reply(http.StatusConflict, "decision_not_pending", d)
 		return
 	}
-	set, _ := relayChoiceSetByFamily(decisionKindPermissionSwitch)
 	stored, err := normalizeChoiceInSet(set, req.Answer)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errDecisionChoiceInvalid})
@@ -325,7 +358,11 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 		}
 	}
 	if code, _ := choiceCodeOf(set, stored); code == "permission_switch.approve" && !requested {
-		if !a.applyPermissionAsk(c, identity, s, d, ask, req.Snapshot, reply, finish) {
+		if approval != nil && req.Snapshot == "" {
+			a.replyPreview(c, approval, "", a.decisionViewOf(d))
+			return
+		}
+		if !a.applyPermissionAsk(c, identity, s, d, ask, req.Snapshot, approval, reply, finish) {
 			return
 		}
 	}
@@ -336,7 +373,7 @@ func (a *App) answerPermissionAsk(c *gin.Context) {
 
 // applyPermissionAsk 按此刻的后果核对用户看到的那一份，再走网页提请的入口。返回 false 表示已经回过响应、卡不按同意结。
 func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d AgentDecision, ask permissionAsk, snapshot string,
-	reply func(int, string, AgentDecision), finish func(string, string, string) (AgentDecision, bool),
+	approval *appApproval, reply func(int, string, AgentDecision), finish func(string, string, string) (AgentDecision, bool),
 ) bool {
 	ctx := c.Request.Context()
 	// 对话结束或已经是目标档：没有可同意的事了，撤下并说明。
@@ -361,6 +398,10 @@ func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d
 		}
 		d.Context = string(encoded)
 		a.broadcastDecision(d.Owner, d)
+		if approval != nil {
+			a.replyPreview(c, approval, snapshot, a.decisionViewOf(d))
+			return false
+		}
 		reply(http.StatusConflict, errSwitchAckRequired, d)
 		return false
 	}
@@ -382,7 +423,26 @@ func (a *App) applyPermissionAsk(c *gin.Context, identity Identity, s Session, d
 	for _, need := range current.Needs {
 		in.Acknowledge = append(in.Acknowledge, need.Kind)
 	}
+	if approval != nil {
+		if !a.consumeConfirm(c, approval.proof) {
+			return false
+		}
+		in.grant = permissionGrant{card: d.ID, actor: identity.Actor, session: s.ID}
+	}
 	_, _, err = a.requestPermissionSwitch(ctx, identity, s.ID, in)
+	if approval != nil {
+		outcome := ""
+		if err != nil {
+			outcome = "request_unavailable"
+			if refused, ok := errors.AsType[*permissionRejection](err); ok {
+				outcome = refused.code
+			}
+		}
+		// 内容变了的那一种由下面的回包记审计，这里不重复记。
+		if outcome != errSwitchAckRequired {
+			a.auditAppResult(c, approval, outcome)
+		}
+	}
 	if err == nil {
 		return true
 	}

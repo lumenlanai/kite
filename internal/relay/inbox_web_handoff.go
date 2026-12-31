@@ -47,9 +47,10 @@ func (a *App) webHandoffViews(ctx context.Context, owner string, views []decisio
 	locale := a.accountAgentLocaleCtx(ctx, owner)
 	out := make([]decisionView, 0, len(views))
 	for _, v := range views {
+		a.markWebEntry(&v)
 		card := webHandoffCard{
 			ID: v.ID, Kind: v.Kind, Status: v.Status, CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt,
-			SessionID: v.SessionID, Handoff: "web", WebEntry: webEntryOf(v.ID),
+			SessionID: v.SessionID, Handoff: "web", WebEntry: v.WebEntry,
 		}
 		switch v.Kind {
 		case decisionKindAcceptancePlan:

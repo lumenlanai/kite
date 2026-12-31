@@ -234,7 +234,7 @@ func (a *App) accessEnrollPendingView(owner string, rec enrollRecord, now time.T
 		SessionID: rec.SessionID, Asker: decisionAsker{Kind: "agent", Name: rec.Origin.Name}, Access: acc,
 	}
 	dv.ExpiresAt = &exp
-	dv.WebEntry = webEntryOf(dv.ID)
+	a.markWebEntry(&dv)
 	return dv
 }
 
@@ -263,7 +263,7 @@ func (a *App) accessEnrollTerminalView(owner string, rec enrollRecord) decisionV
 	if dv.Status == decisionAnswered {
 		dv.AnsweredAt, dv.AnsweredBy = &resolved, "user"
 	}
-	dv.WebEntry = webEntryOf(dv.ID)
+	a.markWebEntry(&dv)
 	return dv
 }
 
@@ -507,6 +507,10 @@ func (a *App) getDecision(c *gin.Context) {
 	}
 	if isAppReadableCard(id) && actor != "" && a.appOwner(c, scopeApprovalsRead) {
 		a.getAppDecision(c, actor, id)
+		return
+	}
+	if appCardClass(id) != "" && actor != "" && a.appOwner(c, scopeApprovalsRead) {
+		a.getAppCard(c, actor, id)
 		return
 	}
 	if !isAccessRef(id) || !a.isUserWebSession(c) || actor == "" {

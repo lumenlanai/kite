@@ -94,6 +94,13 @@ type DecisionView struct {
 	MachineQuota json.RawMessage   `json:"machineQuota,omitempty"`
 	// WebEntry=false：这张卡在「打开即已登录」的网页里办不了，要走普通登录页。能办的不带这个字段。
 	WebEntry *bool `json:"webEntry,omitempty"`
+	// AppAnswer 只给应用里的账号本人：有它表示这张卡能直接办，同意时带上其中的摘要。
+	AppAnswer *DecisionAppAnswer `json:"appAnswer,omitempty"`
+}
+
+// DecisionAppAnswer 是卡上那份内容的摘要。
+type DecisionAppAnswer struct {
+	PreviewHash string `json:"previewHash"`
 }
 
 type DecisionCriteriaText struct {

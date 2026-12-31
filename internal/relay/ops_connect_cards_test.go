@@ -13,12 +13,19 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
 // 判据：智能体请用户连接服务时，同一会话对同一服务的重复请求只得到同一张卡
 // （并发也只落一张），不同会话各一张；服务启用后服务端把这些卡结清，之后再请求得到新卡（卡号后缀加一）。
+
+// opsVaultPlugin 是装了密钥保管应用的部署。
+type opsVaultPlugin struct {
+	cardPlugin
+	ext.MCPCredentialVault
+}
 
 func opsConnectRequest(t *testing.T, app *App, who mcpCaller, catalogID string) string {
 	t.Helper()
@@ -110,6 +117,25 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 		return view
 	}
 	mcpCheck.True(t, cardView(first)["service"] == nil)
+	// 装了密钥保管应用时，「去连接」卡要在它的输入框里才办得完，投影标 webEntry:false；直接填令牌时不标。
+	webEntry := func() any {
+		t.Helper()
+		var inbox struct{ Decisions []map[string]any }
+		body := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/decisions?kind=all", nil).Body.Bytes()
+		mcpCheck.NoError(t, json.Unmarshal(body, &inbox))
+		for _, card := range inbox.Decisions {
+			if card["id"] == first {
+				return card["webEntry"]
+			}
+		}
+		t.Fatalf("card %s not listed", first)
+		return nil
+	}
+	mcpCheck.True(t, webEntry() == nil)
+	installed := app.plugins
+	app.plugins = append([]ext.RelayPlugin{opsVaultPlugin{cardPlugin: cardPlugin{fakeConfirm: &fakeConfirm{}}}}, installed...)
+	mcpCheck.Equal(t, false, webEntry())
+	app.plugins = installed
 	bob := mcpCaller{member: "user-bob", session: "s-cards-bob-" + suffix, attended: true}
 	mcpCheck.Equal(t, "mcp_tool_unknown", getCard(opsConnectRequest(t, app, bob, "cloudflare")).ErrorCode)
 	for _, invalid := range []string{"invalid", "mx_" + strings.Repeat("x", 62)} {

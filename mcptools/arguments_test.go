@@ -15,6 +15,14 @@ func TestI6AllToolExamplesPassCheck(t *testing.T) {
 	tools = append(tools, LoopTools(true)...)
 	tools = append(tools, SecretTools(false)...)
 	tools = append(tools, SecretTools(true)...)
+	// 文案单元要在给智能体之前展开（{{kite:…}} 是正文里的引用写法，原样保留）。MCP 服务工具不过下面的参数校验，只查这一条。
+	var served []Tool
+	served = append(append(served, tools...), MCPServiceTools()...)
+	for _, tool := range served {
+		if raw, err := json.Marshal(tool); err != nil || strings.Contains(string(raw), "{{eco.") {
+			t.Errorf("%s has an unexpanded text unit: %v %s", tool.Name, err, raw)
+		}
+	}
 	for _, tool := range tools {
 		t.Run(tool.Name, func(t *testing.T) {
 			contract := tool.Arguments()

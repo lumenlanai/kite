@@ -101,6 +101,19 @@ type AppCardRuler interface {
 	AppCardRule(id, answer string) AppCardRule
 }
 
+// ReleaseCards 由带发布卡（rlc_ rlr_）的插件可选实现，实现在 RelayDecisions 返回的值上；
+// 没实现时发布卡在应用里办不了。
+type ReleaseCards interface {
+	// ReleaseCard 按卡号读；不是这个账号的或没有这张卡回 false，读不到回错误。
+	ReleaseCard(ctx context.Context, owner, id string) (DecisionProjection, bool, error)
+	// ReleaseCardPreview 回待办卡此刻内容的摘要；已经办过或内容认不全回 false。
+	ReleaseCardPreview(ctx context.Context, owner, id string) (string, bool)
+	// AnswerReleaseCard 是应用里本人的同意。核心已过演示账号、逐类开关与验票，请求体原样可读
+	// （{answer, previewHash}）。实现方用 OwnerProofOf 取结论：核对摘要与其余只读条件后、执行之前
+	// 调一次 Consume。
+	AnswerReleaseCard(c *gin.Context, owner, id string)
+}
+
 // PermissionSwitchCardKey 放在 SwitchPermission 的 context 里：这次换档是哪张卡提的。
 type PermissionSwitchCardKey struct{}
 

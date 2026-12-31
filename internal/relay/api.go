@@ -215,11 +215,11 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.PUT("/sessions/:id/dispatch-notify", a.denyDemo("session.dispatch_notify"), a.putDispatchNotify) // 有动静时提醒派发者
 	web.POST("/sessions/:id/reopen", a.denyDemo("session.resume"), a.reopenSession)                      // 恢复已终结未删除会话（owner 守门 + 可恢复判定）
 	// 会话归档（owner 守门）。独立 /v1/archives 前缀——避开与 /sessions/:id 通配同级冲突。
-	web.GET("/archives", a.getArchivedSessions)                                      // 归档会话列表
-	web.DELETE("/archives", a.denyDemo("archive.clear"), a.deleteAllSessionArchives) // 清空当前可见归档
-	web.GET("/archives/groups", a.getArchiveGroups)                                  // 左栏分组计数（智能体 / 机器 / 时间段），不随翻页重算
-	web.GET("/archives/:id", a.getSessionArchive)                                    // 归档只读回放（jsonl + md 内容）
-	web.DELETE("/archives/:id", a.deleteSessionArchive)                              // 删归档（级联 OSS 三对象 + 索引软删）
+	web.GET("/archives", a.getArchivedSessions)                                       // 归档会话列表
+	web.DELETE("/archives", a.denyDemo("archive.clear"), a.deleteAllSessionArchives)  // 清空当前可见归档
+	web.GET("/archives/groups", a.getArchiveGroups)                                   // 左栏分组计数（智能体 / 机器 / 时间段），不随翻页重算
+	web.GET("/archives/:id", a.getSessionArchive)                                     // 归档只读回放（jsonl + md 内容）
+	web.DELETE("/archives/:id", a.denyDemo("archive.delete"), a.deleteSessionArchive) // 删归档（级联 OSS 三对象 + 索引软删）
 	// 旧归档链接跳到对应会话（没有会话的旧归档回记录编号）。
 	web.GET("/archives/:id/locate", a.getArchiveLocate)
 	// 历史会话的打开排序、检索，以及已结束对话「能不能接上」的现查。

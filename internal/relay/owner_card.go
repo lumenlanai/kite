@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -151,7 +152,7 @@ func (a *App) verifyConfirm(ctx context.Context, token, actor string, op ext.Con
 
 // auditConfirm：c 为 nil 表示没有 HTTP 请求（长连接上的点选）。
 func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID, result, reason string) {
-	detail := "action=" + op.Action + " via=app"
+	detail := "action=" + op.Action + " via=app digest=" + hex.EncodeToString(op.Digest[:])
 	if keyID != "" {
 		detail += " key=" + keyID
 	}
@@ -208,12 +209,33 @@ func (a *App) webEntryRefused(id string) bool {
 	return route == decisionKindCreateConfirm || route == decisionKindMediaQuote
 }
 
-// webEntryOf 是投影上的 webEntry：办不了的几类给 false，其余不带。
-func webEntryOf(id string) *bool {
-	if isAcceptancePlanRef(id) || strings.HasPrefix(id, machineQuotaPrefix) || strings.HasPrefix(id, accessEnrollPrefix) {
-		return new(false)
+// markWebEntry 给投影标 webEntry:false：核心判为办不了才标，其余保留投影里插件已经填的值。
+// 只管投影；要不要拒由 webEntryRefused 决定。
+func (a *App) markWebEntry(v *decisionView) {
+	// 「去连接」卡在装了密钥保管应用时，要在它的输入框里选凭据才办得完，受限网页会话换不到它的票。
+	// 只看卡的内容，不进拒绝名单：「不用了」照样能点。
+	vaultConnect := v.OpsCall != nil && v.OpsCall.Kind == "connect" && a.mcpCredentialVault() != nil
+	if !vaultConnect && !a.webEntryRefused(v.ID) {
+		return
 	}
-	return nil
+	v.WebEntry = new(false)
+	setProjectionField(v, "webEntry", false)
+}
+
+// setProjectionField 往整张由插件投影的卡里补一个字段；不是这种卡什么都不做。
+func setProjectionField(v *decisionView, key string, value any) {
+	if len(v.ProjectionJSON) == 0 {
+		return
+	}
+	var fields map[string]json.RawMessage
+	raw, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(v.ProjectionJSON, &fields) != nil || fields == nil {
+		return
+	}
+	fields[key] = raw
+	if raw, err = json.Marshal(fields); err == nil {
+		v.ProjectionJSON = raw
+	}
 }
 
 // rejectWebEntry 挡住带标记的身份：先拒，不读卡、不改状态、不调外部。

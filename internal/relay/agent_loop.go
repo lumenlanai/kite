@@ -233,6 +233,13 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 					if family.Project != nil {
 						if projected := family.Project(ext.AgentDecision(d)); len(projected) > 0 {
 							v.ExtraContext = projected
+							// 插件在自己那一段投影里写 webEntry:false 的，提到卡上。
+							var mark struct {
+								WebEntry *bool `json:"webEntry"`
+							}
+							if json.Unmarshal(projected, &mark) == nil && mark.WebEntry != nil && !*mark.WebEntry {
+								v.WebEntry = mark.WebEntry
+							}
 						}
 					}
 					break
@@ -276,7 +283,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	if isMCPChangeRef(d.ID) {
 		fillMCPChangeView(&v, d)
 	}
-	v.WebEntry = webEntryOf(d.ID)
+	a.markWebEntry(&v)
 	return v
 }
 

@@ -42,6 +42,14 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 		a.answerPermissionAsk(c)
 		return
 	}
+	if strings.HasPrefix(c.Param("id"), accessEnrollPrefix) && a.appCardAnswering(c) {
+		a.answerAppEnrollCard(c)
+		return
+	}
+	if cards, ok := a.releaseCards(); ok && a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindRelease && a.appCardAnswering(c) {
+		a.answerAppReleaseCard(c, cards, c.Param("id"))
+		return
+	}
 	if strings.HasPrefix(c.Param("id"), "mc_") {
 		a.answerMCPChangeDecision(c)
 		return
