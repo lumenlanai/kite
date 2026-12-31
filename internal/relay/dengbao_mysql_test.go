@@ -4,11 +4,14 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
-	"testing/fstest"
-
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
+	"unicode/utf8"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 )
@@ -365,6 +368,54 @@ func TestAuditChainMySQL(t *testing.T) {
 		verify := <-verifyDone
 		mcpCheck.NoError(t, verify.err)
 		mcpCheck.True(t, verify.ok && verify.broke == 0)
+	})
+	t.Run("long result normalized before MySQL write", func(t *testing.T) {
+		truncateExtra(t, pg, "audit_chain_anchor")
+		_, err := pg.db.Exec(`TRUNCATE TABLE audit_log`)
+		mcpCheck.NoError(t, err)
+		core, logs := observer.New(zap.WarnLevel)
+		auditPG := &MySQLStore{db: pg.db, log: zap.New(core), ctx: pg.ctx}
+		audit := NewMysqlAudit(auditPG)
+		audit.auditHMACKey = key
+		long := strings.Repeat("审", 20)
+		mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", Result: long}))
+		mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", Result: long, Detail: "keep=1"}))
+		mcpCheck.NoError(t, audit.LogChecked(AuditEntry{Kind: AuditSessionPrompt, Actor: "alice", Result: long, Detail: strings.Repeat("边", 30000)}))
+		wantResult := string([]rune(long)[:auditResultMaxChars])
+		wantDetails := []string{"result=" + long + "; ", "result=" + long + "; keep=1"}
+		rows, err := pg.db.Query(`SELECT result, detail, CHAR_LENGTH(result), LENGTH(detail) FROM audit_log ORDER BY chain_seq ASC`)
+		mcpCheck.NoError(t, err)
+		defer rows.Close()
+		index := 0
+		for rows.Next() {
+			var result, detail string
+			var chars, detailBytes int
+			mcpCheck.NoError(t, rows.Scan(&result, &detail, &chars, &detailBytes))
+			mcpCheck.Equal(t, wantResult, result)
+			mcpCheck.Equal(t, int64(auditResultMaxChars), int64(chars))
+			mcpCheck.True(t, utf8.ValidString(result))
+			if index < len(wantDetails) {
+				mcpCheck.Equal(t, wantDetails[index], detail)
+			} else {
+				mcpCheck.True(t, detailBytes <= auditDetailMaxBytes)
+				mcpCheck.True(t, utf8.ValidString(detail))
+				mcpCheck.True(t, strings.HasPrefix(detail, "result="+long+"; "))
+			}
+			index++
+		}
+		mcpCheck.NoError(t, rows.Err())
+		mcpCheck.Equal(t, len(wantDetails)+1, index)
+		warnings := logs.All()
+		mcpCheck.Len(t, warnings, 3)
+		for _, entry := range warnings {
+			fields := entry.ContextMap()
+			mcpCheck.Equal(t, string(AuditSessionPrompt), fields["kind"])
+			mcpCheck.Equal(t, wantResult, fields["result"])
+			mcpCheck.Equal(t, long, fields["originalResult"])
+		}
+		ok, broke, err := audit.VerifyChain()
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, ok && broke == 0)
 	})
 }
 

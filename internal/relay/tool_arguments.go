@@ -219,7 +219,7 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 		return ctx, nil, nil, actionError("session_identity_denied", "session_identity_denied")
 	}
 	if err != nil && err.Error() == "confirmation_moved" {
-		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, SessionID: sessionID, Target: name, Result: "confirmation_moved"})
+		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, SessionID: sessionID, Target: name, Result: "moved", Detail: "reason=confirmation_moved"})
 	}
 	var argumentError *argcheck.ArgError
 	if name == sessiontools.DispatchLane && errors.As(err, &argumentError) && argumentError.ExampleTool == sessiontools.UpdateActionDossier && sessionID != "" {

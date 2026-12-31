@@ -607,8 +607,8 @@ func (a *App) admitSessionStart(ev wire.SessionStarted) (func(error), error) {
 func (a *App) fencedLateStart(machineID string, ev wire.SessionStarted) {
 	a.log.Warn("relay: 占位已围栏，拒绝迟到的 session.started 并让 daemon 终结它",
 		zap.String("machine", machineID), zap.String("session", ev.SessionID))
-	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: ev.StartedBy, SessionID: ev.SessionID, MachineID: machineID, Result: "late_start_fenced",
-		Detail: "reason=reservation_fenced"})
+	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: ev.StartedBy, SessionID: ev.SessionID, MachineID: machineID, Result: "fenced",
+		Detail: "reason=reservation_fenced late_start=1"})
 	a.killDaemonSession(machineID, ev.SessionID)
 }
 
@@ -739,8 +739,8 @@ func (a *App) fenceReserved(ctx context.Context, r memberReservation, why string
 	changed, err := a.actionGrants.fenceReservation(ctx, r.SessionID, r.Attempt)
 	if changed {
 		a.sessions.ForgetDispatch(r.SessionID)
-		a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: r.Owner, SessionID: r.SessionID, MachineID: r.MachineID, Result: "reservation_fenced",
-			Detail: "task=" + r.TaskID + " kind=" + r.Kind + " attempt=" + strconv.Itoa(r.Attempt) + " why=" + why})
+		a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: r.Owner, SessionID: r.SessionID, MachineID: r.MachineID, Result: "fenced",
+			Detail: "task=" + r.TaskID + " kind=" + r.Kind + " attempt=" + strconv.Itoa(r.Attempt) + " why=" + why + " reservation=1"})
 	}
 	return err
 }

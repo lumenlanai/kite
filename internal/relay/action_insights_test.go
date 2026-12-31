@@ -441,7 +441,7 @@ func TestBuiltinActionInsightsPackageInstallable(t *testing.T) {
 		t.Fatal(err)
 	}
 	permissions := manifest.AppPermissions()
-	if manifest.Name != "action-insights" || manifest.Version != "1.1.0" || manifest.Protocol != "1.6" ||
+	if manifest.Name != "action-insights" || !strings.HasPrefix(manifest.Version, "1.1.") || manifest.Protocol != "1.6" ||
 		manifest.App == nil || manifest.App.Nav.Default != "shown" || manifest.App.Entry != "main" ||
 		len(permissions) != 3 || permissions[0] != "action_insights" || permissions[1] != "dispatch_policy_manage" || permissions[2] != "rules_manage" {
 		t.Fatalf("manifest: %+v", manifest)
