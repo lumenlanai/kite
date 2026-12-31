@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -656,6 +657,11 @@ func (a *App) mcpChangeAnswerer(c *gin.Context) (string, bool) {
 	if !a.appOwner(c, scopeApprovalsWrite) {
 		return a.mcpWebActor(c, true)
 	}
+	// 功能关着对应用回 503：应用里 404 只表示没有这张卡。
+	if !a.mcpEnabled() {
+		cardError(c, http.StatusServiceUnavailable, codeUnavailable)
+		return "", false
+	}
 	// 应用的原生请求没有网页 Origin；身份靠登录票，不靠浏览器自动带的凭据。
 	return a.mcpWebActor(c, false)
 }
@@ -765,7 +771,17 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 		reply, _ = json.Marshal(result)
 		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer saveCancel()
-		err = a.storeMCPDecisionReceipt(saveCtx, actor, id, string(reply))
+		err = sql.ErrNoRows
+		if card.ResolvedAt != nil {
+			err = a.storeMCPDecisionReceipt(saveCtx, actor, id, *card.ResolvedAt, string(reply))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			// 这一轮占位已经被核对收走：按现态回，不把自己这次记成成功。
+			if card, _, err = a.decisions.GetDecision(saveCtx, actor, id); err == nil {
+				a.writeMCPChangeResult(c, card)
+				return
+			}
+		}
 		if err != nil {
 			writeMCPError(c, err)
 			return
@@ -781,7 +797,7 @@ func (a *App) writeMCPChangeResult(c *gin.Context, card AgentDecision) {
 	var result wire.MCPChangeResult
 	if card.Answer == mcpDecisionClaim {
 		view := a.decisionViewOf(card)
-		a.enrichMCPChangeView(c.Request.Context(), card, &view)
+		enrichMCPChangeStatus(card, &view)
 		c.JSON(http.StatusConflict, gin.H{"error": "decision_processing", "code": "decision_processing", "message": "", "decision": view})
 		return
 	}
@@ -791,7 +807,7 @@ func (a *App) writeMCPChangeResult(c *gin.Context, card AgentDecision) {
 	}
 	view := a.decisionViewOf(card)
 	if a.appOwner(c, scopeApprovalsRead) {
-		a.enrichMCPChangeView(c.Request.Context(), card, &view)
+		enrichMCPChangeStatus(card, &view)
 	}
 	c.JSON(http.StatusOK, gin.H{"decision": view})
 }
@@ -846,7 +862,7 @@ func (a *App) mcpChangeRead(ctx context.Context, actor, prefix, id string) (any,
 		return nil, err
 	}
 	view := a.decisionViewOf(card)
-	a.enrichMCPChangeView(ctx, card, &view)
+	enrichMCPChangeStatus(card, &view)
 	if prefix == "mc_" {
 		return gin.H{"decisionId": id, "status": card.Status, "preview": view.MCPChange}, nil
 	}

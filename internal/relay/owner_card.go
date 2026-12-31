@@ -82,7 +82,7 @@ func (a *App) ownerForCard(c *gin.Context, op ext.ConfirmOp) (ext.OwnerProof, bo
 		return ext.OwnerProof{}, false
 	}
 	refuse := func(status int, code string) (ext.OwnerProof, bool) {
-		a.auditConfirm(actor, op, "", "denied", code)
+		a.auditConfirm(c, actor, op, "", "denied", code)
 		cardError(c, status, code)
 		return ext.OwnerProof{}, false
 	}
@@ -114,7 +114,7 @@ func (a *App) ownerForCard(c *gin.Context, op ext.ConfirmOp) (ext.OwnerProof, bo
 				a.log.Warn("记录确认票失败，这次不执行", zap.Error(err))
 			}
 		}
-		a.auditConfirm(actor, op, ticket.KeyID, result, reason)
+		a.auditConfirm(c, actor, op, ticket.KeyID, result, reason)
 		return err
 	}}, true
 }
@@ -149,7 +149,8 @@ func (a *App) verifyConfirm(ctx context.Context, token, actor string, op ext.Con
 	return ticket, ""
 }
 
-func (a *App) auditConfirm(actor string, op ext.ConfirmOp, keyID, result, reason string) {
+// auditConfirm：c 为 nil 表示没有 HTTP 请求（长连接上的点选）。
+func (a *App) auditConfirm(c *gin.Context, actor string, op ext.ConfirmOp, keyID, result, reason string) {
 	detail := "action=" + op.Action + " via=app"
 	if keyID != "" {
 		detail += " key=" + keyID
@@ -157,7 +158,12 @@ func (a *App) auditConfirm(actor string, op ext.ConfirmOp, keyID, result, reason
 	if reason != "" {
 		detail += " reason=" + reason
 	}
-	a.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: actor, Target: op.Resource, Result: result, Detail: detail})
+	entry := AuditEntry{Kind: AuditDecisionConfirm, Actor: actor, Target: op.Resource, Result: result, Detail: detail}
+	if c == nil {
+		a.audit.Log(entry)
+		return
+	}
+	a.logAudit(c, entry)
 }
 
 // menuAnswerDigest 是命令作答的内容摘要：各段前置 4 字节大端长度。
@@ -187,7 +193,7 @@ func (a *App) confirmMenuAnswer(actor string, cmd wire.TermMenuSelect, token str
 	if code != "" {
 		result = "denied"
 	}
-	a.auditConfirm(actor, op, ticket.KeyID, result, code)
+	a.auditConfirm(nil, actor, op, ticket.KeyID, result, code)
 	return code
 }
 
@@ -238,7 +244,8 @@ func (a *App) pluginCardProof(c *gin.Context, id, answer string, raw []byte) (ex
 		return webOwnerProof(), true
 	}
 	rule := ext.AppCardDeny
-	if a.appCardRuler != nil && a.appOwner(c, scopeApprovalsWrite) {
+	// 服务器访问卡只给网页本人，不问插件。
+	if a.appCardRuler != nil && !strings.HasPrefix(id, "sa_") && a.appOwner(c, scopeApprovalsWrite) {
 		rule = a.appCardRuler.AppCardRule(id, answer)
 	}
 	switch rule {
@@ -323,7 +330,10 @@ func (a *App) getAppDecision(c *gin.Context, owner, id string) {
 		cardError(c, http.StatusNotFound, "not_found")
 	default:
 		view := a.decisionViewOf(d)
-		a.enrichMCPChangeView(ctx, d, &view)
+		if err := a.enrichMCPChangeView(ctx, d, &view); err != nil {
+			cardError(c, http.StatusServiceUnavailable, "request_unavailable")
+			return
+		}
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"decision": view})
 	}

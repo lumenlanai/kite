@@ -147,6 +147,8 @@ func (j *sessionCommandJournal) consumeConfirm(ctx context.Context, owner, jti s
 	if jti == "" {
 		return ext.ErrConfirmInvalid
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	id := sessionCommandID("device-confirm", jti)
 	record := sessionCommandRecord{Fingerprint: "device-confirm", Result: json.RawMessage("{}"), CreatedAt: j.now()}
 	if j.pg != nil {

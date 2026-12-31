@@ -146,7 +146,10 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 			v := a.decisionViewOf(d)
 			if kind == "all" || v.Kind == kind {
 				if confirmApp {
-					a.enrichMCPChangeView(ctx, d, &v)
+					// 正文读不到时这张照列、只是不带正文；应用按卡号读时再报错。
+					if err := a.enrichMCPChangeView(ctx, d, &v); err != nil && a.log != nil {
+						a.log.Warn("补技能正文失败", zap.String("decision", d.ID), zap.Error(err))
+					}
 				}
 				out = append(out, v)
 			}

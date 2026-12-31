@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -101,8 +102,17 @@ func (a *App) getAgentKeyDecisionHTTP(c *gin.Context, owner, id string) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "execution_denied"})
 		return
 	}
+	a.writeAgentKeyDecision(c, owner, id)
+}
+
+func (a *App) writeAgentKeyDecision(c *gin.Context, owner, id string) {
 	op, err := a.agentKeys.Decision(c.Request.Context(), owner, id)
 	if err != nil {
+		// 应用里 404 只表示没有这张卡；网页沿用原来的回应。
+		if !errors.Is(err, errAgentKeyNotFound) && !a.isUserWebSession(c) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "request_unavailable"})
+			return
+		}
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}

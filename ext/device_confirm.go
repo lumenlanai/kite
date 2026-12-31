@@ -95,7 +95,8 @@ const (
 )
 
 // AppCardRuler 由带插件卡的插件可选实现；没实现时插件卡只给网页本人。
-// answer 是 /decisions/:id/answer 里的答复原文；空串表示 /decisions/:id/dismiss。
+// answer 是 /decisions/:id/answer 里的答复原文；空串只表示 /decisions/:id/dismiss。
+// 服务器访问卡（sa_）由核心直接拒，不会问到这里。
 type AppCardRuler interface {
 	AppCardRule(id, answer string) AppCardRule
 }

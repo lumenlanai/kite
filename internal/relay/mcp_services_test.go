@@ -1546,7 +1546,7 @@ func (cardPlugin) Start(context.Context, ext.Host) error { return nil }
 func (p cardPlugin) RelayDecisions() ext.RelayDecisions  { return p }
 func (p cardPlugin) DecisionRoute(id string) string {
 	switch {
-	case strings.HasPrefix(id, "sm_"):
+	case strings.HasPrefix(id, "sm_"), strings.HasPrefix(id, "sa_"):
 		return ext.DecisionRoutePlugin
 	case strings.HasPrefix(id, "pmq_"):
 		return decisionKindMediaQuote
@@ -1683,10 +1683,54 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	claim(id, time.Now().Add(-91*time.Second))
 	want(phone.Request("GET", "/v1/decisions/"+id, nil), 200, `"result":{"status":"applied"}`)
 
+	// 写结局只认本轮占位：按更早一轮读到的时刻，既放不回待答，也盖不了结果。
+	id, _ = update("Round body")
+	claim(id, time.Now())
+	stored, _, err := app.decisions.GetDecision(t.Context(), "user-alice", id)
+	mcpCheck.NoError(t, err)
+	older := stored.ResolvedAt.Add(-time.Second)
+	mcpCheck.Equal(t, sql.ErrNoRows, app.storeMCPDecisionReceipt(t.Context(), "user-alice", id, older, `{"status":"applied"}`))
+	changed, err := app.decisions.SettleClaim(t.Context(), "user-alice", id, "mcp_applying", older, "", true)
+	mcpCheck.NoError(t, err)
+	mcpCheck.False(t, changed)
+	mcpCheck.NoError(t, app.storeMCPDecisionReceipt(t.Context(), "user-alice", id, *stored.ResolvedAt, `{"status":"applied"}`))
+	// 重启后的一次性核对：没执行过的回到待答列表，不用按卡号去读。
+	id, _ = update("Swept body")
+	claim(id, time.Now().Add(-91*time.Second))
+	mcpCheck.NoError(t, app.settleStaleMCPClaims(t.Context()))
+	want(phone.Request("GET", "/v1/decisions?status=pending", nil), 200, id)
+	want(web.Request("POST", "/v1/decisions/"+id+"/answer", gin.H{"answer": "reject"}), 200, `"status":"rejected"`)
+	// 新建卡中断、同名已在但内容不同：结果不明，不放回去再建。
+	id, _ = preview(gin.H{"op": "create", "scope": "user", "skill": gin.H{"name": "taken", "title": "Taken", "summary": "Guide", "body": "Proposed"}})
+	_, err = app.createMCPSkill(t.Context(), "user-alice", SkillInput{Scope: "user", Name: "taken", Title: "Taken", Summary: "Guide", Body: "Someone else"})
+	mcpCheck.NoError(t, err)
+	claim(id, time.Now().Add(-91*time.Second))
+	want(phone.Request("GET", "/v1/decisions/"+id, nil), 200, `"result":{"status":"unknown"}`)
+	// 删除卡中断、技能还在只是看不见：不能记成已删。
+	hidden, err := app.createMCPSkill(t.Context(), "user-bob", SkillInput{Scope: "user", Name: "hidden", Title: "Hidden", Summary: "Guide", Body: "Theirs"})
+	mcpCheck.NoError(t, err)
+	_, _, err = app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: "sk_hidden", Question: "Skill", Persistent: true,
+		Context: `{"request":{"op":"delete","scope":"user","skillId":"` + hidden.ID + `"},"preview":{"op":"delete"},"hash":"h"}`}, "", "")
+	mcpCheck.NoError(t, err)
+	claim("sk_hidden", time.Now().Add(-91*time.Second))
+	want(phone.Request("GET", "/v1/decisions/sk_hidden", nil), 200, `"status":"answered"`)
+	stored, _, err = app.decisions.GetDecision(t.Context(), "user-alice", "sk_hidden")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, `{"status":"unknown"}`, stored.Answer)
+
 	// 删除卡冻结时没带正文，应用读卡时补上。
 	removal, _ := preview(gin.H{"scope": "user", "op": "delete", "skillId": skillID})
 	want(phone.Request("GET", "/v1/decisions/"+removal, nil), 200, `"bodyBefore":"Fifth body"`)
 	mcpCheck.NotContains(t, web.Request("GET", "/v1/decisions?status=pending", nil).Body.String(), `"bodyBefore"`)
+	// 正文只给应用本人，不进智能体的工具结果。
+	agentRead := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetSkillChange, gin.H{"decisionId": removal})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, agentRead.Status, agentRead.Message)
+	mcpCheck.NotContains(t, string(agentRead.Data), "Fifth body")
+	// 功能关着：应用回 503，网页仍是 404。
+	app.cfg.mcpServicesOff = true
+	want(send("phone", "/v1/decisions/"+removal+"/answer", `{"answer":"reject"}`, ""), 503, "feature_unavailable")
+	mcpCheck.Equal(t, 404, web.Request("POST", "/v1/decisions/"+removal+"/answer", gin.H{"answer": "reject"}).Code)
+	app.cfg.mcpServicesOff = false
 
 	// 插件卡：分级由插件给，需要确认的一张票只执行一次。
 	const mode = "sm_fixture"
@@ -1697,6 +1741,14 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	want(send("phone", "/v1/decisions/"+mode+"/answer", choice, once), 200, `"key":"key-fixture"`)
 	want(send("phone", "/v1/decisions/"+mode+"/answer", choice, once), 409, "confirm_used")
 	mcpCheck.Equal(t, 1, executed)
+	// 服务器访问卡只给网页本人：插件规则放行也不算。
+	want(send("phone", "/v1/decisions/sa_fixture/answer", `{"answer":"confirm"}`, ""), 403, "decision_requires_owner_web")
+	want(send("phone", "/v1/decisions/sa_fixture/dismiss", `{}`, ""), 403, "decision_requires_owner_web")
+	audits := app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm})
+	mcpCheck.NotEmpty(t, audits)
+	for _, entry := range audits {
+		mcpCheck.NotEmpty(t, entry.SourceIP)
+	}
 
 	// 停用密钥：应用本人要拿绑在这份请求体上的票，一张票只进得去一次。
 	revoked := 0
@@ -1742,7 +1794,8 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 
 	// 打开即已登录的网页会话：先拒，不读卡、不调外部。
 	for _, target := range []string{"/v1/decisions/pmq_fixture/answer", "/v1/decisions/apc_fixture/answer", "/v1/decisions/en_fixture/dismiss",
-		"/v1/machines/enroll-requests/en_fixture/approve", "/v1/auth/op-password/reset/send"} {
+		"/v1/machines/enroll-requests/en_fixture/approve", "/v1/auth/op-password/reset/send",
+		"/v1/machines", "/v1/machines/enroll", "/v1/machines/enroll/preflight"} {
 		want(send("entry", target, `{"answer":"confirm"}`, ""), 403, "web_entry_restricted")
 	}
 	// 安装码路由由插件挂载，照插件的挂法单独装一份。

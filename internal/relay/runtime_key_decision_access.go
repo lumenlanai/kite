@@ -85,7 +85,8 @@ func (a *App) dismissAgentKeyDecisionHTTP(c *gin.Context, owner, id string) {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-	a.getAgentKeyDecisionHTTP(c, owner, id)
+	// 收卡只要写权限，成功后直接回这张卡，不再过读权限。
+	a.writeAgentKeyDecision(c, owner, id)
 }
 
 func (a *App) agentKeyToolGet(ctx context.Context, c agentCredential, id string) (any, error) {

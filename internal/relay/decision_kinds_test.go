@@ -802,6 +802,9 @@ func (handoffAuth) VerifyIdentity(_ context.Context, token string) (Identity, er
 	switch token {
 	case "web":
 		return Identity{Actor: adminFixtureOwner, Kind: credentialWeb}, nil
+	case "phone-writer":
+		id.Scopes = []string{scopeApprovalsWrite}
+		return id, nil
 	case "phone", "other-product":
 		return id, nil
 	case "phone-other":
@@ -988,7 +991,10 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		}
 	}
 	// 网页本人带不带 caps 一样。
-	_, _, plain := list("web", "kind=all")
+	full, _, plain := list("web", "kind=all")
+	if card := full[ids["acceptance_plan"]]; card["webEntry"] != false {
+		t.Errorf("web acceptance plan card = %v", card)
+	}
 	if _, _, with := list("web", "kind=all&caps=web_handoff"); with != plain || !strings.Contains(plain, "wipe-secret-command") {
 		t.Errorf("web list changed with caps:\n%s\n%s", plain, with)
 	}
@@ -1028,8 +1034,8 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		}
 	}
 
-	// 不认卡内确认的应用也能收掉密钥卡：只要待决写权限。
-	if w := f.web(http.MethodPost, "/v1/decisions/"+ids["agent_key.stop"]+"/dismiss", "phone", `{}`); w.Code != http.StatusOK {
+	// 应用收掉密钥卡只要待决写权限，成功后直接回收掉的那张。
+	if w := f.web(http.MethodPost, "/v1/decisions/"+ids["agent_key.stop"]+"/dismiss", "phone-writer", `{}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), ids["agent_key.stop"]) {
 		t.Errorf("phone dismiss: %d %s", w.Code, w.Body.String())
 	}
 	pushed(phoneConn)
