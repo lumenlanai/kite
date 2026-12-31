@@ -79,6 +79,23 @@ func TestSessionSecretEligibleProjection(t *testing.T) {
 		t.Fatal("s_yes 未落进会话快照")
 	}
 
+	// SyncState 用来确认这次 hello 已应用完。
+	synced := func(app *App, id string) {
+		t.Helper()
+		waitFor(t, func() bool { s, _ := app.sessions.Get(id); return s.SyncState == wire.SyncStatePaused }, "hello 状态未应用")
+	}
+	silent := func(id string) wire.SessionLiveState {
+		return wire.SessionLiveState{SessionID: id, SyncState: wire.SyncStatePaused, SyncObservedAtMs: time.Now().UnixMilli()}
+	}
+	// 重启后遇到不补报的旧电脑：保持不可以。
+	old := newRelay()
+	if err := old.sessions.Hydrate(); err != nil {
+		t.Fatal(err)
+	}
+	connect(old, silent("s_no"))
+	synced(old, "s_no")
+	expect(old, "s_no", false, "", "", "旧电脑不补报")
+
 	restarted := newRelay()
 	if err := restarted.sessions.Hydrate(); err != nil {
 		t.Fatal(err)
@@ -93,23 +110,8 @@ func TestSessionSecretEligibleProjection(t *testing.T) {
 		t.Fatalf("重启后换权限被拒: %v", err)
 	}
 
-	// 旧电脑不补报：保持现值，不拿默认值覆盖。SyncState 用来确认这次 hello 已应用完。
 	older := restarted.hub.currentDaemon(machine)
-	synced := func(app *App, id string) {
-		t.Helper()
-		waitFor(t, func() bool { s, _ := app.sessions.Get(id); return s.SyncState == wire.SyncStatePaused }, "hello 状态未应用")
-	}
-	silent := func(id string) wire.SessionLiveState {
-		return wire.SessionLiveState{SessionID: id, SyncState: wire.SyncStatePaused, SyncObservedAtMs: time.Now().UnixMilli()}
-	}
-	old := newRelay()
-	if err := old.sessions.Hydrate(); err != nil {
-		t.Fatal(err)
-	}
-	connect(old, silent("s_no"))
-	synced(old, "s_no")
-	expect(old, "s_no", false, "", "", "旧电脑不补报")
-
+	// 没报的重连保持现值，不拿默认值覆盖。
 	next := connect(restarted, silent("s_no"))
 	synced(restarted, "s_no")
 	expect(restarted, "s_no", false, "permission_mode", "plan", "没报")
