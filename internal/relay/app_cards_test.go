@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -133,6 +135,96 @@ func (p phoneCards) gates(class, id string, body func(hash string) string) strin
 	return hash
 }
 
+// confirmTrail 从查操作记录的三个接口各取一次：本人看得到自己的确认（挂在电脑上的那张卡带归属，
+// 账号级的那张留空），别的账号、以及确认发生在其电脑上的主人都看不到。
+// once 是合并视图里这些电脑上办成、没办成各该有几次：一次确认只算一次，原始记录两条都在。
+func (p phoneCards) confirmTrail(card, machine, session, accountCard, otherMachine string, mine func(string) bool, done, undone int) {
+	p.t.Helper()
+	// 本人在别人分享来的电脑上点过确认，那个对话后来删了；另有两条不带电脑的记录。
+	mcpCheck.NoError(p.t, p.app.shares.SaveGrant(p.t.Context(), ShareGrant{ID: "shr-" + otherMachine, MachineID: otherMachine,
+		SharerAccount: "user-bob", GranteeAccount: "user-alice", Status: ShareStatusActive}))
+	gone := "gone-" + otherMachine
+	p.app.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: "user-alice", MachineID: otherMachine, SessionID: gone, Target: "shared-" + otherMachine, Result: "ok"})
+	p.app.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: "user-alice", Target: "account-" + otherMachine, Result: "probe"})
+	// 同一台电脑上连着的几种结局：折叠时不能被一行盖住另一行。
+	for _, result := range []string{"ok", "denied", "failed", "failed", "failed"} {
+		p.app.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: "user-alice", MachineID: otherMachine, SessionID: gone, Target: "shared-" + otherMachine, Result: result})
+	}
+	p.app.audit.Log(AuditEntry{Kind: AuditScopeDenied, Actor: "user-alice", Target: "plain-" + otherMachine, Result: "denied"})
+	read := func(token, path string) (out []struct {
+		Kind, Event, Target, MachineID, SessionID, Result string
+		Steps                                             int
+	}) {
+		p.t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		p.r.ServeHTTP(w, req)
+		mcpCheck.Equal(p.t, http.StatusOK, w.Code, w.Body.String())
+		var body struct{ Entries json.RawMessage }
+		mcpCheck.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &body))
+		mcpCheck.NoError(p.t, json.Unmarshal(body.Entries, &out))
+		return out
+	}
+	check := func(extra string) {
+		p.t.Helper()
+		for _, path := range []string{"/v1/audit?limit=1000", "/v1/authz/audit?limit=100", "/v1/audit/threads?limit=100"} {
+			threads := strings.Contains(path, "threads")
+			results, targets, shared := map[string]bool{}, map[string]bool{}, map[string]bool{}
+			times := map[string]int{}
+			for _, e := range read("alice", path+extra) {
+				mcpCheck.True(p.t, e.Target != "plain-"+otherMachine || path != "/v1/audit?limit=1000", "other kinds stay hidden")
+				if e.Kind != "decision.confirm" && e.Event != "decision.confirm" {
+					continue
+				}
+				results[e.Result], targets[e.Target] = true, true
+				if mine(e.MachineID) {
+					times[e.Result] += max(1, e.Steps)
+				}
+				if e.MachineID == otherMachine {
+					shared[e.Result] = true
+				}
+				if e.Target == card {
+					mcpCheck.Equal(p.t, machine+"/"+session, e.MachineID+"/"+e.SessionID, path)
+				}
+				if e.Target == accountCard {
+					mcpCheck.Equal(p.t, "/", e.MachineID+"/"+e.SessionID, path)
+				}
+			}
+			mcpCheck.True(p.t, results["ok"] && results["denied"] && results["probe"], path, fmt.Sprint(results))
+			// 上层列表不回对象，只看结局。
+			mcpCheck.True(p.t, threads || targets[card] && targets[accountCard] && targets["shared-"+otherMachine], path, fmt.Sprint(targets))
+			if threads {
+				mcpCheck.Equal(p.t, done, times["ok"], path)
+				mcpCheck.Equal(p.t, undone, times["failed"], path)
+			}
+			mcpCheck.True(p.t, shared["ok"] && shared["denied"] && shared["failed"], path, fmt.Sprint(shared))
+			for _, e := range read("bob", path+extra) {
+				mcpCheck.True(p.t, e.Kind != "decision.confirm" && e.Event != "decision.confirm", path, e.Target)
+			}
+		}
+	}
+	check("")
+	// 团队口径按电脑放出、不带 Actor：同电脑的成员仍看不到别人的确认，本人一条不少。
+	team, plugins := p.app.caps.TeamPolicy, p.app.plugins
+	defer func() { p.app.caps.TeamPolicy, p.app.plugins = team, plugins }()
+	p.app.caps.TeamPolicy = true
+	p.app.plugins = append(slices.Clone(plugins), teamAuditFixturePolicy{machines: []string{machine, otherMachine}})
+	// 换一个时间窗，免得读到上一遍装配好的缓存。
+	check("&since=" + time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))
+}
+
+// teamAuditFixturePolicy 是团队插件的假对端：谁来查都按这几台电脑放出。
+type teamAuditFixturePolicy struct {
+	singleUserPolicy
+	relaytest.MCPPlugin
+	machines []string
+}
+
+func (p teamAuditFixturePolicy) TeamAuditOwnerQuery(string) (ext.AuditQuery, error) {
+	return ext.AuditQuery{Scoped: true, MachineIDs: p.machines}, nil
+}
+
 func newPhoneCards(t *testing.T, app *App, r http.Handler, confirms *fakeConfirm) phoneCards {
 	useTestWebAuthn(app, phoneCardAuth{})
 	app.delegatedPolicy = handoffPolicy{}
@@ -238,6 +330,12 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	// 每次核销记一条 ok（两次执行），办成的那次再记一条结局；没办成的那次结局记 failed。
 	mcpCheck.Equal(t, 3, outcomes["ok"])
 	mcpCheck.Equal(t, 1, outcomes["failed"])
+
+	// 归属记在应用自己认的那份里，它才算别人的电脑。
+	theirs := "m-bob-" + uuid.NewString()
+	seedOwnedMachine(app, "user-bob", theirs, "")
+	// 移除电脑那张卡：没办成一次、办成一次。
+	phone.confirmTrail(card.ID, machine, "", "rlc_fixture", theirs, func(m string) bool { return m == machine }, 1, 1)
 }
 
 // 应用里的账号本人同意换权限、接入新电脑。
@@ -305,6 +403,8 @@ func TestAppOwnerConfirmsPermissionAndEnrollCards(t *testing.T) {
 	code, raw = f.Submit(t, next.Ticket, 600)
 	mcpCheck.Equal(t, http.StatusCreated, code, string(raw))
 	phone.want(phone.send(http.MethodPost, "/v1/decisions/en_"+next.RequestID+"/answer", `{"answer":"reject"}`, ""), http.StatusOK, "")
+	// 换权限、接入电脑两次不同的确认。
+	phone.confirmTrail(ask, permTestMachine, permTestSID, card, "m2", func(m string) bool { return m != "m2" }, 2, 0)
 }
 
 // 应用里清理存储要本人确认；旧版应用删归档那条两步照旧能办。

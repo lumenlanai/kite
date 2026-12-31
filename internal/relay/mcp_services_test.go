@@ -1788,6 +1788,29 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	mcpCheck.NotContains(t, first.Body.String(), "confirm")
 	mcpCheck.NotContains(t, first.Body.String(), "execution_denied")
 	want(stopKey(allowed), 409, "confirm_used")
+	// 这几类核销后没有另记结局：合并视图里照常显示，一条不少。
+	spent := 0
+	for _, entry := range app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm}) {
+		if entry.Actor == "user-alice" && entry.Result == "ok" {
+			spent++
+		}
+	}
+	listed := web.Request("GET", "/v1/audit/threads?category=authorization&limit=100", nil)
+	var threads struct {
+		Entries []struct {
+			Event, Result string
+			Steps         int
+		}
+	}
+	mcpCheck.NoError(t, json.Unmarshal(listed.Body.Bytes(), &threads))
+	shown := 0
+	for _, thread := range threads.Entries {
+		if thread.Event == "decision.confirm" && thread.Result == "ok" {
+			shown += max(1, thread.Steps)
+		}
+	}
+	mcpCheck.True(t, spent > 0, "no accepted confirm")
+	mcpCheck.Equal(t, spent, shown, listed.Body.String())
 	mcpCheck.Equal(t, 1, revoked)
 
 	// 带条件改写：内容对不上就不改。

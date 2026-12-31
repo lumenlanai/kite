@@ -201,9 +201,11 @@ function formatDuration(ms: number) {
 }
 
 // 「发生了什么」：relay 给码，这里查文案；查不到的码退回一句中性的说法，绝不把码本身甩给用户。
-function eventLabel(code?: string) {
+// 手机上的确认要连结局一起说：没通过、没办成都不能念成「确认了」。
+function eventLabel(code?: string, result?: string) {
   if (!code) return t('audit.event.unknown')
-  const key = `audit.event.${code}` as MessageKey
+  const outcome = code === 'decision.confirm' && result && result !== 'ok' ? (result === 'failed' ? '.failed' : '.denied') : ''
+  const key = `audit.event.${code}${outcome}` as MessageKey
   const text = t(key)
   return text === key ? t('audit.event.unknown') : text
 }
@@ -213,10 +215,10 @@ function threadLabel(thread: AuditThread) {
   // 有公共前缀就用它说清折的是什么，没有就退回「N 次<这类事>」，不硬编一个标题。
   if (thread.kind === 'group') {
     if (thread.title) return t('audit.group.repeat', { name: thread.title, count: thread.steps })
-    return t('audit.group.repeatUnnamed', { what: eventLabel(thread.event), count: thread.steps })
+    return t('audit.group.repeatUnnamed', { what: eventLabel(thread.event, thread.result), count: thread.steps })
   }
   if (thread.title) return thread.title
-  if (thread.event) return eventLabel(thread.event)
+  if (thread.event) return eventLabel(thread.event, thread.result)
   return t('audit.event.unknown')
 }
 
@@ -227,7 +229,7 @@ function stepLabel(step: AuditStep) {
     const text = t(key)
     return text === key ? t('audit.purpose.unknown') : text
   }
-  return eventLabel(step.event)
+  return eventLabel(step.event, step.result)
 }
 
 // 这一列说的是「在哪、谁在做」。
@@ -556,7 +558,8 @@ button.au-row:hover { background: var(--paper-3); border-color: var(--line-2); c
   .au-intro { flex-basis: 100%; }
   .au-window { margin-left: 0; }
   .au-row { grid-template-columns: 16px minmax(0, 1fr) 64px; }
-  .au-row time, .au-row > :nth-child(4), .au-row > :nth-child(6) { display: none; }
+  /* 第二格按位置藏：表头和骨架里它不是 time，漏掉会把「结果」挤到第二行。 */
+  .au-row > :nth-child(2), .au-row > :nth-child(4), .au-row > :nth-child(6) { display: none; }
   .au-step { padding-left: 28px; }
 }
 </style>
