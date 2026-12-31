@@ -250,6 +250,9 @@ func (a *App) getDecisionsInbox(c *gin.Context, actor string) {
 	if withViews || withProposals || withReleases || withActionAsks || withWorkflows || withAccess || kind == "agent_key.fill" || kind == "agent_key.stop" {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	}
+	for i := range out {
+		a.markWebEntry(&out[i])
+	}
 	c.Header("Cache-Control", "no-store")
 	resp := gin.H{"decisions": out, "kinds": sessiontools.WithDecisionKinds(a.extraDecisionKinds()...), "features": a.decisionFeatures()}
 	if len(unavailableSources) > 0 {

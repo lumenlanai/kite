@@ -1563,6 +1563,16 @@ func (cardPlugin) AppCardRule(_, answer string) ext.AppCardRule {
 	return ext.AppCardDeny
 }
 
+func (p cardPlugin) ListMediaQuotes(context.Context, string, string) ([]ext.DecisionProjection, error) {
+	return []ext.DecisionProjection{{ID: "pmq_listed", Payload: json.RawMessage(`{"id":"pmq_listed"}`)}}, nil
+}
+
+// DecisionFamilies 的服务器卡在自己那段投影里说「这种网页会话办不了」。
+func (cardPlugin) DecisionFamilies() []ext.DecisionFamily {
+	return []ext.DecisionFamily{{Family: "server_setup", Prefix: "sa_", ContextField: "serverSetup",
+		Project: func(ext.AgentDecision) json.RawMessage { return json.RawMessage(`{"webEntry":false}`) }}}
+}
+
 // AnswerPluginDecision 不结卡：模拟执行完卡仍待答，同一张票能不能再执行一次只看核销。
 func (p cardPlugin) AnswerPluginDecision(c *gin.Context, _, _, _ string) {
 	proof, ok := ext.OwnerProofOf(c)
@@ -1791,6 +1801,22 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	row, _, err := app.decisions.GetDecision(t.Context(), "user-alice", mode)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "After", row.Context)
+
+	// webEntry 只标投影：核心判办不了的（pmq_ 按插件给的归类）补上 false，插件填的值不被盖掉；
+	// 只是标了的卡不进拒绝名单。
+	app.mediaQuotesConfigured = true
+	_, _, err = app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: "sa_listed", Question: "Server", Context: `{}`, Persistent: true}, "", "")
+	mcpCheck.NoError(t, err)
+	var inbox struct{ Decisions []map[string]any }
+	mcpCheck.NoError(t, json.Unmarshal(web.Request("GET", "/v1/decisions?kind=all", nil).Body.Bytes(), &inbox))
+	entries := map[any]any{}
+	for _, card := range inbox.Decisions {
+		entries[card["id"]] = card["webEntry"]
+	}
+	for _, listed := range []string{"pmq_listed", "sa_listed"} {
+		mcpCheck.Equal(t, false, entries[listed], listed)
+	}
+	want(send("entry", "/v1/decisions/sa_listed/dismiss", `{}`, ""), 404, "not_found")
 
 	// 打开即已登录的网页会话：先拒，不读卡、不调外部。
 	for _, target := range []string{"/v1/decisions/pmq_fixture/answer", "/v1/decisions/apc_fixture/answer", "/v1/decisions/en_fixture/dismiss",

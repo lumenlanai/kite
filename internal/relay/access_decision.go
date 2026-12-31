@@ -234,7 +234,7 @@ func (a *App) accessEnrollPendingView(owner string, rec enrollRecord, now time.T
 		SessionID: rec.SessionID, Asker: decisionAsker{Kind: "agent", Name: rec.Origin.Name}, Access: acc,
 	}
 	dv.ExpiresAt = &exp
-	dv.WebEntry = webEntryOf(dv.ID)
+	a.markWebEntry(&dv)
 	return dv
 }
 
@@ -263,7 +263,7 @@ func (a *App) accessEnrollTerminalView(owner string, rec enrollRecord) decisionV
 	if dv.Status == decisionAnswered {
 		dv.AnsweredAt, dv.AnsweredBy = &resolved, "user"
 	}
-	dv.WebEntry = webEntryOf(dv.ID)
+	a.markWebEntry(&dv)
 	return dv
 }
 
