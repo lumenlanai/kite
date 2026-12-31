@@ -5,6 +5,8 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
+import { useFleetStore } from '../../stores/fleet'
+import type { Machine } from '../../wire/view'
 import type { DecisionView } from '../../wire/events'
 import DecisionCard from './DecisionCard.vue'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
@@ -253,6 +255,19 @@ describe('换档卡', () => {
   }
 
   it('受理前被拒：卡留在原位可再选，浮层说原因，不出现「正在切换」', async () => {
+    // manual 与 attended 是同一个叫法，只留一个按钮：推荐的优先，否则留排在前面的，提交它原来的值。
+    useFleetStore().machines = [{ id: 'PC-B', agents: [{ name: 'claude', vendor: 'claude-code', caps: { permissionModeInfo: [
+      { mode: 'attended', kind: 'ask' }, { mode: 'auto', kind: 'auto' }, { mode: 'manual', kind: 'ask' },
+    ] } }] }] as unknown as Machine[]
+    const answered = vi.spyOn(useDecisionsStore(), 'answer').mockResolvedValue(true)
+    for (const [recommended, shown, submitted] of [['auto', ['auto', 'attended'], 'attended'], ['manual', ['manual', 'auto'], 'manual']] as const) {
+      const options = ['attended', 'auto', 'manual'].map((m) => `secret_mode.switch:${m}`)
+      const listed = mount(DecisionCard, { props: { decision: card({ ...mode, options, secretMode: { ...mode.secretMode!, recommended } }) } }).findAll('[data-testid="smc-switch"]')
+      expect(listed.map((b) => b.attributes('data-mode'))).toEqual(shown)
+      await listed.find((b) => b.attributes('data-mode') === submitted)!.trigger('click')
+      expect(answered).toHaveBeenLastCalledWith('sm_1', `secret_mode.switch:${submitted}`)
+    }
+    answered.mockRestore()
     vi.mocked(answerDecision).mockRejectedValueOnce(new DecisionApiError('switch_in_progress', 409))
     const { decisions, w } = await pick()
     await vi.waitFor(() => expect(toastTexts()).toEqual(['「Fix deploy」没能换模式：这个对话正在换模式，等它换好再说。']))
