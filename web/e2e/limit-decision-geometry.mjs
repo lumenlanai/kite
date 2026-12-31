@@ -59,6 +59,8 @@ async function checkRelogin(page, root, lang, label, name) {
   const button = page.locator(`${root} [data-testid="relogin"]`)
   await button.waitFor({ timeout: 10000 })
   await page.waitForTimeout(700)
+  // 上一处留下的浮层要先收起，否则「前」里已经有浮层，前后比较就没有意义。
+  await page.waitForFunction(() => !document.querySelector('[data-testid="toast"]'), null, { timeout: 15000 }).catch(() => check(false, `${label} ${name}: 点之前上一条浮层还没收起`))
   const boxes = () => page.evaluate((sel) => [sel, `${sel} [data-testid="relogin"]`].map((s) => {
     const e = document.querySelector(s)
     const b = e.getBoundingClientRect()
