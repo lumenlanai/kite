@@ -1698,6 +1698,27 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	want(send("phone", "/v1/decisions/"+mode+"/answer", choice, once), 409, "confirm_used")
 	mcpCheck.Equal(t, 1, executed)
 
+	// 停用密钥：应用本人要拿绑在这份请求体上的票，一张票只进得去一次。
+	app.agentKeys = newAgentKeyService(newMemAgentKeyRepo(), &agentKeyStub{state: agentKeyState("rb_fixture", 1, true)})
+	keys := gin.New()
+	keys.POST("/v1/agent-keys/deepseek:stop", app.webAuth(), app.postAgentKeyStop)
+	stop := `{"bindingId":"rb_fixture","operationId":"stop-fixture"}`
+	stopKey := func(ticket string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/agent-keys/deepseek:stop", strings.NewReader(stop))
+		req.Header.Set("Authorization", "Bearer phone")
+		req.Header.Set("X-Lumenlan-Confirm", ticket)
+		w := httptest.NewRecorder()
+		keys.ServeHTTP(w, req)
+		return w
+	}
+	want(stopKey(""), 403, "confirm_required")
+	allowed := confirms.issue("user-alice", "agent_key.stop", "rb_fixture", sha256.Sum256([]byte(stop)))
+	first := stopKey(allowed)
+	mcpCheck.NotContains(t, first.Body.String(), "confirm", first.Body.String())
+	mcpCheck.NotContains(t, first.Body.String(), "execution_denied")
+	want(stopKey(allowed), 409, "confirm_used")
+
 	// 带条件改写：内容对不上就不改。
 	_, _, err := app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: mode, Question: "Delivery", Context: "Before", Persistent: true}, "", "")
 	mcpCheck.NoError(t, err)
