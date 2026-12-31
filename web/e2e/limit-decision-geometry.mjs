@@ -52,10 +52,11 @@ const restrict = (page) => page.evaluate(() => {
   pinia._s.get('auth').relogin = async () => { throw new Error('offline') }
 })
 const RELOGIN = { zh: '重新登录后办理', en: 'Sign in again to continue' }
+const FORGOT = { zh: '忘记密码？重新登录后重设', en: 'Forgot it? Sign in again to reset' }
 const FAILED = { zh: '没能重新登录', en: 'start sign-in' }
 
 /** 在 root 里点「重新登录后办理」：浮层出现前后 root 与按钮的盒子不变，按钮不溢出，之后仍可点。 */
-async function checkRelogin(page, root, lang, label, name) {
+async function checkRelogin(page, root, lang, label, name, words = RELOGIN) {
   const button = page.locator(`${root} [data-testid="relogin"]`)
   await button.waitFor({ timeout: 10000 })
   await page.waitForTimeout(700)
@@ -67,7 +68,9 @@ async function checkRelogin(page, root, lang, label, name) {
     return { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), over: e.scrollWidth - e.clientWidth }
   }), root)
   const before = await boxes()
-  check((await button.count()) === 1 && (await button.innerText()).trim() === RELOGIN[lang], `${label} ${name}: 按钮文字或个数不对`)
+  check((await button.count()) === 1 && (await button.innerText()).trim() === words[lang], `${label} ${name}: 按钮文字或个数不对`)
+  const rows = await button.evaluate((e) => { const r = document.createRange(); r.selectNodeContents(e); return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size })
+  check(rows === 1, `${label} ${name}: 按钮文字折成 ${rows} 行`)
   await page.screenshot({ path: path.join(out, `${label}-relogin-${name}.png`) })
   await button.click()
   const toast = page.getByTestId('toast').filter({ hasText: FAILED[lang] }).first()
@@ -109,7 +112,7 @@ async function checkRestricted(page, lang, label) {
   boxes.add = await checkRelogin(page, '[data-testid="install-dialog"]', lang, label, 'add-computer')
   await page.keyboard.press('Escape')
   await page.evaluate(() => { void window.__gatePinia._s.get('opPassword').runChallenge(true) })
-  boxes.forgot = await checkRelogin(page, '.opw-forgot', lang, label, 'forgot-password')
+  boxes.forgot = await checkRelogin(page, '.opw-forgot', lang, label, 'forgot-password', FORGOT)
   return boxes
 }
 

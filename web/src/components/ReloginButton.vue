@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 受限登录里办不了的事，原按钮的位置换成这一个：先退出，再走普通登录，回到当前这一页（给了卡号就回到那张卡）。
-// 外观由调用方给 class。
+// 外观由调用方给 class；原按钮说的是哪件事从周围看不出来时，由调用方给 label。
 import { ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { toastError } from '../composables/useToast'
@@ -9,7 +9,7 @@ import { useAuthStore } from '../stores/auth'
 import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { returnAddress } from '../util/mobileHandoff'
 
-const props = defineProps<{ card?: string }>()
+const props = defineProps<{ card?: string; label?: string }>()
 const auth = useAuthStore()
 const dialogs = useRouteDialogsStore()
 const route = useRoute()
@@ -39,5 +39,5 @@ async function relogin() {
 </script>
 
 <template>
-  <button type="button" class="relogin" :disabled="busy" data-testid="relogin" @click="relogin">{{ t('auth.relogin') }}</button>
+  <button type="button" class="relogin" :disabled="busy" data-testid="relogin" @click="relogin">{{ label ?? t('auth.relogin') }}</button>
 </template>

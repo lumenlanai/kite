@@ -273,7 +273,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
       <!-- 忘记操作密码 → 短信重置（仅校验 / 改密验旧步）。 -->
       <div v-if="showForgot" class="opw-forgot">
-        <ReloginButton v-if="auth.webEntry" class="opw-link" />
+        <ReloginButton v-if="auth.webEntry" class="opw-link" :label="t('opPw.forgotRelogin')" />
         <button v-else type="button" class="opw-link" @click="onForgot">{{ t('opPw.forgot') }}</button>
       </div>
 
