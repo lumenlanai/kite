@@ -41,8 +41,8 @@ var Official = []Pin{
 // (debug-pages, cloud-computers, action-insights, ops); every entry expects the
 // "builtin" source.
 var Apps = []Pin{
-	{Name: "debug-pages", Version: "1.0.0", ReleaseSHA256: "5814ee181a1ffe47c8d728b05acb94ae74cba532bca41e792886a71129b4cf3a", Source: "builtin"},
-	{Name: "cloud-computers", Version: "1.0.0", ReleaseSHA256: "f09bd1b5ecfa07391e82fb287e9ba1ceb2b83ecdca047694bad15d3e84459663", Source: "builtin"},
-	{Name: "action-insights", Version: "1.1.0", ReleaseSHA256: "a234c80237f3d4ce7a7257cee12c4461fe5a04ae14ba1d139bf837f036f29cba", Source: "builtin"},
-	{Name: "ops", Version: "1.1.2", ReleaseSHA256: "d8a51473de4d78fe9407250a3a14c82a7f58415c7a864518d292d5b5589f8712", Source: "builtin"},
+	{Name: "debug-pages", Version: "1.0.1", ReleaseSHA256: "297996254a9164ed47c97fb8b5eb929a7cf3ca4caf8355e6b70ca852bc68dae7", Source: "builtin"},
+	{Name: "cloud-computers", Version: "1.0.1", ReleaseSHA256: "13491f6a746ad9457432d2dbdd0ac730fdec498fa037bd3a94a46c9e395e2640", Source: "builtin"},
+	{Name: "action-insights", Version: "1.1.1", ReleaseSHA256: "72d92ae6e4e921256f43f8013494684f7410f80b771e7c76bc62d2beeacba930", Source: "builtin"},
+	{Name: "ops", Version: "1.1.3", ReleaseSHA256: "388eb06084b3ae8a61931393648fb4bc6a7240153a0e791a09994fd4eeda89fe", Source: "builtin"},
 }
