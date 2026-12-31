@@ -1713,9 +1713,17 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 
 	// 打开即已登录的网页会话：先拒，不读卡、不调外部。
 	for _, target := range []string{"/v1/decisions/pmq_fixture/answer", "/v1/decisions/apc_fixture/answer", "/v1/decisions/en_fixture/dismiss",
-		"/v1/machines/enroll-requests/en_fixture/approve", "/v1/install-codes", "/v1/auth/op-password/reset/send"} {
+		"/v1/machines/enroll-requests/en_fixture/approve", "/v1/auth/op-password/reset/send"} {
 		want(send("entry", target, `{"answer":"confirm"}`, ""), 403, "web_entry_restricted")
 	}
+	// 安装码路由由插件挂载，照插件的挂法单独装一份。
+	mounted := gin.New()
+	mountInstallCodeRoutes(mounted, mounted.Group("/v1", app.webAuth()), app)
+	install := httptest.NewRequest(http.MethodPost, "/v1/install-codes", strings.NewReader(`{"os":"linux"}`))
+	install.Header.Set("Authorization", "Bearer entry")
+	refused := httptest.NewRecorder()
+	mounted.ServeHTTP(refused, install)
+	want(refused, 403, "web_entry_restricted")
 }
 
 func TestMCPChangesNeedUserDecision(t *testing.T) {
