@@ -1699,7 +1699,12 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	mcpCheck.Equal(t, 1, executed)
 
 	// 停用密钥：应用本人要拿绑在这份请求体上的票，一张票只进得去一次。
-	app.agentKeys = newAgentKeyService(newMemAgentKeyRepo(), &agentKeyStub{state: agentKeyState("rb_fixture", 1, true)})
+	revoked := 0
+	app.agentKeys = newAgentKeyService(newMemAgentKeyRepo(), &agentKeyStub{state: agentKeyState("rb_fixture", 1, true),
+		onRevoke: func(context.Context, string, string, uint64) (ext.RuntimeRetired, error) {
+			revoked++
+			return ext.RuntimeRetired{}, nil
+		}})
 	keys := gin.New()
 	keys.POST("/v1/agent-keys/deepseek:stop", app.webAuth(), app.postAgentKeyStop)
 	stop := `{"bindingId":"rb_fixture","operationId":"stop-fixture"}`
@@ -1718,6 +1723,7 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	mcpCheck.NotContains(t, first.Body.String(), "confirm")
 	mcpCheck.NotContains(t, first.Body.String(), "execution_denied")
 	want(stopKey(allowed), 409, "confirm_used")
+	mcpCheck.Equal(t, 1, revoked)
 
 	// 带条件改写：内容对不上就不改。
 	_, _, err := app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: mode, Question: "Delivery", Context: "Before", Persistent: true}, "", "")
