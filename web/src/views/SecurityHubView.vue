@@ -4,6 +4,7 @@
 // 兼容地址 ?section=pending 会打开授权管理，并显示「等你决定」中的授权请求。
 import { computed, onMounted, ref } from 'vue'
 import { useFitViewportHeight } from '../composables/useFitViewportHeight'
+import { useViewport } from '../composables/useViewport'
 import { useRoute } from 'vue-router'
 import AuthzView from './AuthzView.vue'
 import AuditView from './AuditView.vue'
@@ -40,6 +41,9 @@ const AUDIT: { key: AuditCategory | ''; label: MessageKey }[] = [
   { key: 'fromApp', label: 'audit.category.fromApp' },
 ]
 const isAudit = computed(() => sel.value.startsWith('audit:'))
+// 通知点进来落在这里；手机宽度放不下左栏，审计直接用整页那一版。
+const { narrow } = useViewport()
+const auditPage = computed(() => narrow.value && isAudit.value)
 const auditCategory = computed(() => (isAudit.value ? (sel.value.slice(6) as AuditCategory | '') : ''))
 const title = computed(() => {
   if (sel.value === 'manage') return t('sec.title.manage')
@@ -49,7 +53,8 @@ const title = computed(() => {
 </script>
 
 <template>
-  <div ref="shellEl" class="wb-shell" data-testid="security-view">
+  <AuditView v-if="auditPage" />
+  <div v-else ref="shellEl" class="wb-shell" data-testid="security-view">
     <aside class="wb-list">
       <div v-rail class="wb-list-scroll">
         <div class="wb-rail-head"><b>{{ t('topbar.tab.security') }}</b><span>{{ t('sec.rail.sub') }}</span></div>

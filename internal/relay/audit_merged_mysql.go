@@ -107,7 +107,7 @@ func auditEntryRangeSQL(q, part AuditQuery) (string, []any) {
 	// Calls belong to their actor even when targeting a visible machine.
 	where = append(where, "(kind NOT IN ('call.headless','call.delegate') OR actor=? OR ?)")
 	args = append(args, q.Actor, !q.Scoped && q.Actor == "")
-	return `SELECT id,at,kind,machine_id,session_id,actor,target,result,CASE WHEN kind IN ('call.headless','call.delegate') THEN detail ELSE '' END FROM audit_log WHERE ` + strings.Join(where, " AND "), args
+	return `SELECT id,at,kind,machine_id,session_id,actor,target,result,CASE WHEN kind IN ('call.headless','call.delegate','decision.confirm') THEN detail ELSE '' END FROM audit_log WHERE ` + strings.Join(where, " AND "), args
 }
 
 type auditCursor struct {

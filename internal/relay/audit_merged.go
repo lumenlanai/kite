@@ -215,6 +215,7 @@ func (a *App) buildAuditMerged(ctx context.Context, owner string, w auditReadWin
 			return out
 		}
 	}
+	rows = foldConfirmAttempts(rows)
 	projectIDs, taskIDs := map[string]bool{}, map[string]bool{}
 	for _, row := range rows {
 		if dto, ok := decodeCallAuditEntry(row); ok {
