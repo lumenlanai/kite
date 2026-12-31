@@ -2,6 +2,9 @@ package relay
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -14,7 +17,43 @@ import (
 
 const addonDefaultInstallOp = "kite.default_plugin"
 
+const builtinPluginSource wire.PluginSource = "builtin"
+
 func addonDefaultKey(name string) string { return "builtin-default:" + name }
+
+// addonDefaultCall is the credential-free receipt that a built-in default was
+// handled for this member, either by installing it or by finding it already
+// installed.
+func addonDefaultCall(member, serviceID string, scope wire.MCPSource, scopeID, version string) opsCall {
+	call := newOpsCall(member, "", "", "internal", json.RawMessage(`{}`))
+	call.ServiceID, call.Tool, call.Scope, call.ScopeID = serviceID, addonDefaultInstallOp, scope, scopeID
+	call.Risk, call.Status, call.AddonVersion = "write", "succeeded", version
+	call.FinishedAt = call.CreatedAt
+	return call
+}
+
+func (a *App) recordAddonDefaultHandled(ctx context.Context, actor, name, version string) error {
+	serviceID := addonServiceID(actor, addonDefaultKey(name))
+	err := insertOpsCall(ctx, a.opsCalls().db, addonDefaultCall(actor, serviceID, "user", actor, version))
+	if err != nil && mcpDuplicate(err) {
+		return nil
+	}
+	return err
+}
+
+// addonDefaultRelease picks the newest non-revoked built-in release for a
+// default app. A failed revocation lookup skips the app.
+func (a *App) addonDefaultRelease(ctx context.Context, index *addon.Index, name string) (addon.Release, bool) {
+	if index == nil {
+		return addon.Release{}, false
+	}
+	revoked, failed := a.addonRevokedCheck(ctx)
+	release, found := latestAddonRelease(index, name, builtinPluginSource, revoked)
+	if *failed || !found {
+		return addon.Release{}, false
+	}
+	return release, true
+}
 
 // builtinDefaultAddon is one built-in package installed by default when the
 // deployment has what it needs.
@@ -109,7 +148,7 @@ func (a *App) localAddonOrigin(release addon.Release) string {
 	return addon.PackageOrigin + "/v1/packages/" + release.Name + "/" + release.Version + "/release.json"
 }
 
-func (a *App) startAddonDefaults(actor string) {
+func (a *App) startAddonDefaults(ctx context.Context, actor string) {
 	if actor == "" || a.addons.db == nil {
 		return
 	}
@@ -122,8 +161,8 @@ func (a *App) startAddonDefaults(actor string) {
 		return
 	}
 	wanted := false
-	for _, builtin := range index.Builtin {
-		if slices.Contains(defaults, builtin.Name) {
+	for _, name := range defaults {
+		if _, found := a.addonDefaultRelease(ctx, index, name); found {
 			wanted = true
 			break
 		}
@@ -150,25 +189,35 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 	if index == nil {
 		return
 	}
-	defaults := a.defaultAddonNames()
-	for _, builtin := range index.Builtin {
-		if !slices.Contains(defaults, builtin.Name) {
+	for _, name := range a.defaultAddonNames() {
+		release, found := a.addonDefaultRelease(ctx, index, name)
+		if !found {
 			continue
 		}
-		input := addonInstallInput{Name: builtin.Name, Scope: "user", ScopeID: actor,
-			IdempotencyKey: addonDefaultKey(builtin.Name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
+		input := addonInstallInput{Name: name, Version: release.Version, Scope: "user", ScopeID: actor,
+			IdempotencyKey: addonDefaultKey(name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
 		found, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, input.IdempotencyKey))
 		if err != nil || found {
 			continue
 		}
+		existing, err := a.addonInstallNamed(ctx, "user", actor, name)
+		if err == nil {
+			if err := a.recordAddonDefaultHandled(ctx, actor, name, existing.Version); err != nil {
+				a.log.Debug("unable to record a handled default plugin", zap.String("plugin", name), zap.Error(err))
+			}
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		candidate, err := a.resolveAddonCandidate(ctx, input)
-		if err != nil || candidate.Release.Source != "builtin" || !slices.Contains(addonRunOptions(candidate), "remote") {
+		if err != nil || candidate.Release.Source != string(builtinPluginSource) || !slices.Contains(addonRunOptions(candidate), "remote") {
 			continue
 		}
 		input.Version = candidate.Manifest.Version
 		input.PreviewHash = candidate.preview(input).PreviewHash
 		if _, err := a.installAddon(ctx, mcpCaller{member: actor, via: "internal"}, input); err != nil {
-			a.log.Debug("unable to install a default plugin", zap.String("plugin", builtin.Name), zap.Error(err))
+			a.log.Debug("unable to install a default plugin", zap.String("plugin", name), zap.Error(err))
 		}
 	}
 }

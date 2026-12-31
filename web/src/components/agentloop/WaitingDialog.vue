@@ -26,7 +26,7 @@ import WaitingSessionCard from './WaitingSessionCard.vue'
 import ViewAskCard from './ViewAskCard.vue'
 import { consoleOpensHere } from '../../util/mobileHandoff'
 import { useOpenSession } from '../../composables/useOpenSession'
-import { sessionTreeLabel } from '../../util/format'
+import { decisionAskerName } from '../../util/decisionKind'
 import { t } from '../../i18n'
 import { toast } from '../../composables/useToast'
 import type { DecisionView } from '../../wire/events'
@@ -142,9 +142,8 @@ decisions.$onAction(({ name, args, after }) => {
   const d = decisions.items.find((x) => x.id === id)
   // 申请改达成条件的卡自己在原位显示结果，不再额外弹一句。
   if (d?.kind === 'criteria_change') return
-  const raw = d?.asker?.name?.trim()
-  // 与卡片上「谁问你」同一个叫法：会话发问时去掉冗余的工具名前缀。
-  const who = !raw ? t('decision.fallbackAsker') : d?.asker.kind === 'session' ? sessionTreeLabel({ id: '', title: raw }) : raw
+  // 与卡片上「谁问你」同一个叫法。
+  const who = decisionAskerName(d)
   after((ok) => {
     if (ok) say({ kind: name === 'answer' ? 'answered' : 'dismissed', name: who })
   })
