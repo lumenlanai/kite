@@ -1583,6 +1583,8 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	executed := 0
 	confirms := &fakeConfirm{}
 	app, r, daemon := setupMCP(t, cardPlugin{fakeConfirm: confirms, executed: &executed})
+	// 生产的命令账本落库（main.go）；票号防重靠它的唯一键。
+	app.sessionCommands = &sessionCommandJournal{pg: &MySQLStore{db: app.mcp.store.db}}
 	useTestWebAuthn(app, phoneCardAuth{})
 	app.delegatedPolicy = handoffPolicy{}
 	web, phone := relaytestHTTP(r, "alice"), relaytestHTTP(r, "phone")

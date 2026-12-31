@@ -695,6 +695,8 @@ export interface TermMenuSelect {
   text?: string
   /** 多选要勾上的选项编号；单选带了会被拒。 */
   picks?: number[]
+  /** 应用里的账号本人带的逐笔确认票；网页不带。 */
+  confirm?: string
 }
 
 /**
