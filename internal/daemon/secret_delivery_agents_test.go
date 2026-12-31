@@ -574,7 +574,19 @@ func TestSessionStartedReportsSecretEligible(t *testing.T) {
 			if started.SecretReason != tc.wantReason || started.PermissionMode != string(tc.mode) {
 				t.Errorf("session started mode=%q reason=%q", started.PermissionMode, started.SecretReason)
 			}
+			// 重连 hello 的补报与启动帧一致。
+			live := &ProcSupervisor{sessions: map[string]adapter.Session{tc.id: &fakeSession{id: tc.id}}, sessMeta: map[string]sessionMeta{tc.id: meta}}
+			states := live.liveSessionStates()
+			if len(states) != 1 || states[0].SecretEligible == nil || *states[0].SecretEligible != started.SecretEligible ||
+				states[0].SecretReason != started.SecretReason || states[0].PermissionMode != started.PermissionMode {
+				t.Errorf("重连补报与启动帧不一致：%+v", states)
+			}
 		})
+	}
+	// 终端类对话不补报这三项。
+	shell := &ProcSupervisor{sessions: map[string]adapter.Session{"s-shell": &fakeSession{id: "s-shell"}}, sessMeta: map[string]sessionMeta{"s-shell": {kind: wire.SessionKindShell}}}
+	if states := shell.liveSessionStates(); len(states) != 0 {
+		t.Errorf("终端对话不该补报：%+v", states)
 	}
 }
 

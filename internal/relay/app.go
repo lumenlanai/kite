@@ -4172,6 +4172,9 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 		if !ok || sess.MachineID != machineID {
 			continue
 		}
+		if a.sessions.restoreLaunchFacts(machineID, state) {
+			changed = true
+		}
 		if state.LastCommand != nil && a.sessions.applyDaemonLastCommand(machineID, state.SessionID, *state.LastCommand) {
 			changed = true
 		}
@@ -4195,6 +4198,15 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 			}
 		}
 	}
+	return changed
+}
+
+// applyHelloSessionStatesFrom 只在这条连接仍是该机当前连接时应用它的 hello 状态：
+// 被新连接顶掉后，旧 hello 不得盖掉新连接已经收到的 session.started。
+func (a *App) applyHelloSessionStatesFrom(machineID string, conn *wsConn, states []wire.SessionLiveState) (changed bool) {
+	a.hub.dispatchCurrentDaemon(machineID, conn, func() {
+		changed = a.applyHelloSessionStates(machineID, states)
+	})
 	return changed
 }
 

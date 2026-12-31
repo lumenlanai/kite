@@ -736,6 +736,11 @@ type SessionLiveState struct {
 	// 这个会话已上报的对话诊断（未认出的类型与次数）；relay 重启后靠 hello 收回。
 	ConvShapes  []ConvShape  `json:"convShapes,omitempty"`
 	LastCommand *LastCommand `json:"lastCommand,omitempty"`
+	// 能否接收密钥交付、不能收的原因、当前权限档，取值同 SessionStarted 的同名字段。
+	// SecretEligible 为 nil 表示电脑端没报（旧版本或终端对话），false 表示明确不可以。
+	SecretEligible *bool  `json:"secretEligible,omitempty"`
+	SecretReason   string `json:"secretReason,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 const (

@@ -107,7 +107,8 @@ type Session struct {
 	// **已持久化**（sessions.tui 列）：relay 重启 Hydrate
 	// 回填时仍取回真值，已结束 TUI 会话不再被误当 headless 渲染。
 	TUI bool `json:"tui,omitempty"`
-	// SecretEligible 是 daemon 按核对记录给出的逐会话结论；旧 daemon 不报。**不入库**：重启后为 false，按不开放处理。
+	// SecretEligible 是 daemon 按核对记录给出的逐会话结论；旧 daemon 不报。**不入库**：服务端重启后先是 false
+	// （按不开放处理），电脑重连时在 hello 里补报后恢复（SecretReason、PermissionMode 同）；旧 daemon 不补报。
 	SecretEligible bool   `json:"secretEligible,omitempty"`
 	SecretReason   string `json:"secretReason,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
