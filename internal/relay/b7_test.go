@@ -31,17 +31,71 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-func b7SetBuiltinIndex(t *testing.T, app *App, names ...string) {
+func b7CatalogRelease(t *testing.T, app *App, name, version string) addon.Release {
 	t.Helper()
+	app.addons.mu.RLock()
+	defer app.addons.mu.RUnlock()
+	if app.addons.catalog.index != nil {
+		for _, release := range app.addons.catalog.index.Plugins {
+			if release.Name == name && release.Version == version {
+				return release
+			}
+		}
+	}
+	t.Fatalf("fixture release %s@%s missing", name, version)
+	return addon.Release{}
+}
+
+func b7OnlineBuiltinRelease(t *testing.T, app *App, name, prefix, version, protocol string) addon.Release {
+	t.Helper()
+	serveSignedAddonFixture(t, app, "builtin", version, `,"description":{"en":"Builtin","zh":"内置"}`,
+		addonFixtureOptions{name: name, prefix: prefix, protocol: protocol, servers: "{}", tools: "{}"})
+	return b7CatalogRelease(t, app, name, version)
+}
+
+// b7OnlineDirectory signs a directory document with an empty builtin list and
+// parses it through addon.FetchIndex, the way a site reads the online index.
+func b7OnlineDirectory(t *testing.T, app *App, plugins []addon.Release, slots map[string][]addon.Release, revoked []addon.Revocation) *addon.Index {
+	t.Helper()
+	if plugins == nil {
+		plugins = []addon.Release{}
+	}
+	if slots == nil {
+		slots = map[string][]addon.Release{}
+	}
+	if revoked == nil {
+		revoked = []addon.Revocation{}
+	}
+	body, err := json.Marshal(gin.H{
+		"generatedAt":      time.Now().UTC(),
+		"plugins":          plugins,
+		"protocolReleases": slots,
+		"builtin":          []addon.Builtin{},
+		"revoked":          revoked,
+	})
+	mcpCheck.NoError(t, err)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	mcpCheck.NoError(t, err)
+	signature, err := json.Marshal(map[string]string{
+		"keyId": "online-directory", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body)),
+	})
+	mcpCheck.NoError(t, err)
+	client := &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		data := body
+		if strings.HasSuffix(req.URL.Path, ".sig") {
+			data = signature
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	index, err := addon.FetchIndex(t.Context(), client, "https://plugins.lumenlan.com/v1/index.json",
+		addonsig.KeySet{{ID: "online-directory", Public: public}})
+	mcpCheck.NoError(t, err)
+	mcpCheck.Len(t, index.Builtin, 0)
 	app.addons.mu.Lock()
-	defer app.addons.mu.Unlock()
-	if app.addons.catalog.index == nil {
-		t.Fatal("missing catalog index")
-	}
-	app.addons.catalog.index.Builtin = make([]addon.Builtin, 0, len(names))
-	for _, name := range names {
-		app.addons.catalog.index.Builtin = append(app.addons.catalog.index.Builtin, addon.Builtin{Name: name})
-	}
+	keys := app.addons.catalog.keys
+	app.addons.catalog = addonCatalog{index: index, keys: keys}
+	app.addons.mu.Unlock()
+	return index
 }
 
 func b7BuiltinFixture(name, prefix string) addonFixtureOptions {
@@ -145,7 +199,9 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", b7BuiltinFixture("action-insights", "actioninsights"))
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", b7BuiltinFixture("debug-pages", "debugpages"))
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "", b7BuiltinFixture("cloud-computers", "cloudcomputers"))
-		b7SetBuiltinIndex(t, app, "action-insights", "debug-pages", "cloud-computers")
+		app.addons.mu.RLock()
+		mcpCheck.Len(t, app.addons.catalog.index.Builtin, 0)
+		app.addons.mu.RUnlock()
 		app.installAddonDefaults(t.Context(), "user-alice")
 		installed, ok := b7Installed(app, "action-insights")
 		mcpCheck.True(t, ok)
@@ -179,19 +235,21 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 	})
 
 	t.Run("a non-builtin release with the same name is not installed automatically", func(t *testing.T) {
-		app, _, _ := setupMCP(t)
-		serveSignedAddonFixture(t, app, "official", "1.0.0", "", b7BuiltinFixture("action-insights", "actioninsights"))
-		b7SetBuiltinIndex(t, app, "action-insights")
-		app.installAddonDefaults(t.Context(), "user-alice")
-		_, installed := b7Installed(app, "action-insights")
-		mcpCheck.True(t, !installed, "an official release was installed as a builtin default")
+		for _, source := range []string{"official", "third_party"} {
+			t.Run(source, func(t *testing.T) {
+				app, _, _ := setupMCP(t)
+				serveSignedAddonFixture(t, app, source, "1.0.0", "", b7BuiltinFixture("action-insights", "actioninsights"))
+				app.installAddonDefaults(t.Context(), "user-alice")
+				_, installed := b7Installed(app, "action-insights")
+				mcpCheck.True(t, !installed, "a %s release was installed as a builtin default", source)
+			})
+		}
 	})
 
 	t.Run("a builtin update installs and its new permission stays pending", func(t *testing.T) {
 		app, _, _ := setupMCP(t)
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", `,"description":{"en":"B7","zh":"B7"}`,
 			b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights"))
-		b7SetBuiltinIndex(t, app, "action-insights")
 		app.installAddonDefaults(t.Context(), "user-alice")
 		installed, ok := b7Installed(app, "action-insights")
 		mcpCheck.True(t, ok)
@@ -199,7 +257,6 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 
 		serveSignedAddonFixture(t, app, "builtin", "1.1.0", `,"description":{"en":"B7","zh":"B7"}`,
 			b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights", "rules_manage"))
-		b7SetBuiltinIndex(t, app, "action-insights")
 		app.refreshOfficialAddonUpdates(t.Context(), app.addons.catalog.index)
 		updated := b7AwaitAddonVersion(t, app, installed.ID, "1.1.0")
 		manifest, err := updated.manifest()
@@ -260,7 +317,6 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		// Once the real directory is read it replaces the local directory.
 		serveSignedAddonFixture(t, app, "builtin", "1.2.0", `,"description":{"en":"B7","zh":"B7"}`,
 			b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights"))
-		b7SetBuiltinIndex(t, app, "action-insights")
 		directory, local := app.addonDirectoryNow()
 		mcpCheck.True(t, directory != nil && !local)
 		release, found := latestAddonRelease(directory, "action-insights", "", func(string, string) bool { return false })
@@ -337,6 +393,157 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		networkMu.Lock()
 		mcpCheck.Equal(t, 0, networkRequests)
 		networkMu.Unlock()
+	})
+
+	t.Run("online directory shape installs built-in defaults from protocolReleases 1.6", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		if app.tunnelEdge == nil {
+			app.tunnelEdge = &tunnelEdge{}
+		}
+		app.tunnelEdge.domain = "tunnel.example"
+		app.containerProduct.CallTool = func(context.Context, ext.AgentCaller, string, json.RawMessage, ...string) (any, error) {
+			return gin.H{}, nil
+		}
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", b7BuiltinFixture("aliyun", "aliyun"))
+		aliyun := b7CatalogRelease(t, app, "aliyun", "1.0.0")
+		opsOld := b7OnlineBuiltinRelease(t, app, "ops", "ops", "1.1.2", "1.4")
+		opsNew := b7OnlineBuiltinRelease(t, app, "ops", "ops", "1.1.3", "1.4")
+		insightsOld := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.1.0", "1.6")
+		insightsNew := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.1.1", "1.6")
+		debugOld := b7OnlineBuiltinRelease(t, app, "debug-pages", "debugpages", "1.0.0", "1.6")
+		debugNew := b7OnlineBuiltinRelease(t, app, "debug-pages", "debugpages", "1.0.1", "1.6")
+		cloudOld := b7OnlineBuiltinRelease(t, app, "cloud-computers", "cloudcomputers", "1.0.0", "1.6")
+		cloudNew := b7OnlineBuiltinRelease(t, app, "cloud-computers", "cloudcomputers", "1.0.1", "1.6")
+		index := b7OnlineDirectory(t, app, []addon.Release{aliyun}, map[string][]addon.Release{
+			"1.4": {opsOld, opsNew},
+			"1.6": {insightsOld, insightsNew, debugOld, debugNew, cloudOld, cloudNew},
+		}, nil)
+		for _, release := range []addon.Release{insightsOld, insightsNew, debugOld, debugNew, cloudOld, cloudNew} {
+			_, parsed := index.Release(release.Name, release.Version)
+			mcpCheck.True(t, parsed, "protocolReleases 1.6 release %s@%s missing", release.Name, release.Version)
+		}
+		app.installAddonDefaults(t.Context(), "user-alice")
+		for _, want := range []struct{ name, version string }{
+			{"ops", "1.1.3"}, {"action-insights", "1.1.1"}, {"debug-pages", "1.0.1"}, {"cloud-computers", "1.0.1"},
+		} {
+			installed, ok := b7Installed(app, want.name)
+			mcpCheck.True(t, ok, "%s was not installed", want.name)
+			mcpCheck.Equal(t, want.version, installed.Version, want.name)
+			awaitAddonActive(t, app, installed.ID)
+		}
+		_, installed := b7Installed(app, "aliyun")
+		mcpCheck.True(t, !installed, "an official plugin was installed as a default")
+	})
+
+	t.Run("a manually installed same-name app is remembered without resolving again", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		oldRelease := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.0.0", "1.6")
+		newRelease := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.1.0", "1.6")
+		b7OnlineDirectory(t, app, nil, map[string][]addon.Release{"1.6": {oldRelease, newRelease}}, nil)
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "action-insights", Version: "1.0.0"})
+		mcpCheck.NoError(t, err)
+		manual, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice", via: "web"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "manual-action-insights",
+		})
+		mcpCheck.NoError(t, err)
+		if manual.Plugin == nil {
+			t.Fatal("manual install returned no plugin")
+		}
+		awaitAddonActive(t, app, manual.Plugin.InstallID)
+		_, err = app.setAddonState(t.Context(), "user-alice", manual.Plugin.InstallID, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		// An older manual install predates the default-handled receipt.
+		_, err = app.addons.db.ExecContext(t.Context(), "DELETE FROM ops_calls WHERE service_id=? AND member=? AND tool=?",
+			addonServiceID("user-alice", addonDefaultKey("action-insights")), "user-alice", addonDefaultInstallOp)
+		mcpCheck.NoError(t, err)
+		var requestsMu sync.Mutex
+		requests := 0
+		served := app.addons.download
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			requestsMu.Lock()
+			requests++
+			requestsMu.Unlock()
+			return served.Transport.RoundTrip(req)
+		})}
+		app.installAddonDefaults(t.Context(), "user-alice")
+		app.installAddonDefaults(t.Context(), "user-alice")
+		requestsMu.Lock()
+		mcpCheck.Equal(t, 0, requests, "default install resolved an already installed app")
+		requestsMu.Unlock()
+		install, ok := b7Installed(app, "action-insights")
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, manual.Plugin.InstallID, install.ID)
+		mcpCheck.Equal(t, "1.0.0", install.Version)
+		mcpCheck.Equal(t, "disabled", install.State)
+		handled, err := app.opsCalls().addonDefaultInstalled(t.Context(), "user-alice",
+			addonServiceID("user-alice", addonDefaultKey("action-insights")))
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, handled, "the manual install was not recorded as a handled default")
+		var count int
+		mcpCheck.NoError(t, app.addons.db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM addon_installs WHERE name=?", "action-insights").Scan(&count))
+		mcpCheck.Equal(t, 1, count)
+	})
+
+	t.Run("a manually uninstalled default is not installed again", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		release := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.0.0", "1.6")
+		b7OnlineDirectory(t, app, nil, map[string][]addon.Release{"1.6": {release}}, nil)
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "action-insights"})
+		mcpCheck.NoError(t, err)
+		manual, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice", via: "web"}, addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "manual-uninstall-action-insights",
+		})
+		mcpCheck.NoError(t, err)
+		if manual.Plugin == nil {
+			t.Fatal("manual install returned no plugin")
+		}
+		awaitAddonActive(t, app, manual.Plugin.InstallID)
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", manual.Plugin.InstallID, "web"))
+		var requestsMu sync.Mutex
+		requests := 0
+		served := app.addons.download
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			requestsMu.Lock()
+			requests++
+			requestsMu.Unlock()
+			return served.Transport.RoundTrip(req)
+		})}
+		app.installAddonDefaults(t.Context(), "user-alice")
+		_, installed := b7Installed(app, "action-insights")
+		mcpCheck.True(t, !installed, "a manually uninstalled default came back")
+		requestsMu.Lock()
+		mcpCheck.Equal(t, 0, requests, "default install resolved a handled default")
+		requestsMu.Unlock()
+	})
+
+	t.Run("a revoked built-in release is not installed automatically", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		if app.tunnelEdge == nil {
+			app.tunnelEdge = &tunnelEdge{}
+		}
+		app.tunnelEdge.domain = "tunnel.example"
+		allowed := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.0.0", "1.6")
+		revokedLatest := b7OnlineBuiltinRelease(t, app, "action-insights", "actioninsights", "1.1.0", "1.6")
+		revokedOnly := b7OnlineBuiltinRelease(t, app, "debug-pages", "debugpages", "1.0.0", "1.6")
+		index := b7OnlineDirectory(t, app, nil, map[string][]addon.Release{
+			"1.6": {allowed, revokedLatest, revokedOnly},
+		}, []addon.Revocation{
+			{Name: "action-insights", Versions: []string{"1.1.0"}, Reason: json.RawMessage(`{"en":"Revoked","zh":"已撤回"}`)},
+			{Name: "debug-pages", Versions: []string{"1.0.0"}, Reason: json.RawMessage(`{"en":"Revoked","zh":"已撤回"}`)},
+		})
+		if _, ok := index.Revoked("action-insights", "1.1.0"); !ok {
+			t.Fatal("directory revocation was not parsed")
+		}
+		app.installAddonDefaults(t.Context(), "user-alice")
+		installed, ok := b7Installed(app, "action-insights")
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "1.0.0", installed.Version)
+		awaitAddonActive(t, app, installed.ID)
+		_, debugInstalled := b7Installed(app, "debug-pages")
+		mcpCheck.True(t, !debugInstalled, "a revoked release was installed automatically")
 	})
 }
 

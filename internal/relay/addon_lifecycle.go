@@ -396,10 +396,15 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 			return "", err
 		}
 		if input.defaultInstall {
-			call := newOpsCall(who.member, "", "", "internal", json.RawMessage(`{}`))
-			call.ServiceID, call.Tool, call.Scope, call.ScopeID = service.ID, addonDefaultInstallOp, install.Scope, install.ScopeID
-			call.Risk, call.Status, call.AddonVersion = "write", "succeeded", install.Version
-			call.FinishedAt = call.CreatedAt
+			call := addonDefaultCall(who.member, service.ID, install.Scope, install.ScopeID, install.Version)
+			if err := insertOpsCall(ctx, tx, call); err != nil {
+				return "", err
+			}
+		} else if install.Scope == "user" && install.ScopeID == who.member && slices.Contains(a.defaultAddonNames(), install.Name) {
+			// A manual install of a default app also remembers that its default
+			// was handled, so later uninstalling it never brings it back.
+			serviceID := addonServiceID(who.member, addonDefaultKey(install.Name))
+			call := addonDefaultCall(who.member, serviceID, install.Scope, install.ScopeID, install.Version)
 			if err := insertOpsCall(ctx, tx, call); err != nil {
 				return "", err
 			}

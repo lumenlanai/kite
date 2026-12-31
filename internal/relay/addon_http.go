@@ -155,7 +155,7 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 		return out, err
 	}
 	if scope == "" || scope == "user" {
-		a.startAddonDefaults(actor)
+		a.startAddonDefaults(ctx, actor)
 	}
 	if kind != "app" && kind != "package" {
 		e, err := a.resolveMCP(ctx, actor)
@@ -451,7 +451,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCa
 		}
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
-	a.startAddonDefaults(actor)
+	a.startAddonDefaults(ctx, actor)
 	query, category, cursor := strings.ToLower(strings.TrimSpace(filter.Query)), filter.Category, filter.Cursor
 	names := make(map[string]bool)
 	for _, release := range index.Plugins {
