@@ -102,8 +102,6 @@ type mcpServer struct {
 	// hubTools 记住握手时算出的本地工具面，initialize 的指引与随后的 tools/list 共用一份（F-MCP R5）。
 	hubToolsMu sync.Mutex
 	hubTools   map[string]hubToolsMemo
-	// identityRereads 是身份读取失败后的有限重问。
-	identityRereads identityRereadState
 }
 
 func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
@@ -1044,7 +1042,7 @@ func (s *mcpServer) fetchRelayIdentity(ctx context.Context, sessionID string, ge
 	defer cancel()
 	r, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
 	if err != nil || r.Status != wire.ActionToolStatusOK {
-		s.retryRelayIdentity(sessionID, gen)
+		s.identityReadFailed(sessionID, gen, r, err)
 		return relayIdentity{}, false
 	}
 	var v struct {

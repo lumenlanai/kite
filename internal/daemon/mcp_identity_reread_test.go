@@ -100,7 +100,7 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 		}
 
 		// 登记确认后立即重读：不靠定时重问，首次列出就带上。
-		s.identityRereads.delays = []time.Duration{}
+		s.mcpServices.retryDelays = []time.Duration{}
 		_, listTools, _ = start("acked", "")
 		d.register("acked")
 		s.identities.registered("acked")
@@ -108,7 +108,7 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 		if !strings.Contains(listTools(), gated) {
 			t.Fatal("tool missing from the first list after registration")
 		}
-		s.identityRereads.delays = nil
+		s.mcpServices.retryDelays = nil
 
 		_, listTools, _ = start("member", wire.ActionRoleWorker)
 		d.register("member")
@@ -132,7 +132,7 @@ func TestAttendedToolsListedOnceRelayRegistersSession(t *testing.T) {
 		}
 		time.Sleep(time.Hour) // poll-ok: synctest fake clock, runs out every retry
 		synctest.Wait()
-		if never, gone := d.askedFor("never"), d.askedFor("gone"); never != 1+len(defaultIdentityRereadDelays) || gone != 1 {
+		if never, gone := d.askedFor("never"), d.askedFor("gone"); never != 1+len(defaultCatalogRetryDelays) || gone != 1 {
 			t.Fatalf("identity asked never=%d gone=%d", never, gone)
 		}
 	})
