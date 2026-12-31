@@ -36,13 +36,6 @@ const modeCard = (now) => ({
   },
 })
 
-const enrollCard = (now) => ({
-  id: 'en_gate', kind: 'access', status: 'pending', question: '', webEntry: false, asker: { kind: 'agent', name: '' }, createdAt: now, expiresAt: new Date(Date.now() + 540_000).toISOString(), machineId: '',
-  access: {
-    sub: 'enroll', sourceId: 'gate', cardStatus: 'pending', origin: { id: 's1', name: 'Studio setup', kind: 'session' }, target: { id: '', name: 'studio-mini', kind: 'machine' },
-    enroll: { hostname: 'studio-mini', os: 'darwin', platform: 'arm64', networkAddr: '203.0.113.24', expiresAt: new Date(Date.now() + 540_000).toISOString() },
-  },
-})
 const connectCard = (now) => ({
   id: 'mx_gate', kind: 'ops_call', status: 'pending', question: '', webEntry: false, asker: { kind: 'agent', name: 'Codex' }, createdAt: now, expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   opsCall: { callId: 'mx_gate', serviceId: '', serviceName: 'Cloud A', tool: 'connect', toolLabel: '', risk: 'write', status: 'awaiting_confirmation', kind: 'connect', catalogId: 'cloud_a', who: { kind: 'agent', name: 'Codex' }, createdAt: now, expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
@@ -53,6 +46,9 @@ const restrict = (page) => page.evaluate(() => {
   const pinia = [...document.querySelectorAll('*')].map((e) => e.__vue_app__).find(Boolean).config.globalProperties.$pinia
   window.__gatePinia = pinia
   pinia._s.get('auth').webEntry = true
+  // 示例接入卡不带服务端的标注，这里补上。
+  const enroll = pinia._s.get('decisions').items.find((d) => d.id === 'en_enroll')
+  if (enroll) enroll.webEntry = false
   pinia._s.get('auth').relogin = async () => { throw new Error('offline') }
 })
 const RELOGIN = { zh: '重新登录后办理', en: 'Sign in again to continue' }
@@ -84,9 +80,9 @@ async function checkRelogin(page, root, lang, label, name) {
 }
 
 async function checkRestricted(page, lang, label) {
-  await openDeck(page)
+  await openDeck(page, { access: 'enroll' }) // 示例数据里自带的新电脑接入卡
   await page.waitForTimeout(1800)
-  await page.evaluate((cards) => cards.forEach((c) => window.__KITE_MOCK_PUSH_DECISION__(c)), [enrollCard(new Date().toISOString()), connectCard(new Date().toISOString())])
+  await page.evaluate((cards) => cards.forEach((c) => window.__KITE_MOCK_PUSH_DECISION__(c)), [connectCard(new Date().toISOString())])
   await restrict(page)
   await page.waitForTimeout(800)
   check(!(await page.getByTestId('notify-bell').count()), `${label}: 受限登录里还有通知铃铛`)
@@ -145,9 +141,9 @@ const lastLine = (page, selector) => page.evaluate((sel) => {
   return tops.length ? { lines: tops.length, last: rows.get(tops[tops.length - 1]) } : null
 }, selector)
 
-async function openDeck(page) {
+async function openDeck(page, extra = {}) {
   const url = new URL('/devices', origin)
-  url.search = new URLSearchParams({ mock: '1', mockChoices: '1', dialog: 'waiting' })
+  url.search = new URLSearchParams({ mock: '1', mockChoices: '1', dialog: 'waiting', ...extra })
   await page.goto(url.href)
   const easy = page.getByTestId('uimode-pick-easy')
   const top = page.getByTestId('waiting-deck-top').last()

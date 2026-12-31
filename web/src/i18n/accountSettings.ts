@@ -1,5 +1,8 @@
-// 设置里的关于页与账号时区；时区文案由自动弹框、设置页与「更改时区」弹框共用。.one 结尾的在数量为 1 时用。
+// 重新登录的提示，设置里的关于页与账号时区；时区文案由自动弹框、设置页与「更改时区」弹框共用。.one 结尾的在数量为 1 时用。
 export const accountSettingsZh = {
+  'error.webEntryRestricted': '请重新登录后办理',
+  'auth.relogin': '重新登录后办理',
+  'auth.relogin.failed': '没能重新登录，请再试一次',
   'settings.about.product': '云鸢',
   'settings.about.core': '基于开源核心',
   'timezone.label': '时区',
@@ -33,6 +36,9 @@ export const accountSettingsZh = {
 } as const
 
 export const accountSettingsEn: Record<keyof typeof accountSettingsZh, string> = {
+  'error.webEntryRestricted': 'Sign in again to do this',
+  'auth.relogin': 'Sign in again to continue',
+  'auth.relogin.failed': 'Couldn’t start sign-in. Try again',
   'settings.about.product': 'Kite',
   'settings.about.core': 'Built on open-source core',
   'timezone.label': 'Time zone',
