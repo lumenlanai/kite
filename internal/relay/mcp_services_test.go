@@ -1745,7 +1745,7 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	want(send("phone", "/v1/decisions/sa_fixture/answer", `{"answer":"confirm"}`, ""), 403, "decision_requires_owner_web")
 	want(send("phone", "/v1/decisions/sa_fixture/dismiss", `{}`, ""), 403, "decision_requires_owner_web")
 	audits := app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm})
-	mcpCheck.NotEmpty(t, audits)
+	mcpCheck.True(t, len(audits) > 0, "no confirm audit")
 	for _, entry := range audits {
 		mcpCheck.NotEmpty(t, entry.SourceIP)
 	}
@@ -1778,7 +1778,7 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	mcpCheck.Equal(t, 1, revoked)
 
 	// 带条件改写：内容对不上就不改。
-	_, _, err := app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: mode, Question: "Delivery", Context: "Before", Persistent: true}, "", "")
+	_, _, err = app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: mode, Question: "Delivery", Context: "Before", Persistent: true}, "", "")
 	mcpCheck.NoError(t, err)
 	for _, step := range []struct {
 		old, next string
