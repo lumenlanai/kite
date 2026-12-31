@@ -18,7 +18,7 @@ vi.mock('../api/config', async (orig) => {
 })
 afterEach(() => { installPluginSurfaces([]); vi.unstubAllGlobals() })
 
-const Page = { template: '<div data-testid="downstream-page" />' }
+const Page = { name: 'Page', template: '<div data-testid="downstream-page" />' }
 const downstream = { id: 'team', settingsTabs: [{ id: 'dispatchPolicy', component: Page }, { id: 'rules', component: Page }] } as unknown as KitePlugin
 
 type Listed = { version?: string; state?: string; appState?: string }

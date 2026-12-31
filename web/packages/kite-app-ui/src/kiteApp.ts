@@ -334,9 +334,9 @@ export function createKiteApp(link?: HostLink, appInfo: { name: string; version:
     })
 
   /** 握手后的请求都等 ready：宿主收到 initialized 之前的请求会被丢掉，不会有回应。 */
-  const request: HostLink['request'] = async (method, params, options) => {
+  const request: HostLink['request'] = async (...call) => {
     await ready
-    return host.request(method, params, options)
+    return host.request(...call)
   }
   const callTool = (name: string, args?: unknown) => request(METHODS.toolsCall, { name, arguments: args ?? {} }) as Promise<ToolResult>
   return {
