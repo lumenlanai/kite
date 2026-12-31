@@ -145,12 +145,17 @@ func Run(opts Options) {
 
 	r, err := New(ctx, cfg, AssembleOptions{Log: log, Stop: stop, Plugins: plugins})
 	if err != nil {
-		// 写入租约拿不到时 New 已记日志并关掉连接，直接返回；
-		// 其余启动失败 New 不记日志，在这里写明原因并以失败码退出。
-		if !errors.Is(err, errWriterLeaseUnavailable) {
-			log.Fatal("kite-relay: 启动失败", zap.Error(err))
+		// 写入租约拿不到时 New 已记日志并关掉连接，直接返回。
+		if errors.Is(err, errWriterLeaseUnavailable) {
+			return
 		}
-		return
+		// 启动途中被要求停止，探测随 ctx 取消而出错：按正常停止退出。
+		if ctx.Err() != nil {
+			log.Info("kite-relay: 启动途中收到停止信号", zap.Error(err))
+			return
+		}
+		// 其余启动失败 New 不记日志，在这里写明原因并以失败码退出。
+		log.Fatal("kite-relay: 启动失败", zap.Error(err))
 	}
 	defer r.Close()
 

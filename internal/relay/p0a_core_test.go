@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +32,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/stagedq"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
@@ -238,21 +242,75 @@ func TestCoreP0ABackend(t *testing.T) {
 		if _, err := newObjectStore(cfg, nil, zap.NewNop()); err == nil {
 			t.Fatal("unreadable S3 credential file should fail to open storage")
 		}
-		// 进程入口：不给任何配置，且默认对象目录建不出来（HOME 是个文件）。
+		relayProcess := func(t *testing.T, env ...string) (*exec.Cmd, *bytes.Buffer) {
+			runCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			t.Cleanup(cancel)
+			cmd := exec.CommandContext(runCtx, os.Args[0], "-test.run=^TestCoreP0ABackend$/^object_store_config_error_still_refuses_startup$")
+			cmd.Env = append([]string{"KITE_TEST_RUN_RELAY=1"}, env...)
+			output := &bytes.Buffer{}
+			cmd.Stdout, cmd.Stderr = output, output
+			return cmd, output
+		}
+		// 进程入口：默认对象目录建不出来（HOME 是个文件）时，说明原因并以失败码退出。
 		home := filepath.Join(t.TempDir(), "home")
 		if err := os.WriteFile(home, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		runCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(runCtx, os.Args[0], "-test.run=^TestCoreP0ABackend$/^object_store_config_error_still_refuses_startup$")
-		cmd.Env = []string{"HOME=" + home, "KITE_TEST_RUN_RELAY=1"}
-		output, err := cmd.CombinedOutput()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() <= 0 || !strings.Contains(string(output), "object storage startup") {
-			t.Fatalf("relay process with unusable object directory: %v\n%s", err, output)
+		assertStartupFailure := func(t *testing.T, env ...string) {
+			t.Helper()
+			cmd, output := relayProcess(t, append([]string{"HOME=" + home}, env...)...)
+			err := cmd.Run()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() <= 0 || !strings.Contains(output.String(), "object storage startup") {
+				t.Fatalf("relay process with unusable object directory: %v\n%s", err, output)
+			}
+			t.Logf("relay process output:\n%s", output)
 		}
-		t.Logf("relay process output:\n%s", output)
+		assertStartupFailure(t)
+
+		// 启动途中收到停止信号：对象存储探测连上来时发 SIGTERM，按正常停止退出。
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		cmd, output := relayProcess(t, "HOME="+t.TempDir(),
+			"KITE_RELAY_OBJECT_S3_ENDPOINT="+listener.Addr().String(), "KITE_RELAY_OBJECT_S3_PATH_STYLE=true",
+			"KITE_RELAY_OBJECT_S3_BUCKET=bucket", "KITE_RELAY_OBJECT_S3_REGION=region",
+			"KITE_RELAY_OBJECT_S3_ACCESS_KEY_ID=access", "KITE_RELAY_OBJECT_S3_SECRET_ACCESS_KEY=placeholder")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			_, _ = io.Copy(io.Discard, conn)
+		}()
+		if err := cmd.Wait(); err != nil || !strings.Contains(output.String(), "启动途中收到停止信号") {
+			t.Fatalf("relay process stopped during startup: %v\n%s", err, output)
+		}
+
+		t.Run("releases the writer lease", func(t *testing.T) {
+			dsn := mysqlDSN(t)
+			pg, done := openTestMySQL(t, dsn)
+			defer done()
+			leases := func() (n int) {
+				t.Helper()
+				if err := pg.db.QueryRowContext(dbpolicytest.FixtureContext(t.Context()), `SELECT COUNT(*) FROM light_action_writer_leases`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			before := leases()
+			assertStartupFailure(t, "KITE_RELAY_DB_DSN="+dsn)
+			if after := leases(); after != before {
+				t.Fatalf("writer lease rows after failed startup = %d, want %d", after, before)
+			}
+		})
 	})
 
 	t.Run("object store fatal probe errors refuse startup", func(t *testing.T) {
