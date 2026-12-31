@@ -331,15 +331,9 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	mcpCheck.Equal(t, 3, outcomes["ok"])
 	mcpCheck.Equal(t, 1, outcomes["failed"])
 
+	// 归属记在应用自己认的那份里，它才算别人的电脑。
 	theirs := "m-bob-" + uuid.NewString()
-	_, err = NewMysqlAuthn(&MySQLStore{db: app.mcp.store.db, ctx: t.Context()}, "", "", MachineScope{}).IssueOwnedChecked(theirs, "user-bob", MachineScope{})
-	mcpCheck.NoError(t, err)
-	t.Cleanup(func() {
-		for _, q := range []string{"DELETE FROM machines WHERE id=?", "DELETE FROM machine_tokens WHERE machine_id=?"} {
-			_, err := app.mcp.store.db.Exec(q, theirs)
-			mcpCheck.NoError(t, err)
-		}
-	})
+	seedOwnedMachine(app, "user-bob", theirs, "")
 	// 移除电脑那张卡：没办成一次、办成一次。
 	phone.confirmTrail(card.ID, machine, "", "rlc_fixture", theirs, func(m string) bool { return m == machine }, 1, 1)
 }
