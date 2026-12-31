@@ -31,6 +31,6 @@ it('手机上的确认按结局说人话，中英文都不露内部字段', asyn
   }
 
   expect(await spoken('zh')).toEqual(['在手机上确认了一项操作', '手机上的确认没有通过', '手机上已确认，操作没有办成', '在手机上确认了一项操作 3 次'])
-  expect(await spoken('en')).toEqual(['Confirmed an action on your phone', 'A confirmation on your phone did not go through',
-    'Confirmed on your phone, but the action did not complete', 'Confirmed an action on your phone × 3'])
+  expect(await spoken('en')).toEqual(['Confirmed an operation on your phone', 'A confirmation on your phone did not go through',
+    'Confirmed on your phone, but the operation did not complete', 'Confirmed an operation on your phone × 3'])
 })

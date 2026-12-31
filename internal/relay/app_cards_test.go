@@ -139,6 +139,10 @@ func (p phoneCards) confirmTrail(card, machine, session, accountCard, otherMachi
 	p.t.Helper()
 	// 本人在别人分享来的电脑上点过确认；另有一条同样不带电脑的其他记录。
 	p.app.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: "user-alice", MachineID: otherMachine, Target: "shared-" + otherMachine, Result: "ok"})
+	// 同一台电脑上连着的几种结局：折叠时不能被一行盖住另一行。
+	for _, result := range []string{"ok", "denied", "failed", "failed", "failed"} {
+		p.app.audit.Log(AuditEntry{Kind: AuditDecisionConfirm, Actor: "user-alice", MachineID: otherMachine, Target: "shared-" + otherMachine, Result: result})
+	}
 	p.app.audit.Log(AuditEntry{Kind: AuditScopeDenied, Actor: "user-alice", Target: "plain-" + otherMachine, Result: "denied"})
 	read := func(token, path string) (out []struct {
 		Kind, Event, Target, MachineID, SessionID, Result string
@@ -156,13 +160,16 @@ func (p phoneCards) confirmTrail(card, machine, session, accountCard, otherMachi
 	}
 	for _, path := range []string{"/v1/audit?limit=1000", "/v1/authz/audit?limit=100", "/v1/audit/threads?limit=100"} {
 		threads := strings.Contains(path, "threads")
-		results, targets := map[string]bool{}, map[string]bool{}
+		results, targets, shared := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, e := range read("alice", path) {
 			mcpCheck.True(p.t, e.Target != "plain-"+otherMachine || path != "/v1/audit?limit=1000", "other kinds stay hidden")
 			if e.Kind != "decision.confirm" && e.Event != "decision.confirm" {
 				continue
 			}
 			results[e.Result], targets[e.Target] = true, true
+			if e.MachineID == otherMachine {
+				shared[e.Result] = true
+			}
 			if e.Target == card {
 				mcpCheck.Equal(p.t, machine+"/"+session, e.MachineID+"/"+e.SessionID, path)
 			}
@@ -173,6 +180,7 @@ func (p phoneCards) confirmTrail(card, machine, session, accountCard, otherMachi
 		mcpCheck.True(p.t, results["ok"] && results["denied"], path, fmt.Sprint(results))
 		// 上层列表不回对象，只看结局。
 		mcpCheck.True(p.t, threads || targets[card] && targets[accountCard] && targets["shared-"+otherMachine], path, fmt.Sprint(targets))
+		mcpCheck.True(p.t, shared["ok"] && shared["denied"] && shared["failed"], path, fmt.Sprint(shared))
 		for _, e := range read("bob", path) {
 			mcpCheck.True(p.t, e.Kind != "decision.confirm" && e.Event != "decision.confirm", path, e.Target)
 		}

@@ -1298,9 +1298,6 @@ const zh = {
   'audit.event.app-connect.rotate': '应用凭据轮换',
   'audit.event.app-connect.revoke': '撤销应用连接',
   'audit.event.scope.denied': '应用越权被拒',
-  'audit.event.decision.confirm': '在手机上确认了一项操作',
-  'audit.event.decision.confirm.denied': '手机上的确认没有通过',
-  'audit.event.decision.confirm.failed': '手机上已确认，操作没有办成',
   // 记忆这条链上的动作也要说人话：
   // 读归档是这个账号最私密的一件事，审计上必须看得懂是谁在什么时候读了什么。
   'audit.event.memory.write': '记下一条记忆',
@@ -5878,9 +5875,6 @@ const en: Record<keyof typeof zh, string> = {
   'audit.event.app-connect.rotate': 'App credentials rotated',
   'audit.event.app-connect.revoke': 'App connection revoked',
   'audit.event.scope.denied': 'App refused for going out of scope',
-  'audit.event.decision.confirm': 'Confirmed an action on your phone',
-  'audit.event.decision.confirm.denied': 'A confirmation on your phone did not go through',
-  'audit.event.decision.confirm.failed': 'Confirmed on your phone, but the action did not complete',
   'audit.event.memory.write': 'Saved a memory',
   'audit.event.device.updated': 'Changed device settings',
   'audit.event.memory.forget': 'Dropped a memory',
