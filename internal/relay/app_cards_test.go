@@ -146,7 +146,7 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 
 	machine := "m-card-" + uuid.NewString()
 	// 电脑只登记、从没连上来过：记录在库里，服务起来够久后就是确定离线。
-	_, err := NewMysqlAuthn(&MySQLStore{db: app.mcp.store.db}, "", "", MachineScope{}).IssueOwnedChecked(machine, "user-alice", MachineScope{})
+	_, err := NewMysqlAuthn(&MySQLStore{db: app.mcp.store.db, ctx: t.Context()}, "", "", MachineScope{}).IssueOwnedChecked(machine, "user-alice", MachineScope{})
 	mcpCheck.NoError(t, err)
 	t.Cleanup(func() {
 		for _, q := range []string{"DELETE FROM machines WHERE id=?", "DELETE FROM machine_tokens WHERE machine_id=?"} {
