@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import approvals from '../../../../internal/daemon/testdata/codex_appserver/approval-options.json'
+import { chatEntriesOf } from '../../util/chatModel'
 import { glossOption } from '../../util/optionGloss'
+import type { ConvItem } from '../../wire/events'
 import ChatWaitingCard from './ChatWaitingCard.vue'
 import type { ChatEntry } from './chatTypes'
 
@@ -110,6 +113,35 @@ describe('Codex 工具授权卡', () => {
       await w.get('.dc-opt').trigger('click')
       expect(w.emitted('pick')).toEqual([[0]])
     }
+
+    // 长命令不许只露前半段：超出的收起并说还有几行，点开整段显示；有风险提醒的默认整段展开。
+    const command = [...Array.from({ length: 17 }, (_, i) => `echo ${i}`), 'rm -rf build'].join('\n')
+    const long = (risk: string) => chatEntriesOf([{ id: 'w2', seq: 1, kind: 'waiting', waitKind: 'approval', state: 'open', detail: command, menuId: 'm', options: [{ index: 0, label: 'Yes' }], risk } as ConvItem])
+      .find((e): e is Waiting => e.kind === 'waiting')!
+    const sizes = [vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(337.5), vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(131.25)]
+    const show = async (risk: string) => {
+      const w = mountCard(long(risk))
+      await nextTick()
+      return w
+    }
+    const more = '[data-testid="chat-waiting-command-more"]'
+    locale.value = 'zh'
+    // 量不出行高时不编行数。
+    expect((await show('normal')).get(more).text()).toBe('展开全部')
+    const styles = vi.spyOn(window, 'getComputedStyle').mockReturnValue({ lineHeight: '18.75px' } as CSSStyleDeclaration)
+    for (const [lang, text] of [['zh', '还有 11 行'], ['en', '11 more lines']] as const) {
+      locale.value = lang
+      const w = await show('normal')
+      expect(w.get(more).text()).toBe(text)
+      expect(w.get('code').classes()).toContain('cwc-clip')
+      await w.get(more).trigger('click')
+      expect(w.find(more).exists()).toBe(false)
+      expect(w.get('code').classes()).not.toContain('cwc-clip')
+    }
+    const risky = await show('high')
+    expect(risky.find(more).exists()).toBe(false)
+    expect(risky.get('code').classes()).not.toContain('cwc-clip')
+    for (const spy of [...sizes, styles]) spy.mockRestore()
   })
 
   // C3：录制经 daemon 的生产转换产出的卡面，全部选项在中文界面有释义。
