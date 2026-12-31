@@ -142,6 +142,8 @@ func TestAppOwnerConfirmsDeviceAndReleaseCards(t *testing.T) {
 	confirms := &fakeConfirm{}
 	app, r, _ := setupMCP(t, releaseCardPlugin{cardPlugin: cardPlugin{fakeConfirm: confirms}, released: &released})
 	app.sessionCommands = &sessionCommandJournal{pg: &MySQLStore{db: app.mcp.store.db}}
+	// 生产的审计落库：移除电脑要求审计和删除在同一个事务里。
+	app.audit = NewMysqlAudit(&MySQLStore{db: app.mcp.store.db, ctx: t.Context()})
 	phone := newPhoneCards(t, app, r, confirms)
 
 	machine := "m-card-" + uuid.NewString()
