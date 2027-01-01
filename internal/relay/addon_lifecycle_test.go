@@ -723,6 +723,7 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 		}
 		return published.RoundTrip(req)
 	})}
+	reads = countAddonReads(app)
 	mcpCheck.Contains(t, confirm(card), "plugin_unavailable")
 	mcpCheck.Equal(t, int32(0), reads.packages.Load())
 	absent("hoistpin", "loophoist")

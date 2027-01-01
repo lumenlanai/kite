@@ -150,6 +150,7 @@ func b7HTTPGet(t *testing.T, client *http.Client, address string) []byte {
 // caller can exercise the offline path.
 func b7AddLocalPinnedApp(t *testing.T, app *App, name, prefix, version string) addonpins.Pin {
 	t.Helper()
+	indexURL := app.cfg.addonIndexURL // what follows is a server with this app on disk only
 	serveSignedAddonFixture(t, app, "builtin", version, `,"description":{"en":"Local","zh":"本地"}`,
 		b7BuiltinAppFixture(name, prefix, "action_insights"))
 	keys := slices.Clone(app.addons.catalog.keys)
@@ -175,6 +176,7 @@ func b7AddLocalPinnedApp(t *testing.T, app *App, name, prefix, version string) a
 	app.addons.mu.Lock()
 	app.addons.catalog = addonCatalog{}
 	app.addons.mu.Unlock()
+	app.cfg.addonIndexURL = indexURL
 	sum := sha256.Sum256(body)
 	return addonpins.Pin{Name: name, Version: version, ReleaseSHA256: hex.EncodeToString(sum[:]), Source: "builtin"}
 }
