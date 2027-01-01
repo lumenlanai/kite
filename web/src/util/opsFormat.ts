@@ -1,6 +1,10 @@
 // 运维页、运维卡、释放清单共用的小工具：中英文案取值、金额、健康态与风险档的叫法。
+import type { InjectionKey } from 'vue'
 import { locale, t, type MessageKey } from '../i18n'
 import type { LocalText, Money, OpsHealth, OpsRisk } from '../wire/events'
+
+/** 应用页给确认卡用：这次调用没开机的原因，应用收到结果后会自己说。 */
+export const APP_TELLS: InjectionKey<(callId: string) => boolean> = Symbol('appTells')
 
 /** 目录 / 预览里的双语文案：取当前语言，缺的那份回落另一份。 */
 export function lt(x: LocalText | undefined): string {

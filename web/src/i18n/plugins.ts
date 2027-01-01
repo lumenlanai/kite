@@ -34,7 +34,6 @@ export const pluginsZh = {
   'plugins.usedBy.open': '打开应用',
   'plugins.search.appsPlaceholder': '搜索应用',
   'plugins.search.pluginsPlaceholder': '搜索插件',
-  'plugins.find.continue': '继续查找',
   'plugins.add': '添加插件',
 
   'plugins.source.official': '官方',
@@ -64,6 +63,7 @@ export const pluginsZh = {
   'plugins.state.unreachable': '没读到能力',
   'plugins.state.needsYou': '需要你处理',
   'plugins.state.update': '有新版本',
+  'plugins.add.revoked': '发布方收回了这个版本，暂时不能安装。',
   'plugins.need.revoked': '发布方收回了这个版本，智能体暂时用不了它。可以先卸载，有新版本时再装。',
   'plugins.need.broken': '它运行的那台电脑不在了，或者插件文件丢失，智能体暂时用不了它。',
   'plugins.need.failed': '上次没装上，可以重试或移除。',
@@ -513,7 +513,6 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.usedBy.open': 'Open app',
   'plugins.search.appsPlaceholder': 'Search apps',
   'plugins.search.pluginsPlaceholder': 'Search plugins',
-  'plugins.find.continue': 'Keep searching',
   'plugins.add': 'Add plugin',
 
   'plugins.source.official': 'Official',
@@ -543,6 +542,7 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.state.unreachable': 'Not read yet',
   'plugins.state.needsYou': 'Needs you',
   'plugins.state.update': 'Update',
+  'plugins.add.revoked': "The publisher withdrew this version, so it can't be installed right now.",
   'plugins.need.revoked': 'The publisher withdrew this version, so your agents can’t use it for now. Uninstall it and install again when a new version is out.',
   'plugins.need.broken': 'The computer it runs on is gone or its files are missing, so your agents can’t use it for now.',
   'plugins.need.failed': 'The last install didn’t finish. Try again or remove it.',

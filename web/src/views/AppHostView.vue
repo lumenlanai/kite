@@ -2,7 +2,7 @@
 // /apps/{名字}/{子路径}?{参数}：应用页。顶栏是云鸢自己的，下面整块是应用的界面（不透明源的沙箱框架）。
 // 凭一次性地址取界面，握手后换成专属端口通道（见 apps/appBridge.ts）；应用要做需要你同意的事时，确认卡由宿主画在应用区上方；
 // 应用离开云鸢、没有响应、停用、取不到时，应用区换成一句说明与一个按钮（替换内容本身，不插进文档流）。
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast } from '../composables/useToast'
@@ -27,10 +27,10 @@ import { limitFrames } from '../apps/frameLimit'
 import { hostStyleVariables, readDocumentThemeVar } from '../apps/hostStyles'
 import { useHostOpen } from '../apps/hostOpen'
 import { appChanges } from '../apps/appEvents'
-import { pageNeedsUpdate, visibleAppPages } from '../apps/appPages'
+import { pageNeedsUpdate, tellsUnpricedStart, visibleAppPages } from '../apps/appPages'
 import { appRuns, onAppEvent, onFlowRun } from '../apps/flowRuns'
 import { APP_ERROR_CODES, type OpsNeedsConfirmation } from '../wire/apps'
-import { lt } from '../util/opsFormat'
+import { APP_TELLS, lt } from '../util/opsFormat'
 import { approvalAsk } from '../util/approvalCard'
 import { pluginsApi } from '../api/plugins'
 import { useWebCapsStore } from '../stores/webCaps'
@@ -67,6 +67,8 @@ const frameEl = ref<HTMLIFrameElement | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
 const ready = ref(false)
 const openedVersion = ref('')
+/** 正开着的这份界面是哪一版；应用升级后旧界面还开着时不跟着变。 */
+let frameVersion = ''
 let bridge: AppBridge | null = null
 const runs = appRuns()
 const changes = appChanges()
@@ -164,7 +166,7 @@ async function open() {
   try {
     const ticket = await appsApi.openView(a.installId, entry ?? '')
     if (mine !== openSeq) return
-    openedVersion.value = ticket.version
+    openedVersion.value = frameVersion = ticket.version
     src.value = appViewSrc(ticket)
     frameKey.value++
     opened.value = true
@@ -348,10 +350,14 @@ const cardView = computed(() => {
   const id = card.value?.decision.decisionIds[0]
   return id ? decisions.items.find((d) => d.id === id) ?? null : null
 })
+/** 结果已交给应用的那次调用。点了「稍后」、离开了应用页的不算：应用不会再说，由确认卡说。 */
+let settledCall = ''
+provide(APP_TELLS, (callId) => !!bridge && !!app.value && tellsUnpricedStart(app.value.name, app.value.source, frameVersion) && (card.value?.decision.callId ?? settledCall) === callId)
 function settleCard(outcome: ConfirmOutcome) {
   const c = card.value
   if (!c) return
   card.value = null
+  if (outcome === 'settled') settledCall = c.decision.callId
   stopCardPolls()
   c.resolve(outcome)
 }

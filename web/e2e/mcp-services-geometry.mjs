@@ -357,6 +357,8 @@ for (const scheme of ['light', 'dark']) {
     const loading = gotLoading ? await rects(page, ALL) : null
     // 取图失败的那一项在后面的页里。
     await page.waitForSelector('[data-testid="plugins-find-robin"]', { timeout: 20_000 })
+    await page.locator('[data-testid="plugins-find-robin"]').scrollIntoViewIfNeeded() // 看得见才取图
+    await page.waitForSelector('[data-testid="plugins-find-robin"] .ptl-l', { timeout: 8000 })
     await page.waitForFunction(() => !document.querySelector('.ptl[data-icon="loading"]'), null, { timeout: 8000 })
     await settle(page)
     const done = await rects(page, ALL)

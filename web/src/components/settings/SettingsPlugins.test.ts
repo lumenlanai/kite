@@ -33,6 +33,11 @@ let underWay = ''
 /** 按路径挂起的响应：取详情时先回的旧请求不覆盖后选中的项。 */
 const held: Record<string, (() => void)[]> = {}
 let holdPath = ''
+/** 接下来几次目录请求读不到。 */
+let downs = 0
+/** 让一个元素进入视口。 */
+let watching: { el: Element; cb: (es: { isIntersecting: boolean }[]) => void }[] = []
+const see = async (el: Element) => { for (const x of watching.filter((o) => o.el === el)) x.cb([{ isIntersecting: true }]); await wait() }
 
 const reply = (status: number, data: unknown = {}, type = 'application/json') => ({
   ok: status < 400, status, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? type : null) }, json: async () => JSON.parse(JSON.stringify(data)) as unknown, text: async () => JSON.stringify(data), blob: async () => new Blob(['<svg/>']),
@@ -67,6 +72,7 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
       : all.filter((x) => x.kind === kind)
     return reply(200, out)
   }
+  if (p === '/plugins/catalog' && downs && downs--) return reply(503, { code: 'plugin_unavailable' })
   if (method === 'GET' && p === '/plugins/catalog') return reply(200, catalogPage(q.get('kind') ?? '', q.get('cursor') ?? '', q.get('q') ?? ''))
   if (method === 'GET' && p.startsWith('/plugins/icons/')) return p.endsWith('sha-404') ? reply(404, {}) : reply(200, {}, 'image/svg+xml')
   if (method === 'GET' && /^\/plugins\/[^/:]+$/.test(p)) {
@@ -76,8 +82,8 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   }
   if (method === 'POST' && p === '/plugins/inspect') {
     const u = String(body.url ?? '')
-    if (u.includes('10.0.0.5')) return reply(400, { code: 'mcp_upstream_denied', reason: 'private' })
-    if (u.includes('plain')) return reply(400, { code: 'mcp_upstream_denied', reason: 'plaintext' })
+    if (u.includes('10.0.0.5')) return reply(500, { code: 'mcp_upstream_denied', field: 'url', reason: 'private' })
+    if (u.includes('plain')) return reply(500, { code: 'mcp_upstream_denied', field: 'url', reason: 'plaintext' })
     return reply(200, preview(String(body.name ?? 'beta')))
   }
   const pol = /^\/ops\/connections\/([^/]+)\/policy$/.exec(p)
@@ -153,6 +159,8 @@ beforeEach(() => {
   reqs = []
   iconN = 0
   holdPath = ''
+  downs = 0
+  watching = []
   underWay = ''
   for (const k of Object.keys(held)) delete held[k]
   for (const x of useToasts().items.value) dismissToast(x.id)
@@ -170,7 +178,12 @@ beforeEach(() => {
   ]
   vi.stubGlobal('fetch', vi.fn(fake))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private cb: (es: { isIntersecting: boolean }[]) => void) {}
+    observe(el: Element) { watching.push({ el, cb: this.cb }) }
+    unobserve(el: Element) { watching = watching.filter((x) => x.el !== el || x.cb !== this.cb) }
+    disconnect() { watching = watching.filter((x) => x.cb !== this.cb) }
+  })
   URL.createObjectURL = vi.fn(() => `blob:icon-${++iconN}`)
   URL.revokeObjectURL = vi.fn()
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
@@ -212,24 +225,31 @@ it('设置 · 插件：入口、两个页签、目录请求、图标、从地址
   await clickTab(0)
   await vi.waitFor(() => expect(catalogReqs()).toEqual(['?kind=plugin']))
   expect(['ops', 'product', 'other'].map((k) => !!$(tid(`plugins-cat-${k}`)))).toEqual([true, true, true])
-  const FIND_STATE = /^plugins-find-(url|results|failed|loading|more|continue)$/
+  const FIND_STATE = /^plugins-find-(url|results|failed|loading|more)$/
 const findItems = (root: string) => $$(`${root} [data-testid^="plugins-find-"]`).map((x) => x.getAttribute('data-testid')!).filter((x) => !FIND_STATE.test(x) && !x.startsWith('plugins-find-add-')).map((x) => x.replace('plugins-find-', ''))
 const opsItems = () => findItems(tid('plugins-column'))
   expect(opsItems()).toEqual(['alpha', 'beta', 'delta', 'eps'])
 
   // ── C26 图标：A 带 iconSha256 → img（blob: 地址，取图带 Authorization）；B 不带 → 首字；对 A 的 img 派发 error → 首字 ──
   const tileOf = (name: string) => $(`${tid(`plugins-find-${name}`)} .ptl`)!
-  const iconReq = (sha: string) => reqs.filter((r) => r.path === `/plugins/icons/${sha}`)
+  const iconReq = (sha: string) => reqs.filter((r) => r.path === `/plugins/icons/${sha}?catalog=1`)
+  const box = () => [tileOf('alpha').className, tileOf('alpha').getAttribute('style')]
+  const unseen = box()
+  expect(reqs.filter((r) => r.path.startsWith('/plugins/icons/'))).toEqual([]) // 没滚到看得见就不取
+  await see(tileOf('alpha'))
+  expect(reqs.filter((r) => r.path.startsWith('/plugins/icons/')).map((r) => r.path)).toEqual(['/plugins/icons/sha-a?catalog=1'])
   await vi.waitFor(() => expect(tileOf('alpha').querySelector('img.ptl-i')).not.toBeNull())
   expect(tileOf('alpha').querySelector('img.ptl-i')!.getAttribute('src')).toMatch(/^blob:icon-\d+$/)
+  expect(box()).toEqual(unseen)
   expect(iconReq('sha-a').map((r) => r.auth)).toEqual(['Bearer tok'])
   expect(tileOf('beta').querySelector('img')).toBeNull()
   expect(tileOf('beta').textContent!.trim()).toBe('乙')
 
-  // ── CR-24：「显示更多」带上一页的 nextCursor，已显示的项不变；第二页里取图回 404 的显示首字 ──
-  await click(tid('plugins-find-more'))
+  // ── CR-24：滚到底带上一页的 nextCursor，已显示的项不变；第二页里取图回 404 的显示首字 ──
+  await see($('.pvo-sentinel')!)
   expect(catalogReqs()).toContain('?cursor=c-2&kind=plugin')
   expect(opsItems()).toEqual(['alpha', 'beta', 'delta', 'eps', 'gamma'])
+  await see(tileOf('gamma'))
   await vi.waitFor(() => expect(iconReq('sha-404').length).toBe(1))
   await wait()
   expect(tileOf('gamma').querySelector('img')).toBeNull()
@@ -239,6 +259,14 @@ const opsItems = () => findItems(tid('plugins-column'))
   await wait()
   expect(tileOf('alpha').querySelector('img')).toBeNull()
   expect(tileOf('alpha').textContent!.trim()).toBe('甲')
+
+  // 第一页没读到：点「重试」恰好再发一次，只有这一次带 refresh
+  const beforeFail = catalogReqs().length
+  downs = 1
+  await click(tid('plugins-cat-ops'))
+  await click(`${tid('plugins-find-failed')} button`)
+  expect(catalogReqs().slice(beforeFail)).toEqual(['?category=ops&kind=plugin', '?category=ops&kind=plugin&refresh=true'])
+  await click(tid('plugins-cat-all'))
 
   // 目录条目带 installId 的显示「已下载」，点它进该项详情；面包屑「插件」回到进来前的页签
   expect($(`${tid('plugins-find-alpha')} .pvo-mark`)!.textContent).toContain('已下载')
@@ -269,7 +297,8 @@ const opsItems = () => findItems(tid('plugins-column'))
   expect(groupIds()).toEqual(['plugins-group-package'])
   expect(rows('package')).toEqual(['ad_a'])
   expect(catalogReqs().length).toBe(afterSearch)
-  expect(iconReq('sha-a').length).toBe(1) // 同一个摘要在「全部」与「已下载」各出现一次，取图只发 1 次
+  await see($(`${tid('plugins-row-ad_a')} .ptl`)!)
+  expect(reqs.filter((r) => r.path.includes('sha-a')).length).toBe(1) // 同一个摘要在「全部」与「已下载」各出现一次，取图只发 1 次
 
   // ── C27：搜索框填 http:// 的内网地址：不发目录请求，只出「从这个地址安装」；读取被挡按原因说话，版面子节点数不变 ──
   await type(tid('plugins-search'), '')
@@ -318,7 +347,7 @@ const opsItems = () => findItems(tid('plugins-column'))
 
   // 自建服务 / 说明的图形不走取图：自建服务仍是 plug-own.svg 图形
   expect([!!$(`${tid('plugins-row-svc_mine')} .ptl-g`), !!$(`${tid('plugins-row-svc_mine')} .ptl img`), !!$(`${tid('plugins-row-svc_mine')} .ptl-l`)]).toEqual([true, false, false])
-  expect(reqs.filter((r) => r.path.startsWith('/plugins/icons/')).map((r) => r.path).sort()).toEqual(['/plugins/icons/sha-404', '/plugins/icons/sha-a'])
+  expect(reqs.filter((r) => r.path.startsWith('/plugins/icons/')).map((r) => r.path).sort()).toEqual(['/plugins/icons/sha-404?catalog=1', '/plugins/icons/sha-a?catalog=1'])
 
   // ── CR-19：editable=false 的项，列表项「⋮」与详情「⋮」里都没有启停、编辑与删除 ──
   expect($(tid('plugins-row-more-sk_ro'))).toBeNull()
@@ -731,6 +760,7 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   let refuse: Json | null = null
   let submitted = false
   let noCatalog = false
+  let reading: Promise<void> | undefined
   // 检查到的确认哈希、提交的回法、提交之后读详情看到的样子。
   let hash = 'h-1'
   let rejected = false
@@ -738,7 +768,8 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   let posts = 0
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (noCatalog && url.includes('/plugins/catalog')) return reply(200, { items: [], unconfigured: true })
-    if (refuse && /(inspect|check-update)$/.test(url)) return reply(422, refuse)
+    if (url.endsWith('/inspect')) await reading
+    if (refuse && /(inspect|check-update)$/.test(url)) return reply(refuse.code === 'plugin_unavailable' ? 503 : 422, refuse)
     if (url.endsWith('/mcp/egress-machines')) return reply(200, { machines: [{ id: 'm1', name: '台式机', state: 'online' }, { id: 'm2', name: '笔记本', state: 'online' }] })
     if (url.endsWith(':check-update') && !hash) return reply(200, store[0])
     if (url.endsWith(':check-update')) return reply(200, { ...store[0], availableVersion: '1.0.0', availablePreviewHash: hash })
@@ -849,6 +880,26 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
     await click(tid('plugin-back'))
     await type(tid('plugins-search'), '')
   }
+  // 点开目录里的一项：标题先出、不露地址输入框；读不到能重试，说得出原因的不给重试。
+  let arrive = () => {}
+  reading = new Promise((go) => { arrive = go })
+  refuse = { code: 'plugin_unavailable' }
+  await click(tid('plugins-find-add-beta'))
+  const shown = () => [$(tid('plugin-pane-title'))!.textContent, !!$(tid('plugin-add-url')), !!$(tid('plugin-add-reading')), $<HTMLButtonElement>(tid('plugin-install'))?.disabled]
+  expect(shown()).toEqual(['安装 乙发信', false, true, true])
+  arrive()
+  await vi.waitFor(() => expect($(tid('plugin-add-unread'))?.querySelector('p')!.textContent).toBe('没读到这个插件的信息，稍后再试。'))
+  refuse = { code: 'plugin_revoked' }
+  await click(tid('plugin-add-retry'))
+  expect([$(tid('plugin-add-unread'))!.textContent, $(tid('plugin-add-retry'))]).toEqual(['发布方收回了这个版本，暂时不能安装。', null])
+  await click(tid('plugin-back'))
+  refuse = { code: 'plugin_unavailable' }
+  await click(tid('plugins-find-add-beta'))
+  refuse = null
+  await click(tid('plugin-add-retry'))
+  expect(reqs.filter((r) => r.path === '/plugins/inspect').map((r) => r.body)).toEqual([{ name: 'beta', version: '1.0.0', refresh: true }])
+  expect($(tid('plugin-add-confirm'))).not.toBeNull()
+  await click(tid('plugin-back'))
   // 没有设置插件目录：整页说明原因与下一步，不说成哪一类没有插件。
   noCatalog = true
   await click(tid('plugins-cat-ops'))
@@ -870,14 +921,20 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   }
   let first = true
   let failing = true
-  const installs: Json[] = []
+  let looks = 0
+  const [installs, gates] = [[] as Json[], [] as (() => void)[]]
+  // 安装期间发出的那次列表读取，等安装有了结果才回来；停下后的重取更晚。
+  let [racing, polled] = ['' as '' | 'stop' | 'ahead', () => {}]
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const p = url.replace(/^\/api/, '')
+    if (racing && (p === '/plugins/inspect' || (p === '/plugins' && init?.method !== 'POST'))) { polled(); await new Promise<void>((go) => gates.push(go)) }
     if (p === '/plugins/inspect') return reply(200, {
-      ...preview('plan'), listing: listing('plan', '周计划'), permissions, dependencies: [dep('board', '看板', 'outdated', { installId: 'ad_board' }), dep('notes', '笔记', 'missing')],
+      ...preview('plan'), planHash: `plan-${++looks}`, listing: listing('plan', '周计划'), permissions, dependencies: [dep('board', '看板', 'outdated', { installId: 'ad_board' }), dep('notes', '笔记', 'missing')],
       plan: [{ plugin: 'board', action: first ? 'update_first' : 'upgrade', optional: false }, { plugin: 'notes', action: 'install', optional: false }], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited' }],
     })
     if (p === '/plugins' && init?.method === 'POST') {
+      if (racing) await new Promise<void>((go) => { polled = go })
+      if (racing === 'ahead') { first = true; return reply(409, { code: 'plugin_dependency_update_first', field: 'dependencies.board' }) }
       installs.push(JSON.parse(init.body as string) as Json)
       if (failing) return reply(200, { status: 'incomplete', steps: [{ plugin: 'board', status: 'done' }, { plugin: 'notes', status: 'failed', code: 'plugin_unavailable' }, { plugin: 'plan', status: 'pending' }] })
       const plugin = base({ installId: 'ad_plan', name: 'plan', displayName: lt('周计划'), permissions, availableVersion: '1.1.0', availableDiff: diff, dependencies: [dep('board', '看板', 'disabled', { installId: 'ad_board' })] })
@@ -899,25 +956,43 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   const hint = () => $(tid('plugin-install-hint'))?.textContent ?? ''
   const runs = () => $$('.pdr-row').map((x) => x.dataset.run ?? '')
   const choose = (id: string, v: string) => click(`${tid(`app-permission-${id}`)} [data-v="${v}"]`)
+  const race = async (how: 'stop' | 'ahead') => {
+    racing = how
+    await click(tid('plugin-install'))
+    await vi.waitFor(() => expect(gates).toHaveLength(2), { timeout: 4000 })
+    racing = ''
+    for (const go of gates.splice(0)) { go(); await wait(20) }
+  }
   await vi.waitFor(() => expect($(tid('plugin-confirm-uses'))).not.toBeNull())
   // 要先单独更新的插件：给出入口，装不了。
   expect([go().disabled, hint(), $(tid('plugin-dep-go-board'))!.textContent]).toEqual([true, '先更新「看板」再安装', '去更新'])
-  first = false
-  await click(tid('plugins-crumb-root'))
-  await router.push('/?settings=plugins&add=install&plugin=plan')
-  await vi.waitFor(() => expect(hint()).toBe('还有 2 项没选'))
+  const reopen = async () => {
+    first = false
+    await click(tid('plugins-crumb-root'))
+    await router.push('/?settings=plugins&add=install&plugin=plan')
+    await vi.waitFor(() => expect(hint()).toBe('还有 2 项没选'))
+  }
+  // 点了安装才知道要先更新它：那一行照样给出入口。
+  await reopen()
+  for (const id of ['conversations', 'action_files']) await choose(id, 'allow')
+  await race('ahead')
+  expect([runs(), $(tid('plugin-dep-go-board'))?.textContent, hint()]).toEqual([['', ''], '去更新', '先更新「看板」再安装'])
+  useToasts().items.value.splice(0)
+  await reopen()
   expect([go().disabled, go().textContent, $$('[data-v][aria-checked="true"]').length, $(tid('plugin-confirm-affected'))!.textContent]).toEqual([true, '安装 2 项', 0, '顺带更新后，这些应用会受影响：复盘'])
   expect([$(tid('app-reach-sent'))!.textContent, $(tid('app-reach-written'))!.textContent]).toEqual(['看到的内容可能发到：api.example.test、它自己的程序', '看到的内容可能写进：笔记'])
   await choose('conversations', 'allow')
   expect([go().disabled, hint()]).toEqual([true, '还有 1 项没选'])
   await choose('action_files', 'deny')
   expect([go().disabled, hint()]).toEqual([false, ''])
-  await click(tid('plugin-install'))
+  await race('stop')
   expect([runs(), go().textContent, toasts()]).toEqual([['done', 'failed'], '继续安装', ['暂时连不上，请稍后再试。已安装 1 项，「笔记」没装上。继续安装会从这里开始']])
   failing = false
+  await vi.waitFor(() => expect(go().disabled).toBe(false))
   await click(tid('plugin-install'))
   await vi.waitFor(() => expect($(tid('plugin-detail-uses'))).not.toBeNull())
   expect(installs.map((x) => x.choices)).toEqual([{ conversations: 'allow', action_files: 'deny' }, { conversations: 'allow', action_files: 'deny' }])
+  expect(installs.map((x) => x.planHash)).toEqual(['plan-4', 'plan-5']) // 停下后重取了一次，带的是新的
   expect(installs[0]!.idempotencyKey).toBe(installs[1]!.idempotencyKey)
   // 更新前：每一处要你确认的变化都写得出原因。
   await router.push('/?settings=plugins&plugin=ad_plan&open=upgrade')
@@ -957,7 +1032,7 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   for (let i = 0; i < 3; i++) await letGo()
   await vi.waitFor(() => expect(saved()).toEqual({ ...tiers, write: 'off', cost: 'off', delete: 'off' }))
   await vi.waitFor(() => expect([chosen(), toasts()]).toEqual([['direct', 'off', 'off', 'off', 'ask'], ['「没标级别」没改成，稍后再试']]))
-})
+}, 15_000)
 
 it('安装失败的插件在目录列表、详情和依赖里都写安装失败，不写成已下载或已停用（中英双语）', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')

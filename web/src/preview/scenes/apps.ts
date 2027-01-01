@@ -44,7 +44,7 @@ const planner = (more: Partial<PluginView> = {}, list = deps, state?: PluginAppP
 }
 const offered: PluginInstallPreview = {
   inspectId: 'ins_planner', previewHash: 'ph_planner', sha256: '0'.repeat(64), signed: true,
-  listing: { name: 'planner', displayName: PLANNER, description: L('把任务排进一周', 'Plan your week'), category: 'other', version: '1.0.0', source: 'official', app: true },
+  listing: { name: 'planner', displayName: PLANNER, description: L('把任务排进一周', 'Plan your week'), category: 'other', version: '1.0.0', source: 'official', app: true, connects: false },
   permissions: planner().permissions, dependencies: deps, plan: deps.map((d) => ({ plugin: d.plugin, action: 'install' as const, optional: d.optional })),
 }
 const usedBy = [{ installId: 'ad_planner', name: PLANNER, effect: 'blocked' as const }, { installId: 'ad_review', name: L('复盘', 'Review'), effect: 'limited' as const, lostTools: [L('移动卡片', 'Move a card')] }]

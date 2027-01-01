@@ -44,7 +44,7 @@ async function press(b: CardButton) {
     if (result.isError) throw failure(result)
     toast(t('ops.card.done', { action: lt(b.label) }))
   } catch (e) {
-    await ops.refused(e, lt(props.plugin.displayName), true)
+    await ops.refused(e, lt(props.plugin.displayName), true, 'ops_view', b.tool)
   } finally {
     busy.value = ''
   }

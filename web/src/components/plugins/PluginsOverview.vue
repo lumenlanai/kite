@@ -172,15 +172,15 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
             </div>
           </section>
 
-          <!-- 目录列表：搜索与浏览同一张，滚到底取下一页；空页自动续取超限后给「继续查找」 -->
+          <!-- 目录列表：搜索与浏览同一张，滚到底取下一页 -->
           <section v-else class="pvo-sec" :data-testid="`${pre}-find-results`">
             <div v-if="c.results.loading === 'first'" class="pvo-grid" aria-busy="true" :aria-label="pt('plugins.find.loading')" :data-testid="`${pre}-find-loading`"><span v-for="i in 4" :key="i" class="pvo-skel" /></div>
-            <div v-else-if="c.results.failed === 'first'" class="pvo-fail" :data-testid="`${pre}-find-failed`"><span>{{ pt('plugins.find.failed') }}</span><button type="button" class="wb-btn" @click="c.more()">{{ pt('plugins.retry') }}</button></div>
-            <p v-else-if="!c.results.items.length && !c.results.next && !c.results.manual" class="pvo-none">{{ pt(c.searching() ? 'plugins.find.noMatch' : 'plugins.find.catEmpty') }}</p>
+            <div v-else-if="c.results.failed === 'first'" class="pvo-fail" :data-testid="`${pre}-find-failed`"><span>{{ pt('plugins.find.failed') }}</span><button type="button" class="wb-btn" @click="c.retry()">{{ pt('plugins.retry') }}</button></div>
+            <p v-else-if="!c.results.items.length && !c.results.next" class="pvo-none">{{ pt(c.searching() ? 'plugins.find.noMatch' : 'plugins.find.catEmpty') }}</p>
             <template v-else>
               <div class="pvo-grid" role="list">
                 <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x), failed: failedOf(x) }" :data-testid="`${pre}-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
-                  <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" />
+                  <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" catalog />
                   <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
                   <template v-if="c.installedId(x)">
                     <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
@@ -194,10 +194,9 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
                 </div>
                 <span v-if="c.results.loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
               </div>
-              <div v-if="c.results.failed === 'more'" class="pvo-fail small"><span>{{ pt('plugins.find.failedMore') }}</span><button type="button" class="wb-btn" @click="c.more()">{{ pt('plugins.retry') }}</button></div>
-              <button v-else-if="c.results.manual" type="button" class="pvo-more" :data-testid="`${pre}-find-continue`" @click="c.more()">{{ pt('plugins.find.continue') }}</button>
+              <div v-if="c.results.failed === 'more'" class="pvo-fail small"><span>{{ pt('plugins.find.failedMore') }}</span><button type="button" class="wb-btn" @click="c.retry()">{{ pt('plugins.retry') }}</button></div>
               <button v-else-if="c.results.next && c.results.loading !== 'more'" type="button" class="pvo-more" :data-testid="`${pre}-find-more`" @click="c.more()">{{ pt('plugins.find.more') }}</button>
-              <span v-if="c.results.next && !c.results.manual" ref="sentinel" class="pvo-sentinel" aria-hidden="true" />
+              <span v-if="c.results.next" ref="sentinel" class="pvo-sentinel" aria-hidden="true" />
             </template>
           </section>
         </template>

@@ -44,7 +44,7 @@ async function open({ width, theme, focus }) {
     }
     if (pathname === '/api/decisions') return json({ decisions: state.cards, kinds: ['ask', 'view'], accessPending: { total: state.cards.length, complete: true } })
     if (pathname === '/api/me/ui-prefs') return json({ uiMode: 'easy', focus, locale: 'zh', revision: 1, setBy: 'user' })
-    if (pathname === '/api/ops/catalog') return json({ entries: [cloudflare] })
+    if (pathname === '/api/ops/catalog/cloudflare') return json({ ...cloudflare, version: '1.0.0', previewHash: 'ph_gate' })
     if (pathname === '/api/ops/overview') return json({ connections: [] })
     return json({ error: 'not_found' }, 404)
   })

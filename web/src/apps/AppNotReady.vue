@@ -19,11 +19,11 @@ const apps = useAppsStore()
 const items = computed(() => withInstalledState(props.plugin.dependencies ?? [], apps.plugins ?? []).filter((d) => !d.optional && d.state !== 'ready'))
 const busy = ref('')
 // 目录里没找到的那几项：看一眼目录是没设置、读不到，还是真的没有，三种情况的下一步不同。
-const lost = computed(() => items.value.some((d) => d.state === 'not_in_catalog'))
+const lost = computed(() => items.value.find((d) => d.state === 'not_in_catalog')?.plugin)
 const catalog = ref<CatalogState | null>(null)
-watch(lost, async (on) => {
-  if (!on) return
-  catalog.value = await pluginsApi.catalog().then((page) => (page.unconfigured ? 'none' : 'ok'), () => 'down')
+watch(lost, async (q) => {
+  if (!q) return
+  catalog.value = await pluginsApi.catalog({ q }).then((page) => (page.unconfigured ? 'none' : 'ok'), () => 'down')
 }, { immediate: true })
 const next = computed(() => (lost.value && catalog.value ? t(catalog.value === 'none' ? 'apps.blocked.next.none' : catalog.value === 'down' ? 'apps.blocked.next.down' : 'apps.blocked.next.missing') : ''))
 const browse = () => void router.push(pluginsLink({ add: 'find' }, props.here()))

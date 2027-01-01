@@ -95,7 +95,7 @@ describe('运维确认卡同意只点一次', () => {
   const toasts = () => useToasts().items.value.map((x) => x.message)
   const clear = () => { for (const x of [...useToasts().items.value]) dismissToast(x.id) }
   const who: OpsActor = { kind: 'agent', name: 'Codex' }
-  const ended = (status: string, code = '') => ({ callId: 'mx_1', status, code }) as OpsCallView
+  const ended = (status: string, code = '', tool = '') => ({ callId: 'mx_1', status, code, tool }) as OpsCallView
   const back = async () => {
     window.dispatchEvent(new Event('blur'))
     window.dispatchEvent(new Event('focus'))
@@ -161,6 +161,8 @@ describe('运维确认卡同意只点一次', () => {
       [ended('failed', 'mcp_upstream_timeout'), '没有执行成功：对方没有及时回应，请稍后再试'],
       [ended('failed', 'plugin_dependency_unavailable'), '没有执行成功：插件目录里没有能用的版本，还装不了。请到「全部」里看看有没有要用到的插件，或联系提供这个应用的人。'],
       [ended('failed', 'plugin_prefix_taken'), '没有执行成功：这个插件的名称已被占用：可能是你装过的插件或服务在用，也可能是官方插件保留的名称。请先卸载占用它的那一项，或到「全部」里安装官方的那一个。'],
+      [ended('failed', 'server_billing_unknown', 'start_server'), '算不准这台服务器开机后的费用，所以没有发起开机。常见原因是按固定带宽计费，或镜像等需要另外付费。请到云厂商控制台启动它，费用以控制台显示为准。'],
+      [ended('failed', 'server_billing_unknown', 'create_server'), '这项操作没有执行成功'],
       [ended('unknown', 'connect_outcome_unknown'), '操作可能已经执行，请先核对，再决定要不要重做。'],
       [ended('expired', 'ops_call_expired'), '请求已过期，没有执行'],
       [ended('rejected', 'ops_call_withdrawn'), '请求已撤回。'],

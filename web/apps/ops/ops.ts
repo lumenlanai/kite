@@ -34,9 +34,11 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   server_quota_exceeded: 'ops.err.quotaExceeded',
 }
 /** 给人看的错误：宿主与工具只回错误码，话由这里按码查，认不得的码说一句通用的。 */
-export function errorText(error: unknown, service = ''): string {
+export function errorText(error: unknown, service = '', tool = ''): string {
   if (!(error instanceof KiteAppError)) return t('ops.err.generic', vaultParams())
   const code = (error.data as { toolCode?: string } | undefined)?.toolCode ?? error.code
+  // 询价、创建等也会回这个码，只有开机才说「没有发起开机」。
+  if (code === 'server_billing_unknown' && /(?:^|_)(?<!preview_)start_server$/.test(tool)) return t('ops.err.startBillingUnknown')
   const { source, message } = error.detail ?? {}
   // 只知道「没收」时，对方说了为什么就照它的原话，并写明是谁说的。
   if (message && (!ERROR_KEYS[code] || code === 'ops_upstream_rejected')) return t('ops.err.said', { who: source === 'plugin' ? service || t('ops.err.service') : t('ops.err.kite'), message })
@@ -311,9 +313,9 @@ export function useOps(app: KiteApp) {
     await load(false, undefined, undefined, () => void take())
   }
   /** 没做成：应用还没被允许时说清缺哪项权限并给直达「改权限」的入口，其余说原因。acted：被这家的权限挡住时，云鸢已经提示并给了「改权限」，不再说一遍。 */
-  async function refused(e: unknown, service?: string, acted = false, fallback: OpsPermission = 'ops_view') {
+  async function refused(e: unknown, service?: string, acted = false, fallback: OpsPermission = 'ops_view', tool = '') {
     if (unpermitted(e)) showMissingPermission(missingPermission(e, fallback))
-    else if (!acted || codeOf(e) !== 'ops_not_allowed') toast(errorText(e, service), { tone: 'bad' })
+    else if (!acted || codeOf(e) !== 'ops_not_allowed') toast(errorText(e, service, tool), { tone: 'bad' })
   }
   /** 添加服务 / 连接 / 换凭据：宿主弹框走完后有改动就重读。 */
   async function connect(params: { catalogId?: string; replaceServiceId?: string; card?: string } = {}) {
@@ -406,7 +408,7 @@ export function useOps(app: KiteApp) {
       await load(true, undefined, cur.value?.serviceId)
       if (showResources.value) await refreshTable()
     } catch (e) {
-      await refused(e, cur.value?.name, true, 'ops_act')
+      await refused(e, cur.value?.name, true, 'ops_act', a.tool)
     } finally {
       busy.value = ''
     }

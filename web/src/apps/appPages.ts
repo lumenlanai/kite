@@ -13,6 +13,9 @@ function olderThan(version: string, min: string): boolean {
   return false
 }
 
+/** 自带的运维应用从这一版起，算不准费用没开机时会自己说清原因。 */
+export const tellsUnpricedStart = (app: string, source: string, version: string) => app === 'ops' && source === 'builtin' && !!version && !olderThan(version, '1.1.4')
+
 /** 装着的这一版还没有这一页。 */
 export function pageNeedsUpdate(app: string, path: string, version: string): boolean {
   return PAGES.some((p) => p.app === app && p.paths.some((x) => path === x || path.startsWith(`${x}/`)) && olderThan(version, p.minVersion))

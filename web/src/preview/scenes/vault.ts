@@ -7,6 +7,7 @@ import VaultConnect from '../../components/vault/VaultConnect.vue'
 import PluginConnect from '../../components/plugins/PluginConnect.vue'
 import AddConnectionDialog from '../../components/ops/AddConnectionDialog.vue'
 import ToastHost from '../../components/ToastHost.vue'
+import { opsApi } from '../../api/ops'
 import { setMockVault } from '../../api/vaultMock'
 import { syncHtmlLang } from '../../i18n'
 import { useWebCapsStore } from '../../stores/webCaps'
@@ -31,7 +32,7 @@ const pair = {
 const Used = defineComponent({
   props: { at: { type: String as PropType<'signin' | 'ops'>, required: true } },
   setup: (props) => () => props.at === 'ops'
-    ? h('div', [h(AddConnectionDialog, { catalog: [pair], preset: pair.id }), h(ToastHost)])
+    ? h('div', [h(AddConnectionDialog, { preset: pair.id }), h(ToastHost)])
     : h('div', { style: 'width:min(760px,calc(100vw - 48px));container-type:inline-size;background:var(--paper)' }, [h(PluginConnect, { plugin: plugin({ status: 'not_connected' }) }), h(ToastHost)]),
 })
 /** 保险箱页会读地址里的参数；预览页不装路由，这里给一个只在内存里的。 */
@@ -59,7 +60,7 @@ const scene: Scene = {
     error: { props: { page: true }, seed: seed('error') },
     signin: { props: { at: 'signin' }, seed: seed('many') },
     'signin-new': { props: { at: 'signin' }, seed: seed('empty') },
-    ops: { props: { at: 'ops' }, seed: seed('normal') },
+    ops: { props: { at: 'ops' }, seed: () => { seed('normal')(); opsApi.service = async () => ({ ...pair, version: '1.0.0', previewHash: 'ph_pair' }) } },
     connect: { props: {}, seed: seed('many') },
     'connect-new': { props: {}, seed: seed('empty') },
     'connect-unchecked': { props: { method: { ...token, checked: false } }, seed: seed('empty') },

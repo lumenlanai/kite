@@ -303,6 +303,17 @@ it('行上开机只发一次 tools/call（名字与参数取自 actionCalls）�
   await click(w, '[data-act="start"]')
   expect(toasts()).toEqual(['Cloud A：这个可用区已停售'])
   w.unmount()
+  // 算不准费用：开机说清没有发起与去哪里开，两家都一样；询价照旧说对方给的原因。
+  for (const [tool, said] of [['aliyun_start_server', '算不准这台服务器开机后的费用，所以没有发起开机。常见原因是按固定带宽计费，或镜像等需要另外付费。请到云厂商控制台启动它，费用以控制台显示为准。'], ['volcengine_start_server', '算不准这台服务器开机后的费用，所以没有发起开机。常见原因是按固定带宽计费，或镜像等需要另外付费。请到云厂商控制台启动它，费用以控制台显示为准。'], ['aliyun_quote_server', 'Cloud A：算不出价格'], ['aliyun_preview_start_server', 'Cloud A：算不出价格']] as const) {
+    h.conns[0]!.resources!.rows = [server({ actionCalls: [{ ...startCall('i-1'), tool }] })]
+    h.replies[tool] = () => { throw new KiteAppError('failed', 'mcp_tool_failed', -32008, { toolCode: 'server_billing_unknown', detail: { source: 'plugin', message: '算不出价格' } }) }
+    const page = await mountPage()
+    await pick(page, 'a')
+    toastItems.value = []
+    await click(page, '[data-act="start"]')
+    expect(toasts()).toEqual([said])
+    page.unmount()
+  }
 
   // 删除类动作：参数照 actionCalls 原样发（发信域名要数字编号）；行尾按钮是危险色。
   const postmark = conn('postmark', 'Postmark')

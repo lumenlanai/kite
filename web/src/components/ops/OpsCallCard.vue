@@ -6,7 +6,7 @@
 //   checkin_failed = 一键开出的服务器长时间没接入，选释放或再等。
 // 卡面结构照平台报价卡：来源行、问题、正文、底部有效期 + 按钮；结果用浮层说，不在卡下插提示。
 // 同意只点一次：凭据这会儿取不到时卡原位说差什么，回到页面用同一份同意自动继续。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { locale, t, type TParams } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
@@ -15,8 +15,8 @@ import { useAuthStore } from '../../stores/auth'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { useViewport } from '../../composables/useViewport'
 import { handsOffToApp, isMobileKeptRoute } from '../../util/mobileHandoff'
-import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
-import { lt, opsMoney, opsNeedsYouReason, vaultParams } from '../../util/opsFormat'
+import { OpsApiError, opsApi, opsErrorText, startUnpriced } from '../../api/ops'
+import { APP_TELLS, lt, opsMoney, opsNeedsYouReason, vaultParams } from '../../util/opsFormat'
 import { ecoProductUrl } from '../../api/config'
 import { botAt } from '../bots/botTime'
 import type { MessageKey } from '../../i18n/messages'
@@ -34,6 +34,7 @@ const auth = useAuthStore()
 const routeDialogs = useRouteDialogsStore()
 const router = useRouter()
 const c = computed(() => props.decision.opsCall!)
+const appTells = inject(APP_TELLS, null)
 const busy = ref(false)
 const releaseOpen = ref(false)
 
@@ -140,6 +141,7 @@ function outcomeText(call: OpsCallView): { text: string; ok: boolean } {
     case 'stale': return { text: t('decision.ops.outcome.stale'), ok: false }
     case 'failed': {
       if (['mcp_credential_gone', 'ops_credential_unusable', 'mcp_binding_expired'].includes(call.code ?? '')) return { text: t('decision.ops.outcome.credential'), ok: false }
+      if (startUnpriced(call.code, call.tool)) return { text: t('ops.err.startBillingUnknown'), ok: false }
       const why = opsErrorText(new OpsApiError(call.code ?? ''))
       return { text: why === t('ops.err.generic') ? t('decision.ops.outcome.failed') : t('decision.ops.outcome.failedWhy', { why }), ok: false }
     }
@@ -165,6 +167,7 @@ async function answer(yes: boolean) {
     const ended = err?.call && err.call.status !== 'awaiting_confirmation' ? err.call : null
     // 已有结局（执行过了、别的管理员处理了、已过期、内容变了）：这张卡的使命结束，用一句浮层照实说。
     if (err && ['ops_preview_stale', 'ops_call_expired'].includes(err.code)) settle(opsErrorText(err), 'error')
+    else if (ended && startUnpriced(ended.code, ended.tool) && appTells?.(c.value.callId)) decisions.forget(props.decision.id)
     else if (ended) {
       const outcome = outcomeText(ended)
       settle(outcome.text, outcome.ok ? 'info' : 'error')
@@ -172,7 +175,7 @@ async function answer(yes: boolean) {
     else if (yes && err && ['ops_needs_you', 'ops_needs_presence', 'mcp_vault_unreachable'].includes(err.code)) wait(err)
     else {
       withdraw()
-      toastError(opsErrorText(e))
+      toastError(opsErrorText(e, '', c.value.tool))
     }
   }
 }
