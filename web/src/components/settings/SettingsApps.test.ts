@@ -38,6 +38,8 @@ let plugins: ReturnType<typeof plug>[] = []
 let appCatalog: Record<string, unknown>[] = []
 let emptyPages: string[] = []
 let heldGets: Record<string, (() => void)[]> = {}
+/** 设了就把应用列表的响应按请求先后攒着，由用例逐个放行；内容是请求到达那一刻的。 */
+let heldLists: (() => void)[] | undefined
 let wrapper: VueWrapper | undefined
 
 async function fake(url: string, init?: RequestInit): Promise<Response> {
@@ -50,7 +52,11 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   if (path === '/decisions') return reply(200, { decisions: [], kinds: [], accessPending: { total: 0, complete: true } })
   if (path === '/plugins' && (!init?.method || init.method === 'GET')) {
     const kind = new URLSearchParams(qs).get('kind')
-    if (kind === 'app') return reply(200, apps)
+    if (kind === 'app') {
+      const res = reply(200, structuredClone(apps))
+      if (heldLists) await new Promise<void>((go) => heldLists!.push(go))
+      return res
+    }
     if (kind === 'plugin') return reply(200, plugins)
     return reply(200, [...apps, ...plugins])
   }
@@ -62,6 +68,11 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
     }
     const kind = q.get('kind')
     return reply(200, { items: kind === 'plugin' ? [listing('plug1', '插件甲', { installId: 'ad_plug1' })] : appCatalog })
+  }
+  const set = /^\/plugins\/([^/:]+):set-state$/.exec(path!)
+  if (set) {
+    apps = apps.map((p) => (p.installId === set[1] ? { ...p, state: JSON.parse(String(init!.body)).state } : p))
+    return reply(200, apps.find((p) => p.installId === set[1]))
   }
   const one = /^\/plugins\/([^/:]+)$/.exec(path!)
   if (one) {
@@ -94,6 +105,7 @@ beforeEach(() => {
   reqs = []
   emptyPages = []
   heldGets = {}
+  heldLists = undefined
   apps = [app('ops', 'ad_ops', '运维'), app('board', 'ad_board', '看板')]
   plugins = [plug('plug1', 'ad_plug1', '插件甲'), plug('alt', 'ad_alt', '插件乙')]
   appCatalog = [listing('ops', '运维', { installId: 'ad_ops', app: true, category: 'ops' }), listing('doc', '文档', { installId: undefined, app: true, category: 'other' })]
@@ -272,6 +284,31 @@ it('卸载确认开着时应用变了：左侧计数更新，确认视图和它�
   await click(tid('apps-crumb-root'))
   await vi.waitFor(() => expect($(tid('apps-row-ad_note'))).not.toBeNull())
   expect($(tid('apps-row-ad_board'))).toBeNull()
+})
+
+it('读列表途中又装好应用，接着的补读被本地停用作废：再补读一次，新应用照样出现', async () => {
+  await mountSettings('apps')
+  await vi.waitFor(() => expect($(tid('apps-ready'))).not.toBeNull())
+  await openInstalled()
+  await vi.waitFor(() => expect($(tid('apps-row-more-ad_ops'))).not.toBeNull())
+  const before = listReads()
+  const held: (() => void)[] = heldLists = []
+  announceAppsChanged()
+  await vi.waitFor(() => expect(held.length).toBe(1))
+  apps.push(app('doc', 'ad_doc', '文档'))
+  announceAppsChanged()
+  held[0]!()
+  await vi.waitFor(() => expect(held.length).toBe(2))
+  await click(tid('apps-row-more-ad_ops'))
+  await click(tid('plugin-disable'))
+  await vi.waitFor(() => expect(useAppsStore().byName('ops')?.state).toBe('disabled'))
+  heldLists = undefined
+  held[1]!()
+  await vi.waitFor(() => expect($(tid('apps-row-ad_doc'))).not.toBeNull())
+  expect(appsSum()).toBe('3 个应用')
+  expect(useAppsStore().byName('ops')?.state).toBe('disabled')
+  await wait(20)
+  expect(listReads()).toBe(before + 3)
 })
 
 const user = { id: 'u1', nickname: 'Lin', avatarUrl: '', role: 'user', adminLevel: '' }
