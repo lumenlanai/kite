@@ -1080,6 +1080,9 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	if claudeCarrier && meta.kind != wire.SessionKindShell && meta.archiveID != "" {
 		if ps, ok := sess.(*ptySession); ok {
 			ps.startClaudeTodoPanel(meta.archiveID, spawnedAt)
+			if promptViaArgv {
+				ps.wakeClaudeTranscript() // 首句随启动参数送入，没有后续输入来叫醒
+			}
 		}
 	}
 
