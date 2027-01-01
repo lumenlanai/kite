@@ -357,7 +357,11 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		// The computer is away while the owner signs in: the result waits for it.
 		capp.hub.removeDaemon("m-mcp-fixture", cdaemon)
 		signIn := &signInCase{t: t, app: capp, router: crouter, provider: provider, plugins: []wire.PluginView{*receipt.Result.Plugin}}
-		signIn.connect(0)
+		authorizing := signIn.start(0)
+		listed := call("s-connect-done", sessiontools.ListPlugins, gin.H{})
+		mcpCheck.Contains(t, string(listed.Data), `"authorizing"`)
+		mcpCheck.NotContains(t, string(listed.Data), `"permissions"`)
+		mcpCheck.Contains(t, signIn.finish(authorizing, http.StatusOK), `"outcome":"done"`)
 		awaitAddonActive(t, capp, id)
 		for deadline := time.Now().Add(10 * time.Second); notices("s-connect-done") == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		}

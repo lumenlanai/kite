@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -352,11 +353,16 @@ func TestListAddonsKindUnified(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	raw, err := json.Marshal(res)
 	mcpCheck.NoError(t, err)
-	var listed struct{ Plugins []wire.PluginView }
+	// Agents get light entries: a count of tools, not the tools.
+	mcpCheck.NotContains(t, string(raw), `"permissions"`)
+	var listed struct{ Plugins []wire.PluginListItem }
 	mcpCheck.NoError(t, json.Unmarshal(raw, &listed))
 	got := make([]string, 0, len(listed.Plugins))
 	for _, p := range listed.Plugins {
 		got = append(got, p.Name)
+		if p.Name == "plugx" {
+			mcpCheck.Equal(t, 2, p.ToolCount)
+		}
 	}
 	slices.Sort(got)
 	mcpCheck.Equal(t, []string{"ownguide", "ownsvc", "plugx"}, got)
@@ -377,6 +383,33 @@ func TestListAddonsKindUnified(t *testing.T) {
 	var invalid addonProblem
 	_, err = app.listAddons(t.Context(), "user-alice", "user", "user-alice", "everything", false)
 	mcpCheck.True(t, errors.As(err, &invalid) && invalid.Code == "mcp_input_invalid" && invalid.Field == "kind")
+
+	// Showing what is installed asks the directory nothing.
+	publishInstallablePlugin(t, app, "helper")
+	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "iconic", prefix: "iconic", tools: loopToolsFixture,
+		assets: map[string][]byte{"assets/icon.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="3" height="3"/></svg>`)}})
+	publishLoopApp(t, app, "leanapp", "1.0.0", loopDependency("helper", "1.0.0", false))
+	without := false
+	installed := map[string]string{}
+	var icon string
+	for _, name := range []string{"iconic", "leanapp"} {
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: name})
+		mcpCheck.NoError(t, err)
+		_, err = app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, IdempotencyKey: "own-" + name, RunOn: wire.PluginRunOn{Kind: "remote"}, WithDependencies: &without})
+		mcpCheck.NoError(t, err)
+		installed[name] = awaitNamedAddon(t, app, "user-alice", name).ID
+		icon = cmp.Or(icon, preview.Listing.IconSHA256)
+	}
+	reads := countAddonReads(app)
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, "/v1/plugins", nil).Code)
+	var lean wire.PluginView
+	mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodGet, "/v1/plugins/"+installed["leanapp"], nil).Body.Bytes(), &lean))
+	mcpCheck.True(t, len(lean.Dependencies) == 1 && lean.Dependencies[0].Name.ZH == "插件helper", lean.Dependencies)
+	_, err = app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256=?", icon)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, http.StatusNotFound, web.Request(http.MethodGet, "/v1/plugins/icons/"+icon, nil).Code)
+	mcpCheck.Equal(t, [4]int32{}, reads.counts(), "directory, details, icons, packages")
 }
 
 func TestSearchPluginsMCPKindExt(t *testing.T) {

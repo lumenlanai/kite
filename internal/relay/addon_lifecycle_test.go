@@ -684,6 +684,69 @@ func testAppDependencies(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, wire.LocalText{ZH: "箱子", EN: "crate"}, view(alone.Plugin.InstallID).Dependencies[0].Name)
 	testPreparingDependency(t, app, web, view)
+	testDependencyPlanRecheck(t, app, web, ask)
+}
+
+// testDependencyPlanRecheck: nothing is installed when what would be installed
+// is no longer what was shown, or cannot be read.
+func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask func(string, gin.H) wire.PluginInstallResult) {
+	absent := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			_, err := app.addonInstallNamed(t.Context(), "user", "user-alice", name)
+			mcpCheck.ErrorIs(t, err, sql.ErrNoRows, name)
+		}
+	}
+	confirm := func(card wire.PluginInstallResult) string {
+		return web.Request(http.MethodPost, "/v1/ops/calls/"+card.CallID+"/confirm", gin.H{"previewHash": card.Preview.PreviewHash}).Body.String()
+	}
+	publishLoopPlugin(t, app, "winch", "6.0.0", "")
+	publishLoopApp(t, app, "loophoist", "6.1.0", loopDependency("winch", "1.0.0", false))
+	shown, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loophoist"})
+	mcpCheck.NoError(t, err)
+	publishLoopPlugin(t, app, "winch", "6.0.1", "")
+	reads := countAddonReads(app)
+	reply := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: shown.InspectID, PreviewHash: shown.PreviewHash,
+		PlanHash: shown.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "hoist-web"})
+	mcpCheck.Contains(t, reply.Body.String(), "plugin_preview_stale")
+	mcpCheck.Equal(t, int32(0), reads.packages.Load())
+	absent("winch", "loophoist")
+
+	card := ask(sessiontools.InstallPlugin, gin.H{"name": "loophoist", "reason": "Add it", "idempotencyKey": "hoist-down"})
+	app.addons.details.mu.Lock()
+	app.addons.details.rows, app.addons.details.order = nil, nil
+	app.addons.details.mu.Unlock()
+	published := app.addons.download.Transport
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/details/") {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		}
+		return published.RoundTrip(req)
+	})}
+	mcpCheck.Contains(t, confirm(card), "plugin_unavailable")
+	mcpCheck.Equal(t, int32(0), reads.packages.Load())
+	absent("winch", "loophoist")
+	app.addons.download = &http.Client{Transport: published}
+	card = ask(sessiontools.InstallPlugin, gin.H{"name": "loophoist", "reason": "Add it", "idempotencyKey": "hoist-back"})
+	mcpCheck.NotContains(t, confirm(card), "plugin_")
+	mcpCheck.Equal(t, "6.0.1", awaitNamedAddon(t, app, "user-alice", "winch").Version)
+
+	// A card opened before plans had a confirmation value: compared by what it listed.
+	publishLoopPlugin(t, app, "jack", "6.2.0", "")
+	publishLoopPlugin(t, app, "pulley", "6.3.0", "")
+	publishLoopApp(t, app, "loopjack", "6.4.0", loopDependency("jack", "1.0.0", false))
+	card = ask(sessiontools.InstallPlugin, gin.H{"name": "loopjack", "reason": "Add it", "idempotencyKey": "jack-old"})
+	call, err := app.opsCalls().get(t.Context(), card.CallID)
+	mcpCheck.NoError(t, err)
+	plain, opened, _ := app.openMCP(call.ArgsCT, "ops-call-args|"+call.ID)
+	var old addonFrozenChange
+	mcpCheck.True(t, opened && json.Unmarshal(plain, &old) == nil && old.Install != nil)
+	old.Install.PlanHash = ""
+	plan, stale, err := app.confirmationStale(t.Context(), "user-alice", addonInstallOp, old)
+	mcpCheck.True(t, err == nil && !stale && plan != nil, err)
+	publishLoopApp(t, app, "loopjack", "6.5.0", loopDependency("jack", "1.0.0", false), loopDependency("pulley", "1.0.0", false))
+	_, stale, err = app.confirmationStale(t.Context(), "user-alice", addonInstallOp, old)
+	mcpCheck.True(t, err == nil && stale, err)
 }
 
 // testDependencyCorePicks: a dependency only reaches the version an app needs
