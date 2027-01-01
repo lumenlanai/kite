@@ -563,6 +563,48 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		}
 	})
 
+	t.Run("a cross-version upgrade clears a stale addon restart marker", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		marker := f.data + "/state/addons-restart-pending"
+		writeFixture(t, marker, []byte(oldVersion+"\n"), 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if receipt := f.latest(t); receipt["result"] != "installed" || receipt["tag"] != newVersion {
+			t.Fatalf("receipt=%v", receipt)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("stale pending marker remained after the upgrade: %v", err)
+		}
+	})
+
+	t.Run("a pending marker from another version is cleared without a restart", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeJSON(t, f.upstream+"/latest", apiRelease(oldVersion, false, false, false))
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		if err := filepath.WalkDir(addons, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return os.Chmod(path, 0755)
+			}
+			return os.Chmod(path, 0644)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		marker := f.data + "/state/addons-restart-pending"
+		writeFixture(t, marker, []byte("v2.7.0\n"), 0600)
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("a marker for another version restarted relay: %s", events)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("stale pending marker was not cleared: %v", err)
+		}
+	})
+
 	t.Run("first install waits for health after an addon permission restart", func(t *testing.T) {
 		f := newHostFixture(t)
 		f.baseline(t)

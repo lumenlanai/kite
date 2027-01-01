@@ -316,7 +316,7 @@ func (a *App) catalogCoreNeed(index *addon.Index, name, minVersion, installed st
 	return newest.MinCore
 }
 
-func (a *App) dependencyCoreNeed(ctx context.Context, name, minVersion string) string {
+func (a *App) dependencyCoreNeed(ctx context.Context, name, minVersion, installed string) string {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
@@ -324,7 +324,7 @@ func (a *App) dependencyCoreNeed(ctx context.Context, name, minVersion string) s
 		return ""
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
-	needCore := a.catalogCoreNeed(index, name, minVersion, "", revoked)
+	needCore := a.catalogCoreNeed(index, name, minVersion, installed, revoked)
 	if *failed {
 		return ""
 	}
@@ -532,11 +532,13 @@ func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPS
 			}
 		case "outdated":
 			next, widens, err := a.dependencyUpdate(ctx, member, installs[i])
+			unusable := err == nil && (next == nil || newerAddonVersion(dep.MinVersion, next.Version) ||
+				!newerAddonVersion(next.Version, installs[i].install.Version))
 			switch {
+			case err != nil || unusable:
+				add(dep, "upgrade") // installing reports why
 			case widens:
 				add(dep, "update_first")
-			case err != nil:
-				add(dep, "upgrade") // installing reports why
 			default:
 				add(dep, "upgrade")
 				lost, err := a.affectedApps(ctx, member, installs[i].install, next)
@@ -658,7 +660,8 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 			continue
 		}
 		if next, widens, err := a.dependencyUpdate(ctx, who.member, installs[i]); err == nil && widens &&
-			(next == nil || !newerAddonVersion(dep.MinVersion, next.Version)) {
+			next != nil && !newerAddonVersion(dep.MinVersion, next.Version) &&
+			newerAddonVersion(next.Version, installs[i].install.Version) {
 			if !dep.Optional {
 				return nil, false, updateFirstProblem(dep.Plugin)
 			}
@@ -697,8 +700,9 @@ func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonIns
 		switch {
 		case candidateErr != nil:
 			err = candidateErr
-		case newerAddonVersion(dep.MinVersion, candidate.Manifest.Version):
-			if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion); needCore != "" {
+		case newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) ||
+			!newerAddonVersion(candidate.Manifest.Version, at.install.Version):
+			if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion, at.install.Version); needCore != "" {
 				err = addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
 			} else {
 				err = addonProblem{Code: "plugin_dependency_unavailable"}
@@ -740,7 +744,7 @@ func (a *App) addDependency(ctx context.Context, who mcpCaller, app addonInstall
 		return "", addonProblem{Code: "plugin_dependency_nested"}
 	}
 	if newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) {
-		if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion); needCore != "" {
+		if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion, ""); needCore != "" {
 			return "", addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
 		}
 		return "", addonProblem{Code: "plugin_dependency_unavailable"}

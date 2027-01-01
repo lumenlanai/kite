@@ -179,6 +179,7 @@ finish() {
     fi
     if [[ "$result" == broken ]]; then printf '%s\n' "$id" | atomic_write "$state/broken"; fi
     if [[ "$result" == installed ]]; then
+        rm -f -- "$state/addons-restart-pending"
         rm -f -- "$state/first-install"
         printf '%s\n' "$tag" | atomic_write "$state/installed"
         touch "$state/tags/$tag.installed"
@@ -625,7 +626,7 @@ halt() {
 # relay so it reloads the bundled directory; leave normal permissions untouched.
 heal_release_addons() {
     local version="$1"
-    local directory="$opt/releases/$version/addons" pending marker="$state/addons-restart-pending"
+    local directory="$opt/releases/$version/addons" pending marker="$state/addons-restart-pending" marked=
     addons_restarted=false
     pending=
     if [[ -d "$directory" ]]; then
@@ -635,11 +636,18 @@ heal_release_addons() {
             -type f -perm /0111 ! -perm -0011 \
         \) -print -quit 2>/dev/null)
     fi
-    [[ -n "$pending" || -e "$marker" ]] || return 0
-    if [[ -n "$pending" ]]; then
-        printf '%s\n' "$version" | atomic_write "$marker" || return 1
-        chmod -R a+rX "$directory" || return 1
+    if [[ -z "$pending" ]]; then
+        [[ -e "$marker" ]] || return 0
+        marked=$(<"$marker") || marked=
+        if [[ "$marked" == "$version" ]]; then
+            "$systemctl" restart kite-relay.service || return 1
+            addons_restarted=true
+        fi
+        rm -f -- "$marker" || return 1
+        return 0
     fi
+    printf '%s\n' "$version" | atomic_write "$marker" || return 1
+    chmod -R a+rX "$directory" || return 1
     "$systemctl" restart kite-relay.service || return 1
     rm -f -- "$marker" || return 1
     addons_restarted=true

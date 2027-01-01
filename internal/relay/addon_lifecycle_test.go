@@ -593,15 +593,15 @@ func testDependencyCorePicks(t *testing.T) {
 			detail: json.RawMessage(`{"deletes":[{"kind":"file","name":"a"}],"lines":[]}`),
 		})
 	}
-	publishApp := func(t *testing.T, app *App, optional bool) {
+	publishApp := func(t *testing.T, app *App, name, minVersion string, optional bool) {
 		t.Helper()
 		upstream := app.mcp.upstream.outbound.client.Transport
 		serveSignedAddonFixture(t, app, "official", "1.0.0",
-			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("depcore", "1.2.0", optional)+`]`,
-			addonFixtureOptions{name: "depapp", prefix: "depapp", protocol: "1.3", zhName: "应用depapp", servers: `{}`, tools: `{}`,
+			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("depcore", minVersion, optional)+`]`,
+			addonFixtureOptions{name: name, prefix: name, protocol: "1.3", zhName: "应用" + name, servers: `{}`, tools: `{}`,
 				app:    `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[]}`,
 				views:  map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><html><body>loop</body></html>`)},
-				assets: map[string][]byte{"skills/depapp/SKILL.md": []byte("# Loop")},
+				assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# Loop")},
 			})
 		app.mcp.upstream.outbound.client.Transport = upstream
 	}
@@ -625,7 +625,7 @@ func testDependencyCorePicks(t *testing.T) {
 		awaitNamedAddon(t, app, "user-alice", "depcore")
 		publishDep(t, app, "1.1.0", "0.56.0")
 		publishDep(t, app, "1.2.0", "0.57.0")
-		publishApp(t, app, false)
+		publishApp(t, app, "depapp", "1.2.0", false)
 		_, err = installByName(t, app, "depapp", "depapp-installed")
 		checkProblem(t, err)
 		kept, ok := b7Installed(app, "depcore")
@@ -643,7 +643,7 @@ func testDependencyCorePicks(t *testing.T) {
 				publishDep(t, app, "1.1.0", "0.56.0")
 			}
 			publishDep(t, app, "1.2.0", "0.57.0")
-			publishApp(t, app, false)
+			publishApp(t, app, "depapp", "1.2.0", false)
 			_, err := installByName(t, app, "depapp", "depapp-missing")
 			checkProblem(t, err)
 			_, dependency := b7Installed(app, "depcore")
@@ -658,7 +658,7 @@ func testDependencyCorePicks(t *testing.T) {
 		setCore(app)
 		publishDep(t, app, "1.1.0", "0.56.0")
 		publishDep(t, app, "1.2.0", "0.57.0")
-		publishApp(t, app, true)
+		publishApp(t, app, "depapp", "1.2.0", true)
 		result, err := installByName(t, app, "depapp", "depapp-optional")
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "installed", result.Status)
@@ -671,6 +671,86 @@ func testDependencyCorePicks(t *testing.T) {
 		_, installedApp := b7Installed(app, "depapp")
 		mcpCheck.True(t, installedApp)
 	})
+
+	for _, failure := range []string{"revoked", "permanently_failed"} {
+		t.Run("an unusable installed dependency reports the core it needs ("+failure+")", func(t *testing.T) {
+			app, _, _ := setupMCP(t)
+			setCore(app)
+			t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name='depcore'") })
+			publishDep(t, app, "1.2.0", "0.56.0")
+			installed, err := installByName(t, app, "depcore", "depcore-120")
+			mcpCheck.NoError(t, err)
+			if installed.Plugin == nil {
+				t.Fatal("depcore 1.2.0 was not installed")
+			}
+			awaitNamedAddon(t, app, "user-alice", "depcore")
+			switch failure {
+			case "revoked":
+				mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: "depcore", Version: "1.2.0", SeenAtMS: mcpNow()}))
+			default:
+				broken, err := app.addons.getInstall(t.Context(), installed.Plugin.InstallID)
+				mcpCheck.NoError(t, err)
+				previous := broken.UpdatedAtMS
+				broken.State, broken.Code = "failed", mcpNullableString("plugin_package_mismatch")
+				mcpCheck.NoError(t, app.addons.updateInstall(t.Context(), broken, previous, nil))
+			}
+			publishDep(t, app, "1.1.0", "0.56.0")
+			publishDep(t, app, "1.3.0", "0.57.0")
+			publishApp(t, app, "depapp", "1.0.0", false)
+			_, err = installByName(t, app, "depapp", "depapp-outdated")
+			checkProblem(t, err)
+			kept, ok := b7Installed(app, "depcore")
+			mcpCheck.True(t, ok)
+			mcpCheck.Equal(t, "1.2.0", kept.Version)
+			_, installedApp := b7Installed(app, "depapp")
+			mcpCheck.False(t, installedApp)
+		})
+	}
+
+	for _, test := range []struct {
+		name  string
+		tools string
+		early bool
+	}{
+		{
+			name:  "a widening candidate below the minimum is only an upgrade",
+			tools: strings.Replace(loopToolsFixture, `{"read"`, `{"pour":{"risk":"write","label":{"en":"Pour"}},"read"`, 1),
+		},
+		{
+			name:  "a candidate dropping tools below the minimum reports no affected apps",
+			tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`,
+			early: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, _, _ := setupMCP(t)
+			setCore(app)
+			publishDep(t, app, "1.0.0", "0.56.0")
+			installed, err := installByName(t, app, "depcore", "depcore-100")
+			mcpCheck.NoError(t, err)
+			if installed.Plugin == nil {
+				t.Fatal("depcore 1.0.0 was not installed")
+			}
+			awaitNamedAddon(t, app, "user-alice", "depcore")
+			if test.early {
+				publishApp(t, app, "earlyapp", "1.0.0", false)
+				_, err = installByName(t, app, "earlyapp", "earlyapp-100")
+				mcpCheck.NoError(t, err)
+				awaitNamedAddon(t, app, "user-alice", "earlyapp")
+			}
+			serveSignedAddonFixture(t, app, "official", "1.1.0", "", addonFixtureOptions{
+				name: "depcore", prefix: "depcore", tools: test.tools, minCore: "0.56.0",
+				detail: json.RawMessage(`{"deletes":[{"kind":"file","name":"a"}],"lines":[]}`),
+			})
+			publishDep(t, app, "1.2.0", "0.57.0")
+			publishApp(t, app, "depapp", "1.2.0", false)
+			preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "depapp"})
+			mcpCheck.NoError(t, err)
+			mcpCheck.True(t, slices.Contains(preview.Plan, wire.PluginPlanStep{Plugin: "depcore", Action: "upgrade"}), "%+v", preview.Plan)
+			mcpCheck.True(t, !slices.Contains(preview.Plan, wire.PluginPlanStep{Plugin: "depcore", Action: "update_first"}), "%+v", preview.Plan)
+			mcpCheck.Len(t, preview.AffectedApps, 0)
+		})
+	}
 }
 
 // testPreparingDependency: a dependency that is not up yet, or did not come up,
