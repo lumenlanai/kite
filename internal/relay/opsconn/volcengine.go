@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
