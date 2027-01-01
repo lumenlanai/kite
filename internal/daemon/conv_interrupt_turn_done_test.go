@@ -292,6 +292,186 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			}
 		})
 	}
+	// The Stop hook can be read before the evidence that the same turn began. The completion has taken a
+	// generation but is still waiting out arbitration: late evidence must not open a second turn.
+	const sid, run, vendor = "s-late-start", "run-late-start", "claude-code"
+	type rig struct {
+		sup *ProcSupervisor
+		ps  *ptySession
+		// loadedAt is after the conversation was attached and before the turn arbiter existed.
+		loadedAt int64
+		stop     func(text, prompt string, observedAt int64)
+		reserved func()
+		settle   func()
+		expect   func(want ...string)
+	}
+	started := func(n uint64) string {
+		g, _ := wire.DaemonGeneration(sid, n)
+		return string(wire.TypeTurnStarted) + " " + g
+	}
+	done := func(n uint64) string {
+		g, _ := wire.DaemonGeneration(sid, n)
+		return string(wire.TypeTurnDone) + " " + g
+	}
+	newRig := func(t *testing.T) rig {
+		t.Helper()
+		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
+		var mu sync.Mutex
+		var turns []string
+		sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+		link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 128)}
+		sup.SetTurnGenerationCapture(link.peekTUITurnGeneration)
+		sup.SetCriticalEmitter(func(f wire.Frame) bool {
+			var turn struct {
+				Generation string `json:"generation"`
+			}
+			if (f.Type == wire.TypeTurnStarted || f.Type == wire.TypeTurnDone) && f.Decode(&turn) == nil {
+				mu.Lock()
+				turns = append(turns, string(f.Type)+" "+turn.Generation)
+				mu.Unlock()
+			}
+			return link.emitCritical(f)
+		})
+		ps := &ptySession{sessionID: sid, sup: sup, tty: ttySpecFor(vendor), be: &promptWriteRecorder{}}
+		ps.configureConv(vendor)
+		sup.sessions[sid], sup.sessMeta[sid] = ps, sessionMeta{vendor: vendor}
+		loadedAt := time.Now().UnixMilli()
+		time.Sleep(5 * time.Millisecond)
+		if err := sup.bindArbiterRun(sid, vendor, run, ""); err != nil {
+			t.Fatal(err)
+		}
+		return rig{
+			sup: sup, ps: ps, loadedAt: loadedAt,
+			// The record is used as the hook scanner builds it: no stable identity, one event per payload.
+			stop: func(text, prompt string, observedAt int64) {
+				t.Helper()
+				record, ok := normalizeVendorOutcome(vendor, "completed", []byte(fmt.Sprintf(
+					`{"hook_event_name":"Stop","session_id":"native-late-start","prompt_id":%q,"last_assistant_message":%q}`, prompt, text)))
+				record.ObservedAtMs = observedAt
+				if !ok || !sup.reportTUIOutcome(sid, vendor, record) {
+					t.Fatal("Stop rejected")
+				}
+			},
+			// The generation is on disk once the completion has taken it.
+			reserved: func() {
+				t.Helper()
+				path := filepath.Join(sup.deliveryDir(sid), "turn-generation.json")
+				for end := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+					if _, err := os.Stat(path); err == nil {
+						return
+					}
+					if time.Now().After(end) {
+						t.Fatal("completion took no generation")
+					}
+				}
+			},
+			settle: func() {
+				t.Helper()
+				if !sup.awaitPendingTUIOutcomes(sid) {
+					t.Fatal("Stop arbitration did not settle")
+				}
+			},
+			expect: func(want ...string) {
+				t.Helper()
+				mu.Lock()
+				got := strings.Join(turns, "\n")
+				mu.Unlock()
+				if got != strings.Join(want, "\n") {
+					t.Fatalf("turn frames:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+				}
+			},
+		}
+	}
+	assertNoOpenTurn := func(t *testing.T, sup *ProcSupervisor) {
+		t.Helper()
+		arb := sup.sessionTurnArbiter(sid, vendor)
+		arb.mu.Lock()
+		defer arb.mu.Unlock()
+		if arb.openGen != "" {
+			t.Fatalf("turn %s is still open", arb.openGen)
+		}
+	}
+	for _, fixture := range []struct {
+		name, donePrompt, startPrompt string
+		startAfterStopMs              int64
+		blocked, opensNext            bool
+	}{
+		// The same prompt is the same turn, whatever its clock says.
+		{name: "late_start_same_prompt", donePrompt: "p-done", startPrompt: "p-done", startAfterStopMs: 1},
+		// A Stop without a prompt identity is matched by time, the boundary included.
+		{name: "late_start_without_prompt", startPrompt: "p-done"},
+		{name: "next_prompt_in_window", donePrompt: "p-done", startPrompt: "p-next", startAfterStopMs: -1, opensNext: true},
+		{name: "later_start_without_prompt", startPrompt: "p-next", startAfterStopMs: 1, opensNext: true},
+		{name: "evidence_after_wait_wins", donePrompt: "p-done", startPrompt: "p-done", startAfterStopMs: 2, blocked: true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			r := newRig(t)
+			at := time.Now().Add(time.Second).UnixMilli()
+			r.stop("first", fixture.donePrompt, at)
+			r.reserved()
+			if fixture.blocked {
+				r.sup.setTUIBlocked(sid, vendor, true, "Bash", "vendor-hook", "", at+1)
+				r.settle()
+			}
+			r.sup.openNativeTurn(sid, fixture.startPrompt, at+fixture.startAfterStopMs, "transcript")
+			r.settle()
+			switch {
+			case fixture.opensNext:
+				r.stop("second", fixture.startPrompt, at+10)
+				r.settle()
+				r.expect(started(2), started(1), done(1), done(2))
+			case fixture.blocked:
+				r.expect(started(2)) // opened by the evidence itself, before any further Stop
+				r.stop("second", fixture.startPrompt, at+10)
+				r.settle()
+				r.expect(started(2), done(2))
+			default:
+				r.expect(started(1), done(1))
+			}
+			assertNoOpenTurn(t, r.sup)
+		})
+	}
+	// With the Stop hook active, the turn's own "working" report can still be in the output buffer
+	// and be handled after the Stop.
+	t.Run("late_program_status", func(t *testing.T) {
+		r := newRig(t)
+		r.ps.observeProgramStatus(programStatusReport{state: "idle"})
+		r.stop("first", "p-done", time.Now().UnixMilli())
+		r.reserved()
+		time.Sleep(5 * time.Millisecond)
+		r.ps.observeProgramStatus(programStatusReport{state: "working"})
+		r.ps.observeProgramStatus(programStatusReport{state: "idle"})
+		r.settle()
+		r.expect(started(1), done(1))
+		assertNoOpenTurn(t, r.sup)
+	})
+	// The interrupt marker and the next prompt are read together: the next prompt is later than the
+	// interruption even though both are processed after it was recorded.
+	t.Run("next_prompt_after_interrupt", func(t *testing.T) {
+		r := newRig(t)
+		marked := time.Now().UnixMilli() + 1
+		time.Sleep(20 * time.Millisecond)
+		var off int64
+		feed := func(kind, uuid, prompt, text string, at int64) {
+			line := fmt.Sprintf(`{"type":%q,"uuid":%q,"promptId":%q,"timestamp":%q,"version":"2.1.320","message":{"role":%q,"content":[{"type":"text","text":%q}]}}`,
+				kind, uuid, prompt, time.UnixMilli(at).UTC().Format(time.RFC3339Nano), kind, text)
+			end := off + int64(len(line)) + 1
+			r.ps.queueConvLine(nativeLine{Data: []byte(line), Start: off, End: end})
+			off = end
+			r.ps.flushConvLines(true)
+		}
+		// This turn was already running when the arbiter was created, so the arbiter never opened it.
+		feed("user", "u-1", "p-cut", "first request", r.loadedAt)
+		feed("user", "u-2", "p-cut", "[Request interrupted by user]", marked)
+		r.reserved()
+		feed("user", "u-3", "p-next", "next request", marked+1)
+		r.settle()
+		r.expect(started(2), started(1), done(1))
+		r.stop("second", "p-next", time.Now().UnixMilli())
+		r.settle()
+		r.expect(started(2), started(1), done(1), done(2))
+		assertNoOpenTurn(t, r.sup)
+	})
 }
 
 // KD-1: a native Stop after a self-dismissed permission prompt closes the turn.

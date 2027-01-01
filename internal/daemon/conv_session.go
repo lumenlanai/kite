@@ -245,9 +245,15 @@ func (s *ptySession) reportConvInterrupted(t wire.ConvTurn) {
 	if key == "" {
 		return
 	}
+	// The marker's own time, not the time it was processed: the next prompt may sit in the same
+	// batch of records and must count as later than this interruption.
+	observedAt := t.At
+	if observedAt <= 0 {
+		observedAt = time.Now().UnixMilli()
+	}
 	s.sup.reportTUITurnDone(s.sessionID, s.convVendor, tuiCompletionRecord{
 		Outcome: "completed", EventID: prefix + key, StableID: true, Code: "cancelled",
-		ObservedAtMs: time.Now().UnixMilli(),
+		ObservedAtMs: observedAt,
 	})
 }
 
