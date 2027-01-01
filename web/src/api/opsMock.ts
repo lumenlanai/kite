@@ -73,7 +73,9 @@ export function mockOps(method: string, path: string, body: unknown): unknown {
     markBotConfirmAnswered()
     return {}
   }
-  if (path.startsWith('/ops/catalog')) return { entries: CATALOG }
+  const one = /^\/ops\/catalog\/([^?]+)/.exec(path)
+  if (one) return { ...CATALOG.find((x) => x.id === decodeURIComponent(one[1]!)), version: '1.0.0', previewHash: `ph_${one[1]}` }
+  if (path.startsWith('/ops/catalog')) return { entries: CATALOG.map(({ id, name, blurb, source }) => ({ id, name, blurb, source })) }
   if (path.startsWith('/ops/overview')) return { connections: [connA(), connB()] }
   if (path.endsWith('/policy') && method === 'PATCH') {
     policy = { ...policy, ...((body as { policy?: OpsPolicy }).policy ?? {}) }

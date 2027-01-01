@@ -25,10 +25,12 @@ export type PluginCategory = 'ops' | 'product' | 'other'
 export interface PluginCatalogQuery { q?: string; category?: 'all' | PluginCategory; cursor?: string; kind?: 'app' | 'plugin'; ext?: string; /** 先重新读一次目录，再列。 */ refresh?: boolean }
 export interface PluginListQuery { kind?: 'app' | 'plugin' | 'package' | 'custom_tools' | 'custom_guide' }
 /** 从目录里的一条（name / version）或从地址（url）读取安装前的预览。 */
-export type PluginInspectInput = { name: string; version?: string } | { url: string }
+export type PluginInspectInput = ({ name: string; version?: string } | { url: string }) & { /** 点「重试」：手里没有目录时先重新读一次。 */ refresh?: boolean }
 export interface PluginInstallInput {
   inspectId: string
   previewHash: string
+  /** 预览给了才带回：要用到的插件会怎么装，和看过的一样才装。 */
+  planHash?: string
   runOn: PluginRunOn
   policy: OpsPolicy
   /** 进入确认视图时生成，重试复用（同一个键只安装一次）。 */
@@ -136,23 +138,24 @@ async function call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, 
 const ICON_CACHE_MAX = 200
 const iconCache = new Map<string, string>()
 const iconPending = new Map<string, Promise<string>>()
-/** 按摘要取的图是不变的：服务端说没有（404）就记下，不再反复去取。 */
+/** 按摘要取的图是不变的：服务端说没有（404）就记下，不再反复去取。已装与目录分开记：已装那边没有的，目录里可能有。 */
 const iconMissing = new Set<string>()
-export async function fetchPluginIconURL(sha: string): Promise<string> {
+export async function fetchPluginIconURL(sha: string, catalog = false): Promise<string> {
+  const key = `${enc(sha)}${catalog ? '?catalog=1' : ''}`
   const hit = iconCache.get(sha)
   if (hit) return hit
-  if (iconMissing.has(sha)) throw new PluginApiError('http_404', 404)
-  const running = iconPending.get(sha)
+  if (iconMissing.has(key)) throw new PluginApiError('http_404', 404)
+  const running = iconPending.get(key)
   if (running) return running
   const job = (async () => {
     if (mocked()) return (await mock()).iconURL(sha)
-    const resp = await fetch(`${config.apiBase}/plugins/icons/${enc(sha)}`, { headers: await authHeaders() })
+    const resp = await fetch(`${config.apiBase}/plugins/icons/${key}`, { headers: await authHeaders() })
     const type = (resp.headers.get('Content-Type') ?? '').split(';')[0].trim()
-    if (resp.status === 404) iconMissing.add(sha)
+    if (resp.status === 404) iconMissing.add(key)
     if (!resp.ok || (type !== 'image/svg+xml' && type !== 'image/png')) throw new PluginApiError(`http_${resp.status}`, resp.status)
     return URL.createObjectURL(await resp.blob())
   })()
-  iconPending.set(sha, job)
+  iconPending.set(key, job)
   try {
     const url = await job
     iconCache.set(sha, url)
@@ -164,7 +167,7 @@ export async function fetchPluginIconURL(sha: string): Promise<string> {
     }
     return url
   } finally {
-    iconPending.delete(sha)
+    iconPending.delete(key)
   }
 }
 
@@ -452,11 +455,10 @@ export const pluginsApi = {
   },
 }
 
-// 预览位按扩展名有界续查目录（60s 缓存、零预取）：只有点开未装处理器的文件才查。
+// 预览位按扩展名查一次目录（60s 缓存、零预取）：只有点开未装处理器的文件才查。
 const previewCatalogCache = new Map<string, { at: number; listing: PluginListing | null }>()
 const previewCatalogErrors = new Set<string>()
 const PREVIEW_CATALOG_TTL = 60_000
-const PREVIEW_CATALOG_MAX_PAGES = 8
 
 /** 测试或切换账号后清掉预览目录缓存。 */
 export function clearPreviewCatalogCache(): void {
@@ -464,13 +466,13 @@ export function clearPreviewCatalogCache(): void {
   previewCatalogErrors.clear()
 }
 
-/** 上一次目录查询是否因失败/未完成而无法下结论（失败不缓存，下一次会重查）。 */
+/** 上一次目录查询是否因失败而无法下结论（失败不缓存，下一次会重查）。 */
 export function previewCatalogFailed(ext: string): boolean {
   const clean = ext.trim().toLowerCase()
   return previewCatalogErrors.has(clean.startsWith('.') ? clean : `.${clean}`)
 }
 
-/** 按扩展名找可以打开它的应用；没有就回 null。失败（超时/网络/未扫完）不写缓存。 */
+/** 按扩展名找可以打开它的应用；没有就回 null。失败（超时/网络）不写缓存。 */
 export async function previewAppForExt(ext: string): Promise<PluginListing | null> {
   const clean = ext.trim().toLowerCase()
   if (!clean) return null
@@ -481,31 +483,19 @@ export async function previewAppForExt(ext: string): Promise<PluginListing | nul
     previewCatalogErrors.delete(wanted)
     return hit.listing
   }
-  let listing: PluginListing | null = null
-  let cursor = ''
-  let failed = false
-  for (let pageNo = 0; pageNo < PREVIEW_CATALOG_MAX_PAGES; pageNo++) {
-    let page
-    try {
-      page = await pluginsApi.catalog({ kind: 'app', ext: wanted, ...(cursor ? { cursor } : {}) })
-    } catch {
-      failed = true
-      break
-    }
-    listing = page.items.find((item) => {
-      if (item.app === false) return false
-      if (item.source && item.source !== 'official' && item.source !== 'builtin') return false
-      const exts = item.fileExtensions
-      return !exts || exts.length === 0 || exts.some((value) => value.toLowerCase() === wanted)
-    }) ?? null
-    if (listing || !page.nextCursor) break
-    cursor = page.nextCursor
-    if (pageNo === PREVIEW_CATALOG_MAX_PAGES - 1) failed = true
-  }
-  if (failed) {
+  let items: PluginListing[]
+  try {
+    items = (await pluginsApi.catalog({ kind: 'app', ext: wanted })).items
+  } catch {
     previewCatalogErrors.add(wanted)
     return null
   }
+  const listing = items.find((item) => {
+    if (item.app === false) return false
+    if (item.source && item.source !== 'official' && item.source !== 'builtin') return false
+    const exts = item.fileExtensions
+    return !exts || exts.length === 0 || exts.some((value) => value.toLowerCase() === wanted)
+  }) ?? null
   previewCatalogErrors.delete(wanted)
   previewCatalogCache.set(wanted, { at: Date.now(), listing })
   return listing

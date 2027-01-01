@@ -1,5 +1,6 @@
 // 「运维」的 REST 客户端（类型见 wire/events.ts 的 Ops*）：
-//   GET    /v1/ops/catalog                                  目录（可连接的服务）
+//   GET    /v1/ops/catalog                                  目录（可连接的服务，只有名称、简介和来源）
+//   GET    /v1/ops/catalog/:id                              其中一项的完整资料（换凭据时带 serviceId）
 //   GET    /v1/ops/overview                                 各连接 + 健康 + 费用 / 资源（首页）
 //   GET    /v1/ops/connections/:serviceId/resources         资源分页（kind / cursor）
 //   GET    /v1/ops/calls                                    调用记录分页（serviceId / member / sessionId / actionId / cursor）
@@ -12,7 +13,7 @@
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { PLUGIN_ERRORS } from './pluginErrors'
 import { t, type MessageKey } from '../i18n'
-import type { OpsCallView, OpsCallsPage, OpsCatalogEntry, OpsConnection, OpsOverview, OpsPolicy, OpsReleasePreview, OpsResources, OpsWriteMode } from '../wire/events'
+import type { OpsCallView, OpsCallsPage, OpsCatalogEntry, OpsCatalogItem, OpsConnection, OpsOverview, OpsPolicy, OpsReleasePreview, OpsResources, OpsWriteMode } from '../wire/events'
 import { newKey } from '../util/idempotencyKey'
 import { config } from './config'
 
@@ -34,6 +35,7 @@ export class OpsApiError extends Error {
 
 const BY_CODE: Record<string, MessageKey> = {
   ops_preview_stale: 'ops.err.previewStale',
+  plugin_preview_stale: 'plugins.err.previewStale',
   ops_policy_stale: 'ops.err.policyStale',
   ops_not_allowed: 'ops.err.notAllowed',
   ops_policy_invalid: 'ops.err.policyInvalid',
@@ -134,6 +136,9 @@ export interface OpsConnectInput {
   egressMachineId?: string
   idempotencyKey: string
   replaceServiceId?: string
+  /** 新连接带回看过的那一份；换凭据不带。 */
+  version?: string
+  previewHash?: string
 }
 export interface OpsBegun { serviceId: string; serverTargetId?: string; policy?: OpsPolicy }
 export interface OpsCallInput { serviceId: string; tool: string; arguments: Record<string, unknown>; idempotencyKey: string }
@@ -141,10 +146,13 @@ export interface OpsCallResult { status: 'done' | 'needs_confirmation'; call: Op
 export interface OpsCallsQuery { serviceId?: string; member?: string; sessionId?: string; actionId?: string; since?: string; cursor?: string }
 
 export const opsApi = {
-  /** 可以连接的服务；partial：有的这次没读到、连名字都还不知道。 */
-  async catalog(): Promise<{ entries: OpsCatalogEntry[]; partial: boolean }> {
-    const data = await call<{ entries?: OpsCatalogEntry[]; partial?: boolean }>('GET', '/ops/catalog')
-    return { entries: data.entries ?? [], partial: !!data.partial }
+  /** 可以连接的服务；refresh：点「再试一次」时先重新读一次目录。 */
+  async catalog(refresh?: boolean): Promise<OpsCatalogItem[]> {
+    return (await call<{ entries?: OpsCatalogItem[] }>('GET', `/ops/catalog${qs({ refresh: refresh ? '1' : undefined })}`)).entries ?? []
+  },
+  /** 一项服务的完整资料。换凭据时带那条连接的编号，按已装的那一份给。 */
+  service(id: string, opts: { serviceId?: string; refresh?: boolean } = {}): Promise<OpsCatalogEntry> {
+    return call('GET', `/ops/catalog/${enc(id)}${qs({ serviceId: opts.serviceId, refresh: opts.refresh ? '1' : undefined })}`)
   },
   /** probe: false 只列出连接，不向任何一家询问。 */
   async overview(opts: { scope?: string; refresh?: boolean; probe?: boolean } = {}): Promise<OpsConnection[]> {

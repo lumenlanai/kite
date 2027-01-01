@@ -15,7 +15,7 @@ import { useWebCapsStore } from '../../stores/webCaps'
 import { newKey } from '../../util/idempotencyKey'
 import { lt, opsConnectionIssue, opsList, vaultParams } from '../../util/opsFormat'
 import { ecoProductUrl } from '../../api/config'
-import type { OpsCatalogEntry, OpsConnection, OpsPolicy } from '../../wire/events'
+import type { OpsCatalogEntry, OpsCatalogItem, OpsConnection, OpsPolicy } from '../../wire/events'
 import type { ScopeOption } from '../mcp/McpServiceDialog.vue'
 import KeytailFrame from '../keytail/KeytailFrame.vue'
 import { FRAME_CAP_OPS_CHOOSE } from '../keytail/frameProtocol'
@@ -25,18 +25,19 @@ import KSelect, { type KOption } from '../ui/KSelect.vue'
 import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
 
-const props = defineProps<{ preset?: string; catalog?: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef; replacement?: OpsConnection }>()
+const props = defineProps<{ preset?: string; catalog?: OpsCatalogItem[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef; replacement?: OpsConnection }>()
 const emit = defineEmits<{ close: []; connected: [catalogId: string]; refresh: []; settings: [serviceId: string, focus?: 'egress'] }>()
 
 const caps = useWebCapsStore()
-// 可以连接的服务：调用方没给就在弹框里取。弹框先出，框内等待；没读到的照样列出或说明，能重试。
-const listed = ref<OpsCatalogEntry[]>(props.catalog ?? [])
-// 换凭据只认原来那条连接：它这次没读到时停在第 2 步等重试，不回列表（从列表里点会变成新建）。
-const presetMissing = !!props.replacement && !!props.catalog?.some((e) => e.id === props.preset && e.unread)
-const listState = ref<'loading' | 'ok' | 'failed'>(props.catalog ? (presetMissing ? 'failed' : 'ok') : 'loading')
-const partial = ref(false)
-const step = ref<1 | 2 | 3>(props.preset && (props.replacement || !listed.value.some((e) => e.id === props.preset && e.unread)) ? 2 : 1)
-const entry = ref<OpsCatalogEntry | undefined>(listed.value.find((e) => e.id === props.preset && !e.unread))
+// 可以连接的服务（名称、简介、来源）：调用方没给、也没指定服务才取；指定了的，返回到选服务那一步再取。
+const listed = ref<OpsCatalogItem[]>(props.catalog ?? [])
+const listState = ref<'loading' | 'ok' | 'failed'>(props.catalog ? 'ok' : 'loading')
+const step = ref<1 | 2 | 3>(props.preset ? 2 : 1)
+// 选中的那一项：要填的内容、工具与帮助在选中之后才取。
+const chosenId = ref(props.preset ?? '')
+const entry = ref<OpsCatalogEntry>()
+const entryState = ref<'loading' | 'failed'>('loading')
+let entrySeq = 0
 const scopeIdx = ref('0')
 const policy = ref<OpsPolicy>(props.replacement?.policy ?? OPS_DEFAULT_POLICY())
 // 兼容旧服务端：它只认写入方式（直接 / 先问），「不允许」按先问交给它；新服务端以 policy 为准。
@@ -155,7 +156,7 @@ async function loadCounts() {
   const seq = ++countsSeq
   countsState.value = 'loading'
   try {
-    const got = await mcpApi.opsCredentialCounts(e.id, suggest.value?.id, abort.signal)
+    const got = await mcpApi.opsCredentialCounts(e.id, suggest.value?.id, abort.signal, undefined, replacement.value?.serviceId)
     if (seq !== countsSeq) return
     counts.value = got.counts
     if (suggest.value) {
@@ -179,42 +180,45 @@ function onWindowFocus() {
   if (countsState.value === 'failed' || (countsState.value === 'ok' && !suggest.value && counts.value.matched + counts.value.untagged === 0)) void loadCounts()
 }
 
-async function loadList() {
+async function loadList(refresh = false) {
   listState.value = 'loading'
   try {
-    const got = await opsApi.catalog()
-    listed.value = got.entries
-    partial.value = got.partial
+    listed.value = await opsApi.catalog(refresh)
     listState.value = 'ok'
   } catch {
     listState.value = 'failed'
   }
-  if (listState.value === 'ok') openPreset()
 }
-// 从连接卡进来：列表到了直接停在那项服务上；它这次读不到就回到列表（换凭据时留在原地重试）。
-function openPreset() {
-  if (entry.value || !props.preset || step.value !== 2) return
-  const e = listed.value.find((x) => x.id === props.preset && !x.unread)
-  if (!e) {
-    if (props.replacement) listState.value = 'failed'
-    else step.value = 1
-    return
+// 取选中的那一项；切走之后才回来的直接丢弃。换凭据带那条连接的编号，按已装的那一份给。
+async function loadEntry(refresh = false) {
+  const seq = ++entrySeq
+  entry.value = undefined
+  entryState.value = 'loading'
+  try {
+    const got = await opsApi.service(chosenId.value, { serviceId: replacement.value?.serviceId, refresh })
+    if (seq !== entrySeq) return
+    entry.value = got
+    void loadCounts()
+  } catch {
+    if (seq === entrySeq) entryState.value = 'failed'
   }
-  entry.value = e
-  void loadCounts()
 }
 watch(() => props.catalog, (cat) => {
   if (!cat) return
   listed.value = cat
   listState.value = 'ok'
-  openPreset()
+})
+// 可选的电脑：选定了服务、又要选从哪里连接时才取，只取一次。
+const stopMachines = watch(() => !!entry.value && showEgress.value, (need) => {
+  if (!need) return
+  stopMachines()
+  void mcpApi.egressMachines().then((m) => { machines.value = m }).catch(() => {})
 })
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   window.addEventListener('focus', onWindowFocus)
-  if (caps.mcpMachineEgress) void mcpApi.egressMachines().then((m) => { machines.value = m }).catch(() => {})
-  void loadCounts()
-  if (!props.catalog) void loadList()
+  if (chosenId.value) void loadEntry()
+  else if (!props.catalog) void loadList()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
@@ -235,8 +239,8 @@ function closeDialog() {
   emit('close')
 }
 
-function choose(e: OpsCatalogEntry) {
-  entry.value = e
+function choose(e: OpsCatalogItem) {
+  chosenId.value = e.id
   entered.value?.clear()
   bindingId.value = ''
   serverKey.value = ''
@@ -247,7 +251,13 @@ function choose(e: OpsCatalogEntry) {
   if (e.id !== props.preset) suggest.value = null
   policy.value = OPS_DEFAULT_POLICY()
   step.value = 2
-  void loadCounts()
+  void loadEntry()
+}
+function backToList() {
+  entrySeq++ // 还没回来的那一项作废
+  countsAbort?.abort()
+  step.value = 1
+  if (listState.value !== 'ok') void loadList()
 }
 
 const scopeChoices = computed<KOption[]>(() => (props.scopeOptions ?? []).map((o, i) => ({ value: String(i), label: o.label })))
@@ -262,7 +272,7 @@ const scopeInput = () => {
   const sc = props.scopeOptions?.[Number(scopeIdx.value)]
   return replacement.value
     ? { scope: 'user' as const, replaceServiceId: replacement.value.serviceId }
-    : { scope: sc?.scope === 'team' || sc?.scope === 'org' ? sc.scope : 'user', ...(sc?.scopeId ? { scopeId: sc.scopeId } : {}) } as const
+    : { scope: sc?.scope === 'team' || sc?.scope === 'org' ? sc.scope : 'user', ...(sc?.scopeId ? { scopeId: sc.scopeId } : {}), version: entry.value?.version, previewHash: entry.value?.previewHash } as const
 }
 // 打开保管应用：先建「待绑定」的连接（服务号要给保管应用建绑定用）。stage 指定进选择那一步还是云服务器登录密钥那一步。
 async function openVault(stage?: 'bind' | 'server') {
@@ -277,7 +287,7 @@ async function openVault(stage?: 'bind' | 'server') {
     vaultStage.value = stage ?? (bindingId.value && e.cloudServers && !serverKey.value ? 'server' : 'bind')
     vaultOpen.value = true
   } catch (err) {
-    toastError(opsErrorText(err, name.value))
+    await onSubmitError(err)
   } finally {
     busy.value = false
   }
@@ -288,7 +298,7 @@ function onVaultResult(r: { outcome: string; bindingId?: string; credentialId?: 
     bindingId.value = r.bindingId
     serverKey.value = '' // 换了一份凭据：之前准备的登录密钥不再对应
     pickedName.value = suggest.value && suggest.value.id === r.credentialId ? suggest.value.name : ''
-    if (r.credentialId) void mcpApi.opsCredentialCounts(entry.value?.id ?? '', r.credentialId).then((got) => { if (got.item && bindingId.value === r.bindingId) pickedName.value = got.item.name }).catch(() => {})
+    if (r.credentialId) void mcpApi.opsCredentialCounts(entry.value?.id ?? '', r.credentialId, undefined, undefined, replacement.value?.serviceId).then((got) => { if (got.item && bindingId.value === r.bindingId) pickedName.value = got.item.name }).catch(() => {})
     vaultOpen.value = false
     toast(t('ops.add.vaultSaved', vaultParams()))
   } else if (vaultStage.value === 'server' && r.publicKey) {
@@ -296,6 +306,15 @@ function onVaultResult(r: { outcome: string; bindingId?: string; credentialId?: 
     vaultOpen.value = false
     toast(t('ops.add.vaultSaved', vaultParams()))
   } else if (r.outcome === 'declined') vaultOpen.value = false
+}
+
+// 提交后被告知有变化：重取这一项换上；要填的栏目没变，已填的留着（VaultFields 按栏目自己清）。没读到就先留着手里这份。
+async function onSubmitError(err: unknown) {
+  toastError(opsErrorText(err, name.value))
+  if (!(err instanceof OpsApiError) || err.code !== 'plugin_preview_stale') return
+  const seq = entrySeq
+  const got = await opsApi.service(chosenId.value).catch(() => null)
+  if (got && seq === entrySeq) entry.value = got
 }
 
 // 启用失败的几种：绑定已失效 / 待接入已过期要重新选；网络、超时、服务暂时不可用可以原样再点一次；其它按码说话。
@@ -354,7 +373,7 @@ async function connect() {
     entered.value?.clear()
     await runTest()
   } catch (err) {
-    toastError(opsErrorText(err, name.value))
+    await onSubmitError(err)
   } finally {
     busy.value = false
   }
@@ -421,7 +440,7 @@ function finish() {
   emit('connected', entry.value?.id ?? '')
   emit('close')
 }
-const name = computed(() => lt(entry.value?.name))
+const name = computed(() => lt(entry.value?.name ?? listed.value.find((e) => e.id === chosenId.value)?.name) || (replacement.value?.name ?? ''))
 const issueCopy: Record<Exclude<TestState, 'testing' | 'ok'>, [MessageKey, MessageKey]> = {
   auth_failed: ['ops.add.rejected', 'ops.add.rejectedNote'],
   credentialUnusable: ['ops.add.credentialUnusable', 'ops.add.credentialUnusableNote'],
@@ -441,7 +460,7 @@ function goToVault() {
     <div class="acd-mask" data-testid="ops-add-dialog" @click.self="!busy && closeDialog()">
       <div class="acd" role="dialog" aria-modal="true" :aria-label="t('ops.add')">
         <header class="acd-h">
-          <button v-if="step === 2 && !preset && !replacement" type="button" class="acd-x" :aria-label="t('ops.add.back')" @click="step = 1">‹</button>
+          <button v-if="step === 2 && !replacement" type="button" class="acd-x" :aria-label="t('ops.add.back')" data-testid="ops-add-back" :disabled="busy" @click="backToList">‹</button>
           <h2>{{ step === 1 || !name ? t('ops.add') : t('ops.add.connect', { name }) }}</h2>
           <span class="acd-steps">{{ step }} / 3</span>
           <button type="button" class="acd-x" :aria-label="t('ops.add.close')" :disabled="busy" @click="closeDialog">×</button>
@@ -454,16 +473,14 @@ function goToVault() {
               <template v-if="listState === 'loading'"><span class="acd-spin"></span><p>{{ t('ops.add.reading') }}</p></template>
               <template v-else>
                 <p>{{ t('ops.add.readFailed') }}</p>
-                <button type="button" class="acd-btn" data-testid="ops-add-list-retry" @click="loadList">{{ t('ops.add.retry') }}</button>
+                <button type="button" class="acd-btn" data-testid="ops-add-list-retry" @click="loadList(true)">{{ t('ops.add.retry') }}</button>
               </template>
             </div>
+            <div v-else-if="!listed.length" class="acd-test" data-testid="ops-add-none"><p>{{ t('ops.add.none') }}</p></div>
             <div v-else class="acd-grid">
-              <button v-for="e in listed" :key="e.id" type="button" class="acd-cat" data-testid="ops-cat-option" :disabled="e.unread && !!catalog" @click="e.unread ? loadList() : choose(e)">
+              <button v-for="e in listed" :key="e.id" type="button" class="acd-cat" data-testid="ops-cat-option" @click="choose(e)">
                 <b>{{ lt(e.name) }}</b><span>{{ lt(e.blurb) }}</span>
-                <small>{{ e.unread ? t(catalog ? 'ops.add.unread' : 'ops.add.unreadRetry') : e.source === 'official' ? t('ops.add.source.official') : t('ops.add.source.kite') }}</small>
-              </button>
-              <button v-if="partial" type="button" class="acd-cat" data-testid="ops-add-partial" @click="loadList">
-                <b>{{ t('ops.add.partial') }}</b><small>{{ t('ops.add.retry') }}</small>
+                <small>{{ e.source ? t(`ops.add.source.${e.source}`) : '' }}</small>
               </button>
             </div>
           </template>
@@ -507,11 +524,11 @@ function goToVault() {
             </section>
           </div>
 
-          <!-- 从连接卡进来、那项服务还没读到 -->
-          <div v-else-if="step === 2" class="acd-test" data-testid="ops-add-list" :data-state="listState">
-            <template v-if="listState === 'failed'">
+          <!-- 选中的那一项还没读到 -->
+          <div v-else-if="step === 2" class="acd-test" data-testid="ops-add-entry" :data-state="entryState">
+            <template v-if="entryState === 'failed'">
               <p>{{ t('ops.add.readFailed') }}</p>
-              <button type="button" class="acd-btn" data-testid="ops-add-list-retry" @click="loadList">{{ t('ops.add.retry') }}</button>
+              <button type="button" class="acd-btn" data-testid="ops-add-entry-retry" @click="loadEntry(true)">{{ t('ops.add.retry') }}</button>
             </template>
             <template v-else><span class="acd-spin"></span><p>{{ t('ops.add.reading') }}</p></template>
           </div>
@@ -593,9 +610,8 @@ function goToVault() {
 .acd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .acd-cat { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); font: inherit; color: var(--ink); cursor: pointer; }
 .acd-cat:hover:enabled { border-color: var(--azure-soft); background: var(--azure-wash); }
-.acd-cat:disabled { cursor: default; opacity: .6; }
 .acd-cat span { font-size: 13px; color: var(--ink-2); }
-.acd-cat small { font-size: 11px; color: var(--ink-faint); }
+.acd-cat small { min-height: 1lh; font-size: 11px; color: var(--ink-faint); }
 .acd-form { display: flex; flex-direction: column; gap: 18px; }
 .acd-form h3 { margin: 0 0 6px; font-size: 14px; }
 .acd-note { margin: 0 0 8px; font-size: 12px; color: var(--ink-faint); line-height: 1.6; }

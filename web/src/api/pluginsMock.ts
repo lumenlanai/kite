@@ -219,6 +219,8 @@ function find(id: string): PluginView {
   return p
 }
 const previews = new Map<string, PluginInstallPreview>()
+/** 有依赖的才有：还要装哪几个。停在半路后已装的那几个会让它变。 */
+const planHashOf = (pv: PluginInstallPreview) => pv.dependencies && `plan:${pv.dependencies.filter((d) => !mockPluginList().some((x) => x.name === d.plugin)).map((d) => d.plugin).join()}`
 
 export const mockPlugins = {
   async list(q: PluginListQuery = {}) {
@@ -261,7 +263,7 @@ export const mockPlugins = {
     if (/private/.test(url)) throw new PluginApiError('mcp_upstream_denied', 422, 'url', 'private')
     if (/plain/.test(url)) throw new PluginApiError('mcp_upstream_denied', 422, 'url', 'plaintext')
     const own = extra.find((x) => 'name' in input && x.listing.name === input.name)
-    if (own) { previews.set(own.inspectId, own); return own }
+    if (own) { previews.set(own.inspectId, own); return { ...own, planHash: planHashOf(own) } }
     const third = !!url
     const found = third ? undefined : catalogSeed(withApps()).find((x) => x.name === ('name' in input ? input.name : ''))
     const picked = third ? thirdListing() : found ?? catalogSeed(withApps())[0]!
@@ -277,7 +279,7 @@ export const mockPlugins = {
   async install(input: PluginInstallInput): Promise<PluginInstallResult> {
     await wait(300)
     const pv = previews.get(input.inspectId)
-    if (!pv) throw new PluginApiError('plugin_preview_stale', 409)
+    if (!pv || input.planHash !== planHashOf(pv)) throw new PluginApiError('plugin_preview_stale', 409)
     const steps: PluginStep[] = []
     for (const d of pv.dependencies ?? []) {
       if (steps.some((s) => s.status === 'failed')) { steps.push({ plugin: d.plugin, status: 'pending' }); continue }

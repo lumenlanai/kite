@@ -163,8 +163,6 @@ export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   help: LocalText
   /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
   cloudServers?: boolean
-  /** 列出了但这次没读到它的资料。 */
-  unread?: boolean
   /** 新连接的单项带这两项，提交时带回。 */
   version?: string
   previewHash?: string

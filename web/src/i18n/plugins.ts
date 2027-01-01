@@ -34,7 +34,6 @@ export const pluginsZh = {
   'plugins.usedBy.open': '打开应用',
   'plugins.search.appsPlaceholder': '搜索应用',
   'plugins.search.pluginsPlaceholder': '搜索插件',
-  'plugins.find.continue': '继续查找',
   'plugins.add': '添加插件',
 
   'plugins.source.official': '官方',
@@ -513,7 +512,6 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.usedBy.open': 'Open app',
   'plugins.search.appsPlaceholder': 'Search apps',
   'plugins.search.pluginsPlaceholder': 'Search plugins',
-  'plugins.find.continue': 'Keep searching',
   'plugins.add': 'Add plugin',
 
   'plugins.source.official': 'Official',

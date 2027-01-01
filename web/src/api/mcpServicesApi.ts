@@ -228,9 +228,9 @@ export const mcpApi = {
     if (mocked()) return (await mock()).egressMachines()
     return (await call<{ machines?: MCPEgressMachine[] }>('GET', '/mcp/egress-machines')).machines ?? []
   },
-  async opsCredentialCounts(catalogId: string, credentialId?: string, signal?: AbortSignal, methodId?: string): Promise<OpsCredentialCountsReply> {
+  async opsCredentialCounts(catalogId: string, credentialId?: string, signal?: AbortSignal, methodId?: string, serviceId?: string): Promise<OpsCredentialCountsReply> {
     if (mocked()) return (await mock()).opsCredentialCounts(catalogId, credentialId)
-    return call('POST', '/ops/credentials', { catalogId, ...(credentialId ? { credentialId } : {}), ...(methodId ? { methodId } : {}) }, signal)
+    return call('POST', '/ops/credentials', { catalogId, ...(credentialId ? { credentialId } : {}), ...(methodId ? { methodId } : {}), ...(serviceId ? { serviceId } : {}) }, signal)
   },
   async getLimits(): Promise<MCPLimitsView> {
     if (mocked()) return (await mock()).getLimits()

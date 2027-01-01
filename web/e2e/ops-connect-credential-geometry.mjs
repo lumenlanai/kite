@@ -65,7 +65,8 @@ async function session(size, theme, lang, query, frameMode, body) {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
-  await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: CATALOG })))
+  await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: CATALOG.map(({ id, name, blurb, source }) => ({ id, name, blurb, source })) })))
+  await page.route('**/ops/catalog/cloud_a*', (r) => r.fulfill(json({ ...CATALOG[0], version: '1.0.0', previewHash: 'ph_gate' })))
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))
@@ -170,6 +171,31 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await page.locator(`${T('ops-add-cred')}[data-state="picked"]`).waitFor({ timeout: 10_000 })
     check((await heightOf(page, T('ops-add-cred'))) === 62, `${tag} 选好后凭据一行高 ${await heightOf(page, T('ops-add-cred'))}，应恒为 62`)
     await page.screenshot({ path: path.join(out, `picked-${size}-${theme}-${lang}.png`) })
+  })
+
+  // 选中的一项读不到：说明与「再试一次」替换正文，弹框不变形；提交后被告知有变化：提示是浮层，各区块不动
+  at(`读不到与有变化 ${size}/${theme}/${lang}`)
+  await session(size, theme, lang, '', 'ok', async (page, tag) => {
+    const shell = () => rects(page, '.acd, .acd-h, .acd-body, .acd-f')
+    const blocks = () => rects(page, '.acd, .acd-form > section, [data-testid="ops-add-cred"]')
+    const shot = (name) => page.screenshot({ path: path.join(out, `${name}-${size}-${theme}-${lang}.png`) })
+    const [ready, form] = [await shell(), await blocks()]
+    await page.locator(T('ops-add-back')).click()
+    await shot('list')
+    const down = (r) => r.fulfill({ status: 503, json: { code: 'plugin_unavailable' } })
+    await page.route('**/ops/catalog/cloud_a*', down)
+    await page.locator(T('ops-cat-option')).first().click()
+    await page.locator(`${T('ops-add-entry')}[data-state="failed"]`).waitFor()
+    check(same(ready, await shell()), `${tag} 读不到时弹框各部分位置或尺寸变了`)
+    await shot('entry-failed')
+    await page.unroute('**/ops/catalog/cloud_a*', down)
+    await page.locator(T('ops-add-entry-retry')).click()
+    await page.locator(`${T('ops-add-cred')}[data-state="matched"]`).waitFor()
+    await page.route('**/ops/connections', (r) => r.fulfill({ status: 409, json: { code: 'plugin_preview_stale' } }))
+    await page.locator(T('ops-add-vault')).click()
+    await page.locator(T('toast')).first().waitFor()
+    check(same(form, await blocks()), `${tag} 「有变化」的提示出现前后弹框各区块位置或高度变了`)
+    await shot('stale')
   })
 
   // 3) 框打不开：退路替换框所在区域，高度不变；有重试和去新建两个动作

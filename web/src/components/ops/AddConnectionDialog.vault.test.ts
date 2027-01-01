@@ -17,7 +17,7 @@ vi.mock('../../api/mcpServicesApi', async (orig) => {
 })
 vi.mock('../../api/ops', async (orig) => {
   const real = await orig<typeof import('../../api/ops')>()
-  return { ...real, opsApi: { begin: vi.fn(), discard: vi.fn(async () => undefined), activate: vi.fn(), setPolicy: vi.fn(), test: vi.fn(), connect: vi.fn(), catalog: vi.fn() } }
+  return { ...real, opsApi: { begin: vi.fn(), discard: vi.fn(async () => undefined), activate: vi.fn(), setPolicy: vi.fn(), test: vi.fn(), connect: vi.fn(), catalog: vi.fn(), service: vi.fn() } }
 })
 
 import { McpApiError, mcpApi } from '../../api/mcpServicesApi'
@@ -79,6 +79,7 @@ beforeEach(() => {
   setActivePinia(pinia)
   useWebCapsStore().mcpCredentialVault = true
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.mocked(opsApi.service).mockReset().mockImplementation(async (id) => ({ ...(id === 'aliyun' ? aliyun : cloudflare), version: '1.2.0', previewHash: `ph-${id}` }))
   vi.mocked(opsApi.begin).mockReset().mockResolvedValue({ serviceId: 'svc_pending', serverTargetId: 'srv_1' })
   vi.mocked(opsApi.activate).mockReset().mockResolvedValue(conn())
   vi.mocked(opsApi.setPolicy).mockReset().mockResolvedValue(conn())
@@ -234,7 +235,7 @@ it('切换服务：上一次没回来的计数被取消，晚到的结果不会�
   let late: (v: { counts: { matched: number; untagged: number } }) => void = () => {}
   countsMock.mockReset()
   countsMock.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
-  countsMock.mockResolvedValueOnce({ counts: counts(1, 0) })
+  countsMock.mockResolvedValue({ counts: counts(1, 0) })
   const w = await mountDialog({})
   const options = document.querySelectorAll('[data-testid="ops-cat-option"]')
   await click(options[0])
@@ -250,6 +251,17 @@ it('切换服务：上一次没回来的计数被取消，晚到的结果不会�
   await flushPromises()
   expect(row().textContent).toContain('1 份')
   expect(row().textContent).not.toContain('9 份')
+
+  // 单项同理：切走之后才回来的旧资料不盖掉新的。
+  let old: (v: OpsCatalogEntry) => void = () => {}
+  vi.mocked(opsApi.service).mockImplementationOnce(() => new Promise((resolve) => { old = resolve }))
+  for (const i of [0, 1]) {
+    await click(q('ops-add-back'))
+    await click(document.querySelectorAll('[data-testid="ops-cat-option"]')[i])
+  }
+  old(cloudflare)
+  await flushPromises()
+  expect(document.querySelector('.acd-h h2')!.textContent).toContain('阿里云')
   w.unmount()
 })
 
@@ -328,31 +340,43 @@ it('过期的待接入不再被当成可用：连接已启用后关弹框要告�
   w.unmount()
 })
 
-it('没有现成列表：弹框先出、框内等待；取失败能重试，读不到的照样列出并说明', async () => {
-  const get = vi.mocked(opsApi.catalog)
-  let arrive: (v: { entries: OpsCatalogEntry[]; partial: boolean }) => void = () => {}
-  get.mockReset()
-  get.mockRejectedValueOnce(new Error('offline'))
-  get.mockImplementationOnce(() => new Promise((resolve) => { arrive = resolve }))
+it('没有现成列表：只取名称与来源，选中才取那一项；各自重试；提交带回看过的版本与确认值；换凭据全程带连接编号', async () => {
+  useWebCapsStore().mcpMachineEgress = true
+  const [list, one, machines, begin] = [vi.mocked(opsApi.catalog), vi.mocked(opsApi.service), vi.mocked(mcpApi.egressMachines), vi.mocked(opsApi.begin)]
+  machines.mockClear()
+  const items = [{ id: 'cloudflare', name: cloudflare.name, blurb: cloudflare.blurb, source: 'official' as const }, { id: 'aliyun', name: aliyun.name, blurb: aliyun.blurb }]
+  list.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(items)
   const w = await mountDialog({ catalog: undefined })
   expect(q('ops-add-list').getAttribute('data-state')).toBe('failed')
   await click(q('ops-add-list-retry'))
-  expect(q('ops-add-list').getAttribute('data-state')).toBe('loading')
-  arrive({ entries: [cloudflare, { ...aliyun, unread: true }], partial: true })
-  await flushPromises()
+  expect(list.mock.calls).toEqual([[false], [true]])
   const options = [...document.querySelectorAll('[data-testid="ops-cat-option"]')]
-  expect(options.map((o) => [o.querySelector('b')!.textContent, o.textContent!.includes('暂时没读到')])).toEqual([['Cloudflare', false], ['阿里云', true]])
-  expect(q('ops-add-partial').textContent).toContain('有些服务暂时没读到')
-  expect(get).toHaveBeenCalledTimes(2)
+  expect(options.map((o) => [o.querySelector('b')!.textContent, o.querySelector('small')!.textContent])).toEqual([['Cloudflare', '官方提供的接入方式'], ['阿里云', '']])
+  expect([one.mock.calls.length, machines.mock.calls.length]).toEqual([0, 0])
+
+  one.mockRejectedValueOnce(new OpsApiError('plugin_unavailable', 503))
+  await click(options[1])
+  expect([one.mock.calls, q('ops-add-entry').getAttribute('data-state'), machines.mock.calls.length]).toEqual([[['aliyun', { refresh: false }]], 'failed', 0])
+  await click(q('ops-add-entry-retry'))
+  expect([one.mock.calls.length, one.mock.lastCall, list.mock.calls.length, machines.mock.calls.length]).toEqual([2, ['aliyun', { refresh: true }], 2, 1])
+  // 提交后被告知有变化：浮层说明，重取这一项，再提交带新的确认值。
+  begin.mockRejectedValueOnce(new OpsApiError('plugin_preview_stale', 409))
+  one.mockResolvedValueOnce({ ...aliyun, version: '1.3.0', previewHash: 'ph-new' })
+  await click(q('ops-add-vault'))
+  expect(toasts()).toContain('插件刚刚有了变化，请重新看一遍再确认。')
+  await click(q('ops-add-vault'))
+  expect(begin.mock.calls.map(([x]) => [x.catalogId, x.version, x.previewHash])).toEqual([['aliyun', '1.2.0', 'ph-aliyun'], ['aliyun', '1.3.0', 'ph-new']])
   w.unmount()
 
-  // 换凭据时那家这次没读到：停在原地重试，提交仍替换原连接、权限照旧。
+  for (const m of [list, one, machines, countsMock]) m.mockClear()
   const old = conn({ serviceId: 'svc_old', catalogId: 'aliyun', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } })
-  get.mockResolvedValueOnce({ entries: [cloudflare, { ...aliyun, unread: true }], partial: false }).mockResolvedValueOnce({ entries: [aliyun], partial: false })
-  vi.mocked(opsApi.begin).mockResolvedValueOnce({ serviceId: 'svc_old' })
+  begin.mockResolvedValueOnce({ serviceId: 'svc_old' })
   const again = await mountDialog({ catalog: undefined, preset: 'aliyun', replacement: old })
-  await click(q('ops-add-list-retry'))
   await click(q('ops-add-vault'))
-  expect(vi.mocked(opsApi.begin).mock.lastCall?.[0]).toMatchObject({ catalogId: 'aliyun', replaceServiceId: 'svc_old', policy: old.policy })
+  await bound()
+  expect([list.mock.calls.length, machines.mock.calls.length, one.mock.calls]).toEqual([0, 0, [['aliyun', { serviceId: 'svc_old', refresh: false }]]])
+  expect(countsMock.mock.calls.map((x) => [x[1], x[4]])).toEqual([[undefined, 'svc_old'], ['c_prod', 'svc_old']])
+  expect(begin.mock.lastCall![0]).toMatchObject({ catalogId: 'aliyun', replaceServiceId: 'svc_old', policy: old.policy })
+  expect(begin.mock.lastCall![0]).not.toHaveProperty('previewHash')
   again.unmount()
 })

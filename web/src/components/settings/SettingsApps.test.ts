@@ -36,7 +36,6 @@ let reqs: Req[] = []
 let apps: ReturnType<typeof app>[] = []
 let plugins: ReturnType<typeof plug>[] = []
 let appCatalog: Record<string, unknown>[] = []
-let emptyPages: string[] = []
 let heldGets: Record<string, (() => void)[]> = {}
 /** 设了就把应用列表的响应按请求先后攒着，由用例逐个放行；内容是请求到达那一刻的。 */
 let heldLists: (() => void)[] | undefined
@@ -62,10 +61,6 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   }
   if (path === '/plugins/catalog') {
     const q = new URLSearchParams(qs)
-    if (emptyPages.length) {
-      const next = emptyPages.shift()
-      return reply(200, next ? { items: [], nextCursor: next } : { items: appCatalog })
-    }
     const kind = q.get('kind')
     return reply(200, { items: kind === 'plugin' ? [listing('plug1', '插件甲', { installId: 'ad_plug1' })] : appCatalog })
   }
@@ -103,7 +98,6 @@ beforeEach(() => {
   config.mock = false
   installTestAuth('tok')
   reqs = []
-  emptyPages = []
   heldGets = {}
   heldLists = undefined
   apps = [app('ops', 'ad_ops', '运维'), app('board', 'ad_board', '看板')]
@@ -154,18 +148,6 @@ it('应用页首屏只拉一次 catalog?kind=app 并用目录项自带 installId
   expect(useAppsStore().apps.map((a) => a.name)).toEqual(['ops', 'board'])
   expect($(tid('plugins-row-ad_plug1'))).not.toBeNull()
   expect($(tid('plugins-row-ad_ops'))).toBeNull()
-})
-
-it('目录空页带 nextCursor 自动续取最多 3 轮后转手动继续态', async () => {
-  emptyPages = ['c1', 'c2', 'c3', 'c4']
-  await mountSettings('apps')
-  await vi.waitFor(() => expect($(tid('apps-find-continue'))).not.toBeNull())
-  const calls = () => reqs.filter((r) => r.path === '/plugins/catalog').map((r) => r.query.get('cursor') ?? '')
-  expect(calls()).toEqual(['', 'c1', 'c2', 'c3'])
-  expect($(tid('apps-find-continue'))!.textContent).toBe('继续查找')
-  await click(tid('apps-find-continue'))
-  await vi.waitFor(() => expect($(tid('apps-find-ops'))).not.toBeNull())
-  expect(calls()).toEqual(['', 'c1', 'c2', 'c3', 'c4'])
 })
 
 it('设置侧栏应用摘要默认不卡「加载中」，英文三路复数分支都生效', async () => {
