@@ -266,7 +266,7 @@ func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Cli
 	published := map[string][]byte{}
 	if icon, ok := addon.SelectIcon(files.Icons); ok {
 		manifest.Icon = &icon.IconRef
-		published["/v1/icons/"+icon.SHA256] = icon.Data
+		published["/v1/icons/"+icon.SHA256] = icon.Body
 	}
 	detail, err := json.Marshal(addon.Detail{Plugin: string(files.PluginJSON), MCP: string(files.MCPJSON), Skill: files.Skill})
 	mcpCheck.NoError(t, err)

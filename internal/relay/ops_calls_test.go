@@ -790,8 +790,8 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		for from, entry := range map[string]wire.OpsCatalogEntry{"web": one, "agent": agent.Ops} {
 			mcpCheck.Equal(t, "kite", entry.Source, from)
 			mcpCheck.Equal(t, []string{}, entry.Provides, from)
-			mcpCheck.Len(t, entry.Tools, 1, from)
-			mcpCheck.Len(t, entry.Fields, 0, from)
+			mcpCheck.Equal(t, 1, len(entry.Tools), from)
+			mcpCheck.Equal(t, 0, len(entry.Fields), from)
 		}
 		mcpCheck.True(t, one.Version == "1.0.0" && one.PreviewHash != "" && agent.Ops.Version == "" && agent.Ops.PreviewHash == "")
 		mcpCheck.Equal(t, [4]int32{0, 1, 0, 0}, reads.counts())
