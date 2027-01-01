@@ -439,6 +439,9 @@ func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install add
 			view = a.addonView(ctx, who.member, install, service, candidate.Manifest)
 		}
 	}
+	if !input.defaultInstall {
+		a.broadcastAppsChanged(who.member)
+	}
 	return result, nil
 }
 
@@ -1305,11 +1308,16 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		if local {
 			source = "builtin"
 		}
-		release, _ = latestAddonRelease(index, name, source, revoked)
+		var found bool
+		var needCore string
+		release, found, needCore = a.latestAddonReleaseForCore(index, name, source, revoked)
 		if *failed {
 			return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
-		if release.Name == "" {
+		if !found {
+			if needCore != "" {
+				return release, "", addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
+			}
 			return release, "", addonProblem{Code: "not_found"}
 		}
 	}
@@ -1398,7 +1406,11 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	prior := install
 	if addonMultiCapable(manifest) && (install.RunKind == "machine" && (runOn == nil || runOn.Kind == "machine") ||
 		runOn != nil && runOn.Kind == "machine") {
-		return a.setAddonTargetsState(ctx, actor, install, service, manifest, state, runOn)
+		view, err := a.setAddonTargetsState(ctx, actor, install, service, manifest, state, runOn)
+		if err == nil {
+			a.broadcastAppsChanged(actor)
+		}
+		return view, err
 	}
 	move := runOn != nil && (runOn.Kind != install.RunKind || runOn.MachineID != install.RunMachineID.String)
 	if runOn != nil && (runOn.AllMachines || len(runOn.MachineIDs) > 1) {
@@ -1500,6 +1512,7 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		go a.prepareAddon(a.backgroundParent(), install, service, manifest)
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+	a.broadcastAppsChanged(actor)
 	return a.addonView(ctx, actor, install, service, manifest), nil
 }
 
@@ -1654,6 +1667,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 		}
 	}
 	a.notifyMCPChanged(after, []string{install.InstalledBy})
+	a.broadcastAppsChanged(actor)
 	return nil
 }
 

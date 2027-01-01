@@ -24,6 +24,7 @@ const (
 	scopeFleetRead      = ext.ScopeFleetRead
 	scopeMachinesWrite  = ext.ScopeMachinesWrite
 	scopeApprovalsRead  = ext.ScopeApprovalsRead
+	scopeSessionsWrite  = ext.ScopeSessionsWrite
 	scopeApprovalsWrite = ext.ScopeApprovalsWrite
 )
 

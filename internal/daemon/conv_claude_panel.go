@@ -166,15 +166,11 @@ func claudePanel(screen []byte) (result claudePanelResult) {
 			return p
 		}
 		// The question must follow the command's closing frame, not occur inside it.
-		commandEnd := -1
-		for i := start + 1; i < question; i++ {
-			if convCommandBorder(lines[i]) {
-				commandEnd = i
-			}
-		}
-		if commandEnd < 0 {
+		commandEnd := lastCommandBorder(lines[:question])
+		if commandEnd <= start {
 			return p
 		}
+		p.menu.approval = claudeWarningArea(lines[commandEnd+1:question], strings.TrimSpace(lines[start]) == convCommandTitle)
 		p.menu.prompt = strings.TrimSpace(lines[question])
 		optionStart = question + 1
 		re = claudeApprovalOptionRE

@@ -1740,11 +1740,11 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 			for _, reply := range []string{
 				web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusUnprocessableEntity),
 				web.do("alice", http.MethodPost, path+":upgrade", gin.H{"version": needs.version, "previewHash": offered.AvailablePreviewHash}, http.StatusUnprocessableEntity),
-				web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "atlas"}, http.StatusUnprocessableEntity),
+				web.do("alice", http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "atlas", "version": needs.version}, http.StatusUnprocessableEntity),
 			} {
 				mcpCheck.Contains(t, reply, `"needCore":"`+needs.minCore+`"`)
 			}
-			agent := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetPlugin, gin.H{"name": "atlas"})
+			agent := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetPlugin, gin.H{"name": "atlas", "version": needs.version})
 			mcpCheck.Contains(t, string(agent.Detail), "需要把云鸢更新到 0.53.0 或更高")
 		}
 		mcpCheck.Equal(t, "", view(http.MethodGet, path).AvailableVersion)
