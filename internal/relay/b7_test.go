@@ -666,6 +666,34 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", installed.ID, "web"))
 		page.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeAppsChanged }, 5*time.Second)
 	})
+
+	t.Run("a default app with a failing dependency does not broadcast apps.changed", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+		page := dialAppEventWS(t, server, "alice")
+		waitAppEventWS(t, app, "user-alice", false)
+		app.addonDefaults = []string{"loopapp"}
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0",
+			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("ghost", "1.0.0", false)+`]`,
+			addonFixtureOptions{name: "loopapp", prefix: "loopapp", protocol: "1.3", zhName: "应用loopapp", servers: `{}`, tools: `{}`,
+				app:    `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[]}`,
+				views:  map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><html><body>loop</body></html>`)},
+				assets: map[string][]byte{"skills/loopapp/SKILL.md": []byte("# Loop")},
+			})
+		app.installAddonDefaults(t.Context(), "user-alice")
+		_, installed := b7Installed(app, "loopapp")
+		mcpCheck.False(t, installed)
+		time.Sleep(150 * time.Millisecond)
+		page.mu.Lock()
+		for _, frame := range page.frames {
+			if frame.Type == wire.TypeAppsChanged {
+				page.mu.Unlock()
+				t.Fatal("an incomplete default install sent apps.changed")
+			}
+		}
+		page.mu.Unlock()
+	})
 }
 
 func b7CoreToolNames() map[string]bool {

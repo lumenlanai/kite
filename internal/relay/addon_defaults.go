@@ -220,7 +220,7 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 		input.PreviewHash = candidate.preview(input).PreviewHash
 		if result, err := a.installAddon(ctx, mcpCaller{member: actor, via: "internal"}, input); err != nil {
 			a.log.Debug("unable to install a default plugin", zap.String("plugin", name), zap.Error(err))
-		} else if result.Status != "already_installed" {
+		} else if result.Status == "installed" {
 			installed = true
 		}
 	}
