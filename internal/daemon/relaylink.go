@@ -3011,23 +3011,6 @@ func (l *RelayLink) peekTUITurnGeneration(sessionID string) string {
 	return generation
 }
 
-// keepTurnGeneration stops a late daemon-native turn.started from replacing generation as the
-// session's current turn until the returned release runs. The arbiter calls it while holding its
-// own lock, which is the order every publication already takes (arbiter, then turnMu).
-func (l *RelayLink) keepTurnGeneration(sessionID, generation string) func() {
-	l.turnMu.Lock()
-	defer l.turnMu.Unlock()
-	if l.keptTurn == nil {
-		l.keptTurn = make(map[string]string)
-	}
-	l.keptTurn[sessionID] = generation
-	return func() {
-		l.turnMu.Lock()
-		defer l.turnMu.Unlock()
-		delete(l.keptTurn, sessionID)
-	}
-}
-
 func (l *RelayLink) attachTurnGeneration(f wire.Frame) wire.Frame {
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()

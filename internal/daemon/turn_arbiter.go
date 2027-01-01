@@ -71,6 +71,35 @@ type turnArbiter struct {
 
 var _ TurnArbiter = (*turnArbiter)(nil)
 
+// turnLinkHooks is what RelayLink injects into the supervisor about a session's current turn.
+type turnLinkHooks struct {
+	captureTurnGeneration func(string) string
+	keepTurnGeneration    func(string, string) func()
+}
+
+// SetTurnGenerationKeeper injects the hold the arbiter takes on a relay turn while it reports
+// an earlier native turn late. Set once during RelayLink construction.
+func (p *ProcSupervisor) SetTurnGenerationKeeper(fn func(sessionID, generation string) func()) {
+	p.keepTurnGeneration = fn
+}
+
+// keepTurnGeneration stops a late daemon-native turn.started from replacing generation as the
+// session's current turn until the returned release runs. The arbiter calls it while holding its
+// own lock, which is the order every publication already takes (arbiter, then turnMu).
+func (l *RelayLink) keepTurnGeneration(sessionID, generation string) func() {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+	if l.keptTurn == nil {
+		l.keptTurn = make(map[string]string)
+	}
+	l.keptTurn[sessionID] = generation
+	return func() {
+		l.turnMu.Lock()
+		defer l.turnMu.Unlock()
+		delete(l.keptTurn, sessionID)
+	}
+}
+
 // closingTurn identifies a pending completion: by its prompt, or by the time it was observed
 // when the completion carries no prompt identity.
 type closingTurn struct {

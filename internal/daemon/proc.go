@@ -382,8 +382,7 @@ type ProcSupervisor struct {
 	daemonBin string
 	// captureTurnGeneration 由 RelayLink 注入：真 TUI 原生完成信号出现时立即捕获当前 generation，
 	// 避免短仲裁窗期间用户已开启下一轮后，旧完成误带新代际。启动期 set-once，之后并发只读。
-	captureTurnGeneration func(string) string
-	keepTurnGeneration    func(string, string) func()
+	turnLinkHooks
 	// turnDoneSeen 是真 TUI 完成旁路的 per-session 去重状态（p.mu 护）；会话收尾同步删除。
 	turnDoneSeen map[string]*tuiCompletionDedupe
 	// tuiBlocked 是 vendor 原生 permission/input 生命周期归一化出的当前等待态（p.mu 护）。完成事件的
@@ -783,12 +782,6 @@ func (p *ProcSupervisor) SetBinaryEmitter(fn func([]byte)) {
 // 不注入时为 nil，turn.done 保持缺省字段，向后兼容。
 func (p *ProcSupervisor) SetTurnGenerationCapture(fn func(string) string) {
 	p.captureTurnGeneration = fn
-}
-
-// SetTurnGenerationKeeper injects the hold the arbiter takes on a relay turn while it reports
-// an earlier native turn late. Set once during RelayLink construction.
-func (p *ProcSupervisor) SetTurnGenerationKeeper(fn func(sessionID, generation string) func()) {
-	p.keepTurnGeneration = fn
 }
 
 // SetCriticalEmitter injects the durable terminal-event path. It is set once during RelayLink
