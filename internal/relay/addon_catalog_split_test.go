@@ -273,8 +273,13 @@ func TestPluginDetailReadsNoPackage(t *testing.T) {
 		Details   map[string]string
 	}
 	mcpCheck.NoError(t, json.Unmarshal(raw, &sample))
+	// The digests the directory has registered for these releases.
+	registered := map[string]string{
+		"aliyun":         "3086d23a3721b2c6bef7b538cc32d7b0902a87680970b68140da07a95c4f8bb7",
+		"office-preview": "65ba43c3739d6778172fed3c4221d1c32bebd53d0ec50faf9dcb84cb9cb746b1",
+		"postmark":       "fda85c1dc753dd5e812848d65bd356c8facd3937690edc5b40f2fbb568c1d966",
+	}
 	var index addon.Index
-	names := map[string]string{}
 	for _, entry := range sample.Summaries {
 		var said addon.Summary
 		mcpCheck.NoError(t, json.Unmarshal(entry, &said))
@@ -283,8 +288,7 @@ func TestPluginDetailReadsNoPackage(t *testing.T) {
 		manifest, err := addon.Parse([]byte(detail.Plugin), []byte(detail.MCP))
 		mcpCheck.NoError(t, err)
 		index.Plugins = append(index.Plugins, addon.Release{Name: said.Name, Version: said.Version, Protocol: manifest.Protocol,
-			Source: "official", ManifestSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(detail.Plugin)))})
-		names[said.Name] = said.DisplayName.ZH
+			Source: "official", ManifestSHA256: registered[said.Name]})
 	}
 	index.SetSummaries(sample.Summaries)
 	app.addons.mu.Lock()
@@ -297,9 +301,11 @@ func TestPluginDetailReadsNoPackage(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(file))}, nil
 	})}
-	for name, shown := range names {
+	for name, shown := range map[string]string{"aliyun": "阿里云", "office-preview": "文档预览", "postmark": "Postmark"} {
 		preview, body := inspect(name)
 		mcpCheck.Equal(t, shown, preview.Listing.DisplayName.ZH, body)
+		mcpCheck.Equal(t, []string{"machine", "cloud"}, preview.Permissions.RunOptions, name)
+		mcpCheck.Len(t, preview.PreviewHash, 64)
 	}
 }
 

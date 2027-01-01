@@ -46,18 +46,23 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 		release("listed-twice", "1.5", "") + "," + release("future", "1.7", "") + `],
 		"1.6":[` + release("current", "1.6", `,"app":true,"fileExtensions":[".def"],"notifyEvents":["delegation_done"]`) + `]},
 		"summaries":[` + summary("viewer", `true`) + "," + summary("channel", `"false"`) + `]}`)
-	client := &http.Client{Transport: directory(func(path string) []byte {
-		if !strings.HasSuffix(path, ".sig") {
-			return body
+	fetch := func(body []byte) *addon.Index {
+		t.Helper()
+		client := &http.Client{Transport: directory(func(path string) []byte {
+			if !strings.HasSuffix(path, ".sig") {
+				return body
+			}
+			sig, _ := json.Marshal(map[string]string{"keyId": "k", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))})
+			return sig
+		})}
+		index, err := addon.FetchIndex(t.Context(), client, "https://plugins.lumenlan.com/index.json",
+			addonsig.KeySet{{ID: "k", Public: public}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		sig, _ := json.Marshal(map[string]string{"keyId": "k", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))})
-		return sig
-	})}
-	index, err := addon.FetchIndex(t.Context(), client, "https://plugins.lumenlan.com/index.json",
-		addonsig.KeySet{{ID: "k", Public: public}})
-	if err != nil {
-		t.Fatal(err)
+		return index
 	}
+	index := fetch(body)
 	var seen []string
 	for _, r := range index.Plugins {
 		app := "unsaid"
@@ -83,7 +88,7 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 	}
 
 	// The directory repository's rehearsal wrote these; both sides have to agree
-	// on what the same package says.
+	// on what the same package says. The manifest digests are the registered ones.
 	raw, err := os.ReadFile("testdata/directory-summaries.json")
 	if err != nil {
 		t.Fatal(err)
@@ -95,34 +100,53 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 	if err := json.Unmarshal(raw, &sample); err != nil || len(sample.Summaries) != 3 {
 		t.Fatalf("sample: %v, %d summaries", err, len(sample.Summaries))
 	}
-	var listed addon.Index
-	for _, entry := range sample.Summaries {
-		var named addon.Summary
-		if err := json.Unmarshal(entry, &named); err != nil {
-			t.Fatal(err)
-		}
-		listed.Plugins = append(listed.Plugins, addon.Release{Name: named.Name, Version: named.Version})
+	real := []struct{ name, version, protocol, manifest, said string }{
+		{"aliyun", "1.5.0", "1.3", "3086d23a3721b2c6bef7b538cc32d7b0902a87680970b68140da07a95c4f8bb7",
+			"阿里云 ops app=false connects=true kite [] icon="},
+		{"office-preview", "1.0.0", "1.5", "65ba43c3739d6778172fed3c4221d1c32bebd53d0ec50faf9dcb84cb9cb746b1",
+			"文档预览 other app=true connects=false  [.docx .pptx .xlsx] icon=bad7a70ee6cbad798c37ae5dd832d90e4ef021c36fe17ae90b3dfba06b7c626a"},
+		{"postmark", "1.0.0", "1.0", "fda85c1dc753dd5e812848d65bd356c8facd3937690edc5b40f2fbb568c1d966",
+			"Postmark ops app=false connects=true kite [] icon="},
 	}
-	listed.SetSummaries(sample.Summaries)
-	for _, r := range listed.Plugins {
-		said, found := listed.Summary(r.Name, r.Version)
-		file := sample.Details[said.DetailSHA256]
-		if !found || fmt.Sprintf("%x", sha256.Sum256([]byte(file))) != said.DetailSHA256 {
-			t.Fatalf("%s: summary %v, detail digest", r.Name, found)
+	var releases []string
+	for _, r := range real {
+		releases = append(releases, fmt.Sprintf(`{"name":%q,"version":%q,"protocol":%q,"source":"official","manifestSha256":%q,
+			"artifacts":[{"platform":"any","url":"https://plugins.lumenlan.com/v1/packages/%s/%s/p.zip","sha256":%q}]}`,
+			r.name, r.version, r.protocol, r.manifest, r.name, r.version, digest))
+	}
+	summaries, err := json.Marshal(sample.Summaries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := fetch([]byte(`{"plugins":[` + strings.Join(releases, ",") + `],"summaries":` + string(summaries) + `}`))
+	for _, r := range real {
+		said, found := listed.Summary(r.name, r.version)
+		icon := ""
+		if said.Icon != nil {
+			icon = said.Icon.SHA256
 		}
+		if got := fmt.Sprintf("%s %s app=%t connects=%t %s %v icon=%s", said.DisplayName.ZH, said.Category, said.App,
+			said.Connects, said.OpsSource, said.FileExtensions, icon); !found || got != r.said {
+			t.Fatalf("%s: %v %s", r.name, found, got)
+		}
+		file := sample.Details[said.DetailSHA256]
 		var detail addon.Detail
-		if err := json.Unmarshal([]byte(file), &detail); err != nil {
-			t.Fatal(err)
+		if err := json.Unmarshal([]byte(file), &detail); err != nil || fmt.Sprintf("%x", sha256.Sum256([]byte(file))) != said.DetailSHA256 ||
+			fmt.Sprintf("%x", sha256.Sum256([]byte(detail.Plugin))) != r.manifest {
+			t.Fatalf("%s: detail or manifest digest, %v", r.name, err)
 		}
 		manifest, err := addon.Parse([]byte(detail.Plugin), []byte(detail.MCP))
 		if err != nil {
-			t.Fatalf("%s: %v", r.Name, err)
+			t.Fatalf("%s: %v", r.name, err)
+		}
+		if options := fmt.Sprint(manifest.RunOptions("official")); options != "[machine cloud]" {
+			t.Fatalf("%s: run options %s", r.name, options)
 		}
 		manifest.Icon = said.Icon
 		built := manifest.Summary("official")
 		built.DetailSHA256 = said.DetailSHA256
 		if !reflect.DeepEqual(built, said) {
-			t.Fatalf("%s: core says %+v, directory says %+v", r.Name, built, said)
+			t.Fatalf("%s: core says %+v, directory says %+v", r.name, built, said)
 		}
 	}
 }
