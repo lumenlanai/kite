@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -1411,6 +1412,35 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		mcpCheck.True(t, found)
 	})
 
+	t.Run("ops catalog keeps the core-compatible release", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		product := buildVersion
+		t.Cleanup(func() { buildVersion = product })
+		buildVersion = "v0.56.0"
+		app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+		}
+		creds := `,"credentials":{"type":"token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+			"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`
+		tools := `{"read":{"risk":"read","label":{"en":"Read"}}}`
+		servers := `{"main":{"type":"streamable-http","url":"https://opskeep.example/mcp"}}`
+		serveSignedAddonFixture(t, app, "official", "1.0.0", creds, addonFixtureOptions{name: "opskeep", prefix: "opskeep",
+			category: "ops", tools: tools, servers: servers, minCore: "0.56.0"})
+		serveSignedAddonFixture(t, app, "official", "2.0.0", creds, addonFixtureOptions{name: "opskeep", prefix: "opskeep",
+			category: "other", tools: tools, servers: servers, minCore: "0.57.0"})
+		reply := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/ops/catalog", nil)
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		var view struct{ Entries []wire.OpsCatalogEntry }
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))
+		found := false
+		for _, entry := range view.Entries {
+			if entry.ID == "opskeep" {
+				found = true
+				mcpCheck.False(t, entry.Unread)
+			}
+		}
+		mcpCheck.True(t, found, reply.Body.String())
+	})
 }
 
 // 同意只点一次：凭据这会儿取不到时同意不作废；结局送回发起它的对话，成员的归成员。
