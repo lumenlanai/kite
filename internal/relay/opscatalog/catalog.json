@@ -35,7 +35,7 @@
     "blurb": {"zh": "云服务器、存储、账单", "en": "Servers, storage, billing"},
     "source": "kite",
     "endpoint": "builtin:aliyun",
-    "hosts": ["ecs.*.aliyuncs.com", "business.aliyuncs.com", "vpc.*.aliyuncs.com", "alidns.aliyuncs.com", "api.cloudflare.com"],
+    "hosts": ["ecs.*.aliyuncs.com", "business.aliyuncs.com", "vpc.*.aliyuncs.com", "ecs-cn-hangzhou.aliyuncs.com", "vpc.aliyuncs.com", "alidns.aliyuncs.com", "api.cloudflare.com"],
     "auth": {"kind": "access_key", "credentialType": "access_key", "fields": [{"key": "access_key_id", "label": {"zh": "AccessKey ID", "en": "AccessKey ID"}, "secret": false, "vaultField": "access_key_id"}, {"key": "access_key_secret", "label": {"zh": "AccessKey Secret", "en": "AccessKey Secret"}, "secret": true, "vaultField": "secret"}], "header": null, "help": {"zh": "使用单独的运维子账号，按要用的功能授权。", "en": "Use a dedicated RAM account with permissions for the operations you need."}, "policyHint": ["AliyunECSFullAccess", "AliyunVPCFullAccess", "AliyunBSSReadOnlyAccess"]},
     "provides": ["billing", "resources", "health", "activity"],
     "probeTool": "get_account",

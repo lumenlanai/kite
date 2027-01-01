@@ -891,7 +891,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	warnings := observed.FilterMessage("ops outbound request denied").All()
 	mcpCheck.True(t, len(warnings) > 0)
 	for _, warn := range warnings {
-		mcpCheck.Equal(t, map[string]any{"serviceId": aliConn.ServiceID, "catalog": "aliyun", "tool": "list_resources", "host": "ecs.cn-hangzhou.aliyuncs.com", "stage": "dial"}, warn.ContextMap())
+		mcpCheck.Equal(t, map[string]any{"serviceId": aliConn.ServiceID, "catalog": "aliyun", "tool": "list_resources", "host": "ecs-cn-hangzhou.aliyuncs.com", "stage": "dial"}, warn.ContextMap())
 	}
 	denied.Store(0)
 	resourcesPath := "/v1/ops/connections/" + aliConn.ServiceID + "/resources"

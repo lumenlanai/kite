@@ -417,7 +417,17 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 		app.audit = audit
 		doer := app.mcp.upstream.outbound.client
 		transport := doer.Transport
+		var hostsMu sync.Mutex
+		var hosts []string
+		requested := func() []string {
+			hostsMu.Lock()
+			defer hostsMu.Unlock()
+			return slices.Clone(hosts)
+		}
 		doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			hostsMu.Lock()
+			hosts = append(hosts, req.URL.Host)
+			hostsMu.Unlock()
 			status, body := http.StatusOK, `{}`
 			switch req.URL.Host {
 			case "api.cloudflare.com":
@@ -440,8 +450,10 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				} else {
 					body = `{"Success":true,"Data":{"PretaxAmount":172.98,"Currency":"CNY","Items":{"Item":[{"ProductName":"ECS","PretaxAmount":172.98}]}}}`
 				}
-			case "ecs.cn-hangzhou.aliyuncs.com":
+			case "ecs-cn-hangzhou.aliyuncs.com":
 				body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-addr","Status":"Running","PublicIpAddress":{"IpAddress":["192.0.2.4"]},"EipAddress":{"IpAddress":"198.51.100.7"},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.3.0.4"]}}}]}}`
+			case "vpc.aliyuncs.com", "vpc.cn-beijing.aliyuncs.com", "ecs.cn-beijing.aliyuncs.com":
+				body = `{"TotalCount":0}`
 			case "iam.volcengineapi.com":
 				body = `{"Result":{"Total":1,"Projects":[{"ProjectName":"default"}]}}`
 			case "open.volcengineapi.com", "ecs.ap-southeast-3.volcengineapi.com":
@@ -519,6 +531,20 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				mcpCheck.Equal(t, wire.ActionToolStatusOK, addresses.Status, addresses.Message)
 				mcpCheck.Contains(t, string(addresses.Data), want)
 				mcpCheck.NotContains(t, string(addresses.Data), "10.3.0.4")
+			}
+			if item.vendor == "aliyun" {
+				mcpCheck.Contains(t, requested(), "ecs-cn-hangzhou.aliyuncs.com")
+				for region, endpoints := range map[string][]string{
+					"cn-hangzhou": {"ecs-cn-hangzhou.aliyuncs.com", "vpc.aliyuncs.com"},
+					"cn-beijing":  {"ecs.cn-beijing.aliyuncs.com", "vpc.cn-beijing.aliyuncs.com"},
+				} {
+					network := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+						wire.MCPServicesCall{Name: "aliyun__list_network", Arguments: json.RawMessage(`{"region":"` + region + `"}`)})
+					mcpCheck.Equal(t, wire.ActionToolStatusOK, network.Status, network.Message)
+					for _, endpoint := range endpoints {
+						mcpCheck.Contains(t, requested(), endpoint)
+					}
+				}
 			}
 		}
 		for _, runnerArgs := range []string{`{}`, `{"org":"fixture"}`, `{"owner":"fixture","repo":"example"}`} {
