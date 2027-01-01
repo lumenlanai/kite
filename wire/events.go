@@ -1972,36 +1972,6 @@ const (
 	TermMenuStyleArrow    = "arrow"
 )
 
-// TermMenuOption 是探测到的菜单项。Index 从 0 开始，按渲染顺序排列。
-// Key=可直接按下跳选的字符（编号菜单为 "1".."9"，箭头菜单为 ""）；Label=去 ANSI 后的可读文案。
-type TermMenuOption struct {
-	Index int    `json:"index"`
-	Key   string `json:"key,omitempty"`
-	Label string `json:"label"`
-	// Kind：free_text=自由输入行（点它要带 text）；chat=「聊聊这个问题」（作废提问、回到输入框）；
-	// submit=多选的提交行（不单独点选，由 picks 一次答完）；普通选项为空。旧网页不认就当没有这几行。
-	Kind string `json:"kind,omitempty"`
-	// Checked：多选里此刻是否已勾上。
-	Checked bool `json:"checked,omitempty"`
-}
-
-// TermMenu 描述 daemon 从交互式终端探测到的菜单，实时转发且不持久化。
-// 借用与 QuestionOption 同形态便于 web 复用 chips 渲染。
-type TermMenu struct {
-	SessionID string `json:"sessionId"`
-	// MenuID 是 style + prompt + 各 option.Label 的稳定短哈希（fnv64a hex）：web 回选时带回，daemon 注入前
-	// 重探校验，防对已变更/消失的菜单误注入（stale guard）。
-	MenuID string `json:"menuId"`
-	// Style: "numbered"=编号菜单（按数字跳选）；"arrow"=箭头高亮菜单（按方向键移动高亮）。
-	Style   string           `json:"style"`
-	Prompt  string           `json:"prompt,omitempty"`
-	Options []TermMenuOption `json:"options"`
-	// HighlightIndex 当前高亮项（arrow 风格用于算方向键步数）；未知/编号风格为 -1。
-	HighlightIndex int `json:"highlightIndex"`
-	// Multi：多选题。答的时候带 picks（勾选的选项编号），不逐项点选。
-	Multi bool `json:"multi,omitempty"`
-}
-
 // TermQuestions is current-screen question state, not a legacy question.request.
 // Empty BatchID / Count=0 clears it. A stable BatchID spans opening and answering
 // individual questions; Complete is false when some question text is off screen.

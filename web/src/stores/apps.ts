@@ -65,20 +65,25 @@ export const useAppsStore = defineStore('apps', () => {
   /** 每次本地更新（setPlugins / replacePlugin）都推进代际：更早发出的 load 返回时不能盖掉它。 */
   let generation = 0
 
-  async function fetchOnce() {
+  /** 读一次；返回 true 表示途中列表被本地更新过，这次结果没采用，要再读。 */
+  async function fetchOnce(): Promise<boolean> {
     const mine = generation
     try {
       const list = await pluginsApi.list({ kind: 'app' })
-      if (mine === generation) { plugins.value = list; known.value = true }
+      if (mine !== generation) return true
+      plugins.value = list
+      known.value = true
     } catch {
       if (mine === generation) plugins.value ??= []
     } finally {
       loaded.value = true
     }
+    return false
   }
 
   /** 读一次插件列表；读不到也算「已读过」（顶栏不出应用、首页走默认），回到页面后再读。
-   *  在途时收到强刷只排队一次后续重取；旧请求的代际落后于本地更新时丢弃结果。 */
+   *  在途时收到强刷只排队一次后续重取；旧请求的代际落后于本地更新时不采用，
+   *  再读一次取服务端最新列表（本地更新可能来自更早发出的读取）；连续落后最多重读 3 次。 */
   function load(force = false): Promise<void> {
     if (loading) {
       if (force) queuedForce = true
@@ -87,10 +92,11 @@ export const useAppsStore = defineStore('apps', () => {
     if (loaded.value && !force) return Promise.resolve()
     const run = (async () => {
       let again = true
+      let staleRetries = 3
       while (again) {
         queuedForce = false
-        await fetchOnce()
-        again = queuedForce
+        const stale = await fetchOnce()
+        again = queuedForce || (stale && staleRetries-- > 0)
       }
     })()
     const owned = run.finally(() => { if (loading === owned) loading = null })

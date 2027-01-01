@@ -507,13 +507,19 @@ func TestDaemonTextOverlayRewritesListedTools(t *testing.T) {
 func TestLocalSkillEnumFollowsRelay(t *testing.T) {
 	link := &RelayLink{cfg: &Config{}, log: zap.NewNop(), sup: &ProcSupervisor{}, remote: newRemoteInitiator(), workspacePolicyRequired: true}
 	server := newMCPServer(link, link.log)
-	for _, caps := range [][]string{nil, {wire.CapTeamSurfaceV1}} {
+	if !slices.Contains(link.caps(), wire.CapMenuApprovalV1) {
+		t.Fatal("daemon did not declare approval marks")
+	}
+	for _, caps := range [][]string{{wire.CapMenuApprovalV1}, nil, {wire.CapTeamSurfaceV1}} {
 		want := []string{"x-one", "x-two"}
 		ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: caps, SkillSections: want})
 		if err != nil {
 			t.Fatal(err)
 		}
 		link.dispatch(ack)
+		if link.sup.menuApprovalAck.Load() != wire.HasCap(caps, wire.CapMenuApprovalV1) {
+			t.Fatalf("caps %v: approval marks acknowledged = %v", caps, link.sup.menuApprovalAck.Load())
+		}
 		reply, _ := server.handleMessage(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		var listed struct {
 			Result struct {

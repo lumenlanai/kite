@@ -51,9 +51,14 @@ type permissionWait struct {
 	detail  string
 	options []wire.ConvOption     // 开卡时冻结
 	offered []wire.TermMenuOption // 允许代答的项
-	opened  bool
-	taken   bool // 已经作答
-	lost    bool // 钩子的连接断了
+	// 审批标记与对话卡上的风险，和选项一起在开卡时定下。
+	approval       *wire.TermApproval
+	risk, riskNote string
+	autoDenyAt     int64 // 首次看到倒计时时换算
+	collapsed      bool  // 这一框被终端收起过
+	opened         bool
+	taken          bool // 已经作答
+	lost           bool // 钩子的连接断了
 	// eventSeen：这次确认自己的 blocked 事件已经到过；dropNoted：已记进待丢弃表。
 	eventSeen, dropNoted bool
 	otherSignal          bool      // 等待期间来过别的确认信号
@@ -610,7 +615,12 @@ func (s *ptySession) permissionBox(w *permissionWait, screen []byte) (detectedMe
 // 返回 false 表示这一帧定不下来。
 func (s *ptySession) freezePermissionOptions(w *permissionWait, screen []byte) bool {
 	m, ok := s.permissionBox(w, screen)
-	if !ok {
+	collapsed := false
+	if !ok && w.record.Tool == "Bash" && !w.otherSignal && carrierExact(s.convVendor) == carrierClaudeTx {
+		m, ok = claudeCollapsedBox(screen, w.detail)
+		collapsed = ok
+	}
+	if !ok || m.approval == nil {
 		return false
 	}
 	var options []wire.ConvOption
@@ -629,7 +639,10 @@ func (s *ptySession) freezePermissionOptions(w *permissionWait, screen []byte) b
 		return false
 	}
 	w.options = options
+	w.approval = termApproval(m.approval, m, collapsed)
+	w.setApproval(m.approval)
 	w.offered, _ = offeredMenuOptions(m)
+	w.collapsed = collapsed
 	return true
 }
 
@@ -665,6 +678,9 @@ func (s *ptySession) syncPermissionLocked() {
 			s.openPermissionLocked(w, screen)
 		}
 		return
+	}
+	if kind == permissionAtBox && w.goneAt.IsZero() {
+		s.noteCountdownLocked(w, screen)
 	}
 	switch {
 	case kind == permissionAtInput && w.goneAt.IsZero():
@@ -729,17 +745,15 @@ func (s *ptySession) openPermissionLocked(w *permissionWait, screen []byte) {
 			{Index: 1, Label: "No", Decision: wire.DecisionDenyOnce},
 		}
 		w.offered = []wire.TermMenuOption{}
+		deny := 1
+		w.approval = &wire.TermApproval{Risk: wire.ApprovalRiskUnknown, OwnerOnly: true, DenyIndex: &deny}
+		w.risk = wire.ApprovalRiskUnknown
 	}
 	// 先发菜单帧、后开卡：relay 按这一帧判谁能答。
-	if f, err := wire.NewFrame(wire.TypeTermMenu, wire.TermMenu{SessionID: s.sessionID, MenuID: w.id, Style: wire.TermMenuStyleNumbered,
-		Prompt: truncateACPRunes(w.record.Tool+"\n"+w.detail, 499), Options: w.offered, HighlightIndex: -1}); err == nil {
+	if f, err := s.permissionMenuFrame(w); err == nil {
 		s.sup.emit(f)
 	}
-	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: w.id, Detail: w.detail, Options: w.options}
-	if w.record.Tool != "Bash" {
-		spec.Tool = w.record.Tool
-	}
-	if !s.convProj.OpenWaiting(spec) {
+	if !s.convProj.OpenWaiting(w.spec()) {
 		return // 这一轮的记录还没读到，下一次重算再开
 	}
 	if s.convWaitID != "" && s.convWaitID != w.id {
@@ -748,6 +762,28 @@ func (s *ptySession) openPermissionLocked(w *permissionWait, screen []byte) {
 	w.opened = true
 	w.openLimit.Stop()
 	s.convWaitID, s.convWaitGone = w.id, time.Time{}
+}
+
+func (w *permissionWait) spec() convproj.WaitingSpec {
+	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: w.id, Detail: w.detail, Options: w.options,
+		Risk: w.risk, RiskNote: w.riskNote, AutoDenyAt: w.autoDenyAt}
+	if w.record.Tool != "Bash" {
+		spec.Tool = w.record.Tool
+	}
+	return spec
+}
+
+// noteCountdownLocked：开卡时还没有倒计时、后来才出现的，补到卡上；风险仍是开卡时那一档（持 convMu）。
+func (s *ptySession) noteCountdownLocked(w *permissionWait, screen []byte) {
+	if w.autoDenyAt != 0 || w.otherSignal || w.taken {
+		return
+	}
+	left := claudeCountdown(screen)
+	if left <= 0 {
+		return
+	}
+	w.autoDenyAt = time.Now().Add(left).UnixMilli()
+	s.convProj.SetWaitingAutoDeny(w.id, w.autoDenyAt)
 }
 
 // ── 作答 ─────────────────────────────────────────────────────────────────────
@@ -803,13 +839,13 @@ func (s *ptySession) answerPermission(menuID string, a menuAnswer) error {
 	unlock()
 	_ = conn.SetWriteDeadline(time.Now().Add(permissionWriteWait))
 	if _, err := conn.Write([]byte(reply)); err != nil {
-		// 钩子没有拿到完整一行，不会输出决定。
+		// 钩子没有拿到完整一行，不会输出决定：确定没送出，撤掉这张卡换出新的。
 		s.convMu.Lock()
 		defer s.convMu.Unlock()
 		if s.permWait == w {
 			s.handOverPermissionLocked()
 		}
-		return permissionMenuErr(wire.MenuReasonWriteFailed, "menu.reply_failed")
+		return permissionMenuErr(wire.MenuReasonNotWritten, "menu.reply_failed")
 	}
 	return nil
 }
@@ -824,12 +860,14 @@ func (s *ptySession) pressPermissionOptionLocked(w *permissionWait, index int, s
 		return permissionMenuErr(wire.MenuReasonChanged, "menu.changed")
 	}
 	s.noteInput()
-	if _, err := s.backend().Write(menuKeys(m, index)); err != nil {
-		return permissionMenuErr(wire.MenuReasonWriteFailed, "menu.key_failed")
-	}
+	// 先记后写：写失败时可能已经按进去一半，不许重写；宽限过后框还在就移交给读屏那条路。
 	w.taken = true
 	s.notePermissionDrop(w)
 	s.markPermissionGoneLocked(w, false)
+	_, err := s.backend().Write(menuKeys(m, index))
 	_ = w.conn.Close()
+	if err != nil {
+		return permissionMenuErr(wire.MenuReasonWriteFailed, "menu.key_failed")
+	}
 	return nil
 }

@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import Topbar from './Topbar.vue'
 import AppNavDialog from './AppNavDialog.vue'
+import { config } from '../api/config'
 import { pluginsApi } from '../api/plugins'
+import { KiteSocket } from '../api/ws'
+import { announceAppsChanged } from '../apps/flowRuns'
+import { useActionAttentionStore } from '../stores/actionAttention'
 import { useAppsStore } from '../stores/apps'
+import { useAuthStore } from '../stores/auth'
+import { useDecisionsStore } from '../stores/decisions'
+import { useNotifyStore } from '../stores/notify'
 import { useUiModeStore } from '../stores/uiMode'
+import { useWebCapsStore } from '../stores/webCaps'
+import { installTestAuth } from '../test/auth.fixture'
 
 const app = (name: string) => ({
   installId: `ad_${name}`, name, kind: 'package', state: 'active', displayName: { zh: name, en: name }, source: 'builtin',
@@ -35,6 +44,7 @@ afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
   document.body.innerHTML = ''
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -111,5 +121,144 @@ it('首屏直接打开调整顶栏：appsStore 未加载时自动拉 kind=app �
   await vi.waitFor(() => expect(document.querySelector('[data-testid="app-nav-row-a"]')).not.toBeNull())
   expect(document.querySelector('[data-testid="app-nav-row-b"]')).not.toBeNull()
   expect(store.loaded).toBe(true)
-  vi.restoreAllMocks()
+})
+
+const me = { id: 'u1', nickname: '测试', avatarUrl: '', role: 'user', adminLevel: '' }
+/** 登录后的顶栏：应用列表由 served 给，其它入口的读取不在这里测。 */
+function signIn(served: { now: never[] }) {
+  useAuthStore().user = me
+  vi.spyOn(useNotifyStore(), 'refreshUnread').mockResolvedValue(undefined as never)
+  vi.spyOn(useActionAttentionStore(), 'refresh').mockResolvedValue(undefined as never)
+  vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined as never)
+  vi.spyOn(useWebCapsStore(), 'load').mockResolvedValue(undefined as never)
+  return vi.spyOn(pluginsApi, 'list').mockImplementation(async () => served.now)
+}
+const shownApps = (nav: HTMLElement) => [...nav.querySelectorAll('[data-testid^="nav-app-"]')].map((a) => a.getAttribute('data-testid')!.slice('nav-app-'.length))
+
+it('应用装好后顶栏当场出现入口；没登录时不读；离开页面后不再响应', async () => {
+  const served = { now: [] as never[] }
+  const list = signIn(served)
+  const { nav } = await mountTopbar()
+  expect(shownApps(nav)).toEqual([])
+  expect(list).toHaveBeenCalledTimes(1)
+
+  served.now = ['a', 'b'].map(app)
+  announceAppsChanged()
+  await flushPromises()
+  expect(shownApps(nav)).toEqual(['a', 'b'])
+  expect(list).toHaveBeenCalledTimes(2)
+
+  useAuthStore().user = null
+  announceAppsChanged()
+  await flushPromises()
+  expect(list).toHaveBeenCalledTimes(2)
+
+  useAuthStore().user = me
+  wrapper!.unmount()
+  wrapper = undefined
+  announceAppsChanged()
+  await flushPromises()
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('新应用出现时，已有入口的顺序与用户的顶栏设置都不变', async () => {
+  const ui = useUiModeStore()
+  const nav0 = { order: ['b', 'a'], hidden: ['c'], home: 'b' }
+  ui.appNav = structuredClone(nav0)
+  const save = vi.spyOn(ui, 'saveAppNav')
+  const served = { now: ['a', 'b', 'c'].map(app) }
+  signIn(served)
+  const { nav } = await mountTopbar()
+  expect(shownApps(nav)).toEqual(['b', 'a'])
+
+  // 服务端把最新安装的排在最前。
+  served.now = ['fresh', 'a', 'b', 'c'].map(app)
+  announceAppsChanged()
+  await flushPromises()
+  expect(shownApps(nav)).toEqual(['b', 'a', 'fresh'])
+  expect(ui.appNav).toEqual(nav0)
+  expect(useAppsStore().homeApp?.name).toBe('b')
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('设置页更早发出的旧列表在重读途中返回，顶栏最终仍出现新应用，顶栏设置不变', async () => {
+  const ui = useUiModeStore()
+  const nav0 = { order: ['b', 'a'], hidden: ['c'], home: 'b' }
+  ui.appNav = structuredClone(nav0)
+  const served = { now: ['a', 'b', 'c'].map(app) }
+  const list = signIn(served)
+  const { nav } = await mountTopbar()
+  const store = useAppsStore()
+
+  const old = served.now
+  served.now = ['fresh', 'a', 'b', 'c'].map(app)
+  let release!: (v: never[]) => void
+  list.mockReturnValueOnce(new Promise<never[]>((go) => { release = go }))
+  announceAppsChanged()
+  await flushPromises()
+  expect(list).toHaveBeenCalledTimes(2)
+  // 设置页在安装前发出的读取先回来，把旧列表同步进来。
+  store.setPlugins(old)
+  release(served.now)
+  await flushPromises()
+
+  expect(list).toHaveBeenCalledTimes(3)
+  expect(store.plugins?.map((p) => p.name)).toEqual(['fresh', 'a', 'b', 'c'])
+  expect(shownApps(nav)).toEqual(['b', 'a', 'fresh'])
+  expect(ui.appNav).toEqual(nav0)
+})
+
+it('切回标签页时补读一次，错过的新应用也会出现', async () => {
+  const served = { now: [] as never[] }
+  signIn(served)
+  const { nav } = await mountTopbar()
+  served.now = [app('a')]
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(shownApps(nav)).toEqual(['a'])
+})
+
+it('通知发出时连接还没建好，连上后顶栏仍会出现新应用，已有顺序与设置不变', async () => {
+  const conns: { onopen?: () => void }[] = []
+  vi.stubGlobal('WebSocket', class {
+    static OPEN = 1
+    readyState = 0
+    bufferedAmount = 0
+    onopen?: () => void
+    constructor() { conns.push(this) }
+    send() {}
+    close() {}
+  })
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
+  installTestAuth()
+  const mock = config.mock
+  config.mock = false
+  const socket = new KiteSocket()
+  try {
+    const ui = useUiModeStore()
+    const nav0 = { order: ['b', 'a'], hidden: ['c'], home: 'b' }
+    ui.appNav = structuredClone(nav0)
+    const save = vi.spyOn(ui, 'saveAppNav')
+    const served = { now: ['a', 'b', 'c'].map(app) }
+    const list = signIn(served)
+    const { nav } = await mountTopbar()
+    socket.init(getActivePinia()!)
+    await vi.waitFor(() => expect(conns).toHaveLength(1))
+
+    // 连接还在建立时应用装好了：那一次通知没有连接可送，网页收不到。
+    served.now = ['fresh', 'a', 'b', 'c'].map(app)
+    await flushPromises()
+    expect(shownApps(nav)).toEqual(['b', 'a'])
+    expect(list).toHaveBeenCalledTimes(1)
+
+    conns[0]!.onopen!()
+    await flushPromises()
+    expect(shownApps(nav)).toEqual(['b', 'a', 'fresh'])
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(ui.appNav).toEqual(nav0)
+    expect(save).not.toHaveBeenCalled()
+  } finally {
+    socket.disconnect()
+    config.mock = mock
+  }
 })

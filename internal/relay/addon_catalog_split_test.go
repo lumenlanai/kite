@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -213,6 +214,34 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 			mcpCheck.NoError(t, err)
 			mcpCheck.Equal(t, want, pageNames(page), ext)
 		}
+	})
+
+	t.Run("filter keeps the core-compatible release when a newer one needs more core", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		product := buildVersion
+		t.Cleanup(func() { buildVersion = product })
+		buildVersion = "v0.56.0"
+		app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+		}
+		yes, no := true, false
+		publishCatalogApp(t, app, "oldkind", "1.0.0", true)
+		setCatalogRelease(t, app, "oldkind", "1.0.0", &yes, []string{".docx"}, nil)
+		serveSignedAddonFixture(t, app, "official", "2.0.0", `,"description":{"en":"oldkind","zh":"oldkind"}`, addonFixtureOptions{
+			name: "oldkind", prefix: "oldkind", protocol: "1.5", zhName: "oldkind", minCore: "0.57.0",
+			tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`, servers: `{"main":{"type":"streamable-http","url":"https://oldkind.example/mcp"}}`,
+			assets: map[string][]byte{"skills/oldkind/SKILL.md": []byte("# oldkind")},
+		})
+		setCatalogRelease(t, app, "oldkind", "2.0.0", &no, []string{".pdf"}, nil)
+		page, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Ext: ".docx"})
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, []string{"oldkind"}, pageNames(page))
+		mcpCheck.Equal(t, "1.0.0", page.Items[0].Version)
+		ok := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/plugins/catalog?kind=app&ext=.docx", nil)
+		mcpCheck.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
+		var httpPage wire.PluginCatalogPage
+		mcpCheck.NoError(t, json.Unmarshal(ok.Body.Bytes(), &httpPage))
+		mcpCheck.Equal(t, []string{"oldkind"}, pageNames(httpPage))
 	})
 
 	t.Run("timeout keeps cursor on the last completed item", func(t *testing.T) {

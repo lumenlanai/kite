@@ -35,7 +35,7 @@ flock -n 9 || exit 0
 tag= prev= id= phase= started= stopped= offset=0 migrated=false daemon_ahead=false
 skipped='[]' health='{"process":false,"ready":false,"web":false,"public":false}'
 manifest_sha= asset_sha= daemon_release=not_ready
-boot=false candidate= candidate_set=false
+boot=false candidate= candidate_set=false addons_restarted=false
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 release_tag() { [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc(0|[1-9][0-9]*))?$ ]]; }
@@ -202,16 +202,25 @@ begin() {
     save_phase S1
 }
 
+download_timeout() {
+    local size="$1" timeout
+    timeout=$((size / 200000 + 120))
+    ((timeout < 600)) && timeout=600
+    printf '%s\n' "$timeout"
+}
+
 download_files() {
-    local destination="$1" name size
+    local destination="$1" name size timeout
     for name in manifest.json manifest.json.sig "$asset"; do
         case "$name" in
             manifest.json) size=1048576 ;;
             manifest.json.sig) size=65536 ;;
             *) size=268435456 ;;
         esac
+        timeout=$(download_timeout "$size")
         "$curl_cmd" --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
-            --max-time 180 --max-filesize "$size" -o "$destination/$name" "$release_base/$tag/$name" ||
+            --max-time "$timeout" --speed-time 60 --speed-limit 10240 --max-filesize "$size" \
+            -o "$destination/$name" "$release_base/$tag/$name" ||
             return 1
         [[ "$(stat -c %s -- "$destination/$name")" -le "$size" ]] || return 1
     done
@@ -611,9 +620,34 @@ halt() {
     if "$candidate_set"; then refuse "$1"; fi
 }
 
+# Old releases can leave their bundled addons directory readable only by its
+# owner (for example 0700 from the v0.55 script). Reset it to a+rX and restart
+# relay so it reloads the bundled directory; leave normal permissions untouched.
+heal_release_addons() {
+    local version="$1"
+    local directory="$opt/releases/$version/addons" pending marker="$state/addons-restart-pending"
+    addons_restarted=false
+    pending=
+    if [[ -d "$directory" ]]; then
+        pending=$(find "$directory" \( \
+            -type d ! -perm -0055 -o \
+            -type f ! -perm -0044 -o \
+            -type f -perm /0111 ! -perm -0011 \
+        \) -print -quit 2>/dev/null)
+    fi
+    [[ -n "$pending" || -e "$marker" ]] || return 0
+    if [[ -n "$pending" ]]; then
+        printf '%s\n' "$version" | atomic_write "$marker" || return 1
+        chmod -R a+rX "$directory" || return 1
+    fi
+    "$systemctl" restart kite-relay.service || return 1
+    rm -f -- "$marker" || return 1
+    addons_restarted=true
+}
+
 run_pull() {
     local floor endpoint=/latest key=latest pin="" verifier="$opt/current/kite-relay" rc reason
-    local cache previous_result attempts=0 blocked=false deadline
+    local cache previous_result attempts=0 blocked=false deadline healthy=false
     local -a pin_arg=() allow=()
     local select_tag='select(.draft == false and .prerelease == false) | .tag_name | strings' refusal=not_stable
     "$self/kite-testenv-publish" || heartbeat publish_failed
@@ -644,7 +678,17 @@ run_pull() {
     # A named candidate other than the installed version is deployed, not just the first install confirmed.
     if [[ -f "$state/first-install" ]] && { ! "$candidate_set" || [[ "$candidate" == "$prev" ]]; }; then
         tag="$prev"
-        if health_once "$tag" full; then
+        if ! heal_release_addons "$prev"; then
+            heartbeat addons_heal_failed
+            return
+        fi
+        healthy=false
+        if "$addons_restarted"; then
+            wait_health "$tag" full && healthy=true
+        else
+            health_once "$tag" full && healthy=true
+        fi
+        if "$healthy"; then
             begin
             manifest_sha=$(sha256sum -- "$opt/releases/$tag/distribution/manifest.json")
             manifest_sha=${manifest_sha%% *}
@@ -690,6 +734,10 @@ run_pull() {
     fi
     if [[ "$tag" == "$prev" ]]; then
         heartbeat no_update
+        if ! heal_release_addons "$prev"; then
+            heartbeat addons_heal_failed
+            return
+        fi
         restore_receipt
         return
     fi

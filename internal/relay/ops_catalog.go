@@ -130,11 +130,14 @@ func (a *App) opsCatalogRow(ctx context.Context, index *addon.Index, name string
 		return opsCatalogRow{}, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
-	release, found := latestAddonRelease(index, name, "", revoked)
+	release, found, needCore := a.latestAddonReleaseForCore(index, name, "", revoked)
 	if *failed {
 		return opsCatalogRow{}, false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 	if !found {
+		if needCore != "" {
+			return opsCatalogRow{}, false, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
+		}
 		return opsCatalogRow{}, false, addonProblem{Code: "not_found"}
 	}
 	identity, err := json.Marshal(release)

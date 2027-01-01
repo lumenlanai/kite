@@ -239,7 +239,7 @@ type ProcSupervisor struct {
 	permissionRollback      sync.Map // 停前预检放行了「退回默认」回滚的对话 → 续接时同样放行
 	interjectFallback       func(wire.TermDeliver)
 
-	shellsEnabled           atomic.Bool
+	relayAcks                                       // 服务端在 hello.ack 里声明的能力
 	turnArbiters            map[string]*turnArbiter // p.mu; retained across resumed runIds
 	loadSessionApps         func(context.Context, string) (wire.SessionAppsResponse, error)
 	secretEligible          func(vendor, kind, purpose string) bool

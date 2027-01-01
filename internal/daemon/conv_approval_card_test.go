@@ -67,7 +67,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		card        func() *wire.ConvItem
 		feed        func(string)
 	}
-	open := func(t *testing.T, screen []string, hookTool, toolInput string) rig {
+	open := func(t *testing.T, screen []string, hookTool, toolInput string, beforeProof ...func(rig)) rig {
 		t.Helper()
 		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
 		r := rig{keys: &bytes.Buffer{}, frames: make(chan wire.Frame, 256)}
@@ -76,7 +76,7 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 				r.frames <- f
 			}
 		}
-		sup := NewProcSupervisor(t.Context(), &Config{}, emit, nil, zap.NewNop())
+		sup := NewProcSupervisor(t.Context(), &Config{MenuDetect: true}, emit, nil, zap.NewNop())
 		emu := drainedEmu(t, 162, 37)
 		r.ps = &ptySession{sessionID: sid, sup: sup, emu: emu, be: approvalKeys{written: r.keys}}
 		r.ps.configureConv(vendor)
@@ -141,6 +141,9 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			bodies.fill(sid, &onDisk)
 			return sup.reportTUIOutcome(sid, vendor, onDisk)
 		}
+		for _, f := range beforeProof {
+			f(r)
+		}
 		if !r.hook(hookTool, toolInput, "default") {
 			t.Fatal("permission hook not applied")
 		}
@@ -169,7 +172,21 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 		{"older footer", "Bash", `{"command":"echo probe one"}`, "echo probe one", screen("bash", newFooter, " Esc to cancel · Tab to amend"), input, "Yes|No", 1, "2\r"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := open(t, tc.screen, tc.tool, tc.input)
+			var early []func(rig)
+			if tc.name == "command" { // 菜单帧先发出去，授权钩子的证明后到
+				early = append(early, func(r rig) {
+					r.ps.detectMenuScreen(nil)
+					var first wire.TermMenu
+					for len(r.frames) > 0 {
+						f := <-r.frames
+						_ = f.Decode(&first)
+					}
+					if first.MenuID == "" || first.ConvMenuID != "" {
+						t.Fatalf("frame before the proof: %+v", first)
+					}
+				})
+			}
+			r := open(t, tc.screen, tc.tool, tc.input, early...)
 			card := r.card()
 			if card == nil || card.State != wire.ConvWaitOpen || card.Tool != strings.TrimPrefix(tc.tool, "Bash") || card.ActionID != sid+":toolu_1" || card.Detail != tc.detail {
 				t.Fatalf("card: %+v", card)
@@ -182,11 +199,26 @@ func TestClaudeToolApprovalCard(t *testing.T) {
 			if strings.Join(labels, "|") != tc.labels {
 				t.Fatalf("options: %v", labels)
 			}
+			if tc.name == "command" { // 开卡后补发的那一帧带上卡编号
+				var again wire.TermMenu
+				for timeout := time.After(5 * time.Second); again.ConvMenuID != card.MenuID; {
+					select {
+					case f := <-r.frames:
+						_ = f.Decode(&again)
+					case <-timeout:
+						t.Fatalf("menu frame not resent with the card id %s: %+v", card.MenuID, again)
+					}
+				}
+			}
 			r.ps.emitMenu(detectClaudeMenuFull([]byte(convViewport(r.ps.emu))))
 			var sent wire.TermMenu
 			for len(r.frames) > 0 {
 				f := <-r.frames
 				_ = f.Decode(&sent)
+			}
+			// 两个编号各按各的题干算，卡编号的后缀本来就对不上菜单编号。
+			if sent.ConvMenuID != card.MenuID || strings.HasSuffix(sent.ConvMenuID, ":"+sent.MenuID) {
+				t.Fatalf("term menu card id %q, card %q, menu %q", sent.ConvMenuID, card.MenuID, sent.MenuID)
 			}
 			if strings.HasPrefix(tc.name, "unnumbered") { // 智能体看得到在等什么，拿不到可点的项，按菜单编号硬点也不落键
 				if err := r.ps.SelectMenu(sent.MenuID, 1); len(sent.Options) != 0 || sent.Prompt != tc.tool+"\n"+tc.detail || err == nil || r.keys.Len() != 0 {

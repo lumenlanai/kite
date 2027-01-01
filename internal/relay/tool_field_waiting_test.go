@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/convproj"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -62,7 +66,8 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 		t.Fatalf("waiting events: %d", prompts)
 	}
 	// 菜单帧少了第 3 项（切到自动档）：带着的项委托票照旧，缺的那一项拿对话卡编号也点不到。
-	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
+	dc.menuApprovalCap = true // 电脑端会打审批标记时，没打标记的菜单就是普通菜单
+	a.noteSessionMenu(wire.TermMenu{SessionID: "s-q", MenuID: "numbered", ConvMenuID: "conv:1:card", Options: []wire.TermMenuOption{{Label: "Yes"}, {Index: 1, Label: "Yes, and"}, {Index: 3, Label: "No"}}})
 	a.handleWebCommandCtx("userA", "", "", &wsConn{delegated: true}, click)
 	cmd.OptionIndex = 2
 	hidden, _ := wire.NewFrame(wire.TypeTermMenuSelect, cmd)
@@ -108,6 +113,231 @@ func TestNativeAuthorizationMenuVisibleWhileAsyncQuestionQueued(t *testing.T) {
 			t.Fatalf("%s: %d clicks reached the computer", name, reached)
 		}
 	}
+}
+
+// menuGateAuth：按票给身份。phone* 是手机应用里的本人，agent 是别的委托方。
+type menuGateAuth struct{ stubWebAuthn }
+
+func (menuGateAuth) VerifyIdentity(_ context.Context, token string) (Identity, error) {
+	// 权限名照真实委托票的写法写死，不取被测常量。
+	id := Identity{Actor: "userA", Kind: ext.CredentialDelegated, SessionKey: token, Scopes: []string{"kite:ws.connect", "kite:approvals.read"}}
+	switch token {
+	case "web":
+		return Identity{Actor: "userA", Kind: credentialWeb}, nil
+	case "phone":
+		id.Scopes = append(id.Scopes, "kite:sessions.write")
+		return id, nil
+	case "phone-readonly", "agent":
+		return id, nil
+	}
+	return Identity{}, ErrWebTokenInvalid
+}
+
+// 谁能答审批菜单：按来访连接与 MCP 两个真实入口各点一次，数实际到电脑端的帧。
+func TestMenuAnswerGateByCaller(t *testing.T) {
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "userA", "m-q", "")
+	seedTUISession(t, a, "m-q", "s-q", "claude-code")
+	if _, _, err := a.sessions.transitionPhase("s-q", phaseTurnStarted, "", "turn-q", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.delegatedPolicy = handoffPolicy{}
+	useTestWebAuthn(a, menuGateAuth{})
+	router := gin.New()
+	router.GET("/v1/web/connect", a.handleWebConnect)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	dial := func(token, caps string) *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/web/connect?token="+token+"&caps="+caps, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	web, phone, readonly := dial("web", ""), dial("phone", "device_confirm.v1"), dial("phone-readonly", "device_confirm.v1")
+	oldPhone, agent := dial("phone", ""), dial("agent", "")
+	sent := func() (n int) {
+		for _, f := range collectDaemonFrames(dc) {
+			if f.Type == wire.TypeTermMenuSelect {
+				n++
+			}
+		}
+		return n
+	}
+	requests := 0
+	// click 返回原因码（放行为空）与到电脑端的帧数。
+	click := func(conn *websocket.Conn, menuID string, index int, picks ...int) (string, int) {
+		t.Helper()
+		requests++
+		id := fmt.Sprintf("click-%d", requests)
+		if err := conn.WriteJSON(mustFrame(t, wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-q", MenuID: menuID, OptionIndex: index, Picks: picks, RequestID: id})); err != nil {
+			t.Fatal(err)
+		}
+		// 电脑端没声明会回结局时，放行的点选没有回帧；紧跟一个非法点选当分界。
+		if err := conn.WriteJSON(mustFrame(t, wire.TypeTermMenuSelect, wire.TermMenuSelect{SessionID: "s-none", MenuID: "x", RequestID: id + "-end"})); err != nil {
+			t.Fatal(err)
+		}
+		reason := ""
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			var frame wire.Frame
+			if err := conn.ReadJSON(&frame); err != nil {
+				t.Fatal(err)
+			}
+			var result wire.TermMenuResult
+			if frame.Type != wire.TypeTermMenuResult || frame.Decode(&result) != nil {
+				continue
+			}
+			if result.RequestID == id {
+				reason = result.Reason
+			}
+			if result.RequestID == id+"-end" {
+				return reason, sent()
+			}
+		}
+	}
+	denied := func() int {
+		return len(a.audit.Query(AuditQuery{MachineID: "m-q", Kind: AuditSessionPrompt, Result: "denied"}))
+	}
+	expect := func(name string, conn *websocket.Conn, menuID string, index int, reason string) {
+		t.Helper()
+		before, frames := denied(), 0
+		if reason == "" {
+			frames = 1
+		}
+		got, n := click(conn, menuID, index)
+		if got != reason || n != frames || denied()-before != 1-frames {
+			t.Fatalf("%s: reason %q frames %d audit %d, want %q %d", name, got, n, denied()-before, reason, frames)
+		}
+	}
+	// agentAnswer 走智能体的 MCP 工具入口。
+	agentAnswer := func(menuID string, index int) (string, int) {
+		t.Helper()
+		_, _, err := a.executeSessionControl(context.Background(), "userA", sessiontools.Menu, sessionToolArgs{SessionID: "s-q", MenuID: menuID, OptionIndex: &index})
+		if err != nil {
+			return err.Error(), sent()
+		}
+		return "", sent()
+	}
+	const hookID = wire.ConvPermissionMenuPrefix + "0123456789abcdef0123456789abcdef"
+	convID := "" // 帧里带的对话卡编号（电脑端算好的，对服务端是不透明的串）
+	show := func(menuID, risk string, ownerOnly bool, labels ...string) {
+		t.Helper()
+		menu := wire.TermMenu{SessionID: "s-q", MenuID: menuID, ConvMenuID: convID, Options: []wire.TermMenuOption{}}
+		for i, label := range labels {
+			menu.Options = append(menu.Options, wire.TermMenuOption{Index: i, Label: label, Widens: label == "Yes, and don’t ask again"})
+		}
+		if risk != "" {
+			deny := 1
+			menu.Approval = &wire.TermApproval{Risk: risk, OwnerOnly: ownerOnly, DenyIndex: &deny}
+		}
+		a.handleDaemonFrame("m-q", mustFrame(t, wire.TypeTermMenu, menu))
+	}
+	agentCheck := func(name, menuID string, index int, reason string) {
+		t.Helper()
+		frames := 0
+		if reason == "" {
+			frames = 1
+		}
+		before := denied()
+		if got, n := agentAnswer(menuID, index); got != reason || n != frames || reason != "" && denied()-before != 1 {
+			t.Fatalf("mcp %s: %q frames %d audit %d", name, got, n, denied()-before)
+		}
+	}
+	dc.menuApprovalCap = true
+
+	// 高风险：网页本人照常过；应用里的本人只能拒绝；其他人一律不行。
+	show(hookID, "high", true, "Yes", "No")
+	agentCheck("high", hookID, 0, "user_confirmation_required")
+	expect("web approves high", web, hookID, 0, "")
+	expect("phone denies high", phone, hookID, 1, "")
+	expect("phone approves high", phone, hookID, 0, "confirm_required")
+	expect("old phone approves high", oldPhone, hookID, 0, "execution_denied")
+	expect("read-only phone denies", readonly, hookID, 1, "user_confirmation_required")
+	expect("agent connection", agent, hookID, 0, "user_confirmation_required")
+	if s, _ := a.sessions.Get("s-q"); !a.sessionToolViewOf(s, a.sessionPendingIndexFor("userA")).Waiting.Menu.OwnerOnly {
+		t.Fatal("agent does not see ownerOnly")
+	}
+
+	// 收起但普通：智能体不能答，应用里的本人能同意。
+	show(hookID, "normal", true, "Yes", "No")
+	agentCheck("collapsed", hookID, 0, "user_confirmation_required")
+	expect("phone approves collapsed ordinary", phone, hookID, 0, "")
+
+	// 完整的普通框：智能体可点只同意这一次的项，扩大权限的不行。
+	show("m-normal", "normal", false, "Yes", "Yes, and don’t ask again", "No")
+	agentCheck("normal", "m-normal", 0, "")
+	agentCheck("widens", "m-normal", 1, "user_confirmation_required")
+	expect("phone widens", phone, "m-normal", 1, "")
+
+	// 普通终端菜单的编号会重复：没列出的项没有逐笔确认这条路。
+	expect("phone unlisted on terminal menu", phone, "m-normal", 7, "user_confirmation_required")
+
+	// 拒绝不看风险：普通框、没有可点项也能拒绝；一次选几项不算拒绝。
+	const emptyID = wire.ConvPermissionMenuPrefix + "1123456789abcdef0123456789abcdef"
+	show(emptyID, "normal", false)
+	expect("phone denies ordinary box without options", phone, emptyID, 1, "")
+	expect("phone approves box without options", phone, emptyID, 0, "confirm_required")
+	if reason, frames := click(phone, emptyID, 1, 0); reason != "confirm_required" || frames != 0 {
+		t.Fatalf("picks are not a denial: %q %d", reason, frames)
+	}
+
+	// 编号对不上就不是同一框。没有帧：
+	a.handleDaemonFrame("m-q", mustFrame(t, wire.TypeTermMenu, wire.TermMenu{SessionID: "s-q"}))
+	expect("no frame: phone on hook card", phone, hookID, 1, "confirm_required")
+	expect("no frame: agent connection", agent, hookID, 1, "user_confirmation_required")
+	expect("no frame: phone on terminal menu", phone, "m-normal", 0, "user_confirmation_required")
+	expect("no frame: web", web, hookID, 0, "")
+	// 刚换框：点的还是旧编号，新框的项与拒绝都不借给它。
+	show(emptyID, "normal", false, "Yes", "No")
+	expect("swapped: phone denies old card", phone, hookID, 1, "confirm_required")
+	expect("swapped: agent on old card", agent, hookID, 0, "user_confirmation_required")
+	// 对话卡认帧里带的卡编号。
+	convID = "conv:3:9f2a"
+	show("m-normal", "normal", false, "Yes", "No")
+	expect("conv card: agent", agent, "conv:3:9f2a", 0, "")
+	expect("conv card: phone approves", phone, "conv:3:9f2a", 0, "")
+	expect("conv card: phone denies", phone, "conv:3:9f2a", 1, "")
+	expect("another card: agent", agent, "conv:3:77c1", 0, "user_confirmation_required")
+	expect("another card: phone", phone, "conv:3:77c1", 1, "user_confirmation_required")
+	expect("unrecognized conv card", agent, "conv:3:manual", 0, "user_confirmation_required")
+	expect("unrecognized conv card: phone", phone, "conv:3:manual", 0, "user_confirmation_required")
+	convID = "conv:4:5b0d"
+	show("m-normal", "high", true, "Yes", "No")
+	expect("high conv card: phone approves", phone, "conv:4:5b0d", 0, "user_confirmation_required")
+	expect("high conv card: phone denies", phone, "conv:4:5b0d", 1, "")
+	convID = ""
+	show("m-normal", "normal", false, "Yes", "No")
+	expect("frame without card id: phone", phone, "conv:4:5b0d", 0, "user_confirmation_required")
+
+	// 普通提问菜单照旧。
+	show("m-ask", "", false, "Red", "Blue")
+	agentCheck("plain question", "m-ask", 0, "")
+
+	// 旧电脑不打标记：两、三、四项的命令确认都不给智能体；网页与应用里的本人不变。
+	dc.menuApprovalCap = false
+	for _, labels := range [][]string{
+		{"Yes", "No"},
+		{"Yes", "Yes, allow reading from tmp/ from this project", "No"},
+		{"Yes", "Yes, and don’t ask again for: env", "Yes, and switch to auto mode", "No"},
+	} {
+		show("m-old", "", false, labels...)
+		agentCheck("old computer", "m-old", 0, "user_confirmation_required")
+		expect("old computer agent connection", agent, "m-old", 0, "user_confirmation_required")
+		expect("old computer web", web, "m-old", 0, "")
+		expect("old computer phone", phone, "m-old", 0, "")
+	}
+	show("m-old", "", false, "Yes", "No")
+	expect("old computer conv card: phone approves", phone, "conv:3:9f2a", 0, "")
+	expect("old computer conv card: phone denies", phone, "conv:3:9f2a", 1, "")
+	expect("old computer conv card: agent", agent, "conv:3:9f2a", 0, "user_confirmation_required")
+	expect("old computer unrecognized card: phone", phone, "conv:3:manual", 0, "user_confirmation_required")
+	expect("old computer, stale id: agent", agent, "m-gone", 0, "user_confirmation_required")
+	expect("old computer, stale id: phone", phone, hookID, 0, "confirm_required")
+	show("m-ask", "", false, "Red", "Blue")
+	agentCheck("plain question on old computer", "m-ask", 0, "")
 }
 
 // Codex 异步提问的转消息正文与原生面板作答同形（单行、带 questionItemId）。

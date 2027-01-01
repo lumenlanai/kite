@@ -518,9 +518,13 @@ type ConvItem struct {
 	ActionID           string             `json:"actionId,omitempty"`
 	Prompt             string             `json:"prompt,omitempty"`
 	Detail             string             `json:"detail,omitempty"` // 命令原文等，单独一块等宽代码显示
-	Options            []ConvOption       `json:"options,omitempty"`
-	MenuID             string             `json:"menuId,omitempty"`
-	Multi              bool               `json:"multi,omitempty"` // waiting：可多选，提交时带 picks（要勾上的选项编号）
+	// 审批卡：风险（ApprovalRisk*）、终端里那段警示原文（引用显示，≤300 字）、终端倒计时到点自动拒绝的时刻。
+	Risk       string       `json:"risk,omitempty"`
+	RiskNote   string       `json:"riskNote,omitempty"`
+	AutoDenyAt int64        `json:"autoDenyAt,omitempty"`
+	Options    []ConvOption `json:"options,omitempty"`
+	MenuID     string       `json:"menuId,omitempty"`
+	Multi      bool         `json:"multi,omitempty"` // waiting：可多选，提交时带 picks（要勾上的选项编号）
 	// WaitQueued：waiting 的非阻塞提问卡。不占输入框，不让会话进入「等你」状态，跨轮保留。
 	// 与 Queued（user 消息忙时排队）无关，不复用。
 	WaitQueued bool   `json:"waitQueued,omitempty"`

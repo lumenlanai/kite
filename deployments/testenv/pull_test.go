@@ -441,6 +441,157 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		}
 	})
 
+	t.Run("download timeout scales and never hard-caps large packages at 180 seconds", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		f.invoke(t, "kite-testenv-pull", nil)
+		events := string(readFixture(t, f.root+"/events"))
+		var manifestArgs, assetArgs string
+		for _, line := range strings.Split(events, "\n") {
+			if !strings.HasPrefix(line, "curl-args ") || !strings.Contains(line, "/releases/download/") {
+				continue
+			}
+			switch {
+			case strings.Contains(line, "/"+serverArchive):
+				assetArgs = line
+			case strings.Contains(line, "/manifest.json"):
+				manifestArgs = line
+			}
+		}
+		if assetArgs == "" || manifestArgs == "" {
+			t.Fatalf("release downloads were not invoked: %s", events)
+		}
+		for label, args := range map[string]string{"asset": assetArgs, "manifest": manifestArgs} {
+			for _, want := range []string{"--speed-time 60", "--speed-limit 10240"} {
+				if !strings.Contains(args, want) {
+					t.Errorf("%s download missing %q: %s", label, want, args)
+				}
+			}
+		}
+		if !strings.Contains(assetArgs, "--max-time 1462") {
+			t.Errorf("large package timeout = %s, want --max-time 1462", assetArgs)
+		}
+		if !strings.Contains(manifestArgs, "--max-time 600") {
+			t.Errorf("manifest timeout = %s, want --max-time 600", manifestArgs)
+		}
+		if strings.Contains(assetArgs, "--max-time 180") {
+			t.Errorf("large package still uses the old 180s cap: %s", assetArgs)
+		}
+	})
+
+	t.Run("same version heals addon permissions and restarts only when changed", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeJSON(t, f.upstream+"/latest", apiRelease(oldVersion, false, false, false))
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("healthy addon permissions triggered a restart: %s", events)
+		}
+		if err := filepath.WalkDir(addons, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, 0700)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		events := string(readFixture(t, f.root+"/events"))
+		if !strings.Contains(events, "systemctl restart kite-relay.service") {
+			t.Fatalf("healed addon permissions did not restart relay: %s", events)
+		}
+		for _, path := range []string{addons, addons + "/preload", addons + "/preload/demo.zip"} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := os.FileMode(0o044)
+			if info.IsDir() {
+				want = 0o055
+			}
+			if mode := info.Mode().Perm(); mode&want != want {
+				t.Errorf("%s mode = %o, want a+rX mask %o", path, mode, want)
+			}
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("healed addon permissions restarted relay again: %s", events)
+		}
+	})
+
+	t.Run("a failed addon restart is retried from the pending marker", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeJSON(t, f.upstream+"/latest", apiRelease(oldVersion, false, false, false))
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		if err := filepath.WalkDir(addons, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, 0700)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", []string{"TEST_FAULT=restartonce"})
+		marker := f.data + "/state/addons-restart-pending"
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("pending marker was not kept after a failed restart: %v", err)
+		}
+		if events := string(readFixture(t, f.root+"/events")); !strings.Contains(events, "systemctl restart kite-relay.service") {
+			t.Fatalf("first restart was not attempted: %s", events)
+		}
+		if info, err := os.Stat(addons); err != nil || info.Mode().Perm()&0o055 != 0o055 {
+			t.Fatalf("permissions were not healed: %v %v", info, err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); !strings.Contains(events, "systemctl restart kite-relay.service") {
+			t.Fatalf("the pending restart was not retried: %s", events)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("pending marker remained after a successful restart: %v", err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("a third pull restarted relay without a pending marker: %s", events)
+		}
+	})
+
+	t.Run("first install waits for health after an addon permission restart", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.data+"/state/first-install", []byte(oldVersion+"\n"), 0600)
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		if err := filepath.WalkDir(addons, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, 0700)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", []string{
+			"KITE_TESTENV_HEALTH_SECONDS=5", "KITE_TESTENV_POLL_SECONDS=1", "TEST_HEALTH_FAILS=2",
+		})
+		receipt := f.latest(t)
+		if receipt["result"] != "installed" || receipt["tag"] != oldVersion {
+			t.Fatalf("receipt=%v events=%s", receipt, string(readFixture(t, f.root+"/events")))
+		}
+		if _, err := os.Stat(f.data + "/state/addons-restart-pending"); !os.IsNotExist(err) {
+			t.Fatalf("pending marker remained: %v", err)
+		}
+		if fails := string(readFixture(t, f.root+"/health-fails")); fails != "2" {
+			t.Fatalf("health probes failed %s times, want 2", fails)
+		}
+	})
+
 	// A candidate environment has no login and no timer: one pull must end in a public answer.
 	for _, test := range []struct{ name, config, result, reason, fault string }{
 		{"candidate installed", candidate, "installed", "none", ""},
@@ -727,18 +878,20 @@ esac
 
 const curlFixture = `#!/usr/bin/env bash
 set -euo pipefail
+original="$*"
 output=/dev/stdout headers= write= endpoint=
 while (($#)); do
     case "$1" in
         -o) output=$2; shift 2 ;;
         -D) headers=$2; shift 2 ;;
         -w) write=$2; shift 2 ;;
-        -H|--proto|--proto-redir|--max-time|--max-filesize|--resolve|--noproxy) shift 2 ;;
+        -H|--proto|--proto-redir|--max-time|--max-filesize|--speed-time|--speed-limit|--resolve|--noproxy) shift 2 ;;
         http*) endpoint=$1; shift ;;
         *) shift ;;
     esac
 done
 printf 'curl %s\n' "$endpoint" >> "$TEST_ROOT/events"
+printf 'curl-args %s\n' "$original" >> "$TEST_ROOT/events"
 base="$TEST_ROOT/github"
 case "$endpoint" in
     */releases/latest) cat "$base/latest" > "$output" ;;
@@ -750,6 +903,14 @@ case "$endpoint" in
     *'releases?per_page=30') cat "$base/list" > "$output" ;;
     */releases/download/*) cat "$base/${endpoint#*/download/}" > "$output" ;;
     */readyz)
+        if [[ -n "${TEST_HEALTH_FAILS:-}" && -f "$TEST_ROOT/restarted" ]]; then
+            fails=0
+            [[ ! -f "$TEST_ROOT/health-fails" ]] || fails=$(<"$TEST_ROOT/health-fails")
+            if (( fails < TEST_HEALTH_FAILS )); then
+                printf '%s' $((fails + 1)) > "$TEST_ROOT/health-fails"
+                exit 22
+            fi
+        fi
         if [[ "${TEST_FAULT:-}" == health && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
         if [[ "${TEST_BAD_VERSION:-}" == "$(cat "$TEST_ROOT/version")" ]]; then exit 22; fi
         if [[ "${TEST_FAULT:-}" == restarthealth && -f "$TEST_ROOT/restarted" && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
@@ -775,6 +936,10 @@ case "$1" in
     stop) [[ "${TEST_FAULT:-}" != stop ]] ;;
     show) echo 42 ;;
     start|restart)
+        if [[ "$1" == restart && "${TEST_FAULT:-}" == restartonce && ! -f "$TEST_ROOT/restart-failed" ]]; then
+            touch "$TEST_ROOT/restart-failed"
+            exit 1
+        fi
         current="$TEST_ROOT/opt/kite/current"
         readlink -f "$current/kite-relay" | xargs -r -I{} ln -sfn "{}" "$TEST_ROOT/proc/42/exe"
         version=$(<"$current/VERSION")

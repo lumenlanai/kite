@@ -953,6 +953,7 @@
   "review.debug_tunnel_request.3": "The wait selector must be valid UTF-8 and at most 200 bytes.",
   "review.debug_tunnel_request.4": "The wait selector must not contain control characters.",
   "review.shots_invalid": "Invalid screenshot options. Choose mobile or desktop and provide a valid CSS wait selector.",
+  "tool.answer_menu.owner_only": "A menu with ownerOnly=true (a high-risk, unrecognized or partly hidden command confirmation) can only be answered by the user; options marked widens (such as not asking again) are also the user's to choose. Answering them returns user_confirmation_required: ask the user, and do not answer by sending keys instead.",
   "tool.answer_menu.reject_reason": " To explain a denied permission request to a member, send a separate queued message.",
   "dispatch_policy.key_reason": "When machines[].missing contains key, the reason is in keyReason.",
   "journey.outbox_open_failed": "diagnostics queue could not be opened",

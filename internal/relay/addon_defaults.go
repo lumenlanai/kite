@@ -42,13 +42,14 @@ func (a *App) recordAddonDefaultHandled(ctx context.Context, actor, name, versio
 }
 
 // addonDefaultRelease picks the newest non-revoked built-in release for a
-// default app. A failed revocation lookup skips the app.
+// default app that this core can install. A failed revocation lookup skips the
+// app, and so does a directory with only newer-core releases.
 func (a *App) addonDefaultRelease(ctx context.Context, index *addon.Index, name string) (addon.Release, bool) {
 	if index == nil {
 		return addon.Release{}, false
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
-	release, found := latestAddonRelease(index, name, builtinPluginSource, revoked)
+	release, found, _ := a.latestAddonReleaseForCore(index, name, builtinPluginSource, revoked)
 	if *failed || !found {
 		return addon.Release{}, false
 	}
@@ -156,13 +157,25 @@ func (a *App) startAddonDefaults(ctx context.Context, actor string) {
 	if len(defaults) == 0 {
 		return
 	}
-	index, _ := a.addonDirectoryNow()
-	if index == nil {
+	pending := make([]string, 0, len(defaults))
+	for _, name := range defaults {
+		handled, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, addonDefaultKey(name)))
+		if err != nil || handled {
+			continue
+		}
+		pending = append(pending, name)
+	}
+	if len(pending) == 0 {
 		return
 	}
+	index, _ := a.addonDirectoryNow()
 	wanted := false
-	for _, name := range defaults {
+	for _, name := range pending {
 		if _, found := a.addonDefaultRelease(ctx, index, name); found {
+			wanted = true
+			break
+		}
+		if _, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
 			wanted = true
 			break
 		}
@@ -186,18 +199,10 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 		return
 	}
 	index, _ := a.addonDirectoryNow()
-	if index == nil {
-		return
-	}
+	installed := false
 	for _, name := range a.defaultAddonNames() {
-		release, found := a.addonDefaultRelease(ctx, index, name)
-		if !found {
-			continue
-		}
-		input := addonInstallInput{Name: name, Version: release.Version, Scope: "user", ScopeID: actor,
-			IdempotencyKey: addonDefaultKey(name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
-		found, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, input.IdempotencyKey))
-		if err != nil || found {
+		handled, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, addonDefaultKey(name)))
+		if err != nil || handled {
 			continue
 		}
 		existing, err := a.addonInstallNamed(ctx, "user", actor, name)
@@ -210,16 +215,42 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
+		release, found := a.addonDefaultRelease(ctx, index, name)
+		if !found {
+			continue
+		}
+		input := addonInstallInput{Name: name, Version: release.Version, Scope: "user", ScopeID: actor,
+			IdempotencyKey: addonDefaultKey(name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
 		candidate, err := a.resolveAddonCandidate(ctx, input)
 		if err != nil || candidate.Release.Source != string(builtinPluginSource) || !slices.Contains(addonRunOptions(candidate), "remote") {
 			continue
 		}
 		input.Version = candidate.Manifest.Version
 		input.PreviewHash = candidate.preview(input).PreviewHash
-		if _, err := a.installAddon(ctx, mcpCaller{member: actor, via: "internal"}, input); err != nil {
+		if result, err := a.installAddon(ctx, mcpCaller{member: actor, via: "internal"}, input); err != nil {
 			a.log.Debug("unable to install a default plugin", zap.String("plugin", name), zap.Error(err))
+		} else if result.Status == "installed" {
+			installed = true
 		}
 	}
+	if installed {
+		a.broadcastAppsChanged(actor)
+	}
+}
+
+// broadcastAppsChanged tells actor's online web connections that the installed
+// app list changed, so every open tab refreshes its top bar.
+func (a *App) broadcastAppsChanged(actor string) {
+	if a == nil || a.hub == nil || actor == "" {
+		return
+	}
+	frame, err := wire.NewFrame(wire.TypeAppsChanged, struct{}{})
+	if err != nil {
+		return
+	}
+	a.hub.BroadcastFilteredConn(frame, func(c *wsConn) bool {
+		return c.userWeb && c.actor == actor
+	})
 }
 
 // latestAddonRelease picks the newest release of a plugin that revoked does not
@@ -239,4 +270,38 @@ func latestAddonRelease(index *addon.Index, name string, source wire.PluginSourc
 		latest = release
 	}
 	return latest, latest.Version != ""
+}
+
+// latestAddonReleaseForCore picks the newest non-revoked release of a plugin
+// that this core can install. When none is installable but the directory still
+// has non-revoked releases of the name, it returns the newest one and its
+// MinCore so callers can say which core is needed.
+func (a *App) latestAddonReleaseForCore(index *addon.Index, name string, source wire.PluginSource, revoked func(name, version string) bool) (addon.Release, bool, string) {
+	var latest, usable addon.Release
+	for _, release := range index.Plugins {
+		if release.Name != name || source != "" && release.Source != string(source) {
+			continue
+		}
+		newerLatest := latest.Version == "" || newerAddonVersion(release.Version, latest.Version)
+		newerUsable := usable.Version == "" || newerAddonVersion(release.Version, usable.Version)
+		if !newerLatest && !newerUsable {
+			continue
+		}
+		if revoked(name, release.Version) {
+			continue
+		}
+		if newerLatest {
+			latest = release
+		}
+		if newerUsable && !a.addonNeedsNewerCore(release.MinCore) {
+			usable = release
+		}
+	}
+	if usable.Version != "" {
+		return usable, true, ""
+	}
+	if latest.Version != "" {
+		return latest, false, latest.MinCore
+	}
+	return addon.Release{}, false, ""
 }

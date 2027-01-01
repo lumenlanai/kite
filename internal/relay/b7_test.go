@@ -12,9 +12,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -544,6 +546,225 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		awaitAddonActive(t, app, installed.ID)
 		_, debugInstalled := b7Installed(app, "debug-pages")
 		mcpCheck.True(t, !debugInstalled, "a revoked release was installed automatically")
+	})
+
+	t.Run("core-compatible release is chosen for default and by-name installs", func(t *testing.T) {
+		product := buildVersion
+		t.Cleanup(func() { buildVersion = product })
+		buildVersion = "v0.56.0"
+		publish := func(t *testing.T, app *App, version, minCore string) {
+			t.Helper()
+			serveSignedAddonFixture(t, app, "builtin", version, `,"description":{"en":"Builtin","zh":"内置"}`, addonFixtureOptions{
+				name: "action-insights", prefix: "actioninsights", protocol: "1.6",
+				servers: "{}", tools: "{}", minCore: minCore,
+			})
+		}
+		setCore := func(app *App) {
+			app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+				return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+			}
+		}
+		t.Run("default install", func(t *testing.T) {
+			app, _, _ := setupMCP(t)
+			setCore(app)
+			publish(t, app, "1.1.1", "0.56.0")
+			publish(t, app, "1.2.0", "0.57.0")
+			app.installAddonDefaults(t.Context(), "user-alice")
+			installed, ok := b7Installed(app, "action-insights")
+			mcpCheck.True(t, ok)
+			mcpCheck.Equal(t, "1.1.1", installed.Version)
+			awaitAddonActive(t, app, installed.ID)
+		})
+		t.Run("by-name install and explicit version", func(t *testing.T) {
+			app, _, _ := setupMCP(t)
+			setCore(app)
+			publish(t, app, "1.1.1", "0.56.0")
+			publish(t, app, "1.2.0", "0.57.0")
+			_, err := app.resolveAddonCandidate(t.Context(), addonInstallInput{Name: "action-insights", Version: "1.2.0"})
+			var problem addonProblem
+			mcpCheck.True(t, errors.As(err, &problem), "%v", err)
+			mcpCheck.Equal(t, "plugin_protocol_unsupported", problem.Code)
+			mcpCheck.Equal(t, "0.57.0", problem.NeedCore)
+			result, err := installByName(t, app, "action-insights", "by-name-compatible")
+			mcpCheck.NoError(t, err)
+			if result.Plugin == nil {
+				t.Fatal("by-name install returned no plugin")
+			}
+			mcpCheck.Equal(t, "1.1.1", result.Plugin.Version)
+			awaitAddonActive(t, app, result.Plugin.InstallID)
+		})
+		t.Run("higher-core-only directory is skipped quietly", func(t *testing.T) {
+			app, router, _ := setupMCP(t)
+			setCore(app)
+			publish(t, app, "1.2.0", "0.57.0")
+			var mu sync.Mutex
+			requests := 0
+			served := app.addons.download
+			app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				requests++
+				mu.Unlock()
+				return served.Transport.RoundTrip(req)
+			})}
+			requestsOf := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return requests
+			}
+			for range 3 {
+				app.installAddonDefaults(t.Context(), "user-alice")
+			}
+			_, installed := b7Installed(app, "action-insights")
+			mcpCheck.False(t, installed)
+			_, err := installByName(t, app, "action-insights", "only-newer-core")
+			var problem addonProblem
+			mcpCheck.True(t, errors.As(err, &problem), "%v", err)
+			mcpCheck.Equal(t, "plugin_protocol_unsupported", problem.Code)
+			mcpCheck.Equal(t, "0.57.0", problem.NeedCore)
+			web := relaytestHTTP(router, "alice")
+			for range 3 {
+				listed := web.Request(http.MethodGet, "/v1/plugins?kind=app", nil)
+				mcpCheck.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+				catalog := web.Request(http.MethodGet, "/v1/plugins/catalog", nil)
+				mcpCheck.Equal(t, http.StatusOK, catalog.Code, catalog.Body.String())
+				var page wire.PluginCatalogPage
+				mcpCheck.NoError(t, json.Unmarshal(catalog.Body.Bytes(), &page))
+				mcpCheck.Len(t, page.Items, 0)
+			}
+			mcpCheck.Equal(t, 0, requestsOf(), "default installs and list pulls requested the directory again")
+		})
+	})
+
+	t.Run("default install broadcasts apps.changed only when it installs", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+		page := dialAppEventWS(t, server, "alice")
+		waitAppEventWS(t, app, "user-alice", false)
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0", `,"description":{"en":"Builtin","zh":"内置"}`,
+			b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights"))
+		app.installAddonDefaults(t.Context(), "user-alice")
+		installed, ok := b7Installed(app, "action-insights")
+		mcpCheck.True(t, ok)
+		awaitAddonActive(t, app, installed.ID)
+		frame := page.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeAppsChanged }, 5*time.Second)
+		var payload map[string]any
+		mcpCheck.NoError(t, frame.Decode(&payload))
+		mcpCheck.Len(t, payload, 0)
+		app.installAddonDefaults(t.Context(), "user-alice")
+		time.Sleep(150 * time.Millisecond)
+		page.mu.Lock()
+		for _, seen := range page.frames {
+			if seen.Type == wire.TypeAppsChanged {
+				t.Fatal("repeated default install sent another apps.changed frame")
+			}
+		}
+		page.mu.Unlock()
+		_, err := app.setAddonState(t.Context(), "user-alice", installed.ID, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		page.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeAppsChanged }, 5*time.Second)
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", installed.ID, "web"))
+		page.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeAppsChanged }, 5*time.Second)
+	})
+
+	t.Run("a default app with a failing dependency does not broadcast apps.changed", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+		page := dialAppEventWS(t, server, "alice")
+		waitAppEventWS(t, app, "user-alice", false)
+		app.addonDefaults = []string{"loopapp"}
+		serveSignedAddonFixture(t, app, "builtin", "1.0.0",
+			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("ghost", "1.0.0", false)+`]`,
+			addonFixtureOptions{name: "loopapp", prefix: "loopapp", protocol: "1.3", zhName: "应用loopapp", servers: `{}`, tools: `{}`,
+				app:    `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[]}`,
+				views:  map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><html><body>loop</body></html>`)},
+				assets: map[string][]byte{"skills/loopapp/SKILL.md": []byte("# Loop")},
+			})
+		app.installAddonDefaults(t.Context(), "user-alice")
+		_, installed := b7Installed(app, "loopapp")
+		mcpCheck.False(t, installed)
+		time.Sleep(150 * time.Millisecond)
+		page.mu.Lock()
+		for _, frame := range page.frames {
+			if frame.Type == wire.TypeAppsChanged {
+				page.mu.Unlock()
+				t.Fatal("an incomplete default install sent apps.changed")
+			}
+		}
+		page.mu.Unlock()
+	})
+
+	t.Run("an installed default is recorded when only a newer-core release exists", func(t *testing.T) {
+		app, router, _ := setupMCP(t)
+		product := buildVersion
+		t.Cleanup(func() { buildVersion = product })
+		buildVersion = "v0.56.0"
+		app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+		}
+		fixture := b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights")
+		fixture.minCore = "0.56.0"
+		serveSignedAddonFixture(t, app, "builtin", "1.1.1", `,"description":{"en":"Builtin","zh":"内置"}`, fixture)
+		result, err := installByName(t, app, "action-insights", "manual-default")
+		mcpCheck.NoError(t, err)
+		if result.Plugin == nil {
+			t.Fatal("action-insights 1.1.1 was not installed")
+		}
+		id := result.Plugin.InstallID
+		awaitAddonActive(t, app, id)
+		_, err = app.addons.db.ExecContext(t.Context(), "DELETE FROM ops_calls WHERE service_id=? AND member=? AND tool=?",
+			addonServiceID("user-alice", addonDefaultKey("action-insights")), "user-alice", addonDefaultInstallOp)
+		mcpCheck.NoError(t, err)
+		newer := b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights")
+		newer.minCore = "0.57.0"
+		serveSignedAddonFixture(t, app, "builtin", "1.2.0", `,"description":{"en":"Builtin","zh":"内置"}`, newer)
+		app.addons.mu.Lock()
+		filtered := *app.addons.catalog.index
+		filtered.Plugins = slices.DeleteFunc(slices.Clone(filtered.Plugins), func(release addon.Release) bool {
+			return release.Name == "action-insights" && release.Version == "1.1.1"
+		})
+		app.addons.catalog.index = &filtered
+		app.addons.mu.Unlock()
+		var requestsMu sync.Mutex
+		requests := 0
+		served := app.addons.download.Transport
+		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			requestsMu.Lock()
+			requests++
+			requestsMu.Unlock()
+			return served.RoundTrip(req)
+		})}
+		requestsOf := func() int {
+			requestsMu.Lock()
+			defer requestsMu.Unlock()
+			return requests
+		}
+		web := relaytestHTTP(router, "alice")
+		listed := web.Request(http.MethodGet, "/v1/plugins?kind=app", nil)
+		mcpCheck.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			handled, err := app.opsCalls().addonDefaultInstalled(t.Context(), "user-alice",
+				addonServiceID("user-alice", addonDefaultKey("action-insights")))
+			mcpCheck.NoError(t, err)
+			if handled {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the installed default was not recorded")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		mcpCheck.Equal(t, 0, requestsOf(), "recording an installed default downloaded a package")
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
+		buildVersion = "v0.57.0"
+		listed = web.Request(http.MethodGet, "/v1/plugins?kind=app", nil)
+		mcpCheck.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+		app.installAddonDefaults(t.Context(), "user-alice")
+		_, reinstalled := b7Installed(app, "action-insights")
+		mcpCheck.False(t, reinstalled)
+		mcpCheck.Equal(t, 0, requestsOf())
 	})
 }
 

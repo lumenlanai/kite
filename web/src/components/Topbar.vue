@@ -27,6 +27,7 @@ import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { SURFACE, surfaceComponent, topbarEntryVisible } from '@lumenlanai/kite-web/surface'
 import { topNavHook, type TopNavItem } from '@lumenlanai/kite-web/hooks'
 import { useAppsStore } from '../stores/apps'
+import { onAppsChanged } from '../apps/flowRuns'
 import AppNavDialog from './AppNavDialog.vue'
 
 const fleet = useFleetStore()
@@ -201,9 +202,17 @@ function reconcileUnreadOnVisible() {
   void notify.refreshUnread()
   void actionAttention.refresh()
   void decisions.load()
+  void appsStore.load(true)
 }
 onMounted(() => document.addEventListener('visibilitychange', reconcileUnreadOnVisible))
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', reconcileUnreadOnVisible))
+
+// 应用装好或卸载后，顶栏当场跟上，不用刷新页面。
+let stopAppsChanged: (() => void) | undefined
+onMounted(() => {
+  stopAppsChanged = onAppsChanged(() => { if (user.value) void appsStore.load(true) })
+})
+onBeforeUnmount(() => stopAppsChanged?.())
 
 
 // 连接面指示（WS-F ①）：断连超阈 → 「连接已断 · 陈旧」；短暂抖动 → 「重连中」。

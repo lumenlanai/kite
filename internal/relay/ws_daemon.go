@@ -272,6 +272,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.termPasteCap = wire.HasCap(hello.Caps, wire.CapTermInputPasteV1)
 	conn.termInputReceiptCap = wire.HasCap(hello.Caps, wire.CapTermInputReceiptV1)
 	conn.termMenuResultCap = wire.HasCap(hello.Caps, wire.CapTermMenuResultV1)
+	conn.menuApprovalCap = wire.HasCap(hello.Caps, wire.CapMenuApprovalV1)
 	conn.convAnswerCap = wire.HasCap(hello.Caps, wire.CapConvAnswerV1)
 	conn.convAnswerForwardCap = wire.HasCap(hello.Caps, wire.CapConvAnswerForwardV1)
 	conn.convSubtaskCap = wire.HasCap(hello.Caps, wire.CapConvSubtaskV1)
@@ -472,7 +473,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if conn.restartReceiptsCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
-	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
+	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1, wire.CapMenuApprovalV1)
 	// relay 认规范键：对所有 daemon 都声明；daemon 见到才输出规范键，旧 daemon 照旧输出原生写法。
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapModelKeyV1)
 	if a.botsEnabled() {
