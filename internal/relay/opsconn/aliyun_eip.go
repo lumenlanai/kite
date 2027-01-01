@@ -202,10 +202,16 @@ func (a aliyun) previewStart(ctx context.Context, cred *OpsCredential, in aliArg
 		return nil, err
 	}
 	in.InstanceType, in.Image, in.Name, in.Zone = instance.InstanceType, instance.ImageID, instance.InstanceName, instance.ZoneID
+	// 卡上写的和确认后下发的用同一份实例编号，取云厂商返回的这一台。
+	in.InstanceID, in.status = instance.InstanceID, instance.Status
 	if instance.SpotStrategy == "" || instance.InstanceChargeType != "PostPaid" || instance.InternetMaxBandwidthOut == nil {
 		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
 	}
 	in.BandwidthMbps = *instance.InternetMaxBandwidthOut
+	// 公网带宽只按流量询价；按固定带宽计费的机器会被少报，不出卡。
+	if in.BandwidthMbps > 0 && instance.InternetChargeType != "PayByTraffic" {
+		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
+	}
 	if instance.SpotStrategy != "NoSpot" {
 		in.Spot = &ext.OpsSpotOptions{Strategy: instance.SpotStrategy, DurationHours: instance.SpotDuration,
 			Interruption: instance.SpotInterruptionBehavior}
@@ -226,6 +232,13 @@ func (a aliyun) previewStart(ctx context.Context, cred *OpsCredential, in aliArg
 			return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
 		}
 		in.DiskGiB, in.SystemDiskCategory = disk.Size, disk.Category
+		// ESSD 云盘的单价随性能等级走，读不到就不猜默认档。其它类别返回的等级不算数。
+		if disk.Category == "cloud_essd" {
+			if disk.PerformanceLevel == "" {
+				return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
+			}
+			in.diskLevel = disk.PerformanceLevel
+		}
 	}
 	if in.DiskGiB == 0 {
 		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}

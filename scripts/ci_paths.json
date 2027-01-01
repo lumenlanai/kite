@@ -154,6 +154,7 @@
       ],
       "paths": [
         "^wire/testdata/",
+        "^internal/relay/opscatalog/catalog\\.json$",
         "^internal/daemon/testdata/",
         "^kit/gitremote/testdata/",
         "^scripts/naming/",

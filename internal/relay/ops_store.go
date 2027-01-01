@@ -117,20 +117,26 @@ func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, err
 		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey))
 }
 
-func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
+// opsEquivalentCall 找应当认回的旧调用。同一幂等键总是认回原来那条；否则只认确认时限内同参数、
+// 还在等确认或正在执行的记录，免得出两张卡、发两次。成功后仍认回的只有重复执行会多建一份的例外。
+func opsEquivalentCall(ctx context.Context, tx *sql.Tx, catalogID string, call opsCall) (opsCall, error) {
+	keepSucceeded := catalogID == "aliyun" && call.Tool == "create_server" ||
+		catalogID == "cloudflare" && call.Tool == "issue_origin_certificate"
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
-		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown','rejected')
-			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
+		AND (idem_key=? OR (created_at_ms>=? AND (status IN ('awaiting_confirmation','confirmed','running')
+			OR ? AND status='succeeded')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey,
-		call.CreatedAt-opsApprovalTTL.Milliseconds(), call.IdemKey))
+		call.CreatedAt-opsApprovalTTL.Milliseconds(), keepSucceeded, call.IdemKey))
 }
 
+// priorUnknown 看同参数最近一次下发过的调用是不是结果未知；没下发过的记录不能盖掉它。
 func (s opsCallStore) priorUnknown(ctx context.Context, call opsCall) (bool, error) {
 	var found bool
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT status='unknown' FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=?
+		AND status NOT IN ('awaiting_confirmation','rejected','expired','stale','denied')
 		ORDER BY created_at_ms DESC, id DESC LIMIT 1), FALSE)`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA).Scan(&found)
 	return found, err

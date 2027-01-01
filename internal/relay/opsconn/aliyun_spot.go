@@ -28,6 +28,9 @@ type aliArgs struct {
 	EIPID       string   `json:"eipId"`
 	ReleaseEIP  *bool    `json:"releaseEip"`
 	RealIPCIDRs []string `json:"realIpCidrs"`
+	// status 是开机预览时读到的实例状态，只进预览哈希，不接受调用方传入。
+	status    string
+	diskLevel string // 开机预览读到的 ESSD 性能等级
 }
 
 const aliWebsite = "cloudflare-https"
@@ -248,9 +251,24 @@ type aliECSPrice struct {
 	DetailInfos struct {
 		DetailInfo []struct {
 			Resource   string
-			TradePrice json.Number
+			TradePrice json.RawMessage
 		}
 	}
+	marketImage json.RawMessage
+}
+
+// aliAmount 取询价里的金额原文：没给记空串；不是数字的原样带回，positivePrice 认不出。
+func aliAmount(raw json.RawMessage) json.Number {
+	if string(raw) == "null" {
+		return ""
+	}
+	return json.Number(strings.Trim(string(raw), `"`))
+}
+
+func aliNoCharge(raw json.RawMessage) bool {
+	amount := aliAmount(raw)
+	price := positivePrice(amount)
+	return amount == "" || price != nil && price.Sign() == 0
 }
 
 func (a aliyun) ecsPrice(ctx context.Context, cred *OpsCredential, spec ext.OpsServerSpec, spot bool) (aliECSPrice, error) {
@@ -260,12 +278,24 @@ func (a aliyun) ecsPrice(ctx context.Context, cred *OpsCredential, spec ext.OpsS
 	if spec.SystemDiskCategory != "" {
 		params.Set("SystemDisk.Category", spec.SystemDiskCategory)
 	}
+	if spec.SystemDiskPerformanceLevel != "" {
+		params.Set("SystemDisk.PerformanceLevel", spec.SystemDiskPerformanceLevel)
+	}
 	if spot {
 		setAliSpot(params, spec.Spot, false)
 	}
-	var quote struct{ PriceInfo struct{ Price aliECSPrice } }
+	var quote struct {
+		PriceInfo struct {
+			Price        aliECSPrice
+			RelatedPrice struct {
+				MarketplaceImagePrice struct{ TradePrice json.RawMessage }
+			}
+		}
+	}
 	err := a.rpc(ctx, cred, "ecs", spec.Region, "DescribePrice", params, &quote)
-	return quote.PriceInfo.Price, err
+	price := quote.PriceInfo.Price
+	price.marketImage = quote.PriceInfo.RelatedPrice.MarketplaceImagePrice.TradePrice
+	return price, err
 }
 
 func setAliSpot(params url.Values, spot *ext.OpsSpotOptions, create bool) {
@@ -322,13 +352,22 @@ func (a aliyun) detailedPrices(ctx context.Context, cred *OpsCredential, spec ex
 		return prices, "", err
 	}
 	prices.Currency, prices.OnDemandPerHour = actual.Currency, actual.TradePrice
+	extraCharge := !aliNoCharge(actual.marketImage)
 	for _, detail := range actual.DetailInfos.DetailInfo {
 		switch detail.Resource {
 		case "instanceType":
-			prices.ComputePerHour = detail.TradePrice
+			prices.ComputePerHour = aliAmount(detail.TradePrice)
 		case "systemDisk":
-			prices.DiskPerHour = detail.TradePrice
+			prices.DiskPerHour = aliAmount(detail.TradePrice)
+		case "bandwidth":
+			// 询价固定按流量，固定带宽的机器开机预览时已拒绝：这一项是流量单价，不是开机后每小时新增的费用。
+		default:
+			extraCharge = extraCharge || !aliNoCharge(detail.TradePrice)
 		}
+	}
+	// 开机卡的新增运行费只取实例规格价；镜像等另收费时会少报，不出卡。只有开机带实例编号。
+	if spec.InstanceID != "" && extraCharge {
+		return prices, "", &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
 	}
 	if prices.Currency == "" || positivePrice(actual.TradePrice) == nil ||
 		positivePrice(prices.DiskPerHour) == nil || positivePrice(prices.ComputePerHour) == nil {
@@ -399,6 +438,10 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	spec := in.spec()
 	if frozen != nil && !start {
 		spec = frozen.Spec
+	}
+	// 只有开机带实例编号和系统盘性能等级；新建请求的参数与报价里不出现它。
+	if start {
+		spec.InstanceID, spec.SystemDiskPerformanceLevel = in.InstanceID, in.diskLevel
 	}
 	if spec.InstanceType == "" || spec.DiskGiB <= 0 || !validRegion(spec.Region) {
 		return nil, ErrInput
@@ -492,6 +535,13 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	if unit == nil {
 		return nil, errBadReply
 	}
+	lines, hashFields := aliQuoteLines(quote, start), []any{spec, quote.PriceCeiling}
+	if start {
+		// 开机卡第一行写清是哪台机器；实例状态变了，旧卡按过期处理。
+		target := strings.Trim(spec.Name+" · "+spec.InstanceID+" · "+spec.Region, " ·")
+		lines = append([]wire.LocalText{{ZH: target, EN: target}}, lines...)
+		hashFields = append(hashFields, in.status)
+	}
 	view := struct {
 		wire.OpsPreview
 		HashFields  []any              `json:"hashFields"`
@@ -500,10 +550,10 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	}{
 		OpsPreview: wire.OpsPreview{
 			Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, label, nil), EN: agenttext.T(agenttext.EN, label, nil)},
-			Lines:   aliQuoteLines(quote, start),
+			Lines:   lines,
 			Quote:   &wire.OpsQuote{Unit: *unit, Per: "hour", MonthlyEstimate: estimate},
 		},
-		HashFields: []any{spec, quote.PriceCeiling}, Spec: spec, ServerQuote: quote,
+		HashFields: hashFields, Spec: spec, ServerQuote: quote,
 	}
 	return json.Marshal(view)
 }
