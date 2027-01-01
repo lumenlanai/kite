@@ -574,6 +574,10 @@ func (a *App) readCachedAddonArtifact(digest string) ([]byte, bool) {
 	return data, true
 }
 
+// errAddonPackageRead marks a package that could not be downloaded, for a
+// caller that has to tell it from a directory that cannot be read.
+var errAddonPackageRead = errors.New("plugin package download failed")
+
 func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([]byte, error) {
 	if !addonDigest(artifact.SHA256) {
 		return nil, addonProblem{Code: "plugin_package_mismatch"}
@@ -596,8 +600,14 @@ func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([
 		return nil
 	}
 	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit, "user")
-	if err != nil {
-		return nil, errMCPUpstreamDenied
+	switch {
+	case err == nil:
+	case errors.Is(ctx.Err(), context.Canceled):
+		return nil, ctx.Err()
+	case errors.Is(err, addonsig.ErrInvalid):
+		return nil, errors.Join(addonProblem{Code: "plugin_signature_invalid"}, errAddonPackageRead)
+	default:
+		return nil, errors.Join(addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}, errAddonPackageRead)
 	}
 	if !addonMatchesDigest(data, artifact.SHA256) {
 		return nil, addonProblem{Code: "plugin_package_mismatch"}

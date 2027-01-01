@@ -388,7 +388,8 @@ func (a *App) resolveNotifyBackfillCandidate(ctx context.Context, owner string, 
 	candidate, err = a.resolveAddonCandidate(ctx, input)
 	if err != nil {
 		var problem addonProblem
-		if errors.As(err, &problem) {
+		// A package that did not download skips this group only; the others go on.
+		if errors.As(err, &problem) && !errors.Is(err, errAddonPackageRead) {
 			switch problem.Code {
 			case "plugin_unavailable":
 				return addonCandidate{}, errNotifyBackfillDirectoryUnavailable

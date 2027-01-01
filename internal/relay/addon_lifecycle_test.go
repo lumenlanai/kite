@@ -766,6 +766,29 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 	publishLoopApp(t, app, "loopoldpin", "6.5.0", loopDependency("oldpin", "1.0.0", false), loopDependency("sparepin", "1.0.0", false))
 	_, stale, err = app.confirmationStale(t.Context(), "user-alice", addonInstallOp, old)
 	mcpCheck.True(t, err == nil && stale, err)
+
+	// A package that cannot be downloaded right now is worth trying again.
+	publishLoopPlugin(t, app, "netpin", "8.0.0", "")
+	publishLoopApp(t, app, "loopnet", "8.1.0", loopDependency("netpin", "1.0.0", false))
+	shown, err = app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopnet"})
+	mcpCheck.NoError(t, err)
+	input := addonInstallInput{InspectID: shown.InspectID, PreviewHash: shown.PreviewHash, PlanHash: shown.PlanHash,
+		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "net-web"}
+	published = app.addons.download.Transport
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, ".zip") {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		}
+		return published.RoundTrip(req)
+	})}
+	reply = web.Request(http.MethodPost, "/v1/plugins", input)
+	mcpCheck.True(t, strings.Contains(reply.Body.String(), "plugin_unavailable"), reply.Body.String())
+	absent("netpin", "loopnet")
+	app.addons.download = &http.Client{Transport: published}
+	reply = web.Request(http.MethodPost, "/v1/plugins", input)
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	awaitNamedAddon(t, app, "user-alice", "netpin")
+	awaitNamedAddon(t, app, "user-alice", "loopnet")
 }
 
 // testDependencyCorePicks: a dependency only reaches the version an app needs
