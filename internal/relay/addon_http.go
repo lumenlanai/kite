@@ -528,11 +528,14 @@ func (a *App) addonCatalogListing(ctx context.Context, index *addon.Index, name 
 		return listing, nil
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
-	release, found := latestAddonRelease(index, name, "", revoked)
+	release, found, needCore := a.latestAddonReleaseForCore(index, name, "", revoked)
 	if *failed {
 		return wire.PluginListing{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 	if !found {
+		if needCore != "" {
+			return wire.PluginListing{}, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
+		}
 		return wire.PluginListing{}, addonProblem{Code: "not_found"}
 	}
 	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name, Version: release.Version})
