@@ -35,8 +35,47 @@ func TestFailureReasonNamesClassWithoutErrorText(t *testing.T) {
 		}
 	}
 
-	// The log line also says what failed, without credentials, signed query
-	// strings, account fields or identifiers.
+	// The logged text keeps plain words and fixed-format codes. From the first
+	// word that could hold data on, nothing else gets through.
+	for _, c := range []struct{ text, want string }{
+		{"connection refused", "connection refused"},
+		{"read tcp: i/o timeout", "read tcp: i/o timeout"},
+		{"x509: certificate has expired or is not yet valid", "x509: certificate has expired or is not yet valid"},
+		{"unsupported kind: image", "unsupported kind: image"},
+		{"上传已过期，请重新开始。", "上传已过期，请重新开始。"},
+		{"webhook 返回 HTTP 502", "webhook 返回 HTTP 已省略 status=502"},
+		{`platform rejected: {"status":409,"error":{"code":"storage_revision_conflict","message":"张三"}}`, "platform rejected: 已省略 status=409 code=storage_revision_conflict"},
+		{"Error 1213 (40001): Deadlock found", "Error 已省略 Error 1213"},
+		// Database addresses without a scheme.
+		{"open mysql app:Abc!123#xyz@tcp(db.example.com:3306)/kite?charset=utf8mb4", "open mysql 已省略"},
+		{"app:MyPass!@tcp(db.example.com:3306)/kite", "已省略"},
+		{"dial failed: root:Abc!123@tcp(db.example:3306)/kite: timeout", "dial failed: 已省略"},
+		{"open root:S3cret@unix(/run/mysqld.sock)/kite", "open 已省略"},
+		{"root:S3cret@/kite", "已省略"},
+		// Quotes inside a URL, with more quoted or signed data after them.
+		{`{"url":"https://files.example.com/get?q='1'&Signature=abcSIG123","message":"账号 张三 未登记"}`, "已省略"},
+		{"GET https://files.example.com/get?a='1'&Signature=abcSIG123 failed", "GET 已省略"},
+		// Account fields and phone numbers in any grouping.
+		{"save failed displayName=张三", "save failed 已省略"},
+		{"notify phone=+86 138-1234-5678", "notify 已省略"},
+		{"notify 138-1234-5678 failed", "notify 已省略"},
+		{"notify +86 138 1234 5678", "notify 已省略"},
+		{"notify +1 415-555-0199", "notify 已省略"},
+		{"手机号：138-0013-8000", "已省略"},
+		{"status 138-1234-5678", "status 已省略"},
+	} {
+		if got := SafeDetail(errors.New(c.text)); got != c.want {
+			t.Errorf("SafeDetail(%q)=%q want %q", c.text, got, c.want)
+		}
+	}
+	long := errors.New("a" + strings.Repeat("汉", 120))
+	for name, got := range map[string]string{"Detail": Detail(long), "SafeDetail": SafeDetail(long)} {
+		if want := "a" + strings.Repeat("汉", 99); got != want {
+			t.Errorf("%s cut a character: %q", name, got)
+		}
+	}
+
+	// The scheduler logs that text, and one cut-off error does not hide the next.
 	logged := failureLog(t, errors.Join(
 		fmt.Errorf("storage event evt_9f3a71c204 delivery state=pending: retrying; status=503 error=<nil> response=%s",
 			`{"code":"storage_registry_missing","message":"账号 张三 u-123 未登记","email":"zhang@example.com"}`),
@@ -44,12 +83,12 @@ func TestFailureReasonNamesClassWithoutErrorText(t *testing.T) {
 		errors.New("read https://files.example.com/get?X-Amz-Signature=deadbeefcafe token=tok-secret-value-1 owner=lily: reset"),
 		&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'wang@example.com' for key"},
 	))
-	for _, kept := range []string{"task=test.failure", "outcome=failed", "status=503", "code=storage_registry_missing", "connection refused", "https://files.example.com/get", "Error 1062"} {
+	for _, kept := range []string{"task=test.failure", "outcome=failed", "status=503", "code=storage_registry_missing", "connection refused", "已省略", "Error 1062"} {
 		if !strings.Contains(logged, kept) {
 			t.Errorf("log lost %q: %s", kept, logged)
 		}
 	}
-	for _, leaked := range []string{"evt_9f3a71c204", "张三", "u-123", "example.com/put?", "Signature", "abcSIG123", "deadbeefcafe", "tok-secret-value-1", "lily", "zhang@", "wang@"} {
+	for _, leaked := range []string{"evt_9f3a71c204", "张三", "u-123", "example.com", "Signature", "abcSIG123", "deadbeefcafe", "tok-secret-value-1", "lily", "zhang@", "wang@"} {
 		if strings.Contains(logged, leaked) {
 			t.Errorf("log leaked %q: %s", leaked, logged)
 		}

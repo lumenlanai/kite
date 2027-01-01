@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -78,61 +81,90 @@ func Reason(err error) string {
 
 // Detail is the error text logged for jobs that opt into LogErrorDetail. It
 // shows the innermost error of each chain, because the outer layers only
-// carry the code that Reason already reports. The text is cut at 300 bytes.
+// carry the code that Reason already reports.
 func Detail(err error) string {
-	message := detail(err)
-	return message[:min(len(message), 300)]
+	return clipDetail(strings.Join(innermostTexts(err), "; "))
 }
 
-func detail(err error) string {
+func innermostTexts(err error) []string {
 	if err == nil {
-		return ""
+		return nil
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		var parts []string
+		var texts []string
 		for _, x := range joined.Unwrap() {
-			if x != nil {
-				parts = append(parts, detail(x))
-			}
+			texts = append(texts, innermostTexts(x)...)
 		}
-		return strings.Join(parts, "; ")
+		return texts
 	}
 	if inner := errors.Unwrap(err); inner != nil {
-		return detail(inner)
+		return innermostTexts(inner)
 	}
-	return err.Error()
+	return []string{err.Error()}
 }
 
+// clipDetail cuts the text at 300 bytes without splitting a character.
+func clipDetail(text string) string {
+	if len(text) <= 300 {
+		return text
+	}
+	end := 300
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
+}
+
+// Codes with a fixed format say what failed and never for whom.
 var (
-	detailURL    = regexp.MustCompile(`"?[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+"?`)
-	detailEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+`)
-	detailCode   = regexp.MustCompile(`"(code|error)"\s*:\s*"([a-z][a-z0-9_.]{2,63})"`)
-	detailQuoted = regexp.MustCompile("\"[^\"]*\"?|'[^']*'?|`[^`]*`?")
-	detailID     = regexp.MustCompile(`\b(?:[a-z]{1,8}-[A-Za-z0-9-]*\d[A-Za-z0-9-]*|[a-z]{1,8}_[A-Za-z0-9-]*\d[A-Za-z0-9_-]*|[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,}){0,4}|\d{6,})\b`)
-	detailOwner  = regexp.MustCompile(`(?i)\b(owner|user|account|actor|email|phone|name|title)(=|:\s*|\s+)[^\s;,]+`)
+	detailStatus = regexp.MustCompile(`(?i)\b(?:status(?: code)?|http)"?\s*[=: ]\s*([1-5]\d{2})(?:[^\w-]|$)`)
+	detailCode   = regexp.MustCompile(`"code"\s*:\s*"([a-z]+(?:_[a-z]+)+)"`)
+	detailMySQL  = regexp.MustCompile(`\bError (\d{4})(?: \([0-9A-Z]{5}\))?:`)
 )
 
-// SafeDetail is Detail for jobs whose errors may carry request or account data:
-// credentials, query strings, quoted values, account fields and identifiers are
-// removed, so the log says what failed without saying for whom.
+// SafeDetail is Detail for jobs whose errors may carry request or account data.
+// Each error keeps only its opening plain words: the first word that could hold
+// data ends it, and only fixed-format codes are picked from the rest. A name in
+// plain words with nothing around it to mark it as data is not recognized.
 func SafeDetail(err error) string {
-	if err == nil {
-		return ""
+	texts := innermostTexts(err)
+	for i, text := range texts {
+		texts[i] = safeText(redact.String(text))
 	}
-	message := redact.String(detail(err))
-	message = detailURL.ReplaceAllStringFunc(message, func(raw string) string {
-		raw, _, _ = strings.Cut(strings.Trim(raw, `"`), "?")
-		raw, _, _ = strings.Cut(raw, "#")
-		scheme, rest, _ := strings.Cut(raw, "://")
-		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
-			rest = rest[i+1:]
+	return clipDetail(strings.Join(texts, "; "))
+}
+
+func safeText(text string) string {
+	words := strings.Fields(text)
+	end := slices.IndexFunc(words, func(word string) bool { return !plainWord(word) })
+	if end < 0 {
+		return text
+	}
+	kept := append(words[:end:end], "已省略")
+	for _, code := range []struct {
+		label   string
+		pattern *regexp.Regexp
+	}{{"status=", detailStatus}, {"code=", detailCode}, {"Error ", detailMySQL}} {
+		for _, match := range code.pattern.FindAllStringSubmatch(text, -1) {
+			if found := code.label + match[1]; !slices.Contains(kept, found) {
+				kept = append(kept, found)
+			}
 		}
-		return scheme + "://" + rest
-	})
-	message = detailCode.ReplaceAllString(message, "$1=$2 ")
-	message = detailQuoted.ReplaceAllString(message, "[value]")
-	message = detailEmail.ReplaceAllString(message, "[email]")
-	message = detailOwner.ReplaceAllString(message, "$1$2[value]")
-	message = detailID.ReplaceAllString(message, "[id]")
-	return message[:min(len(message), 300)]
+	}
+	return strings.Join(kept, " ")
+}
+
+// plainWord accepts letters and hyphens with ordinary punctuation after them.
+// Digits, quotes, brackets, "=", "@", "/" and a colon inside a word do not pass.
+func plainWord(word string) bool {
+	switch word {
+	case "i/o", "x509:", "http2:": // openings of standard library errors
+		return true
+	}
+	for _, r := range strings.TrimRight(word, ":;,.!：；，。！") {
+		if !unicode.IsLetter(r) && !strings.ContainsRune("-，。；、", r) {
+			return false
+		}
+	}
+	return true
 }
