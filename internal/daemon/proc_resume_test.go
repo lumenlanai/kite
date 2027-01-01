@@ -588,6 +588,44 @@ func TestResumeResolvesPermissionLikeStart(t *testing.T) {
 		})
 	}
 
+	// 配置里是裸名：试过的档按 PATH 上实际那个程序记，程序换了要重试。
+	t.Run("bare_name_rechecks_a_replaced_program", func(t *testing.T) {
+		l := newResumeTestLink(t)
+		dir, probes := t.TempDir(), filepath.Join(t.TempDir(), "probes")
+		link := filepath.Join(dir, "claude")
+		install := func(version, help string) {
+			t.Helper()
+			target := filepath.Join(dir, "claude-"+version)
+			script := "#!/bin/sh\ncase \"$*\" in\n  --version) echo '" + version + " (Claude Code)';;\n  *--help*) echo " + version + " >>'" + probes + "'; " + help + ";;\nesac\n"
+			if err := os.WriteFile(target, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(link)
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		l.cfg.AgentBins["claude-code"] = AgentSpec{Bin: "claude"}
+		check := func() error {
+			return l.sup.preflightSwitchModes(t.Context(), wire.SessionKill{SessionID: resumeDaemonSID, PreflightMode: "auto"}, nil,
+				sessionMeta{vendor: "claude-code", workspace: l.cfg.Workspace, permissionMode: "default"})
+		}
+		install("9.9.9", "exit 0")
+		for range 2 {
+			if err := check(); err != nil {
+				t.Fatalf("可用的程序没过预检：%v", err)
+			}
+		}
+		install("9.9.10", "exit 2")
+		if check() == nil {
+			t.Fatal("程序换过后仍沿用旧的通过结果")
+		}
+		if got, err := os.ReadFile(probes); err != nil || string(got) != "9.9.9\n9.9.10\n" {
+			t.Fatalf("试过的程序 = %q %v，应是每个只试一次", got, err)
+		}
+	})
+
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
