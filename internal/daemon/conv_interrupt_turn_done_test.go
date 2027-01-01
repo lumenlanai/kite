@@ -292,6 +292,114 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			}
 		})
 	}
+	// The Stop hook can be read before the evidence that the same turn began. The completion has taken a
+	// generation but is still waiting out arbitration: late evidence must not open a second turn.
+	for _, fixture := range []struct {
+		name, donePrompt, startPrompt string
+		startAfterStopMs              int64
+		blocked, opensNext            bool
+	}{
+		// The same prompt is the same turn, whatever its clock says.
+		{name: "late_start_same_prompt", donePrompt: "p-done", startPrompt: "p-done", startAfterStopMs: 1},
+		// A Stop without a prompt identity is matched by time, the boundary included.
+		{name: "late_start_without_prompt", startPrompt: "p-done"},
+		{name: "next_prompt_in_window", donePrompt: "p-done", startPrompt: "p-next", startAfterStopMs: -1, opensNext: true},
+		{name: "later_start_without_prompt", startPrompt: "p-next", startAfterStopMs: 1, opensNext: true},
+		{name: "evidence_after_wait_wins", donePrompt: "p-done", startPrompt: "p-done", startAfterStopMs: 2, blocked: true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
+			const sid, run, vendor = "s-late-start", "run-late-start", "claude-code"
+			var mu sync.Mutex
+			var turns []string
+			sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+			link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 128)}
+			sup.SetTurnGenerationCapture(link.peekTUITurnGeneration)
+			sup.SetCriticalEmitter(func(f wire.Frame) bool {
+				var turn struct {
+					Generation string `json:"generation"`
+				}
+				if (f.Type == wire.TypeTurnStarted || f.Type == wire.TypeTurnDone) && f.Decode(&turn) == nil {
+					mu.Lock()
+					turns = append(turns, string(f.Type)+" "+turn.Generation)
+					mu.Unlock()
+				}
+				return link.emitCritical(f)
+			})
+			ps := &ptySession{sessionID: sid, sup: sup}
+			ps.configureConv(vendor)
+			sup.sessions[sid], sup.sessMeta[sid] = ps, sessionMeta{vendor: vendor}
+			if err := sup.bindArbiterRun(sid, vendor, run, ""); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(time.Second).UnixMilli()
+			stop := func(event, prompt string, observedAt int64) {
+				t.Helper()
+				record, ok := normalizeVendorOutcome(vendor, "completed",
+					[]byte(`{"hook_event_name":"Stop","session_id":"native-late-start","last_assistant_message":"ok"}`))
+				record.EventID, record.StableID, record.PromptID, record.ObservedAtMs = event, true, prompt, observedAt
+				if !ok || !sup.reportTUIOutcome(sid, vendor, record) {
+					t.Fatal("Stop rejected")
+				}
+			}
+			settle := func() {
+				t.Helper()
+				if !sup.awaitPendingTUIOutcomes(sid) {
+					t.Fatal("Stop arbitration did not settle")
+				}
+			}
+			stop("first", fixture.donePrompt, at)
+			// The generation is on disk once the completion has taken it.
+			reserved := filepath.Join(sup.deliveryDir(sid), "turn-generation.json")
+			for end := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+				if _, err := os.Stat(reserved); err == nil {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatal("completion took no generation")
+				}
+			}
+			if fixture.blocked {
+				sup.setTUIBlocked(sid, vendor, true, "Bash", "vendor-hook", "", at+1)
+				settle()
+			}
+			sup.openNativeTurn(sid, fixture.startPrompt, at+fixture.startAfterStopMs, "transcript")
+			settle()
+
+			gen := func(n uint64) string {
+				g, err := wire.DaemonGeneration(sid, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return g
+			}
+			started, done := string(wire.TypeTurnStarted)+" ", string(wire.TypeTurnDone)+" "
+			want := []string{started + gen(1), done + gen(1)}
+			switch {
+			case fixture.opensNext:
+				want = []string{started + gen(2), started + gen(1), done + gen(1), done + gen(2)}
+				stop("second", fixture.startPrompt, at+10)
+				settle()
+			case fixture.blocked:
+				want = []string{started + gen(2), done + gen(2)}
+				stop("second", fixture.startPrompt, at+10)
+				settle()
+			}
+			mu.Lock()
+			got := strings.Join(turns, "\n")
+			mu.Unlock()
+			if got != strings.Join(want, "\n") {
+				t.Fatalf("turn frames:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+			}
+			arb := sup.sessionTurnArbiter(sid, vendor)
+			arb.mu.Lock()
+			open := arb.openGen
+			arb.mu.Unlock()
+			if open != "" {
+				t.Fatalf("turn %s is still open", open)
+			}
+		})
+	}
 }
 
 // KD-1: a native Stop after a self-dismissed permission prompt closes the turn.
