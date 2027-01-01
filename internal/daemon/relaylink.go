@@ -331,6 +331,7 @@ type RelayLink struct {
 	// Relay-issued generations accompany PTY input. Enter may answer a menu or be empty,
 	// so capture the latest generation at the native completion signal, without a FIFO.
 	turnMu     sync.Mutex
+	keptTurn   map[string]string // guarded by turnMu; see turnLink
 	latestTurn map[string]string
 
 	// remote 关联跨机委派**发起方**的 reqID → 等待通道：RemoteExec/RemoteAgent 上行后据此
@@ -506,6 +507,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	l.installPhaseDrainer()
 	l.wireSessionSettled()
 	l.sup.SetTurnGenerationCapture(l.peekTUITurnGeneration)
+	l.sup.SetTurnLink(l)
 	// 真 TUI 官方 hook/notify 需要回调当前 daemon 的短命 tui-event 子命令。与 MCP 工具注入正交：
 	// MCPInject=0 也必须保留任务完成提醒；解析失败只降级提醒，不影响 daemon 主流程。
 	if exe, err := os.Executable(); err != nil {
@@ -2990,13 +2992,15 @@ func (l *RelayLink) noteTurnStarted(started wire.TurnStarted) {
 	if started.SessionID == "" || started.Generation == "" {
 		return
 	}
-	l.turnMu.Lock()
-	if l.latestTurn == nil {
-		l.latestTurn = make(map[string]string)
-	}
-	l.latestTurn[started.SessionID] = started.Generation
-	l.turnMu.Unlock()
-	l.acceptArbiterTurnStarted(started)
+	// The link only names a turn the arbiter accepted: both change in the arbiter's critical section.
+	l.acceptArbiterTurnStarted(started, func() {
+		l.turnMu.Lock()
+		defer l.turnMu.Unlock()
+		if l.latestTurn == nil {
+			l.latestTurn = make(map[string]string)
+		}
+		l.latestTurn[started.SessionID] = started.Generation
+	})
 }
 
 // peekTUITurnGeneration 在 vendor 原生完成信号出现的当下捕获代际。只 peek、不提前删除：若短
@@ -3049,6 +3053,9 @@ func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
 	case wire.TypeTurnStarted:
 		var started wire.TurnStarted
 		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
+			if kept := l.keptTurn[started.SessionID]; kept != "" && l.latestTurn[started.SessionID] == kept {
+				return
+			}
 			if l.latestTurn == nil {
 				l.latestTurn = make(map[string]string)
 			}

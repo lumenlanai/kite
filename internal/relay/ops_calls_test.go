@@ -875,7 +875,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	var denied atomic.Int32
 	denied.Store(1)
 	cloudflare := doer.Transport
-	doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+	doer.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Hostname(), ".aliyuncs.com") {
 			return cloudflare.RoundTrip(req)
 		}
@@ -924,7 +924,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	warnings := observed.FilterMessage("ops outbound request denied").All()
 	mcpCheck.True(t, len(warnings) > 0)
 	for _, warn := range warnings {
-		mcpCheck.Equal(t, map[string]any{"serviceId": aliConn.ServiceID, "catalog": "aliyun", "tool": "list_resources", "host": "ecs.cn-hangzhou.aliyuncs.com", "stage": "dial"}, warn.ContextMap())
+		mcpCheck.Equal(t, map[string]any{"serviceId": aliConn.ServiceID, "catalog": "aliyun", "tool": "list_resources", "host": "ecs-cn-hangzhou.aliyuncs.com", "stage": "dial"}, warn.ContextMap())
 	}
 	denied.Store(0)
 	resourcesPath := "/v1/ops/connections/" + aliConn.ServiceID + "/resources"

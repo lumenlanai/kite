@@ -1794,6 +1794,9 @@ func (p *ProcSupervisor) withTUIInputEpoch(sessionID string, expected termSessio
 	latch.generation = ""
 	had := p.dropTUIBlockedLocked(sessionID)
 	p.mu.Unlock()
+	if ps, ok := sess.(*ptySession); ok {
+		ps.wakeClaudeTranscript()
+	}
 	if !had {
 		return nil
 	}
@@ -2320,7 +2323,8 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			}
 
 			latch.claimLocked(token, tuiOutcomeCompleted)
-			if arbiter.observeOrCommitted(candidate, record.PromptID) {
+			result := arbiter.observeOrCommitted(candidate, record.PromptID)
+			if result == turnAccepted {
 				if sameEpoch {
 					latch.lastCompleted = record.EventID
 					latch.lastStopPrompt = ""
@@ -2354,6 +2358,10 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			// reclaim and retry if the phase is still active.
 			latch.releaseLocked(token, tuiOutcomeCompleted)
 			latch.mu.Unlock()
+			if result == turnRejected {
+				p.dropRejectedTUICompletion(sessionID, record, arbiter, candidate)
+				return
+			}
 			retry := time.NewTimer(200 * time.Millisecond)
 			select {
 			case <-p.ctx.Done():
@@ -2365,4 +2373,15 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 		}
 	}()
 	return true
+}
+
+// dropRejectedTUICompletion ends a completion the arbiter refused. Only a failed append can succeed
+// on a later attempt: a run or generation the arbiter no longer has does not come back.
+func (p *ProcSupervisor) dropRejectedTUICompletion(sessionID string, record tuiCompletionRecord, arbiter *turnArbiter, fact Fact) {
+	if p.log != nil {
+		p.log.Warn("turn completion rejected", zap.String("session", sessionID), zap.String("run", fact.RunID),
+			zap.String("generation", fact.Generation), zap.String("reason", arbiter.rejectionReason(fact)))
+	}
+	arbiter.abandonPendingCompletion(fact)
+	p.finishTUICompletion(sessionID, record, true)
 }

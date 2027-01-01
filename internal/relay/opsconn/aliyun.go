@@ -265,6 +265,15 @@ func (a aliyun) rpcRaw(ctx context.Context, cred *OpsCredential, product, region
 	default:
 		return nil, ErrUnknownTool
 	}
+	// cn-hangzhou 使用官方公网接入点，同地域默认域名可能解析到非公网地址。
+	if region == "cn-hangzhou" {
+		switch product {
+		case "ecs":
+			host = "ecs-cn-hangzhou.aliyuncs.com"
+		case "vpc":
+			host = "vpc.aliyuncs.com"
+		}
+	}
 	if parameters == nil {
 		parameters = make(url.Values)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -253,6 +254,151 @@ func TestQueuedSendWhileTurnRunning(t *testing.T) {
 			t.Fatalf("web not staged during native turn: %+v staged=%v err=%v", out, staged, err)
 		}
 	})
+	// 上一句确认送到后，排着的下一句马上发：全程只走 noteSessionDelivered，不跑扫描。
+	for _, vendor := range []string{"codex", "claude-code"} {
+		for _, tc := range []struct{ name, head, next string }{
+			{"delivered_after_written", "interject", "queue"}, // 网页排队：已写入时规则还不放行
+			{"delivered_only", "interject", "queue"},
+			{"written_releases_interject", "queue", "interject"},
+			{"turn_still_running", "queue", "interject"},
+			{"confirm_meets_creator_and_scan", "interject", "queue"},
+		} {
+			t.Run(tc.name+"/"+vendor, func(t *testing.T) {
+				ctx := context.Background()
+				app := newTestApp()
+				dc := seedOwnedMachine(app, "alice", "M1", "")
+				const sid = "s-next"
+				seedTUISession(t, app, "M1", sid, vendor)
+				seedTUISession(t, app, "M1", "s-host", vendor)
+				head, frames := sendAndReady(t, app, dc, sid, "head", tc.head)
+				if len(frames) != 1 || frames[0].Generation == "" {
+					t.Fatalf("上一句应开一轮：%+v", frames)
+				}
+				gen := frames[0].Generation
+				turnDone := func() {
+					t.Helper()
+					if err := app.phaseTurnDone(wire.TurnDone{SessionID: sid, Generation: gen, Code: "completed"}); err != nil {
+						t.Error(err)
+					}
+				}
+				receipt := func(outcome string) {
+					app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: sid, DeliveryID: daemonDeliveryID(head), Generation: gen, Outcome: outcome})
+				}
+				send := func() {
+					t.Helper()
+					if _, err := app.queueSessionDelivery(ctx, "alice", sid, "next", "下一句", "mcp", nil, deliveryOpts{WhenBusy: tc.next, Origin: &wire.DeliveryOrigin{Kind: wire.OriginSession, SessionID: "s-host"}}); err != nil {
+						t.Error(err)
+					}
+				}
+				row := func() sessionDelivery {
+					t.Helper()
+					d, err := app.deliveries.lookup(ctx, "alice", sid, "next")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return d
+				}
+				events := func() int {
+					t.Helper()
+					all, err := app.agentEvents.ListAgentEvents(ctx, "alice", 0, 200)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return len(all)
+				}
+				expect := func(step string, want int) []wire.TermDeliver {
+					t.Helper()
+					got := termDelivers(dc)
+					if len(got) != want {
+						t.Fatalf("%s：应下发 %d 帧，got %+v", step, want, got)
+					}
+					return got
+				}
+				switch tc.name {
+				case "turn_still_running":
+					send()
+					expect("上一句没写完", 0)
+					receipt(wire.DeliverWritten)
+					expect("轮次还在跑时已写入", 0)
+					return
+				case "confirm_meets_creator_and_scan":
+					// 时钟每读一次前进 11 秒，超过最长重发间隔：扫描看到下一句时总是到点了。
+					base, ticks := time.Now(), atomic.Int64{}
+					app.deliveries.now = func() time.Time { return base.Add(time.Duration(ticks.Add(1)) * 11 * time.Second) }
+					scan := func() { app.retrySessionDeliveryPage(ctx, "") }
+					var wg sync.WaitGroup
+					for _, f := range []func(){turnDone, send, func() { receipt(wire.DeliverDelivered) }, scan} {
+						wg.Add(1)
+						go func() { defer wg.Done(); f() }()
+					}
+					wg.Wait()
+					id := daemonDeliveryID(row())
+					// 只留下一句的握手帧；扫描抢在回执前重发上一句的帧不算。
+					handshakes := func() (out []wire.TermDeliver) {
+						t.Helper()
+						for _, f := range termDelivers(dc) {
+							if f.DeliveryID == daemonDeliveryID(head) {
+								continue
+							}
+							if f.DeliveryID != id || f.Generation != "" {
+								t.Fatalf("多发了别的消息：%+v", f)
+							}
+							out = append(out, f)
+						}
+						return out
+					}
+					sent := handshakes()
+					scan()
+					scanned := handshakes()
+					if len(scanned) != 1 {
+						t.Fatalf("扫描应发出下一句：%+v", scanned)
+					}
+					// 重复下发的帧同一个编号、只签发一个轮次标记，电脑端按编号只写一遍。
+					marks := map[string]bool{}
+					for range append(sent, scanned...) {
+						app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: sid, DeliveryID: id, Outcome: wire.DeliverReady})
+						for _, marked := range termDelivers(dc) {
+							if marked.DeliveryID != id || marked.Generation == "" {
+								t.Fatalf("带标记的帧应是下一句：%+v", marked)
+							}
+							marks[marked.Generation] = true
+						}
+					}
+					if len(marks) != 1 {
+						t.Fatalf("应只开一轮：%v", marks)
+					}
+					return
+				}
+				turnDone()
+				send()
+				expect("上一句还没结果", 0)
+				switch tc.name {
+				case "delivered_after_written":
+					before, seen := row(), events()
+					receipt(wire.DeliverWritten)
+					expect("已写入但规则还要等", 0)
+					if after := row(); after.State != before.State || after.Outcome != before.Outcome || after.Reason != before.Reason || after.Revision != before.Revision || events() != seen {
+						t.Fatalf("已写入时下一句不该有任何变化：%+v -> %+v events %d -> %d", before, after, seen, events())
+					}
+					receipt(wire.DeliverDelivered)
+				case "delivered_only":
+					receipt(wire.DeliverDelivered)
+				default:
+					receipt(wire.DeliverWritten)
+				}
+				if got := expect("确认送到后", 1); got[0].DeliveryID != daemonDeliveryID(row()) {
+					t.Fatalf("发错了：%+v", got)
+				}
+				if tc.name == "written_releases_interject" {
+					receipt(wire.DeliverWritten)
+					expect("重复的已写入", 0)
+				}
+				receipt(wire.DeliverDelivered)
+				receipt(wire.DeliverDelivered)
+				expect("之后的回执", 0)
+			})
+		}
+	}
 	for _, vendor := range []string{"codex", "claude-code"} {
 		app := newTestApp()
 		dc, gen := runningTurn(t, app, "s-"+vendor, vendor)

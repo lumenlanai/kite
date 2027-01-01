@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -65,6 +66,30 @@ type mcpTestCatalog struct {
 type opsTestTransport func(*http.Request) (*http.Response, error)
 
 func (p opsTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return p(req) }
+
+// opsAliyunRegionCheck 逐个核对发往两个公网接入点的请求：它们只服务 cn-hangzhou。
+func opsAliyunRegionCheck(t *testing.T, next opsTestTransport) opsTestTransport {
+	return func(req *http.Request) (*http.Response, error) {
+		if host := req.URL.Hostname(); host == "ecs-cn-hangzhou.aliyuncs.com" || host == "vpc.aliyuncs.com" {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			raw, err := io.ReadAll(body)
+			if err != nil {
+				return nil, err
+			}
+			form, err := url.ParseQuery(string(raw))
+			if err != nil {
+				return nil, err
+			}
+			if region := form.Get("RegionId"); region != "cn-hangzhou" {
+				t.Errorf("%s %s: RegionId %q", host, form.Get("Action"), region)
+			}
+		}
+		return next(req)
+	}
+}
 
 type mcpTestChecks struct{}
 
@@ -417,7 +442,17 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 		app.audit = audit
 		doer := app.mcp.upstream.outbound.client
 		transport := doer.Transport
-		doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		var hostsMu sync.Mutex
+		var hosts []string
+		requested := func() []string {
+			hostsMu.Lock()
+			defer hostsMu.Unlock()
+			return slices.Clone(hosts)
+		}
+		doer.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
+			hostsMu.Lock()
+			hosts = append(hosts, req.URL.Host)
+			hostsMu.Unlock()
 			status, body := http.StatusOK, `{}`
 			switch req.URL.Host {
 			case "api.cloudflare.com":
@@ -440,8 +475,10 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				} else {
 					body = `{"Success":true,"Data":{"PretaxAmount":172.98,"Currency":"CNY","Items":{"Item":[{"ProductName":"ECS","PretaxAmount":172.98}]}}}`
 				}
-			case "ecs.cn-hangzhou.aliyuncs.com":
+			case "ecs-cn-hangzhou.aliyuncs.com":
 				body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-addr","Status":"Running","PublicIpAddress":{"IpAddress":["192.0.2.4"]},"EipAddress":{"IpAddress":"198.51.100.7"},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.3.0.4"]}}}]}}`
+			case "vpc.aliyuncs.com", "vpc.cn-beijing.aliyuncs.com", "ecs.cn-beijing.aliyuncs.com":
+				body = `{"TotalCount":0}`
 			case "iam.volcengineapi.com":
 				body = `{"Result":{"Total":1,"Projects":[{"ProjectName":"default"}]}}`
 			case "open.volcengineapi.com", "ecs.ap-southeast-3.volcengineapi.com":
@@ -512,6 +549,28 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
 			mcpCheck.Contains(t, string(called.Data), item.want)
 			assertRedacted(string(called.Data))
+			if item.vendor == "aliyun" {
+				// 每种地域各开一个子用例，只看本次调用新增的主机。
+				for _, probe := range []struct {
+					name, tool, args string
+					endpoints        []string
+				}{
+					{"no region", "aliyun__list_resources", `{}`, []string{"ecs-cn-hangzhou.aliyuncs.com"}},
+					{"cn-hangzhou", "aliyun__list_network", `{"region":"cn-hangzhou"}`, []string{"ecs-cn-hangzhou.aliyuncs.com", "vpc.aliyuncs.com"}},
+					{"cn-beijing", "aliyun__list_network", `{"region":"cn-beijing"}`, []string{"ecs.cn-beijing.aliyuncs.com", "vpc.cn-beijing.aliyuncs.com"}},
+				} {
+					t.Run(probe.name, func(t *testing.T) {
+						before := len(requested())
+						called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+							wire.MCPServicesCall{Name: probe.tool, Arguments: json.RawMessage(probe.args)})
+						added := requested()[before:]
+						for _, endpoint := range probe.endpoints {
+							mcpCheck.True(t, slices.Contains(added, endpoint), endpoint, added)
+						}
+						mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
+					})
+				}
+			}
 			want := map[string]string{"aliyun": `"publicAddresses":["192.0.2.4","198.51.100.7"]`, "volcengine": `"publicAddresses":["203.0.113.8"]`}[item.vendor]
 			if want != "" {
 				addresses := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,

@@ -36,7 +36,8 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	var run url.Values
 	runAnswer := ""
 	releaseActions := []string{}
-	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+	var actionHosts sync.Map // 并发确认时传输层会同时写
+	app.mcp.upstream.outbound.client.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
 		response := func(body string) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
@@ -50,6 +51,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			return nil, err
 		}
 		args := req.PostForm
+		actionHosts.Store(args.Get("Action"), req.URL.Hostname())
 		if args.Get("RegionId") == "cn-hangzhou" {
 			switch args.Get("Action") {
 			case "DescribeVSwitches":
@@ -492,6 +494,20 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	unprepared := createWithHooks("unprepared")
 	mcpCheck.Equal(t, "failed", unprepared.Status)
 	mcpCheck.Equal(t, before+1, runCount)
+
+	// 杭州实例的开机预览、停机、释放；请求里的地域由传输层逐个核对。
+	for _, step := range []struct{ tool, action string }{
+		{"preview_start_server", "DescribeInstances"}, {"stop_server", "StopInstance"}, {"release_server", "DeleteInstances"},
+	} {
+		actionHosts.Clear()
+		_, body, call := tool(step.tool, "hangzhou-"+step.tool, `{"region":"cn-hangzhou","instanceId":"i-fixture"}`)
+		if call.Preview != nil && !strings.Contains(body, `"status":"succeeded"`) {
+			body = confirm(call)
+		}
+		mcpCheck.Contains(t, body, `"status":"succeeded"`)
+		host, _ := actionHosts.Load(step.action)
+		mcpCheck.Equal(t, "ecs-cn-hangzhou.aliyuncs.com", host, step.tool)
+	}
 }
 
 // opsInternalCatalog 像云版那样把新建服务器标成只走内部入口。
