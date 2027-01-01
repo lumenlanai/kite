@@ -486,6 +486,8 @@ export class KiteSocket {
       void this.attach.refresh()
       // 版本自己连上时要做的事（公网：密钥请求、运营确认、发布页的纠偏）。
       realtimeOpen({ reconnect: this.openedBefore, pinia: this.pinia })
+      // 连接建好之前装好的应用收不到通知：首次连上和重连都让顶栏重读一次应用列表。
+      announceAppsChanged()
       // 断线期间的运行更新收不到了：让开着的应用自己按第几版补取。
       if (this.openedBefore) {
         announceFlowRun(null)

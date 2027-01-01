@@ -60,16 +60,25 @@ it('声明能力、转发事件，重连后让应用全部重读', async () => {
   expect(heard).toEqual([event, null])
 })
 
-it('装着的应用变了：收到一帧就通知一次，不混进应用事件', async () => {
+it('装着的应用变了：首次连上、收到一帧、重连各通知一次，不混进应用事件', async () => {
   const changed = vi.fn()
   const event = vi.fn()
   const stops = [onAppsChanged(changed), onAppEvent(event)]
   stop = () => stops.forEach((s) => s())
   void (socket as unknown as { connect: () => Promise<void> }).connect()
   await vi.waitFor(() => expect(FakeSocket.all).toHaveLength(1))
-  FakeSocket.all[0]!.onopen!()
   expect(changed).not.toHaveBeenCalled()
-  FakeSocket.all[0]!.onmessage!({ data: JSON.stringify({ type: 'apps.changed', payload: {} }) })
+  FakeSocket.all[0]!.onopen!()
   expect(changed).toHaveBeenCalledTimes(1)
+  FakeSocket.all[0]!.onmessage!({ data: JSON.stringify({ type: 'apps.changed', payload: {} }) })
+  expect(changed).toHaveBeenCalledTimes(2)
   expect(event).not.toHaveBeenCalled()
+  FakeSocket.all[0]!.onclose!()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(FakeSocket.all.length).toBeGreaterThan(1)
+  expect(changed).toHaveBeenCalledTimes(2)
+  FakeSocket.all.at(-1)!.onopen!()
+  expect(changed).toHaveBeenCalledTimes(3)
+  // 重连时应用事件只有它自己那一声「可能漏了」。
+  expect(event.mock.calls).toEqual([[null]])
 })

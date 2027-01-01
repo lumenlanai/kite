@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import Topbar from './Topbar.vue'
 import AppNavDialog from './AppNavDialog.vue'
+import { config } from '../api/config'
 import { pluginsApi } from '../api/plugins'
+import { KiteSocket } from '../api/ws'
 import { announceAppsChanged } from '../apps/flowRuns'
 import { useActionAttentionStore } from '../stores/actionAttention'
 import { useAppsStore } from '../stores/apps'
@@ -15,6 +17,7 @@ import { useDecisionsStore } from '../stores/decisions'
 import { useNotifyStore } from '../stores/notify'
 import { useUiModeStore } from '../stores/uiMode'
 import { useWebCapsStore } from '../stores/webCaps'
+import { installTestAuth } from '../test/auth.fixture'
 
 const app = (name: string) => ({
   installId: `ad_${name}`, name, kind: 'package', state: 'active', displayName: { zh: name, en: name }, source: 'builtin',
@@ -186,4 +189,49 @@ it('切回标签页时补读一次，错过的新应用也会出现', async () =
   document.dispatchEvent(new Event('visibilitychange'))
   await flushPromises()
   expect(shownApps(nav)).toEqual(['a'])
+})
+
+it('通知发出时连接还没建好，连上后顶栏仍会出现新应用，已有顺序与设置不变', async () => {
+  const conns: { onopen?: () => void }[] = []
+  vi.stubGlobal('WebSocket', class {
+    static OPEN = 1
+    readyState = 0
+    bufferedAmount = 0
+    onopen?: () => void
+    constructor() { conns.push(this) }
+    send() {}
+    close() {}
+  })
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
+  installTestAuth()
+  const mock = config.mock
+  config.mock = false
+  const socket = new KiteSocket()
+  try {
+    const ui = useUiModeStore()
+    const nav0 = { order: ['b', 'a'], hidden: ['c'], home: 'b' }
+    ui.appNav = structuredClone(nav0)
+    const save = vi.spyOn(ui, 'saveAppNav')
+    const served = { now: ['a', 'b', 'c'].map(app) }
+    const list = signIn(served)
+    const { nav } = await mountTopbar()
+    socket.init(getActivePinia()!)
+    await vi.waitFor(() => expect(conns).toHaveLength(1))
+
+    // 连接还在建立时应用装好了：那一次通知没有连接可送，网页收不到。
+    served.now = ['fresh', 'a', 'b', 'c'].map(app)
+    await flushPromises()
+    expect(shownApps(nav)).toEqual(['b', 'a'])
+    expect(list).toHaveBeenCalledTimes(1)
+
+    conns[0]!.onopen!()
+    await flushPromises()
+    expect(shownApps(nav)).toEqual(['b', 'a', 'fresh'])
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(ui.appNav).toEqual(nav0)
+    expect(save).not.toHaveBeenCalled()
+  } finally {
+    socket.disconnect()
+    config.mock = mock
+  }
 })
