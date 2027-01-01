@@ -694,7 +694,7 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 		t.Helper()
 		for _, name := range names {
 			_, err := app.addonInstallNamed(t.Context(), "user", "user-alice", name)
-			mcpCheck.ErrorIs(t, err, sql.ErrNoRows, name)
+			mcpCheck.True(t, errors.Is(err, sql.ErrNoRows), name, err)
 		}
 	}
 	confirm := func(card wire.PluginInstallResult) string {
@@ -740,7 +740,7 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 	mcpCheck.NoError(t, err)
 	plain, opened, _ := app.openMCP(call.ArgsCT, "ops-call-args|"+call.ID)
 	var old addonFrozenChange
-	mcpCheck.True(t, opened && json.Unmarshal(plain, &old) == nil && old.Install != nil)
+	mcpCheck.True(t, opened && json.Unmarshal([]byte(plain), &old) == nil && old.Install != nil)
 	old.Install.PlanHash = ""
 	plan, stale, err := app.confirmationStale(t.Context(), "user-alice", addonInstallOp, old)
 	mcpCheck.True(t, err == nil && !stale && plan != nil, err)
