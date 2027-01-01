@@ -9,7 +9,6 @@ import { AgentAuthError, agentAPI, grantableScopes, type AgentCredential } from 
 import { releasesHook } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
 import ReloginButton from '../components/ReloginButton.vue'
-import { toastError } from '../composables/useToast'
 import { useAuthStore } from '../stores/auth'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'

@@ -71,6 +71,14 @@ type claudeTodoTailer struct {
 	lastSig string
 }
 
+// startClaudePanels 装配 claude 会话启动后的旁路。
+func (s *ptySession) startClaudePanels(transcriptID string, spawnedAt time.Time, promptViaArgv bool) {
+	s.startClaudeTodoPanel(transcriptID, spawnedAt)
+	if promptViaArgv {
+		s.wakeClaudeTranscript() // 首句随启动参数送入，没有后续输入来叫醒
+	}
+}
+
 // startClaudeTodoPanel 为 claude 真 TUI 会话装配任务清单旁路（spawnPTYSession 按 vendor 调）。幂等。
 // 复用 ptySession 的面板通道（一个会话只属于一个 vendor），故 finalize/join 走与 codex 相同的路径。
 func (s *ptySession) startClaudeTodoPanel(transcriptID string, spawnedAt time.Time) {

@@ -1106,10 +1106,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	// 靠钉死的 --session-id（archiveID）定位 transcript，取不到就不装配（不猜文件、不冒充）。
 	if claudeCarrier && meta.kind != wire.SessionKindShell && meta.archiveID != "" {
 		if ps, ok := sess.(*ptySession); ok {
-			ps.startClaudeTodoPanel(meta.archiveID, spawnedAt)
-			if promptViaArgv {
-				ps.wakeClaudeTranscript() // 首句随启动参数送入，没有后续输入来叫醒
-			}
+			ps.startClaudePanels(meta.archiveID, spawnedAt, promptViaArgv)
 		}
 	}
 

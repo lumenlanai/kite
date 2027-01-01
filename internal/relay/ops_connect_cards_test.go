@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
