@@ -44,7 +44,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		var body string
 		switch req.PostForm.Get("Action") {
 		case "DescribeInstances":
-			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","SpotStrategy":"NoSpot","InstanceChargeType":"PostPaid","InternetMaxBandwidthOut":5,"PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
+			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","SpotStrategy":"NoSpot","InstanceChargeType":"PostPaid","InternetMaxBandwidthOut":5,"InternetChargeType":"PayByTraffic","PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
 		case "DescribeDisks":
 			body = `{"Disks":{"Disk":[{"DiskId":"d-fixture","Type":"system","Size":40,"Category":"cloud_essd_entry","DiskChargeType":"PostPaid"}]}}`
 		case "DescribeEipAddresses":
