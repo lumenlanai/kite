@@ -80,10 +80,16 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 			return nil, addonProblem{Code: "mcp_input_invalid"}
 		}
 		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, in.Kind, in.Manageable)
-		rows := make([]wire.PluginListItem, 0, len(items))
+		rows := make([]any, 0, len(items))
 		for i := range items {
 			items[i] = agentPluginView(items[i])
-			rows = append(rows, pluginListItem(items[i]))
+			// Apps draw from the cards, tool prefix and tool table, and published
+			// operations apps read them from this list.
+			if who.app != nil {
+				rows = append(rows, appPluginItem{items[i], len(items[i].Permissions.Tools)})
+			} else {
+				rows = append(rows, pluginListItem(items[i]))
+			}
 		}
 		return gin.H{"plugins": rows, "needsAccount": connectionsNeedingAction(items)}, err
 	case sessiontools.OpenApp:

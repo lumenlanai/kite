@@ -50,6 +50,12 @@ func agentPluginView(v wire.PluginView) wire.PluginView {
 	return v
 }
 
+// appPluginItem is an installed plugin in an app's list: all of it, and the count.
+type appPluginItem struct {
+	wire.PluginView
+	ToolCount int `json:"toolCount"`
+}
+
 // pluginListItem is an installed plugin without its tool table.
 func pluginListItem(v wire.PluginView) wire.PluginListItem {
 	return wire.PluginListItem{

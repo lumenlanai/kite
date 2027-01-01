@@ -365,6 +365,22 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		seen.Write(listed)
 		mcpCheck.Contains(t, string(listed), `"authorizing"`)
 		mcpCheck.NotContains(t, string(listed), `"permissions"`)
+		// An app lists the same plugins with everything it draws from.
+		serveSignedAddonFixture(t, capp, "builtin", "1.0.1", "", b7BuiltinAppFixture("lister", "lister", "ops_view"))
+		listerPreview, err := capp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "lister"})
+		mcpCheck.NoError(t, err)
+		lister, err := capp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: listerPreview.InspectID,
+			PreviewHash: listerPreview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "j11-lister"})
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, capp, lister.Plugin.InstallID)
+		granted := client.Request(http.MethodPost, "/v1/plugins/"+lister.Plugin.InstallID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
+		fromApp := client.Request(http.MethodPost, "/v1/apps/"+lister.Plugin.InstallID+"/calls", gin.H{"view": "main",
+			"name": sessiontools.ListPlugins, "arguments": gin.H{}, "idempotencyKey": ""}).Body.String()
+		for _, part := range []string{`"cards":`, `"toolPrefix":`, `"permissions":{"tools":[{`, `"toolCount":`, `"authorizing"`} {
+			mcpCheck.Contains(t, fromApp, part)
+		}
+		mcpCheck.NotContains(t, fromApp, "flowId")
 		mcpCheck.Contains(t, signIn.finish(authorizing, http.StatusOK), `"outcome":"done"`)
 		awaitAddonActive(t, capp, id)
 		for deadline := time.Now().Add(10 * time.Second); notices("s-connect-done") == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

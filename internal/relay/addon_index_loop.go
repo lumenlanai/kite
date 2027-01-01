@@ -361,6 +361,7 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		}
 		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version, false)
 		if err != nil {
+			a.log.Warn("unable to check a plugin for an update", zap.String("install", install.ID), zap.Error(err))
 			a.withdrawAddonUpdate(ctx, install, err)
 			continue
 		}

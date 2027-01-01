@@ -276,6 +276,8 @@ type OpsOverview struct {
 	// Entries describes the connected services from their installed plugins. It
 	// comes with a list that asked no service (probe false) or with the catalog.
 	Entries []OpsCatalogEntry `json:"entries,omitempty"`
+	// CatalogCode says why the services that can be connected were not read.
+	CatalogCode string `json:"catalogCode,omitempty"`
 }
 
 type OpsCallsPage struct {

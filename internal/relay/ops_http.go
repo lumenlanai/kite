@@ -648,7 +648,11 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 				view.Entries = append(view.Entries, a.opsCatalogView(entry))
 			}
 		}
+		// A directory that cannot be read costs only the services to add.
 		view.Catalog, err = a.opsViews(ctx)
+		if err != nil && ctx.Err() == nil {
+			view.CatalogCode, err = opsFailureCode(err), nil
+		}
 		return view, err
 	case sessiontools.TestOpsConnection:
 		var input struct {

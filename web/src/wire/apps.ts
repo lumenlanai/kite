@@ -170,7 +170,7 @@ export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   previewHash?: string
 }
 export interface OpsCatalogItem { id: string; name: LocalText; blurb: LocalText; source?: 'official' | 'kite' }
-export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogItem[]; entries?: OpsCatalogEntry[] }
+export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogItem[]; entries?: OpsCatalogEntry[]; catalogCode?: string }
 
 export const APP_ERROR_CODES = {
   callRejected: 'ops_call_rejected',

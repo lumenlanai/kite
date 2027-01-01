@@ -151,8 +151,9 @@ func b7HTTPGet(t *testing.T, client *http.Client, address string) []byte {
 func b7AddLocalPinnedApp(t *testing.T, app *App, name, prefix, version string) addonpins.Pin {
 	t.Helper()
 	indexURL := app.cfg.addonIndexURL // what follows is a server with this app on disk only
-	serveSignedAddonFixture(t, app, "builtin", version, `,"description":{"en":"Local","zh":"本地"}`,
-		b7BuiltinAppFixture(name, prefix, "action_insights"))
+	local := b7BuiltinAppFixture(name, prefix, "action_insights")
+	local.assets["assets/icon.svg"] = []byte(b7LocalIcon)
+	serveSignedAddonFixture(t, app, "builtin", version, `,"description":{"en":"Local","zh":"本地"}`, local)
 	keys := slices.Clone(app.addons.catalog.keys)
 	client := app.addons.download
 	releaseURL := addon.PackageOrigin + "/v1/packages/" + name + "/" + version + "/release.json"
@@ -180,6 +181,8 @@ func b7AddLocalPinnedApp(t *testing.T, app *App, name, prefix, version string) a
 	sum := sha256.Sum256(body)
 	return addonpins.Pin{Name: name, Version: version, ReleaseSHA256: hex.EncodeToString(sum[:]), Source: "builtin"}
 }
+
+const b7LocalIcon = `<svg xmlns="http://www.w3.org/2000/svg"><circle r="7"/></svg>`
 
 func b7NoNetworkClient(requests *int, mu *sync.Mutex) *http.Client {
 	return &http.Client{Transport: opsTestTransport(func(*http.Request) (*http.Response, error) {
@@ -292,7 +295,7 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 	})
 
 	t.Run("offline preload installs and updates without network, then the directory wins", func(t *testing.T) {
-		app, _, _ := setupMCP(t)
+		app, router, _ := setupMCP(t)
 		var networkMu sync.Mutex
 		networkRequests := 0
 		app.cfg.addonPreloadDir = t.TempDir()
@@ -301,6 +304,15 @@ func TestDefaultAppsFollowCapabilities(t *testing.T) {
 		app.addons.download = b7NoNetworkClient(&networkRequests, &networkMu)
 		index, local := app.addonDirectoryNow()
 		mcpCheck.True(t, local && index != nil)
+		// Before it is installed its icon comes out of the preloaded package.
+		digest := sha256.Sum256([]byte(b7LocalIcon))
+		_, err := app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256=?", hex.EncodeToString(digest[:]))
+		mcpCheck.NoError(t, err)
+		web := relaytestHTTP(router, "alice")
+		icon := web.Request(http.MethodGet, "/v1/plugins/icons/"+hex.EncodeToString(digest[:])+"?catalog=1", nil)
+		mcpCheck.Equal(t, http.StatusOK, icon.Code, icon.Body.String())
+		mcpCheck.Equal(t, b7LocalIcon, icon.Body.String())
+		mcpCheck.Equal(t, http.StatusNotFound, web.Request(http.MethodGet, "/v1/plugins/icons/"+strings.Repeat("0", 64)+"?catalog=1", nil).Code)
 		app.installAddonDefaults(t.Context(), "user-alice")
 		installed, ok := b7Installed(app, "action-insights")
 		mcpCheck.True(t, ok)

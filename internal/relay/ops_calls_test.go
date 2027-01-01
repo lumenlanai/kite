@@ -776,6 +776,20 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, map[string]string{"opsfixture": "official", "opslocal": "kite", "opsbare": ""}, listed())
 		mcpCheck.Equal(t, [4]int32{}, reads.counts(), "directory, details, icons, packages")
 
+		// A directory that cannot be read takes nothing from what is connected.
+		app.addons.mu.Lock()
+		directory := app.addons.catalog.index
+		app.addons.catalog.index = nil
+		app.addons.mu.Unlock()
+		without, err := app.callOpsTool(t.Context(), mcpCaller{member: "user-alice", attended: true, via: "web"}, sessiontools.GetOpsOverview, json.RawMessage(`{"probe":false,"includeCatalog":true}`))
+		app.addons.mu.Lock()
+		app.addons.catalog.index = directory
+		app.addons.mu.Unlock()
+		mcpCheck.NoError(t, err)
+		kept := without.(wire.OpsOverview)
+		mcpCheck.Equal(t, "plugin_unavailable", kept.CatalogCode)
+		mcpCheck.True(t, len(kept.Catalog) == 0 && len(kept.Connections) == len(overview.Connections) && len(kept.Entries) > 0, kept)
+
 		// One service, from the web and from an agent: the same fields and tools.
 		response := web.Request(http.MethodGet, "/v1/ops/catalog/opslocal", nil)
 		mcpCheck.Equal(t, http.StatusOK, response.Code, response.Body.String())

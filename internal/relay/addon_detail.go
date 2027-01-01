@@ -202,9 +202,12 @@ func (a *App) previewMismatch(ctx context.Context, input addonInstallInput, show
 
 // directoryIcon fetches an icon the directory names and keeps it.
 func (a *App) directoryIcon(ctx context.Context, digest string) (addon.Icon, error) {
-	index, _ := a.addonDirectoryNow()
+	index, local := a.addonDirectoryNow()
 	if index == nil {
 		return addon.Icon{}, addonProblem{Code: "not_found"}
+	}
+	if local {
+		return a.preloadedIcon(ctx, index, digest)
 	}
 	named, found := index.Icon(digest)
 	if !found {
@@ -229,6 +232,25 @@ func (a *App) directoryIcon(ctx context.Context, digest string) (addon.Icon, err
 		return addon.Icon{}, err
 	}
 	return icon, nil
+}
+
+// preloadedIcon takes an icon from the preloaded packages, without the network.
+func (a *App) preloadedIcon(ctx context.Context, index *addon.Index, digest string) (addon.Icon, error) {
+	for _, release := range index.Plugins {
+		summary, found := a.releaseSummary(index, release, true)
+		if !found || summary.Icon == nil || summary.Icon.SHA256 != digest {
+			continue
+		}
+		candidate, err := a.localPackageCandidate(release, "")
+		if err != nil {
+			return addon.Icon{}, err
+		}
+		if candidate.Icon == nil {
+			break
+		}
+		return *candidate.Icon, a.addons.putIcon(ctx, *candidate.Icon, true, time.Now())
+	}
+	return addon.Icon{}, addonProblem{Code: "not_found"}
 }
 
 // addonListing is a list entry from the summary. Without one only what the
