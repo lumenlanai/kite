@@ -181,20 +181,30 @@ func (a *App) readAddonDetail(ctx context.Context, input addonInstallInput) (add
 	return addonCandidate{Release: release, Origin: origin, Manifest: manifest, Skill: detail.Skill}, nil
 }
 
+// addonHasDetail reports whether the directory has a detail file to look at
+// before a package is read: not for an address, a folder, a preloaded package or
+// a release without a summary.
+func (a *App) addonHasDetail(ctx context.Context, input addonInstallInput) (bool, error) {
+	if input.Name == "" || input.URL != "" || input.Path != "" {
+		return false, nil
+	}
+	release, _, local, err := a.pickAddonRelease(ctx, input.Name, input.Version)
+	if err != nil || local {
+		return false, err
+	}
+	index, _ := a.addonDirectoryNow()
+	_, found := index.Summary(release.Name, release.Version)
+	return found, nil
+}
+
 // previewMismatch says why a package does not match what was shown. When the
 // directory still shows exactly that, looking again cannot help.
 func (a *App) previewMismatch(ctx context.Context, input addonInstallInput, shown string) error {
-	index, _ := a.addonDirectoryNow()
-	if input.Name != "" && index != nil {
-		ctx, cancel := context.WithTimeout(ctx, addonLookWait)
-		defer cancel()
-		release, _, local, err := a.pickAddonRelease(ctx, input.Name, input.Version)
-		if err == nil && !local {
-			if _, summarized := index.Summary(release.Name, release.Version); summarized {
-				if now, err := a.readAddonDetail(ctx, input); err == nil && now.preview(input).PreviewHash == shown {
-					return addonProblem{Code: "plugin_package_mismatch"}
-				}
-			}
+	ctx, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
+	if detailed, err := a.addonHasDetail(ctx, input); err == nil && detailed {
+		if now, err := a.readAddonDetail(ctx, input); err == nil && now.preview(input).PreviewHash == shown {
+			return addonProblem{Code: "plugin_package_mismatch"}
 		}
 	}
 	return addonProblem{Code: "plugin_preview_stale"}

@@ -193,21 +193,35 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		input.Path, input.MachineID = request.Path, request.MachineID
 	}
 	input.actor = actor
-	candidate, err := a.resolveAddonCandidate(ctx, input)
+	// What was shown is compared before the package is read wherever a detail
+	// file says it. A default install was shown to nobody.
+	look, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
+	detailed := false
+	if !input.defaultInstall {
+		if detailed, err = a.addonHasDetail(look, input); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+	}
+	var candidate addonCandidate
+	if detailed {
+		candidate, err = a.readAddonDetail(look, input)
+	} else {
+		candidate, err = a.resolveAddonCandidate(ctx, input)
+	}
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
 	if candidate.preview(input).PreviewHash != input.PreviewHash {
+		if detailed {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+		}
 		return wire.PluginInstallResult{}, a.previewMismatch(ctx, input, input.PreviewHash)
 	}
 	source := wire.PluginSource(candidate.Release.Source)
 	if source != "third_party" {
-		revoked, err := a.addonReleaseRevoked(ctx, candidate.Manifest.Name, candidate.Manifest.Version)
-		if err != nil {
-			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		}
-		if revoked {
-			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_revoked"}
+		if err := a.refuseRevokedAddon(ctx, candidate.Manifest.Name, candidate.Manifest.Version); err != nil {
+			return wire.PluginInstallResult{}, err
 		}
 	}
 	if policy := installedProvider[ext.AddonPolicy](a.plugins, personalAddonPolicy{}); source == "third_party" &&
@@ -261,6 +275,23 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	plan, err := a.addonPlanToRun(ctx, actor, input, candidate.Manifest)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
+	}
+	if detailed {
+		// Only now is the package read, the release that was just checked.
+		pinned := input
+		pinned.Version = candidate.Release.Version
+		if candidate, err = a.resolveAddonCandidate(ctx, pinned); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		if candidate.preview(input).PreviewHash != input.PreviewHash {
+			return wire.PluginInstallResult{}, a.previewMismatch(ctx, input, input.PreviewHash)
+		}
+		// The release may have been withdrawn while its package downloaded.
+		if source != "third_party" {
+			if err := a.refuseRevokedAddon(ctx, candidate.Manifest.Name, candidate.Manifest.Version); err != nil {
+				return wire.PluginInstallResult{}, err
+			}
+		}
 	}
 	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn, plan)
 	if err != nil {
@@ -1333,12 +1364,8 @@ func (a *App) pickAddonRelease(ctx context.Context, name, version string) (addon
 		if release.Name == "" {
 			return release, "", false, addonProblem{Code: "not_found"}
 		}
-		revoked, err := a.addonReleaseRevoked(ctx, release.Name, release.Version)
-		if err != nil {
-			return addon.Release{}, "", false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		}
-		if revoked {
-			return addon.Release{}, "", false, addonProblem{Code: "plugin_revoked"}
+		if err := a.refuseRevokedAddon(ctx, release.Name, release.Version); err != nil {
+			return addon.Release{}, "", false, err
 		}
 	} else {
 		revoked, failed := a.addonRevokedCheck(ctx)
@@ -1602,6 +1629,19 @@ func (a *App) addonRevokedCheck(ctx context.Context) (revoked func(name, version
 		}
 		return revoked || err != nil
 	}, failed
+}
+
+// refuseRevokedAddon refuses a release that is revoked, or whose revocation
+// cannot be read now.
+func (a *App) refuseRevokedAddon(ctx context.Context, name, version string) error {
+	revoked, err := a.addonReleaseRevoked(ctx, name, version)
+	if err != nil {
+		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if revoked {
+		return addonProblem{Code: "plugin_revoked"}
+	}
+	return nil
 }
 
 // addonReleaseRevoked checks a release against the current directory and the

@@ -297,6 +297,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		guarded.Transport.(*mcpScopeTransport).base["user"].TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig
 		app.addons.download = guarded
 		reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": tc.address, "scope": tc.scope})
+		mcpCheck.Equal(t, http.StatusUnprocessableEntity, reply.Code, tc)
 		args := addonInstallInput{URL: tc.address, Scope: wire.MCPSource(tc.scope), Reason: "Check the configured download policy"}
 		mcp := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin, args)
 		mcpCheck.Equal(t, "mcp_upstream_denied", mcp.ErrorCode, tc)
