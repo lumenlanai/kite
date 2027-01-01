@@ -178,6 +178,9 @@ type wsConn struct {
 	convSubtaskProcessCap     bool // daemon 认 conv.subtask.request 并回 conv.subtask.process（hello.Caps = conv.subtask.process.v1）
 	convAnswerCap             bool // daemon 认 conv.answer 并回 conv.answer.result（hello.Caps = conv.answer.v1）；旧 daemon 不认，relay 不往它发
 	termMenuResultCap         bool // daemon 会回 term.menu.result（hello.Caps = term.menu-result.v1）；旧 daemon 不回，relay 不能等
+	menuApprovalCap           bool // daemon 给审批菜单打标记（hello.Caps = menu.approval.v1）
+	appWrite                  bool // web 连接：应用里的本人（decisionApp 且带 sessions.write）
+	deviceConfirmCap          bool // web 连接：应用认得 confirm_required 等原因码（caps=device_confirm.v1）
 	termSubmitCap             bool // daemon 自己计停顿并读屏确认提交（hello.Caps = term.submit.v1，追加-3）
 	ttyEffortCap              bool // daemon 把交互会话的思考深度真实拼进启动参数（hello.Caps）
 	ttyModelCap               bool // daemon 把交互会话所选模型真实拼进启动参数（hello.Caps）

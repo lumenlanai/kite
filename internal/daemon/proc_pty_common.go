@@ -258,6 +258,8 @@ type ptySession struct {
 	// 签名不变不重发，配合 16ms flush 合批 → 稳态零冗余 term.menu 帧。
 	menuMu      sync.Mutex
 	lastMenuSig string
+	// lastMenuConvID 是上一帧带的对话卡编号。
+	lastMenuConvID string
 
 	// 会话智能命名：真 TUI 裸字节镜像 daemon 不解析对话，但 claude 把 AI 生成标题
 	// 写进 transcript jsonl 的 ai-title 行。armed（仅 claude 会话置真，热路径无锁 gate）时，emitOutput 在
@@ -1695,28 +1697,6 @@ func (s *ptySession) detectMenuScreen(data []byte) {
 	s.lastMenuSig = sig
 	s.menuMu.Unlock()
 	s.emitMenu(m, ok)
-}
-
-// emitMenu 把探测结果构造成 wire.TermMenu 上行（只直播不落库，对标 term.output）。
-// ok=false → Options=nil、MenuID=""（菜单消失，web 清 chips）。
-func (s *ptySession) emitMenu(m detectedMenu, ok bool) {
-	ev := wire.TermMenu{SessionID: s.sessionID, HighlightIndex: -1, Options: []wire.TermMenuOption{}}
-	if ok {
-		ev.MenuID = menuSig(m)
-		ev.Style = m.style
-		ev.Prompt = m.prompt
-		ev.Multi = m.multi
-		// 工具确认框：和对话卡同一份核对结果，让读菜单的智能体也看得到是哪个工具、什么参数。
-		if signal := s.convSignal.Load(); signal != nil && signal.tool != nil {
-			if verified, _, matched := detectTrustedConvMenu(s.convVendor, s.conversationScreen(), signal); matched {
-				ev.Prompt = truncateACPRunes(signal.tool.Name+"\n"+verified.prompt, 499) // 参数已遮盖
-			}
-		}
-		ev.Options, ev.HighlightIndex = offeredMenuOptions(m)
-	}
-	if f, err := wire.NewFrame(wire.TypeTermMenu, ev); err == nil {
-		s.sup.emit(f)
-	}
 }
 
 // SelectMenu 把 web 的菜单点选翻译成裸字节注入 PTY（取代草案「复用 no-op AnswerQuestion」）：
