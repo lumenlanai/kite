@@ -25,7 +25,7 @@ type aliyun struct{ transport }
 
 type aliInstance struct {
 	InstanceID, InstanceName, InstanceType, ImageID, RegionID, ZoneID, Status string
-	InstanceChargeType                                                        string
+	InstanceChargeType, InternetChargeType                                    string
 	SpotStrategy, SpotInterruptionBehavior                                    string
 	SpotPriceLimit                                                            json.Number
 	SpotDuration, InternetMaxBandwidthOut                                     *int

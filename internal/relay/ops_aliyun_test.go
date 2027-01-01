@@ -23,6 +23,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	web := relaytestHTTP(router, "alice")
 	price := "0.021258"
 	instanceStatus := "Running"
+	instanceBandwidth, instanceNetCharge := 0, ""
 	var startCount atomic.Int32
 	var started url.Values
 	var describedIDs atomic.Value
@@ -147,7 +148,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			if bound {
 				eip = `{"AllocationId":"eip-fixture","IpAddress":"203.0.113.5"}`
 			}
-			return response(fmt.Sprintf(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"fixture","Status":%q,"InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","SpotDuration":0,"SpotInterruptionBehavior":"Stop","InternetMaxBandwidthOut":0,"EipAddress":%s,"SecurityGroupIds":{"SecurityGroupId":["sg-website"]}}]}}`, instanceStatus, eip))
+			return response(fmt.Sprintf(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"fixture","Status":%q,"InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","SpotDuration":0,"SpotInterruptionBehavior":"Stop","InternetMaxBandwidthOut":%d,"InternetChargeType":%q,"EipAddress":%s,"SecurityGroupIds":{"SecurityGroupId":["sg-website"]}}]}}`, instanceStatus, instanceBandwidth, instanceNetCharge, eip))
 		case "DescribeEipAddresses":
 			if !acquired {
 				return response(`{"TotalCount":0,"EipAddresses":{"EipAddress":[]}}`)
@@ -338,6 +339,20 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Contains(t, confirm(legacy), "ops_preview_stale")
 	mcpCheck.Equal(t, int32(1), startCount.Load())
+
+	// 普通公网带宽只按流量报价：固定带宽计费不出卡，出卡后改成固定带宽也不下发。
+	bound, acquired = false, false
+	instanceStatus, instanceBandwidth, instanceNetCharge = "Stopped", 5, "PayByBandwidth"
+	_, fixed, refused := tool("start_server", "start-fixed-bandwidth", startArgs)
+	mcpCheck.Contains(t, fixed, "server_billing_unknown")
+	mcpCheck.Nil(t, refused.Preview)
+	instanceNetCharge = "PayByTraffic"
+	metered := openStart("start-metered")
+	instanceNetCharge = "PayByBandwidth"
+	mcpCheck.Contains(t, confirm(metered), "server_billing_unknown")
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+	instanceBandwidth, instanceNetCharge = 0, ""
+	bound, acquired = true, true
 	instanceStatus = "Running"
 
 	_, _, release := tool("release_server", "release", `{"region":"us-west-1","instanceId":"i-fixture","deleteDisks":true,"releaseEip":true}`)

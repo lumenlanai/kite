@@ -208,6 +208,10 @@ func (a aliyun) previewStart(ctx context.Context, cred *OpsCredential, in aliArg
 		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
 	}
 	in.BandwidthMbps = *instance.InternetMaxBandwidthOut
+	// 公网带宽只按流量询价；按固定带宽计费的机器会被少报，不出卡。
+	if in.BandwidthMbps > 0 && instance.InternetChargeType != "PayByTraffic" {
+		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
+	}
 	if instance.SpotStrategy != "NoSpot" {
 		in.Spot = &ext.OpsSpotOptions{Strategy: instance.SpotStrategy, DurationHours: instance.SpotDuration,
 			Interruption: instance.SpotInterruptionBehavior}
