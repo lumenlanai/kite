@@ -891,7 +891,7 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   await vi.waitFor(() => expect($(tid('plugin-add-unread'))?.querySelector('p')!.textContent).toBe('没读到这个插件的信息，稍后再试。'))
   refuse = { code: 'plugin_revoked' }
   await click(tid('plugin-add-retry'))
-  expect([$(tid('plugin-add-unread'))!.textContent, $(tid('plugin-add-retry'))]).toEqual([t('plugins.need.revoked'), null])
+  expect([$(tid('plugin-add-unread'))!.textContent, $(tid('plugin-add-retry'))]).toEqual(['发布方收回了这个版本，暂时不能安装。', null])
   await click(tid('plugin-back'))
   refuse = { code: 'plugin_unavailable' }
   await click(tid('plugins-find-add-beta'))

@@ -8,12 +8,13 @@ import { limitFrames } from '../apps/frameLimit'
 import { announceAppEvent, announceFlowRun } from '../apps/flowRuns'
 import { startContainer, stopContainer } from '../api/containers'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
-import { locale } from '../i18n'
+import { locale, t } from '../i18n'
 import { useContainersStore } from '../stores/containers'
 import { useWebCapsStore } from '../stores/webCaps'
 import { appsApi } from '../api/apps'
 import { answerDecision } from '../api/decisions'
 import { FlowApiError, flowsApi } from '../api/flows'
+import { OpsApiError, opsApi } from '../api/ops'
 import { pluginsApi } from '../api/plugins'
 import { readDoc } from '../api/actionDossier'
 import { getTaskRecord } from '../api/tasks'
@@ -67,7 +68,7 @@ let ports: MessagePort[] = []
 
 async function open(over: Record<string, unknown> = {}, at = '/apps/ops', stubs: Record<string, typeof DecisionCard> = { DecisionCard }) {
   useAppsStore().setPlugins([plugin(over)])
-  api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: '1.0.0' })
+  api.openView.mockResolvedValue({ url: '/v1/apps/views/t1', expiresAt: '', sha256: '', version: String(over.version ?? '1.0.0') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/apps/:name/:rest(.*)*', component: AppHostView }] })
   await router.push(at)
   wrapper = mount(AppHostView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { ...stubs, NewWorkComposer, FilePreviewModal, AppFileView: AppFileViewStub } } })
@@ -164,7 +165,21 @@ describe('应用宿主', () => {
     expect([deferred.error?.code, deferred.error?.data?.decisionId]).toEqual([-32002, 'mx_1'])
     expect(useDecisionsStore().items.map((d) => d.id)).toEqual(['mx_1'])
     expect(q('app-confirm')).toBeNull()
-  })
+    // 算不准费用没开机：自带的运维应用自己说，确认卡不再弹；旧版、别的应用、点了「稍后」、别的原因都照弹。
+    for (const [source, version, code, later, shown] of [['builtin', '1.1.4', 'server_billing_unknown', false, false], ['builtin', '1.1.3', 'server_billing_unknown', false, true], ['third_party', '1.1.4', 'server_billing_unknown', false, true], ['builtin', '1.1.4', 'server_billing_unknown', true, true], ['builtin', '1.1.4', 'mcp_upstream_timeout', false, true]] as const) {
+      const opsCall = { callId: 'c1', status: 'failed', code, tool: 'start_server', kind: 'call', risk: 'cost', who: { kind: 'app', name: 'ops' } } as never
+      wrapper!.unmount()
+      for (const x of useToasts().items.value) dismissToast(x.id)
+      api.getCall.mockResolvedValue({ status: 'failed', code })
+      vi.spyOn(opsApi, 'confirm').mockImplementation(async () => { if (later) q('app-confirm-later')!.click(); throw new OpsApiError(code, 409, '', opsCall) })
+      const next = await handshake((await open({ source, version }, '/apps/ops', {})).win)
+      useDecisionsStore().items.splice(0, 9, { id: 'mx_1', kind: 'ops_call', status: 'pending', question: '', asker: { kind: 'product', name: 'Ops' }, createdAt: '', opsCall } as never)
+      next.call(20)
+      await arm()
+      q('ops-call-approve')!.click()
+      expect([(await next.reply(20)).error?.code === -32002, useToasts().items.value.map((x) => x.message)]).toEqual([later, shown ? [code === 'server_billing_unknown' ? t('ops.err.startBillingUnknown') : '没有执行成功：对方没有及时回应，请稍后再试'] : []])
+    }
+  }, 15_000)
 
   it('卡出现 500 毫秒内点「同意」无效；到时间才生效；卡在时应用区不可操作', async () => {
     const { win } = await open()

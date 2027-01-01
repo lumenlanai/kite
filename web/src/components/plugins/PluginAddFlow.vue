@@ -104,12 +104,14 @@ const installLabel = computed(() => {
 })
 const who = computed(() => { try { return new URL(url.value.trim()).hostname } catch { return '' } })
 
+/** 还没装的插件被收回：说装不了，不说「先卸载」。 */
+const blockedText = (e: unknown) => (e instanceof PluginApiError && e.code === 'plugin_revoked' ? pt('plugins.add.revoked') : failureText(e))
 /**
  * 读取失败：被出站规则挡住时按原因说两句话（内网没放行 / 公网用了 http）；说得清原因的（证书、打不开、对方回的状态、
  * 要更新云鸢）走浮层，底栏一行放不下；其余照旧「没读到」。
  */
 function readFailure(e: unknown): string {
-  const why = failureText(e)
+  const why = blockedText(e)
   if (why) { pluginSay(why, 'error'); return '' }
   if (e instanceof PluginApiError && e.code === 'mcp_upstream_denied') {
     if (e.reason === 'private') return pt('plugins.add.url.private')
@@ -139,7 +141,7 @@ async function openConfirm(input: PluginInspectInput, refresh = false) {
   } catch (e) {
     if (my !== readSeq) return
     if (step.value === 'pick') { failed.value = readFailure(e); return }
-    const why = e instanceof PluginApiError && e.code === 'plugin_unavailable' ? '' : failureText(e)
+    const why = e instanceof PluginApiError && e.code === 'plugin_unavailable' ? '' : blockedText(e)
     unread.value = { text: why || pt('plugins.add.readFailed'), retry: !why }
   } finally {
     if (my === readSeq) busy.value = false
@@ -221,7 +223,7 @@ function settle(steps: PluginStep[]) {
   // 后面的可选项也可能没装上，停下来的是必需的那一项；都装好了就是应用自己没装上。
   const bad = steps.find((s) => s.status === 'failed' && !deps.value.some((d) => d.plugin === s.plugin && d.optional))
   const dep = deps.value.find((d) => d.plugin === bad?.plugin)
-  const why = pluginErrorText(bad?.code ?? '')
+  const why = bad?.code === 'plugin_revoked' && (!dep || dep.state === 'missing') ? pt('plugins.add.revoked') : pluginErrorText(bad?.code ?? '')
   const done = Object.values(next).filter((x) => x === 'done').length
   pluginSay([why, t('apps.install.stopped', { done, name: lt(dep?.name ?? preview.value!.listing.displayName) })].join(why && locale.value === 'en' ? ' ' : ''), 'error')
 }
@@ -241,7 +243,7 @@ async function install() {
     run.value = landedRuns()
     // 刚读完就又要先更新某一个（别处改了）：说清是哪一个，换成最新的情况，选好的不丢。
     const ahead = e instanceof PluginApiError && e.code === 'plugin_dependency_update_first' ? deps.value.find((d) => `dependencies.${d.plugin}` === e.field) : undefined
-    const why = ahead ? t('apps.install.first.update_first', { name: lt(ahead.name) }) : failureText(e)
+    const why = ahead ? t('apps.install.first.update_first', { name: lt(ahead.name) }) : blockedText(e)
     if (why) pluginSay(why, 'error')
     else failed.value = pt('plugins.toast.failed')
     if (ahead || (e instanceof PluginApiError && e.code === 'plugin_preview_stale')) await reread()

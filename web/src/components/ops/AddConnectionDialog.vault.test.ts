@@ -342,17 +342,15 @@ it('过期的待接入不再被当成可用：连接已启用后关弹框要告�
 
 it('没有现成列表：只取名称与来源，选中才取那一项；各自重试；提交带回看过的版本与确认值；换凭据全程带连接编号', async () => {
   useWebCapsStore().mcpMachineEgress = true
-  const [list, one, machines, begin] = [vi.mocked(opsApi.catalog), vi.mocked(opsApi.service), vi.mocked(mcpApi.egressMachines), vi.mocked(opsApi.begin)]
-  machines.mockClear()
+  const [list, one, machines, begin] = [vi.mocked(opsApi.catalog), vi.mocked(opsApi.service), vi.mocked(mcpApi.egressMachines).mockClear(), vi.mocked(opsApi.begin)]
   const items = [{ id: 'cloudflare', name: cloudflare.name, blurb: cloudflare.blurb, source: 'official' as const }, { id: 'aliyun', name: aliyun.name, blurb: aliyun.blurb }]
   list.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(items)
   const w = await mountDialog({ catalog: undefined })
   expect(q('ops-add-list').getAttribute('data-state')).toBe('failed')
   await click(q('ops-add-list-retry'))
-  expect(list.mock.calls).toEqual([[false], [true]])
   const options = [...document.querySelectorAll('[data-testid="ops-cat-option"]')]
   expect(options.map((o) => [o.querySelector('b')!.textContent, o.querySelector('small')!.textContent])).toEqual([['Cloudflare', '官方提供的接入方式'], ['阿里云', '']])
-  expect([one.mock.calls.length, machines.mock.calls.length]).toEqual([0, 0])
+  expect([list.mock.calls, one.mock.calls.length, machines.mock.calls.length]).toEqual([[[false], [true]], 0, 0])
 
   one.mockRejectedValueOnce(new OpsApiError('plugin_unavailable', 503))
   await click(options[1])
@@ -374,8 +372,7 @@ it('没有现成列表：只取名称与来源，选中才取那一项；各自�
   const again = await mountDialog({ catalog: undefined, preset: 'aliyun', replacement: old })
   await click(q('ops-add-vault'))
   await bound()
-  expect([list.mock.calls.length, machines.mock.calls.length, one.mock.calls]).toEqual([0, 0, [['aliyun', { serviceId: 'svc_old', refresh: false }]]])
-  expect(countsMock.mock.calls.map((x) => [x[1], x[4]])).toEqual([[undefined, 'svc_old'], ['c_prod', 'svc_old']])
+  expect([list.mock.calls.length, machines.mock.calls.length, one.mock.calls, countsMock.mock.calls.map((x) => [x[1], x[4]])]).toEqual([0, 0, [['aliyun', { serviceId: 'svc_old', refresh: false }]], [[undefined, 'svc_old'], ['c_prod', 'svc_old']]])
   expect(begin.mock.lastCall![0]).toMatchObject({ catalogId: 'aliyun', replaceServiceId: 'svc_old', policy: old.policy })
   expect(begin.mock.lastCall![0]).not.toHaveProperty('previewHash')
   again.unmount()
