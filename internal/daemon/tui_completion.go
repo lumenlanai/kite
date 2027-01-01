@@ -2028,7 +2028,7 @@ func (p *ProcSupervisor) openNativeTurnNow(sessionID string, tui bool, meta sess
 		if runID == "" {
 			runID = a.currentRun()
 		}
-		_, opened, err = a.OpenNativeTurn(runID, promptID)
+		_, opened, err = a.OpenStatusTurn(runID, promptID)
 	} else {
 		_, opened, err = a.OpenNative(a.currentRun(), promptID, atMs)
 	}

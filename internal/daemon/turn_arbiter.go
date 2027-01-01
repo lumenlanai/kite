@@ -258,6 +258,18 @@ func (a *turnArbiter) OpenNativeTurn(runID, turnID string) (string, bool, error)
 	return a.openNativeLocked(runID, turnID)
 }
 
+// OpenStatusTurn opens from a program status report. Such a report has no identity of its own and
+// may be the late "working" of the turn whose completion is still pending, so it opens nothing then;
+// a genuinely new turn is opened by the prompt identity its transcript or tool evidence carries.
+func (a *turnArbiter) OpenStatusTurn(runID, promptID string) (string, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.closing) > 0 {
+		return "", false, nil
+	}
+	return a.openNativeLocked(runID, promptID)
+}
+
 func (a *turnArbiter) openNativeLocked(runID, promptID string) (string, bool, error) {
 	if a.openGen != "" || promptID == "" {
 		return "", false, nil
