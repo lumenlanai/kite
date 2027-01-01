@@ -575,6 +575,85 @@ func testAppDependencies(t *testing.T) {
 	testPreparingDependency(t, app, web, view)
 }
 
+// testDependencyCorePicks: a dependency only reaches the version an app needs
+// when this core can run it; otherwise keeps what is installed and names the core.
+func testDependencyCorePicks(t *testing.T) {
+	product := buildVersion
+	t.Cleanup(func() { buildVersion = product })
+	buildVersion = "v0.56.0"
+	setCore := func(app *App) {
+		app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+		}
+	}
+	publishDep := func(t *testing.T, app *App, version, minCore string) {
+		t.Helper()
+		serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{
+			name: "depcore", prefix: "depcore", tools: loopToolsFixture, minCore: minCore,
+			detail: json.RawMessage(`{"deletes":[{"kind":"file","name":"a"}],"lines":[]}`),
+		})
+	}
+	publishApp := func(t *testing.T, app *App) {
+		t.Helper()
+		upstream := app.mcp.upstream.outbound.client.Transport
+		serveSignedAddonFixture(t, app, "official", "1.0.0",
+			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("depcore", "1.2.0", false)+`]`,
+			addonFixtureOptions{name: "depapp", prefix: "depapp", protocol: "1.3", zhName: "应用depapp", servers: `{}`, tools: `{}`,
+				app:    `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[]}`,
+				views:  map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><html><body>loop</body></html>`)},
+				assets: map[string][]byte{"skills/depapp/SKILL.md": []byte("# Loop")},
+			})
+		app.mcp.upstream.outbound.client.Transport = upstream
+	}
+	checkProblem := func(t *testing.T, err error) {
+		t.Helper()
+		var problem addonProblem
+		mcpCheck.True(t, errors.As(err, &problem), "%v", err)
+		mcpCheck.Equal(t, "plugin_protocol_unsupported", problem.Code)
+		mcpCheck.Equal(t, "0.57.0", problem.NeedCore)
+	}
+
+	t.Run("an installed dependency stays when only a newer core meets the minimum", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		setCore(app)
+		publishDep(t, app, "1.0.0", "0.56.0")
+		installed, err := installByName(t, app, "depcore", "depcore-100")
+		mcpCheck.NoError(t, err)
+		if installed.Plugin == nil {
+			t.Fatal("depcore 1.0.0 was not installed")
+		}
+		awaitNamedAddon(t, app, "user-alice", "depcore")
+		publishDep(t, app, "1.1.0", "0.56.0")
+		publishDep(t, app, "1.2.0", "0.57.0")
+		publishApp(t, app)
+		_, err = installByName(t, app, "depapp", "depapp-installed")
+		checkProblem(t, err)
+		kept, ok := b7Installed(app, "depcore")
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, "1.0.0", kept.Version)
+		_, installedApp := b7Installed(app, "depapp")
+		mcpCheck.False(t, installedApp)
+	})
+
+	for _, onlyNewer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a missing dependency reports the core needed (onlyNewer=%v)", onlyNewer), func(t *testing.T) {
+			app, _, _ := setupMCP(t)
+			setCore(app)
+			if !onlyNewer {
+				publishDep(t, app, "1.1.0", "0.56.0")
+			}
+			publishDep(t, app, "1.2.0", "0.57.0")
+			publishApp(t, app)
+			_, err := installByName(t, app, "depapp", "depapp-missing")
+			checkProblem(t, err)
+			_, dependency := b7Installed(app, "depcore")
+			mcpCheck.False(t, dependency)
+			_, installedApp := b7Installed(app, "depapp")
+			mcpCheck.False(t, installedApp)
+		})
+	}
+}
+
 // testPreparingDependency: a dependency that is not up yet, or did not come up,
 // says which, and installing an app that needs it does what can work.
 func testPreparingDependency(t *testing.T, app *App, web relaytest.Client, view func(string) wire.PluginView) {
@@ -1212,6 +1291,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 	})
 
 	t.Run("an app brings its dependencies", testAppDependencies)
+	t.Run("dependencies pick releases this core can run", testDependencyCorePicks)
 	t.Run("a team app needs each member's account", testTeamAppDependencies)
 
 	t.Run("C11 local app immediate errors keep bytes off relay", func(t *testing.T) {

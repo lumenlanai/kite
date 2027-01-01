@@ -140,8 +140,8 @@ func (a *App) dependencyStatesFrom(ctx context.Context, member string, m *addon.
 		if !found {
 			name, named := a.findPluginName(ctx, index, dep.Plugin)
 			out.State, out.Name = "not_in_catalog", name
-			offers, known := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "")
-			if offers || !known {
+			offers, known, needCore := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, "")
+			if offers || needCore != "" || !known {
 				out.State = "missing"
 			}
 			at.unconfirmed, at.unnamed = !known, !named
@@ -185,8 +185,8 @@ func (a *App) installedDependencyState(ctx context.Context, index *pluginIndex, 
 		out.State = "preparing"
 	case !current || failed && addonPermanent(install.Code.String):
 		out.State = "not_in_catalog"
-		offers, known := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, install.Version)
-		if offers || !known {
+		offers, known, needCore := a.catalogOffers(ctx, dep.Plugin, dep.MinVersion, install.Version)
+		if offers || needCore != "" || !known {
 			out.State = "outdated"
 		}
 		unconfirmed = unconfirmed || !known
@@ -270,21 +270,60 @@ func toolLabel(m *addon.Manifest, name string) wire.LocalText {
 	return wire.LocalText{ZH: name, EN: name}
 }
 
-// catalogOffers reports whether the directory has a version new enough, and
-// newer than the installed one where there is one. known is false when the
-// answer could not be read, which is not the same as "no".
-func (a *App) catalogOffers(ctx context.Context, name, minVersion, installed string) (offers, known bool) {
+// catalogOffers reports whether the directory has a version this core can run
+// that is new enough, and newer than the installed one where there is one.
+// needCore names the core a satisfying release needs when this core can run
+// none of them. known is false when the answer could not be read, which is not
+// the same as "no".
+func (a *App) catalogOffers(ctx context.Context, name, minVersion, installed string) (offers, known bool, needCore string) {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
 	if index == nil {
-		return false, a.cfg.addonIndexURL == "" // none configured offers nothing
+		return false, a.cfg.addonIndexURL == "", "" // none configured offers nothing
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
-	release, found := latestAddonRelease(index, name, "", revoked)
-	offers = found && !*failed && trustedPlugin(wire.PluginSource(release.Source)) && !newerAddonVersion(minVersion, release.Version) &&
-		(installed == "" || newerAddonVersion(release.Version, installed))
-	return offers, offers || !*failed
+	if *failed {
+		return false, false, ""
+	}
+	usable, found, _ := a.latestAddonReleaseForCore(index, name, "", revoked)
+	if found && trustedPlugin(wire.PluginSource(usable.Source)) && !newerAddonVersion(minVersion, usable.Version) &&
+		(installed == "" || newerAddonVersion(usable.Version, installed)) {
+		return true, true, ""
+	}
+	return false, true, a.catalogCoreNeed(index, name, minVersion, installed, revoked)
+}
+
+// catalogCoreNeed returns the core the newest trusted release satisfying
+// minVersion needs when this core cannot run any such release.
+func (a *App) catalogCoreNeed(index *addon.Index, name, minVersion, installed string,
+	revoked func(name, version string) bool) string {
+	var newest addon.Release
+	for _, release := range index.Plugins {
+		if release.Name != name || revoked(name, release.Version) || !trustedPlugin(wire.PluginSource(release.Source)) ||
+			newerAddonVersion(minVersion, release.Version) || installed != "" && !newerAddonVersion(release.Version, installed) ||
+			!a.addonNeedsNewerCore(release.MinCore) {
+			continue
+		}
+		if newest.Version == "" || newerAddonVersion(release.Version, newest.Version) {
+			newest = release
+		}
+	}
+	return newest.MinCore
+}
+
+func (a *App) dependencyCoreNeed(ctx context.Context, name, minVersion string) string {
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index == nil {
+		return ""
+	}
+	revoked, failed := a.addonRevokedCheck(ctx)
+	if *failed {
+		return ""
+	}
+	return a.catalogCoreNeed(index, name, minVersion, "", revoked)
 }
 
 // unconfirmedDependency refuses, for now, an install whose required dependency
@@ -613,7 +652,8 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 		if dep.State != "outdated" {
 			continue
 		}
-		if _, widens, err := a.dependencyUpdate(ctx, who.member, installs[i]); err == nil && widens {
+		if next, widens, err := a.dependencyUpdate(ctx, who.member, installs[i]); err == nil && widens &&
+			(next == nil || !newerAddonVersion(dep.MinVersion, next.Version)) {
 			if !dep.Optional {
 				return nil, false, updateFirstProblem(dep.Plugin)
 			}
@@ -625,8 +665,13 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 		if updateFirst[dep.Plugin] {
 			step.Status = "skipped"
 		} else if !stopped {
-			step.Status, step.Code = a.installDependency(ctx, who, input, runOn, dep, installs[i])
+			var failure error
+			step.Status, step.Code, failure = a.installDependency(ctx, who, input, runOn, dep, installs[i])
 			stopped = step.Status == "failed" && !dep.Optional
+			if failure != nil {
+				steps = append(steps, step)
+				return steps, stopped, failure
+			}
 		}
 		steps = append(steps, step)
 	}
@@ -634,28 +679,46 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 }
 
 // installDependency returns how one dependency ended: done, skipped, or failed
-// with its code.
+// with its code. A failure that names a needed core is returned itself so the
+// caller can tell which core is required.
 func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonInstallInput, runOn wire.PluginRunOn,
-	dep wire.PluginDependency, at pluginAt) (status, code string) {
+	dep wire.PluginDependency, at pluginAt) (status, code string, failure error) {
 	var err error
 	switch dep.State {
 	case "missing":
 		status, err = a.addDependency(ctx, who, app, runOn, dep)
 	case "outdated":
-		status = "done"
-		_, err = a.upgradeAddon(ctx, who.member, at.install.ID, "", "", false)
+		candidate, _, candidateErr := a.addonUpdateCandidate(ctx, who.member, at.install, at.manifest, "")
+		switch {
+		case candidateErr != nil:
+			err = candidateErr
+		case newerAddonVersion(dep.MinVersion, candidate.Manifest.Version):
+			if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion); needCore != "" {
+				err = addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
+			} else {
+				err = addonProblem{Code: "plugin_dependency_unavailable"}
+			}
+		default:
+			status = "done"
+			_, err = a.upgradeAddon(ctx, who.member, at.install.ID, "", "", false)
+		}
 	case "disabled", "failed":
 		status = "done"
 		_, err = a.setAddonState(ctx, who.member, at.install.ID, "active", nil)
 	case "not_in_catalog", "untrusted":
-		return "failed", "plugin_dependency_unavailable"
+		return "failed", "plugin_dependency_unavailable", nil
 	default:
-		return "skipped", ""
+		return "skipped", "", nil
 	}
 	if err != nil {
-		return "failed", mcpFailureCode(err)
+		code = mcpFailureCode(err)
+		var problem addonProblem
+		if code == "plugin_protocol_unsupported" || errors.As(err, &problem) && problem.NeedCore != "" {
+			failure = err
+		}
+		return "failed", code, failure
 	}
-	return status, ""
+	return status, "", nil
 }
 
 // addDependency installs one missing dependency. Two apps installing the same
@@ -672,6 +735,9 @@ func (a *App) addDependency(ctx context.Context, who mcpCaller, app addonInstall
 		return "", addonProblem{Code: "plugin_dependency_nested"}
 	}
 	if newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) {
+		if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion); needCore != "" {
+			return "", addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
+		}
 		return "", addonProblem{Code: "plugin_dependency_unavailable"}
 	}
 	input.PreviewHash = candidate.preview(input).PreviewHash
