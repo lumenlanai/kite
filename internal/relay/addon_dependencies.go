@@ -283,15 +283,19 @@ func (a *App) catalogOffers(ctx context.Context, name, minVersion, installed str
 		return false, a.cfg.addonIndexURL == "", "" // none configured offers nothing
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
+	usable, found, _ := a.latestAddonReleaseForCore(index, name, "", revoked)
 	if *failed {
 		return false, false, ""
 	}
-	usable, found, _ := a.latestAddonReleaseForCore(index, name, "", revoked)
 	if found && trustedPlugin(wire.PluginSource(usable.Source)) && !newerAddonVersion(minVersion, usable.Version) &&
 		(installed == "" || newerAddonVersion(usable.Version, installed)) {
 		return true, true, ""
 	}
-	return false, true, a.catalogCoreNeed(index, name, minVersion, installed, revoked)
+	needCore = a.catalogCoreNeed(index, name, minVersion, installed, revoked)
+	if *failed {
+		return false, false, ""
+	}
+	return false, true, needCore
 }
 
 // catalogCoreNeed returns the core the newest trusted release satisfying
@@ -320,10 +324,11 @@ func (a *App) dependencyCoreNeed(ctx context.Context, name, minVersion string) s
 		return ""
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
+	needCore := a.catalogCoreNeed(index, name, minVersion, "", revoked)
 	if *failed {
 		return ""
 	}
-	return a.catalogCoreNeed(index, name, minVersion, "", revoked)
+	return needCore
 }
 
 // unconfirmedDependency refuses, for now, an install whose required dependency
