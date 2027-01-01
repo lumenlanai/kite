@@ -155,20 +155,21 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   }
   let running: Promise<void> | null = null
   let pending: 'load' | 'refresh' | null = null
-  /** 应用变了、还没读到变化后的列表：读的途中本地又改过而作废时要补读一次。 */
+  /** 应用变了、还没有一次读取接手：每次读取开始时取走；这次因本地又改过而作废就放回来补读。读取途中才到的变化留给下一次。 */
   let appsStale = false
   async function fetchOnce(purpose: 'load' | 'refresh') {
     const mine = ++changes
+    const stale = appsStale
+    appsStale = false
     if (purpose === 'load' && !list.value) {
       failed.value = false
     }
     try {
       const next = await pluginsApi.list({ kind: mode })
       if (mine !== changes) {
-        if (appsStale) pending ??= 'refresh'
+        if (stale) { appsStale = true; pending ??= 'refresh' }
         return
       }
-      appsStale = false
       if (purpose === 'refresh' && 'id' in view.value) held.value = byId(view.value.id) ?? null
       list.value = next
       complete.value = true
@@ -177,7 +178,6 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
       report()
       void hydrate()
     } catch {
-      appsStale = false
       if (mine !== changes) return
       if (purpose === 'load' && !list.value) {
         failed.value = true
