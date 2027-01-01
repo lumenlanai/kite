@@ -268,6 +268,8 @@ export type WireType =
   | 'flow.run'
   // 应用读的内容变了（relay → web）：AppEvent，不带业务内容，应用按主题重读。
   | 'app.event'
+  // 账号里装着的应用变了（relay → web）：不带内容，顶栏据此重读应用列表。
+  | 'apps.changed'
   // 接管其他机（relay → web）：agent 主动请求接入待审批（红点乐观 +1）/ 接入被收回·到期·断开（拆 PiP）。
   | 'attach.pending-new'
   | 'attach.closed'

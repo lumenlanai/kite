@@ -29,6 +29,18 @@ export function onAppEvent(listener: AppListener): () => void {
   return () => { appListeners.delete(listener) }
 }
 
+// 账号里装着的应用变了（装好、卸载）：顶栏听到就重读应用列表。
+const appsChangedListeners = new Set<() => void>()
+
+export function announceAppsChanged(): void {
+  for (const listener of appsChangedListeners) listener()
+}
+
+export function onAppsChanged(listener: () => void): () => void {
+  appsChangedListeners.add(listener)
+  return () => { appsChangedListeners.delete(listener) }
+}
+
 /** 一个应用页要交给应用的那一份。看不看得到由服务端定（installs），网页不自己判断。 */
 export function appRuns() {
   const seen = new Map<string, Omit<FlowRunEvent, 'installs'>>()

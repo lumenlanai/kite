@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { onAppEvent } from '../apps/flowRuns'
+import { onAppEvent, onAppsChanged } from '../apps/flowRuns'
 import { installTestAuth } from '../test/auth.fixture'
 import { config } from './config'
 import { KiteSocket } from './ws'
@@ -58,4 +58,18 @@ it('声明能力、转发事件，重连后让应用全部重读', async () => {
   expect(FakeSocket.all.length).toBeGreaterThan(1)
   FakeSocket.all.at(-1)!.onopen!()
   expect(heard).toEqual([event, null])
+})
+
+it('装着的应用变了：收到一帧就通知一次，不混进应用事件', async () => {
+  const changed = vi.fn()
+  const event = vi.fn()
+  const stops = [onAppsChanged(changed), onAppEvent(event)]
+  stop = () => stops.forEach((s) => s())
+  void (socket as unknown as { connect: () => Promise<void> }).connect()
+  await vi.waitFor(() => expect(FakeSocket.all).toHaveLength(1))
+  FakeSocket.all[0]!.onopen!()
+  expect(changed).not.toHaveBeenCalled()
+  FakeSocket.all[0]!.onmessage!({ data: JSON.stringify({ type: 'apps.changed', payload: {} }) })
+  expect(changed).toHaveBeenCalledTimes(1)
+  expect(event).not.toHaveBeenCalled()
 })

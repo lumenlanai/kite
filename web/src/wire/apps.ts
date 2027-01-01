@@ -2,6 +2,7 @@ import type { LocalText, OpsConnection, OpsCredField, OpsPreview, OpsProvide, Op
 import type { PluginOpsCatalogFields } from './plugins'
 
 export const TypeAppEvent = 'app.event'
+export const TypeAppsChanged = 'apps.changed'
 export const CapAppEventsV1 = 'app.events.v1'
 
 export interface AppEvent {

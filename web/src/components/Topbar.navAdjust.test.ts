@@ -7,8 +7,14 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import Topbar from './Topbar.vue'
 import AppNavDialog from './AppNavDialog.vue'
 import { pluginsApi } from '../api/plugins'
+import { announceAppsChanged } from '../apps/flowRuns'
+import { useActionAttentionStore } from '../stores/actionAttention'
 import { useAppsStore } from '../stores/apps'
+import { useAuthStore } from '../stores/auth'
+import { useDecisionsStore } from '../stores/decisions'
+import { useNotifyStore } from '../stores/notify'
 import { useUiModeStore } from '../stores/uiMode'
+import { useWebCapsStore } from '../stores/webCaps'
 
 const app = (name: string) => ({
   installId: `ad_${name}`, name, kind: 'package', state: 'active', displayName: { zh: name, en: name }, source: 'builtin',
@@ -35,6 +41,7 @@ afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
   document.body.innerHTML = ''
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -111,5 +118,71 @@ it('首屏直接打开调整顶栏：appsStore 未加载时自动拉 kind=app �
   await vi.waitFor(() => expect(document.querySelector('[data-testid="app-nav-row-a"]')).not.toBeNull())
   expect(document.querySelector('[data-testid="app-nav-row-b"]')).not.toBeNull()
   expect(store.loaded).toBe(true)
-  vi.restoreAllMocks()
+})
+
+/** 登录后的顶栏：应用列表由 served 给，其它入口的读取不在这里测。 */
+function signIn(served: { now: never[] }) {
+  useAuthStore().user = { sub: 'u1', name: '测试', email: 'u1@example.test' } as never
+  vi.spyOn(useNotifyStore(), 'refreshUnread').mockResolvedValue(undefined as never)
+  vi.spyOn(useActionAttentionStore(), 'refresh').mockResolvedValue(undefined as never)
+  vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined as never)
+  vi.spyOn(useWebCapsStore(), 'load').mockResolvedValue(undefined as never)
+  return vi.spyOn(pluginsApi, 'list').mockImplementation(async () => served.now)
+}
+const shownApps = (nav: HTMLElement) => [...nav.querySelectorAll('[data-testid^="nav-app-"]')].map((a) => a.getAttribute('data-testid')!.slice('nav-app-'.length))
+
+it('应用装好后顶栏当场出现入口；没登录时不读；离开页面后不再响应', async () => {
+  const served = { now: [] as never[] }
+  const list = signIn(served)
+  const { nav } = await mountTopbar()
+  expect(shownApps(nav)).toEqual([])
+  expect(list).toHaveBeenCalledTimes(1)
+
+  served.now = ['a', 'b'].map(app)
+  announceAppsChanged()
+  await flushPromises()
+  expect(shownApps(nav)).toEqual(['a', 'b'])
+  expect(list).toHaveBeenCalledTimes(2)
+
+  useAuthStore().user = null
+  announceAppsChanged()
+  await flushPromises()
+  expect(list).toHaveBeenCalledTimes(2)
+
+  useAuthStore().user = { sub: 'u1' } as never
+  wrapper!.unmount()
+  wrapper = undefined
+  announceAppsChanged()
+  await flushPromises()
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('新应用出现时，已有入口的顺序与用户的顶栏设置都不变', async () => {
+  const ui = useUiModeStore()
+  const nav0 = { order: ['b', 'a'], hidden: ['c'], home: 'b' }
+  ui.appNav = structuredClone(nav0)
+  const save = vi.spyOn(ui, 'saveAppNav')
+  const served = { now: ['a', 'b', 'c'].map(app) }
+  signIn(served)
+  const { nav } = await mountTopbar()
+  expect(shownApps(nav)).toEqual(['b', 'a'])
+
+  // 服务端把最新安装的排在最前。
+  served.now = ['fresh', 'a', 'b', 'c'].map(app)
+  announceAppsChanged()
+  await flushPromises()
+  expect(shownApps(nav)).toEqual(['b', 'a', 'fresh'])
+  expect(ui.appNav).toEqual(nav0)
+  expect(useAppsStore().homeApp?.name).toBe('b')
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('切回标签页时补读一次，错过的新应用也会出现', async () => {
+  const served = { now: [] as never[] }
+  signIn(served)
+  const { nav } = await mountTopbar()
+  served.now = [app('a')]
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(shownApps(nav)).toEqual(['a'])
 })

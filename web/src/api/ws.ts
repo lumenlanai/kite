@@ -82,8 +82,8 @@ import { SessionHistoryWindows } from './sessionHistoryWindows'
 import { dropMockBlocker } from './machinePurposesMock'
 import { TermMouseCoalescer } from '../util/termMouseCoalescer'
 import { viewingSession } from '../util/viewingSession'
-import { announceAppEvent, announceFlowRun } from '../apps/flowRuns'
-import { CapAppEventsV1, TypeAppEvent, type AppEvent } from '../wire/apps'
+import { announceAppEvent, announceAppsChanged, announceFlowRun } from '../apps/flowRuns'
+import { CapAppEventsV1, TypeAppEvent, TypeAppsChanged, type AppEvent } from '../wire/apps'
 import { resolveNotifyTarget } from '../lib/notifyTarget'
 
 // ?sessionSync=reloadFail 用：每个会话已经取过几次最新一窗（只在 dev mock 下读写）。
@@ -894,6 +894,9 @@ export class KiteSocket {
         break
       case TypeAppEvent:
         announceAppEvent(f.payload as AppEvent)
+        break
+      case TypeAppsChanged:
+        announceAppsChanged()
         break
       case 'decision.updated':
         // 待决项变化：pending 插入/更新，其它状态从「等你决定」拿掉，会话页评审卡同步收。
