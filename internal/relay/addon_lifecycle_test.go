@@ -1196,6 +1196,7 @@ func TestAddonLifecycleStates(t *testing.T) {
 	t.Run("a cloud plugin runs its platform package", testCloudPlatformPackage)
 	t.Run("a packed folder runs on its computer", testPackedFolderProgram)
 	t.Run("an official update found in the directory", testOfficialUpdateFromDirectory)
+	t.Run("a core-compatible update is preferred over a newer-core one", testCoreCompatibleUpdates)
 	t.Run("an update while the account is not connected", testUpdateBeforeConnecting)
 	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
 		app.addonDefaults = []string{"mosaic"}
@@ -1679,11 +1680,88 @@ func testPackedFolderProgram(t *testing.T) {
 	mcpCheck.Len(t, prepares, 0)
 }
 
+// testCoreCompatibleUpdates: an installed plugin is offered the newest release
+// this core can run even when a newer-core release exists; only when none is
+// newer does the newer-core release name the core and withdraw the offer.
+func testCoreCompatibleUpdates(t *testing.T) {
+	product := buildVersion
+	t.Cleanup(func() { buildVersion = product })
+	buildVersion = "v0.56.0"
+	app, router, _ := setupMCP(t)
+	app.readBuildInfo = func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
+	}
+	publish := func(version, minCore string) {
+		t.Helper()
+		fixture := b7BuiltinAppFixture("action-insights", "actioninsights", "action_insights")
+		fixture.minCore = minCore
+		serveSignedAddonFixture(t, app, "builtin", version, `,"description":{"en":"Builtin","zh":"内置"}`, fixture)
+	}
+	publish("1.0.0", "0.56.0")
+	installed, err := installByName(t, app, "action-insights", "corepick-100")
+	mcpCheck.NoError(t, err)
+	if installed.Plugin == nil {
+		t.Fatal("action-insights 1.0.0 was not installed")
+	}
+	id := installed.Plugin.InstallID
+	awaitAddonActive(t, app, id)
+	publish("1.1.0", "0.56.0")
+	publish("1.2.0", "0.57.0")
+	web := relaytestHTTP(router, "alice")
+	path := "/v1/plugins/" + id
+	reply := web.Request(http.MethodPost, path+":check-update", gin.H{})
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var checked wire.PluginView
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &checked))
+	mcpCheck.Equal(t, "1.1.0", checked.AvailableVersion)
+	app.refreshOfficialAddonUpdates(t.Context(), app.addons.catalog.index)
+	updated := b7AwaitAddonVersion(t, app, id, "1.1.0")
+	mcpCheck.Equal(t, "1.1.0", updated.Version)
+
+	app.addons.mu.Lock()
+	next := *app.addons.catalog.index
+	next.Plugins = nil
+	for _, release := range app.addons.catalog.index.Plugins {
+		if release.Name == "action-insights" && release.Version == "1.2.0" {
+			next.Plugins = append(next.Plugins, release)
+		}
+	}
+	app.addons.catalog.index = &next
+	app.addons.mu.Unlock()
+	offer := func(version string) {
+		t.Helper()
+		stored, err := app.addons.getInstall(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		previous := stored.UpdatedAtMS
+		stored.UpdatedAtMS = mcpNow()
+		stored.AvailableVersion = mcpNullableString(version)
+		stored.AvailableDiff = json.RawMessage(`{}`)
+		mcpCheck.NoError(t, app.addons.updateInstall(t.Context(), stored, previous, nil))
+	}
+	offer("1.2.0")
+	reply = web.Request(http.MethodPost, path+":check-update", gin.H{})
+	mcpCheck.Equal(t, http.StatusUnprocessableEntity, reply.Code, reply.Body.String())
+	mcpCheck.Contains(t, reply.Body.String(), `"code":"plugin_protocol_unsupported"`)
+	mcpCheck.Contains(t, reply.Body.String(), `"needCore":"0.57.0"`)
+	stored, err := app.addons.getInstall(t.Context(), id)
+	mcpCheck.NoError(t, err)
+	mcpCheck.False(t, stored.AvailableVersion.Valid)
+	mcpCheck.Equal(t, "1.1.0", stored.Version)
+	offer("1.2.0")
+	app.refreshOfficialAddonUpdates(t.Context(), app.addons.catalog.index)
+	stored, err = app.addons.getInstall(t.Context(), id)
+	mcpCheck.NoError(t, err)
+	mcpCheck.False(t, stored.AvailableVersion.Valid)
+	mcpCheck.Equal(t, "1.1.0", stored.Version)
+}
+
 // testOfficialUpdateFromDirectory follows the web page: check, then update with
 // the hash the check returned.
 func testOfficialUpdateFromDirectory(t *testing.T) {
 	app, router, daemon := setupMCP(t)
 	t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") })
+	_, _ = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name='atlas'")
+	t.Cleanup(func() { _, _ = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name='atlas'") })
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	mcpCheck.NoError(t, err)
 	web := &signInCase{t: t, router: router}
@@ -1795,14 +1873,13 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 	publish("1.2.0", "charts")
 	later()
 	mcpCheck.Contains(t, web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusConflict), "plugin_prefix_taken")
-	// A version that needs a later core is neither installed nor offered.
+	// A version that needs a later core is offered only when no compatible newer
+	// release exists; then it reports the core and the earlier offer is withdrawn.
 	product := buildVersion
 	t.Cleanup(func() { buildVersion = product })
 	app.readBuildInfo = func() (*debug.BuildInfo, bool) {
 		return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
 	}
-	// The older update already offered is withdrawn too, by a check and by the
-	// background read of the directory.
 	for _, needs := range []struct {
 		offered, version, minCore string
 		background                bool
@@ -1814,6 +1891,17 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 		mcpCheck.Equal(t, needs.offered, offered.AvailableVersion)
 		publish(needs.version, "atlas", needs.minCore)
 		later()
+		if needs.background {
+			mcpCheck.NoError(t, app.refreshAddonIndex(t.Context(), nil, app.addons.catalog.keys))
+			mcpCheck.Equal(t, needs.offered, view(http.MethodGet, path).AvailableVersion)
+		} else {
+			mcpCheck.Equal(t, needs.offered, view(http.MethodPost, path+":check-update").AvailableVersion)
+		}
+		for _, release := range app.addons.catalog.index.Plugins {
+			if release.Name == "atlas" && release.Version != needs.version && newerAddonVersion(release.Version, "1.1.0") {
+				mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: "atlas", Version: release.Version, SeenAtMS: mcpNow()}))
+			}
+		}
 		if needs.background {
 			mcpCheck.NoError(t, app.refreshAddonIndex(t.Context(), nil, app.addons.catalog.keys))
 		} else {
@@ -1828,6 +1916,8 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 			mcpCheck.Contains(t, string(agent.Detail), "需要把云鸢更新到 0.53.0 或更高")
 		}
 		mcpCheck.Equal(t, "", view(http.MethodGet, path).AvailableVersion)
+		_, err := app.addons.db.ExecContext(t.Context(), "DELETE FROM addon_revocations WHERE name='atlas'")
+		mcpCheck.NoError(t, err)
 	}
 	buildVersion = "v0.53.0-rc1" // a candidate has what its release has
 	mcpCheck.Equal(t, "1.6.0", view(http.MethodPost, path+":check-update").AvailableVersion)
