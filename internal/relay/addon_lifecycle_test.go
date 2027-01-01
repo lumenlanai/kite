@@ -725,7 +725,7 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 		reads = countAddonReads(app)
 		reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: seen.InspectID, PreviewHash: seen.PreviewHash,
 			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: moved.name + "-web"})
-		mcpCheck.Contains(t, reply.Body.String(), "plugin_preview_stale", moved.name)
+		mcpCheck.True(t, strings.Contains(reply.Body.String(), "plugin_preview_stale"), moved.name, reply.Body.String())
 		mcpCheck.Equal(t, int32(0), reads.packages.Load(), moved.name)
 		absent(moved.name)
 	}
