@@ -59,7 +59,8 @@ vi.mock('../api/mcpServicesApi', async (orig) => {
 import { mcpApi } from '../api/mcpServicesApi'
 import { useDecisionsStore } from '../stores/decisions'
 import { useWebCapsStore } from '../stores/webCaps'
-import { opsApi } from '../api/ops'
+import { OpsApiError, opsApi } from '../api/ops'
+import opsCatalog from '../../../internal/relay/opscatalog/catalog.json'
 import OpsView from './OpsView.vue'
 
 const entry = (id: string, name: string, provides: OpsProvide[]): OpsCatalogEntry => ({
@@ -264,15 +265,23 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
 })
 
 it('行上开机先弹带报价的确认：同意只确认一次，结果走浮层，表格行数与操作位置不变；不同意只发拒绝', async () => {
-  h.catalog = [entry('a', 'Cloud A', ['billing', 'resources', 'activity'])]
-  h.conns = [conn('a', 'Cloud A')]
+  h.catalog = [entry('aliyun', 'Cloud A', ['billing', 'resources', 'activity'])]
+  h.conns = [conn('aliyun', 'Cloud A')]
+  Object.assign(h.conns[0].resources!.rows[0], { region: 'cn-hangzhou', actions: ['start', 'stop'] })
+  const sent = { instanceId: 'i-1', region: 'cn-hangzhou' }
+  // 网页传的参数要过得了真实目录：字段都认得，必填的都带。
+  for (const name of ['start_server', 'stop_server']) {
+    const schema = opsCatalog.find((e) => e.id === 'aliyun')!.tools.find((x) => x.name === name)!.inputSchema!
+    expect(Object.keys(sent).filter((k) => !(k in schema.properties!))).toEqual([])
+    expect((schema.required ?? []).filter((k) => !(k in sent))).toEqual([])
+  }
   const w = await mountPage()
-  await pickService(w, 'a')
+  await pickService(w, 'aliyun')
   const rows = () => w.findAll('[data-testid="ops-res-row"]').length
   const before = [rows(), w.findAll('[data-testid="ops-res-row"] button').map((b) => b.text())]
   await w.get('[data-act="start"]').trigger('click')
   await flushPromises()
-  expect(opsApi.callTool).toHaveBeenCalledWith(expect.objectContaining({ serviceId: 'svc_a', tool: 'start_server', arguments: { id: 'i-1', kind: 'server' } }))
+  expect(opsApi.callTool).toHaveBeenCalledWith(expect.objectContaining({ serviceId: 'svc_aliyun', tool: 'start_server', arguments: sent }))
   const lines = [...document.body.querySelectorAll('.cd-lines li')].map((l) => l.textContent)
   expect(lines).toEqual(['¥0.18/小时', '2 核 4G']) // 报价排在最前
   ;(document.body.querySelector('.cd-cancel') as HTMLElement).click()
@@ -289,6 +298,26 @@ it('行上开机先弹带报价的确认：同意只确认一次，结果走浮�
   expect(toasts()).toEqual(['已确认，结果会出现在操作记录里'])
   expect([rows(), w.findAll('[data-testid="ops-res-row"] button').map((b) => b.text())]).toEqual(before) // 浮层前后：行与按钮不变
   expect(w.text()).not.toContain('已确认')
+
+  vi.mocked(opsApi.callTool).mockResolvedValueOnce({ status: 'done', call: { ...(await vi.mocked(opsApi.callTool).mock.results[0].value).call, tool: 'stop_server', status: 'succeeded' } })
+  await w.get('[data-act="stop"]').trigger('click')
+  await flushPromises()
+  expect(opsApi.callTool).toHaveBeenLastCalledWith(expect.objectContaining({ tool: 'stop_server', arguments: sent }))
+  // 开不了机：发起和确认两处都说清去处；停机遇到同一个码仍是原来的提示。
+  const refused = async (act: string, method: 'callTool' | 'confirm') => {
+    for (const x of useToasts().items.value) dismissToast(x.id)
+    vi.mocked(opsApi[method]).mockRejectedValueOnce(new OpsApiError('server_billing_unknown'))
+    await w.get(`[data-act="${act}"]`).trigger('click')
+    await flushPromises()
+    if (method === 'confirm') (document.body.querySelector('.cd-confirm') as HTMLElement).click()
+    await flushPromises()
+    expect([rows(), w.findAll('[data-testid="ops-res-row"] button').map((b) => b.text())]).toEqual(before)
+    return toasts()
+  }
+  const why = '算不准开机后的费用，没有发起开机。请到云厂商控制台启动。'
+  expect(await refused('start', 'callTool')).toEqual([why])
+  expect(await refused('start', 'confirm')).toEqual([why])
+  expect(await refused('stop', 'callTool')).toEqual(['这件事暂时没办成，请稍后再试'])
   w.unmount()
 
   const original = await vi.mocked(opsApi.callTool).mock.results[0].value

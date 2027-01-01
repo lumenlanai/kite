@@ -403,9 +403,12 @@ function reportOutcome(call: OpsCallView | undefined, success: string) {
   } else if (call?.status === 'running' || call?.status === 'confirmed' || call?.status === 'rejected' && !call.code) {
     toast(t(resultKey(call.status)))
   } else {
-    toastError(opsErrorText(new OpsApiError(call?.code ?? (call ? 'ops_call_settled' : 'ops_outcome_unknown'))))
+    toastError(failText(new OpsApiError(call?.code ?? (call ? 'ops_call_settled' : 'ops_outcome_unknown')), call?.tool ?? ''))
   }
 }
+// 开机算不准费用单独说；别的操作遇到同一个码仍走原来的提示。
+const failText = (e: unknown, tool: string) =>
+  tool === 'start_server' && e instanceof OpsApiError && e.code === 'server_billing_unknown' ? t('ops.err.startBillingUnknown') : opsErrorText(e)
 async function act(r: OpsResource, a: OpsResourceAction) {
   const c = cur.value
   if (!c) return
@@ -423,13 +426,14 @@ async function act(r: OpsResource, a: OpsResourceAction) {
     toastError(t('ops.act.invalidDomain'))
     return
   }
+  const tool = postmarkDelete ? 'delete_domain' : toolFor(a, r.kind)
   try {
-    const args = postmarkDelete ? { domainId } : c.catalogId === 'volcengine' ? { instanceId: r.id, region: r.region } : { id: r.id, kind: r.kind }
-    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: postmarkDelete ? 'delete_domain' : toolFor(a, r.kind), arguments: args, idempotencyKey: newKey() })
+    const args = postmarkDelete ? { domainId } : a === 'start' || a === 'stop' ? { instanceId: r.id, region: r.region } : { id: r.id, kind: r.kind }
+    const got = await opsApi.callTool({ serviceId: c.serviceId, tool, arguments: args, idempotencyKey: newKey() })
     if (got?.status === 'needs_confirmation' && got.call?.status === 'awaiting_confirmation') pending.value = { call: got.call, busy: false }
     else reportOutcome(got?.call, t('ops.act.sent', { act: t(actionKey(a)), name: r.name }))
   } catch (e) {
-    toastError(opsErrorText(e))
+    toastError(failText(e, tool))
   }
 }
 // 开机这类花钱的确认前也先给报价：预览里带了报价就排在最前一行。
@@ -460,7 +464,7 @@ async function confirmPending(yes: boolean) {
   } catch (e) {
     p.busy = false
     pending.value = null
-    toastError(e instanceof OpsApiError && e.code === 'ops_preview_stale' ? t('ops.err.previewStale') : opsErrorText(e))
+    toastError(e instanceof OpsApiError && e.code === 'ops_preview_stale' ? t('ops.err.previewStale') : failText(e, p.call.tool))
   }
 }
 // ── 权限：连好之后改「允许智能体做什么」 ──
