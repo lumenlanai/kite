@@ -13,7 +13,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/internal/adapter"
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
