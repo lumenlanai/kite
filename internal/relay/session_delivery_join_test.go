@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -278,7 +279,7 @@ func TestQueuedSendWhileTurnRunning(t *testing.T) {
 				turnDone := func() {
 					t.Helper()
 					if err := app.phaseTurnDone(wire.TurnDone{SessionID: sid, Generation: gen, Code: "completed"}); err != nil {
-						t.Fatal(err)
+						t.Error(err)
 					}
 				}
 				receipt := func(outcome string) {
@@ -322,33 +323,50 @@ func TestQueuedSendWhileTurnRunning(t *testing.T) {
 					expect("轮次还在跑时已写入", 0)
 					return
 				case "confirm_meets_creator_and_scan":
-					turnDone()
-					later := time.Now().Add(time.Minute)
-					app.deliveries.now = func() time.Time { return later }
+					// 时钟每读一次前进 11 秒，超过最长重发间隔：扫描看到下一句时总是到点了。
+					base, ticks := time.Now(), atomic.Int64{}
+					app.deliveries.now = func() time.Time { return base.Add(time.Duration(ticks.Add(1)) * 11 * time.Second) }
+					scan := func() { app.retrySessionDeliveryPage(ctx, "") }
 					var wg sync.WaitGroup
-					for _, f := range []func(){send, func() { receipt(wire.DeliverDelivered) }, func() { app.retrySessionDeliveryPage(ctx, "") }} {
+					for _, f := range []func(){turnDone, send, func() { receipt(wire.DeliverDelivered) }, scan} {
 						wg.Add(1)
 						go func() { defer wg.Done(); f() }()
 					}
 					wg.Wait()
-					app.retrySessionDeliveryPage(ctx, "") // 再扫一次，和扫描撞上时也只认同一个编号
+					id := daemonDeliveryID(row())
+					// 只留下一句的握手帧；扫描抢在回执前重发上一句的帧不算。
+					handshakes := func() (out []wire.TermDeliver) {
+						t.Helper()
+						for _, f := range termDelivers(dc) {
+							if f.DeliveryID == daemonDeliveryID(head) {
+								continue
+							}
+							if f.DeliveryID != id || f.Generation != "" {
+								t.Fatalf("多发了别的消息：%+v", f)
+							}
+							out = append(out, f)
+						}
+						return out
+					}
+					sent := handshakes()
+					scan()
+					scanned := handshakes()
+					if len(scanned) != 1 {
+						t.Fatalf("扫描应发出下一句：%+v", scanned)
+					}
 					// 重复下发的帧同一个编号、只签发一个轮次标记，电脑端按编号只写一遍。
-					id, marks, sent := daemonDeliveryID(row()), map[string]bool{}, 0
-					for _, f := range termDelivers(dc) {
-						if f.DeliveryID == daemonDeliveryID(head) {
-							continue // 扫描抢在回执前重发了上一句
-						}
-						if f.DeliveryID != id || f.Generation != "" {
-							t.Fatalf("多发了别的消息：%+v", f)
-						}
-						sent++
+					marks := map[string]bool{}
+					for range append(sent, scanned...) {
 						app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: sid, DeliveryID: id, Outcome: wire.DeliverReady})
 						for _, marked := range termDelivers(dc) {
+							if marked.DeliveryID != id || marked.Generation == "" {
+								t.Fatalf("带标记的帧应是下一句：%+v", marked)
+							}
 							marks[marked.Generation] = true
 						}
 					}
-					if sent == 0 || len(marks) != 1 {
-						t.Fatalf("应只开一轮：sent=%+v marks=%v", sent, marks)
+					if len(marks) != 1 {
+						t.Fatalf("应只开一轮：%v", marks)
 					}
 					return
 				}
