@@ -752,10 +752,20 @@ func (a *App) judgeRestoredPermission(ctx context.Context, ph *permissionSwitch,
 			unconfirmed()
 		case s.Phase == wire.PhasePreparing || !s.Running:
 			continue
-		case s.RunID != pending.BaseRunID && pending.Stage == "original":
-			failed("switch_reverted")
 		case s.RunID != pending.BaseRunID:
-			a.concludePermissionSwitch(ph, wire.PermissionRequestApplied, "")
+			// 从确认新运行在跑起观察；重启后不补做退回，结束了只如实记失败。
+			switch state := a.settlePermissionRun(ph); {
+			case errors.Is(context.Cause(ph.ctx), errPermissionClosed):
+				failed(errSwitchSessionEnded)
+			case state == permissionRunUnseen:
+				unconfirmed()
+			case state == resumeRunTerminal:
+				failed("switch_failed_ended")
+			case pending.Stage == "original":
+				failed("switch_reverted")
+			default:
+				a.concludePermissionSwitch(ph, wire.PermissionRequestApplied, "")
+			}
 		case graceOver:
 			failed("switch_timeout")
 		case grace == nil:

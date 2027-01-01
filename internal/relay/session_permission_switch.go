@@ -99,7 +99,12 @@ const (
 	permissionSwitchOnlineBudget = 2 * time.Minute
 	// 一次换权限最长走不到这么久；更早的 applying 记录是回滚到旧版本再升回来带回的，运行号已说明不了什么。
 	permissionSwitchStaleAfter = 15 * time.Minute
+	// 续接就绪后再看这么久：新进程在这段时间里自己结束，按没起来算。
+	permissionSettleWindow = 3 * time.Second
 )
+
+// permissionRunUnseen：观察期满时看不到结局（电脑不在线或服务端在关停）。只由 settlePermissionRun 返回，不进 resumeRuns。
+const permissionRunUnseen = resumeRunUnconfirmed + 1
 
 func (a *App) withPermissionSwitchTimeout(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
 	if a.permissionSwitchTimeout != nil {
@@ -623,6 +628,9 @@ func (a *App) finishPermissionSwitch(ph *permissionSwitch, killCtx context.Conte
 		case closed():
 			failed(errSwitchSessionEnded)
 			return
+		case state == permissionRunUnseen:
+			a.concludePermissionSwitch(ph, wire.PermissionRequestUnconfirmed, "")
+			return
 		case state == resumeRunEstablished:
 			a.queuePermissionSwitchNotice(ph, "secret.notice.mode_switched")
 			a.concludePermissionSwitch(ph, wire.PermissionRequestApplied, "")
@@ -643,7 +651,7 @@ func (a *App) finishPermissionSwitch(ph *permissionSwitch, killCtx context.Conte
 	case state == resumeRunEstablished:
 		a.queuePermissionSwitchNotice(ph, "secret.notice.mode_reverted")
 		failed("switch_reverted")
-	case state == resumeRunUnconfirmed && !a.hub.DaemonOnline(ph.machineID):
+	case state == permissionRunUnseen, state == resumeRunUnconfirmed && !a.hub.DaemonOnline(ph.machineID):
 		a.concludePermissionSwitch(ph, wire.PermissionRequestUnconfirmed, "")
 	default:
 		failed("switch_failed_ended")
@@ -929,14 +937,37 @@ func (a *App) resumeForPermission(ph *permissionSwitch, mode wire.PermissionMode
 	if code := a.reopenSessionAsWithDispatch(ctx, ph.owner, ph.sid, "permission_switch", mode, &dispatch); code != "" {
 		return resumeRunTerminal, false
 	}
-	if state := a.resumeRuns.await(ctx, ph.sid, dispatch.runID); state != resumeRunUnknown {
-		return state, dispatch.runCancelCap
+	state := a.resumeRuns.await(ctx, ph.sid, dispatch.runID)
+	if state == resumeRunUnknown {
+		want := mode
+		if ph.resolve {
+			want = "" // 默认档由电脑端解析，退回默认会直接报续接失败
+		}
+		state = a.legacyWaitResume(ctx, ph.sid, want, dispatch.runID)
 	}
-	want := mode
-	if ph.resolve {
-		want = "" // 默认档由电脑端解析，退回默认会直接报续接失败
+	if state == resumeRunEstablished {
+		state = a.settlePermissionRun(ph)
 	}
-	return a.legacyWaitResume(ctx, ph.sid, want, dispatch.runID), dispatch.runCancelCap
+	return state, dispatch.runCancelCap
+}
+
+// settlePermissionRun 在续接就绪后等这次运行结束，最多等一个观察期；不持任何锁。用户关对话会提前叫醒它，
+// 由调用方先按关闭收口。上一次运行迟到的结束事件在入口按运行编号丢弃，到不了这里。
+func (a *App) settlePermissionRun(ph *permissionSwitch) resumeRunState {
+	ctx, cancel := a.withPermissionSwitchTimeout(ph.ctx, permissionSettleWindow)
+	defer cancel()
+	ended := func(s Session, found bool) bool { return !found || s.EndedAt != nil }
+	_, _, _ = a.waitSessionSB(ctx, ph.sid, ended)
+	s, found := a.sessions.Get(ph.sid)
+	switch {
+	case a.permissionShuttingDown():
+		return permissionRunUnseen
+	case ended(s, found):
+		return resumeRunTerminal
+	case !a.hub.DaemonOnline(ph.machineID):
+		return permissionRunUnseen
+	}
+	return resumeRunEstablished
 }
 
 // markPermissionStage 在发续接之前记下这次起的是哪一档；重启后靠它判换成还是退回，记不下就不能发。

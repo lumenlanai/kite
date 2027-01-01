@@ -37,6 +37,7 @@ func newReliableResumeFixture(t *testing.T) (*App, *wsConn) {
 	conn.sessionResumeModeCap, conn.eventAckCap = true, true
 	a.registry.ApplyReportedAgents(resumeTestMachine, []AgentInfo{{Name: "claude", Installed: true, RunIDEcho: true, Caps: &wire.AgentCaps{Resume: true, SecretModes: []string{"auto"}}}}, MachineScope{})
 	a.registry.SetDaemonVersion(resumeTestMachine, "0.45.3", "")
+	settleAtOnce(a)
 	a.sessions.NoteDispatch(resumeTestSID, sessionDispatch{BySession: "sHost"}) // 被派出来的成员：续接时才会带上 nativeTimers
 	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
 		SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
@@ -100,6 +101,8 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 		"c_old_daemon_unconfirmed_ends",
 		"e_old_daemon_reconnect_is_unconfirmed",
 		"f_old_daemon_error_is_unconfirmed",
+		"g_previous_run_done_during_settle",
+		"h_offline_during_settle",
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, conn := newReliableResumeFixture(t)
@@ -108,6 +111,11 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
+			settling := name[0] == 'g' || name[0] == 'h'
+			var deadlines <-chan switchFixtureDeadline
+			if settling {
+				deadlines = fakeSwitchDeadlines(a)
+			}
 			done := switchOutcome(t, a)
 			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
 			original, _ := a.sessions.Get(resumeTestSID)
@@ -121,6 +129,31 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 				t.Fatalf("new mode resume = %+v, %v", resume, err)
 			}
 			admitResumeFixture(t, a, conn, 2, resume)
+			if settling {
+				applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+				settle := receiveSettleDeadline(t, deadlines)
+				// 观察期内又要换：占位还在。
+				if err := a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto"); err == nil || err.Error() != errSwitchInProgress {
+					t.Fatalf("second switch during settle = %v", err)
+				}
+				if name[0] == 'g' {
+					applyResumeFixtureFrame(t, a, conn, 4, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: uuid.NewString(), Code: "exited", Resumable: true})
+				} else {
+					a.hub.removeDaemon(resumeTestMachine, conn)
+				}
+				settle.expire()
+				if name[0] == 'g' {
+					requireSwitchResult(t, done, "")
+					requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
+				} else {
+					waitFor(t, func() bool { return a.permissionSwitchOf(resumeTestSID) == nil }, "offline switch never settled")
+					if s, _ := a.sessions.Get(resumeTestSID); s.PermissionRecord.Last.State != wire.PermissionRequestUnconfirmed {
+						t.Fatalf("offline at the end of settle = %+v", s.PermissionRecord.Last)
+					}
+				}
+				assertNoSwitchResume(t, conn)
+				return
+			}
 			if strings.HasPrefix(name, "e_") {
 				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, a.helloStartingFor(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}), false, 0) {
 					t.Fatal("reconcile failed")
@@ -259,6 +292,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		failures int
+		exits    int // 前几次续接就绪后在观察期内自己结束
 		code     string
 		notice   string
 		// receipts 是电脑对提示每一次发送的最终回答；between 是补发前的等待里发生的事。
@@ -269,6 +303,8 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 		{name: "switch", notice: "secret.notice.mode_switched"},
 		{name: "revert", failures: 1, code: "switch_reverted", notice: "secret.notice.mode_reverted"},
 		{name: "ended", failures: 2, code: "switch_failed_ended"},
+		{name: "exits after ready", exits: 1, code: "switch_reverted", notice: "secret.notice.mode_reverted"},
+		{name: "both exit after ready", exits: 2, code: "switch_failed_ended"},
 		{name: "notice taken on retry", notice: "secret.notice.mode_switched", receipts: []string{"refused", wire.DeliverDelivered}},
 		{name: "written then refused", notice: "secret.notice.mode_switched", receipts: []string{"written+refused", wire.DeliverDelivered}},
 		{name: "written then unconfirmed", notice: "secret.notice.mode_switched", receipts: []string{"written+" + wire.DeliverNotConfirmed}, alert: true},
@@ -288,6 +324,15 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			web := fakeWebConn(owner, false)
 			a.hub.addWeb(web)
 			a.registry.Connect(machine, "fixture", "~/work", []AgentInfo{{Name: "claude", Installed: true, RunIDEcho: true, Caps: &wire.AgentCaps{Resume: true, SecretModes: []string{"auto"}}}}, MachineScope{})
+			settles := make(chan func(), 2)
+			a.permissionSwitchTimeout = func(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+				if budget != 3*time.Second {
+					return context.WithTimeout(parent, budget)
+				}
+				ctx, cancel := context.WithCancel(parent)
+				settles <- cancel
+				return ctx, cancel
+			}
 			var skew atomic.Int64
 			a.sessions.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
 			waits := make(chan time.Duration, 8)
@@ -374,7 +419,7 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				t.Fatalf("unexpected stop: %+v", kill)
 			}
 			a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, Code: "killed", Resumable: true}))
-			for i := 0; i < min(2, tc.failures+1); i++ {
+			for i := 0; i < min(2, tc.failures+tc.exits+1); i++ {
 				var resume wire.SessionResume
 				mode := wire.PermissionMode("auto")
 				if i == 1 {
@@ -388,6 +433,21 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 					continue
 				}
 				a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{RunID: resume.RunID, RequestID: resume.RequestID, SessionID: sid, MachineID: machine, StartedBy: owner, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: string(mode)}))
+				var expire func()
+				select {
+				case expire = <-settles:
+				case <-time.After(time.Second): // 没有观察期时照常往下，让结局断言说话
+				}
+				if i < tc.exits {
+					s, _ := a.sessions.Get(sid)
+					done := wire.SessionDone{SessionID: sid, Code: "exited", Resumable: true}
+					if !s.PhaseLegacy {
+						done.RunID = s.RunID
+					}
+					a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionDone, done))
+				} else if expire != nil {
+					expire()
+				}
 			}
 			// C2：恰好一个终态帧，码正确。
 			wantState := map[bool]string{true: wire.PermissionSwitchSwitched, false: wire.PermissionSwitchFailed}[tc.code == ""]
@@ -405,8 +465,17 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				t.Fatalf("card switch after the end = %+v %v, want %s", got, found, wantCard)
 			}
 			after, _ := a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpExpire}, nil)
+			audited := a.audit.Query(AuditQuery{Kind: AuditSessionResume, MachineID: machine, SessionID: sid, Limit: 20})
+			wantResult := map[bool]string{true: "ok", false: "failed"}[tc.code == ""]
+			if !slices.ContainsFunc(audited, func(e AuditEntry) bool {
+				return strings.HasPrefix(e.Detail, "permission_switch mode=auto") && e.Result == wantResult
+			}) || tc.code != "" && slices.ContainsFunc(audited, func(e AuditEntry) bool {
+				return strings.HasPrefix(e.Detail, "permission_switch mode=auto") && e.Result == "ok"
+			}) {
+				t.Fatalf("audit = %+v, want only %s", audited, wantResult)
+			}
 			wantMode, wantItems := queued.List.Mode, 0
-			if tc.name == "ended" {
+			if tc.code == "switch_failed_ended" {
 				wantMode, wantItems = wire.StagedModeEnded, 1
 			}
 			if tc.receipts == nil && (after.List.Mode != wantMode || len(after.List.Items) != wantItems) {
@@ -418,6 +487,10 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				want = agenttext.T(agenttext.Normalize(""), tc.notice, agenttext.P{"mode": "auto", "name": ""})
 			}
 			notice := slices.IndexFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") })
+			switched := agenttext.T(agenttext.Normalize(""), "secret.notice.mode_switched", agenttext.P{"mode": "auto", "name": ""})
+			if tc.code != "" && slices.ContainsFunc(rows, func(d sessionDelivery) bool { return strings.Contains(d.Text, switched) }) {
+				t.Fatalf("a failed switch told the agent it switched: %+v", rows)
+			}
 			if (notice >= 0) != (want != "") || notice >= 0 && !strings.Contains(rows[notice].Text, want) {
 				t.Fatalf("switch notice index %d in %+v, want %q", notice, rows, want)
 			}
@@ -599,6 +672,7 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 		}
 		admitResumeFixture(t, a, conn, 2, rollback)
 		applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
+		receiveSettleDeadline(t, deadlines).expire()
 		requireSwitchResult(t, done, "switch_reverted")
 		requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
 	})
@@ -751,6 +825,7 @@ func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
 		SessionID: resumeTestSID, RunID: rollback.RunID, Agent: "claude", Vendor: "claude-code",
 		Workspace: "~/work", StartedBy: resumeTestOwner, TUI: true, PermissionMode: string(rollback.PermissionMode),
 	}))
+	receiveSettleDeadline(t, deadlines).expire()
 	requireSwitchResult(t, done, "switch_reverted")
 	for _, frame := range collectDaemonFrames(conn) {
 		if frame.Type == wire.TypeDaemonEventAck {
@@ -776,6 +851,7 @@ func newPermissionFlow(t *testing.T) permissionFlow {
 	t.Helper()
 	a, conn, _ := newPermissionRequestFixture(t)
 	a.permissionLaunch = a.launchPermissionSwitch
+	settleAtOnce(a)
 	return permissionFlow{t: t, a: a, conn: conn, owner: permTestOwner, machine: permTestMachine, sid: permTestSID}
 }
 
@@ -950,9 +1026,13 @@ func TestPermissionSwitchClosedByUser(t *testing.T) {
 			}
 		}
 	})
-	for _, moment := range []string{"stopping", "stopped", "resuming"} {
+	for _, moment := range []string{"stopping", "stopped", "resuming", "settling"} {
 		t.Run(moment, func(t *testing.T) {
 			f := newPermissionFlow(t)
+			var deadlines <-chan switchFixtureDeadline
+			if moment == "settling" {
+				deadlines = fakeSwitchDeadlines(f.a)
+			}
 			f.request("auto", "now")
 			receiveResumeFixtureFrame(t, f.conn, wire.TypeSessionKill)
 			card := askPermission(t, f.a, f.owner, f.sid, "acceptEdits", "after_turn")
@@ -981,6 +1061,14 @@ func TestPermissionSwitchClosedByUser(t *testing.T) {
 				resume := f.resume()
 				closeIt()
 				f.refused(resume)
+			case "settling":
+				f.stopped(true)
+				resume := f.resume()
+				f.started(resume)
+				f.ready(resume)
+				receiveSettleDeadline(t, deadlines)
+				closeIt()
+				f.stopped(true)
 			}
 			f.outcome(wire.PermissionRequestFailed, errSwitchSessionEnded)
 			waitFor(t, func() bool {
@@ -1137,6 +1225,8 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 		{"stale", wire.PermissionRequestUnconfirmed, ""},
 		{"resume_dies", wire.PermissionRequestFailed, "switch_failed_ended"},
 		{"stage_unwritable", wire.PermissionRequestFailed, "switch_failed_ended"},
+		{"exits_while_settling", wire.PermissionRequestFailed, "switch_failed_ended"},
+		{"restarted_while_settling", wire.PermissionRequestApplied, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sid := "s_" + uuid.NewString() // 受理只认生产格式的编号
@@ -1167,6 +1257,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			mustStartLegacySessionFixture(first.sessions, wire.SessionStarted{SessionID: sid, RunID: prepared.RunID, MachineID: permTestMachine, StartedBy: permTestOwner,
 				Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "manual"})
 			f := permissionFlow{t: t, a: first, conn: conn, owner: permTestOwner, machine: permTestMachine, sid: sid}
+			settleAtOnce(first)
 			f.request("auto", "now")
 			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
 			running := prepared.RunID
@@ -1179,7 +1270,8 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				}
 				return
 			}
-			if tc.name == "target_run" || tc.name == "original_run" || tc.name == "resume_dies" {
+			settling := tc.name == "exits_while_settling" || tc.name == "restarted_while_settling"
+			if tc.name == "target_run" || tc.name == "original_run" || tc.name == "resume_dies" || settling {
 				f.stopped(true)
 				resume := f.resume()
 				if tc.name == "original_run" {
@@ -1190,7 +1282,8 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			}
 
 			// 正常关停：根 ctx 取消，流程里的等待全部返回，记录原样留给重启后。
-			stage := map[string]string{"target_run": "target", "original_run": "original", "resume_dies": "target"}[tc.name]
+			stage := map[string]string{"target_run": "target", "original_run": "original", "resume_dies": "target",
+				"exits_while_settling": "target", "restarted_while_settling": "target"}[tc.name]
 			requireApplying := func(a *App) {
 				t.Helper()
 				for wait := time.Now().Add(300 * time.Millisecond); time.Now().Before(wait); time.Sleep(10 * time.Millisecond) {
@@ -1242,7 +1335,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				if !a.reconcileDaemonSessions(permTestMachine, hello, a.helloStartingFor(permTestMachine, hello), false, 0) {
 					t.Fatal("reconcile failed")
 				}
-				if tc.name == "target_run" || tc.name == "original_run" {
+				if tc.name == "target_run" || tc.name == "original_run" || settling {
 					after.ready(wire.SessionResume{RunID: running})
 				}
 				if tc.name == "resume_dies" { // 对账后续接进程才没起来：当场判，不等期限
@@ -1250,6 +1343,27 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				}
 				if tc.name == "old_run" {
 					expireSwitchDeadline(t, deadlines, 45*time.Second)
+				}
+				switch tc.name {
+				case "target_run", "original_run":
+					receiveSettleDeadline(t, deadlines).expire()
+				case "exits_while_settling":
+					receiveSettleDeadline(t, deadlines)
+					a.handleDaemonFrame(permTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, RunID: running, Code: "exited", Resumable: true}))
+				case "restarted_while_settling": // 观察中再关停一次，下一次启动照样收口
+					receiveSettleDeadline(t, deadlines)
+					shutdown()
+					requireApplying(a)
+					a, dc = server()
+					if err := a.sessions.Hydrate(); err != nil {
+						t.Fatal(err)
+					}
+					settleAtOnce(a)
+					a.restorePermissionSwitches()
+					if !a.reconcileDaemonSessions(permTestMachine, hello, a.helloStartingFor(permTestMachine, hello), false, 0) {
+						t.Fatal("reconcile after the second restart failed")
+					}
+					after.a, after.conn = a, dc
 				}
 			}
 			after.outcome(tc.state, tc.reason)
@@ -1270,6 +1384,17 @@ func (r stageFailingRepo) SaveEvent(e StoredEvent) (bool, error) {
 		return false, errors.New("write failed")
 	}
 	return r.mysqlSessionRepo.SaveEvent(e)
+}
+
+// settleAtOnce 让就绪后的观察期当场到点，其余期限照常。
+func settleAtOnce(a *App) {
+	a.permissionSwitchTimeout = func(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithTimeout(parent, budget)
+		if budget == 3*time.Second {
+			cancel()
+		}
+		return ctx, cancel
+	}
 }
 
 type switchFixtureDeadline struct {
@@ -1295,6 +1420,16 @@ func receiveSwitchDeadline(t *testing.T, calls <-chan switchFixtureDeadline) swi
 	case <-time.After(time.Second):
 		t.Fatal("switch did not register a deadline")
 		return switchFixtureDeadline{}
+	}
+}
+
+// receiveSettleDeadline 跳过停止与续接的期限，等到就绪后观察期的那一个。
+func receiveSettleDeadline(t *testing.T, calls <-chan switchFixtureDeadline) switchFixtureDeadline {
+	t.Helper()
+	for {
+		if deadline := receiveSwitchDeadline(t, calls); deadline.budget == 3*time.Second {
+			return deadline
+		}
 	}
 }
 
