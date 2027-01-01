@@ -377,8 +377,12 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		awaitAddonActive(t, capp, lister.Plugin.InstallID)
 		granted := client.Request(http.MethodPost, "/v1/plugins/"+lister.Plugin.InstallID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow"}})
 		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
-		fromApp := client.Request(http.MethodPost, "/v1/apps/"+lister.Plugin.InstallID+"/calls", gin.H{"view": "main",
-			"name": sessiontools.ListPlugins, "arguments": gin.H{}, "idempotencyKey": ""}).Body.String()
+		asApp := client.Request(http.MethodPost, "/v1/apps/"+lister.Plugin.InstallID+"/calls", gin.H{"view": "main",
+			"name": sessiontools.ListPlugins, "arguments": gin.H{}, "idempotencyKey": ""})
+		var answered struct{ Result struct{ Content []struct{ Text string } } }
+		mcpCheck.NoError(t, json.Unmarshal(asApp.Body.Bytes(), &answered))
+		mcpCheck.True(t, len(answered.Result.Content) == 1, asApp.Body.String())
+		fromApp := answered.Result.Content[0].Text
 		for _, part := range []string{`"cards":`, `"toolPrefix":`, `"permissions":{"tools":[{`, `"toolCount":`, `"authorizing"`} {
 			mcpCheck.Contains(t, fromApp, part)
 		}
