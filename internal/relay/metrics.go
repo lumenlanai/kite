@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"github.com/lumenlanai/kite/ext"
 )
@@ -193,6 +194,7 @@ func newMetrics() *metrics {
 		}
 	}
 	m.reg.MustRegister(scheduleCollectors()...)
+	m.reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m.reg.MustRegister(m.historyAtBackfilled, m.historyAtBackfillLastBatch)
 	m.reg.MustRegister(phaseRejectedEvents, containerTicketIssueTotal)
 	m.reg.MustRegister(m.viewDueBacklog)
@@ -253,6 +255,8 @@ type appCollector struct {
 	approvals      *prometheus.Desc
 	sessions       *prometheus.Desc
 	authzCache     *prometheus.Desc
+	heldBytes      *prometheus.Desc
+	heldItems      *prometheus.Desc
 }
 
 // setApp 换 collector 指向的 App（App 重建时由 registerAppCollector 调）。
@@ -287,6 +291,14 @@ func newAppCollector(a *App) *appCollector {
 				"miss 即一次真实 DB 往返：PTY 热路径每帧 × 观众数 × 3 次 OwnerOf 若全 miss 会拖停 daemonReadLoop。"+
 				"命中率长期偏低 → 缓存未生效 / TTL 过短，需排查。",
 			[]string{"result"}, nil),
+		heldBytes: prometheus.NewDesc(
+			"kite_relay_held_bytes",
+			"Payload bytes held in memory by kind: screens (final terminal screens), recentEvents, records (decoded session records, estimated), uploads (unfinished document uploads).",
+			[]string{"kind"}, nil),
+		heldItems: prometheus.NewDesc(
+			"kite_relay_held_items",
+			"Items held in memory by the same kinds as kite_relay_held_bytes; screens counts sessions that hold a screen.",
+			[]string{"kind"}, nil),
 	}
 }
 
@@ -296,6 +308,8 @@ func (c *appCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.approvals
 	ch <- c.sessions
 	ch <- c.authzCache
+	ch <- c.heldBytes
+	ch <- c.heldItems
 }
 
 func (c *appCollector) currentApp() *App {
@@ -326,6 +340,11 @@ func (c *appCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	ch <- prometheus.MustNewConstMetric(c.sessions, prometheus.GaugeValue, running, "running")
 	ch <- prometheus.MustNewConstMetric(c.sessions, prometheus.GaugeValue, ended, "ended")
+
+	for kind, held := range a.heldMemory() {
+		ch <- prometheus.MustNewConstMetric(c.heldBytes, prometheus.GaugeValue, float64(held.Bytes), kind)
+		ch <- prometheus.MustNewConstMetric(c.heldItems, prometheus.GaugeValue, float64(held.Items), kind)
+	}
 
 	// authz L1 缓存命中/穿透：仅在启用了缓存壳时上报
 	// （TTL=0 逃生阀 → authn 未加壳 → 断言不中 → 不报该指标，如实反映「没有缓存层」）。

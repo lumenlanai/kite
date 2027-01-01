@@ -1699,6 +1699,7 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		current.RunID, current.PhaseGeneration = snap.RunID, snap.PhaseGeneration
 		current.PhaseWaitStartedAt, current.PhaseWaitNotifiedAt = snap.PhaseWaitStartedAt, snap.PhaseWaitNotifiedAt
 		current.EndedAt = snap.EndedAt
+		delete(s.hotEvents, sessionID) // 结束后历史以库为准
 		current.LastCommand = nil
 		if current.EndedAt != nil && current.SubtaskSummary != nil {
 			summary := *current.SubtaskSummary
@@ -1880,6 +1881,7 @@ func (s *SessionStore) DoneIfSuspendedDurable(sessionID, code string) (bool, err
 		current.PhaseWaitStartedAt, current.PhaseWaitNotifiedAt = snap.PhaseWaitStartedAt, snap.PhaseWaitNotifiedAt
 		current.UpdatedAt = snap.UpdatedAt
 		current.EndedAt = snap.EndedAt
+		delete(s.hotEvents, sessionID) // 结束后历史以库为准
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0
 		current.Blocked, current.BlockedTool = snap.Blocked, snap.BlockedTool
@@ -2410,11 +2412,7 @@ func (s *SessionStore) Append(sessionID string, f wire.Frame) int64 {
 		Frame:     f,
 		At:        s.now(),
 	}
-	buf := append(s.hotEvents[sessionID], ev)
-	if len(buf) > s.hotCap {
-		buf = buf[len(buf)-s.hotCap:]
-	}
-	s.hotEvents[sessionID] = buf
+	s.rememberEvent(ev)
 	if sess, ok := s.sessions[sessionID]; ok && sess.EndedAt == nil {
 		sess.UpdatedAt = ev.At
 	}
@@ -2487,11 +2485,7 @@ func (s *SessionStore) AppendRequired(sessionID string, f wire.Frame) (int64, er
 		return 0, fmt.Errorf("required session event seq collision: session=%s seq=%d", sessionID, event.Seq)
 	}
 	s.mu.Lock()
-	buf := append(s.hotEvents[sessionID], event)
-	if len(buf) > s.hotCap {
-		buf = buf[len(buf)-s.hotCap:]
-	}
-	s.hotEvents[sessionID] = buf
+	s.rememberEvent(event)
 	if sess, ok := s.sessions[sessionID]; ok && sess.EndedAt == nil {
 		sess.UpdatedAt = event.At
 	}
@@ -2532,11 +2526,7 @@ func (s *SessionStore) AppendDurable(sessionID string, f wire.Frame, deliveryID 
 		return 0, false, fmt.Errorf("durable session event seq collision: session=%s seq=%d", sessionID, event.Seq)
 	}
 	s.mu.Lock()
-	buf := append(s.hotEvents[sessionID], event)
-	if len(buf) > s.hotCap {
-		buf = buf[len(buf)-s.hotCap:]
-	}
-	s.hotEvents[sessionID] = buf
+	s.rememberEvent(event)
 	if sess, ok := s.sessions[sessionID]; ok && sess.EndedAt == nil {
 		sess.UpdatedAt = event.At
 	}
