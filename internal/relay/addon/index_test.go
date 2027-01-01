@@ -3,11 +3,14 @@ package addon_test
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -77,5 +80,49 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 	}
 	if _, ok := index.Release("future", "1.0.0"); ok {
 		t.Fatal("1.7 release must stay unsupported")
+	}
+
+	// The directory repository's rehearsal wrote these; both sides have to agree
+	// on what the same package says.
+	raw, err := os.ReadFile("testdata/directory-summaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		Summaries []json.RawMessage
+		Details   map[string]string
+	}
+	if err := json.Unmarshal(raw, &sample); err != nil || len(sample.Summaries) != 3 {
+		t.Fatalf("sample: %v, %d summaries", err, len(sample.Summaries))
+	}
+	var listed addon.Index
+	for _, entry := range sample.Summaries {
+		var named addon.Summary
+		if err := json.Unmarshal(entry, &named); err != nil {
+			t.Fatal(err)
+		}
+		listed.Plugins = append(listed.Plugins, addon.Release{Name: named.Name, Version: named.Version})
+	}
+	listed.SetSummaries(sample.Summaries)
+	for _, r := range listed.Plugins {
+		said, found := listed.Summary(r.Name, r.Version)
+		file := sample.Details[said.DetailSHA256]
+		if !found || fmt.Sprintf("%x", sha256.Sum256([]byte(file))) != said.DetailSHA256 {
+			t.Fatalf("%s: summary %v, detail digest", r.Name, found)
+		}
+		var detail addon.Detail
+		if err := json.Unmarshal([]byte(file), &detail); err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := addon.Parse([]byte(detail.Plugin), []byte(detail.MCP))
+		if err != nil {
+			t.Fatalf("%s: %v", r.Name, err)
+		}
+		manifest.Icon = said.Icon
+		built := manifest.Summary("official")
+		built.DetailSHA256 = said.DetailSHA256
+		if !reflect.DeepEqual(built, said) {
+			t.Fatalf("%s: core says %+v, directory says %+v", r.Name, built, said)
+		}
 	}
 }

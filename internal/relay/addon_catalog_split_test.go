@@ -5,9 +5,12 @@ import (
 	"errors"
 	"strings"
 	"io"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"net/http"
+	"os"
+	"path"
 	"runtime/debug"
 	"slices"
 	"testing"
@@ -261,6 +264,43 @@ func TestPluginDetailReadsNoPackage(t *testing.T) {
 	mcpCheck.Contains(t, install(preview, "other"), "plugin_package_mismatch")
 	_, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "other")
 	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+
+	// The directory repository's rehearsal files open as they are.
+	raw, err := os.ReadFile("addon/testdata/directory-summaries.json")
+	mcpCheck.NoError(t, err)
+	var sample struct {
+		Summaries []json.RawMessage
+		Details   map[string]string
+	}
+	mcpCheck.NoError(t, json.Unmarshal(raw, &sample))
+	var index addon.Index
+	names := map[string]string{}
+	for _, entry := range sample.Summaries {
+		var said addon.Summary
+		mcpCheck.NoError(t, json.Unmarshal(entry, &said))
+		var detail addon.Detail
+		mcpCheck.NoError(t, json.Unmarshal([]byte(sample.Details[said.DetailSHA256]), &detail))
+		manifest, err := addon.Parse([]byte(detail.Plugin), []byte(detail.MCP))
+		mcpCheck.NoError(t, err)
+		index.Plugins = append(index.Plugins, addon.Release{Name: said.Name, Version: said.Version, Protocol: manifest.Protocol,
+			Source: "official", ManifestSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(detail.Plugin)))})
+		names[said.Name] = said.DisplayName.ZH
+	}
+	index.SetSummaries(sample.Summaries)
+	app.addons.mu.Lock()
+	app.addons.catalog.index = &index
+	app.addons.mu.Unlock()
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		file, found := sample.Details[strings.TrimSuffix(path.Base(req.URL.Path), ".json")]
+		if !found {
+			return nil, errors.New("only detail files are published here: " + req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(file))}, nil
+	})}
+	for name, shown := range names {
+		preview, body := inspect(name)
+		mcpCheck.Equal(t, shown, preview.Listing.DisplayName.ZH, body)
+	}
 }
 
 func TestListAddonsKindUnified(t *testing.T) {
