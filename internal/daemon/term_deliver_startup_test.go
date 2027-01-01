@@ -423,11 +423,13 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 		stall                        time.Duration // 读取器停下多久才读到
 		limit                        time.Duration // 收尾最多多久
 	}{
+		// 前两条与最后一条：记录到停下前才落盘，要靠收尾时补找才读得到；最后一条读得慢过收尾时限，封板后仍要等它读完再下结论。
+		// 中间两条读取器在停下前就挂上了：一条守着历史里的同一句话不算这次送达，一条守着文件换过后从头读。
 		{name: "记录里有", native: "late-answered", recorded: body, want: "delivered", atExit: true, limit: 2 * time.Second},
-		{name: "记录里没有", native: "late-missing", recorded: other, want: "not_confirmed session_ended", limit: 2 * time.Second},
+		{name: "记录里没有", native: "late-missing", recorded: other, want: "not_confirmed session_ended", atExit: true, limit: 2 * time.Second},
 		{name: "历史里有同一句话", native: "same-in-history", recorded: other, want: "not_confirmed session_ended", history: []string{body}, limit: 2 * time.Second},
 		{name: "文件换过", native: "replaced", recorded: body, want: "delivered", history: []string{body, strings.Repeat("很久以前说的话", 200)}, replaced: true, limit: 2 * time.Second},
-		{name: "读取超过两秒", native: "slow-reader", recorded: body, want: "delivered", stall: 3 * time.Second, limit: 3 * time.Second},
+		{name: "读取超过两秒", native: "slow-reader", recorded: body, want: "delivered", atExit: true, stall: 3 * time.Second, limit: 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
