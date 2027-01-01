@@ -82,8 +82,8 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   }
   if (method === 'POST' && p === '/plugins/inspect') {
     const u = String(body.url ?? '')
-    if (u.includes('10.0.0.5')) return reply(400, { code: 'mcp_upstream_denied', reason: 'private' })
-    if (u.includes('plain')) return reply(400, { code: 'mcp_upstream_denied', reason: 'plaintext' })
+    if (u.includes('10.0.0.5')) return reply(500, { code: 'mcp_upstream_denied', field: 'url', reason: 'private' })
+    if (u.includes('plain')) return reply(500, { code: 'mcp_upstream_denied', field: 'url', reason: 'plaintext' })
     return reply(200, preview(String(body.name ?? 'beta')))
   }
   const pol = /^\/ops\/connections\/([^/]+)\/policy$/.exec(p)
@@ -769,7 +769,7 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (noCatalog && url.includes('/plugins/catalog')) return reply(200, { items: [], unconfigured: true })
     if (url.endsWith('/inspect')) await reading
-    if (refuse && /(inspect|check-update)$/.test(url)) return reply(422, refuse)
+    if (refuse && /(inspect|check-update)$/.test(url)) return reply(refuse.code === 'plugin_unavailable' ? 503 : 422, refuse)
     if (url.endsWith('/mcp/egress-machines')) return reply(200, { machines: [{ id: 'm1', name: '台式机', state: 'online' }, { id: 'm2', name: '笔记本', state: 'online' }] })
     if (url.endsWith(':check-update') && !hash) return reply(200, store[0])
     if (url.endsWith(':check-update')) return reply(200, { ...store[0], availableVersion: '1.0.0', availablePreviewHash: hash })

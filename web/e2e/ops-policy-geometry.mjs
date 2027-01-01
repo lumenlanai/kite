@@ -75,7 +75,7 @@ async function session(size, theme, lang, query, body, answer = (call) => replyT
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   const json = (data, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(data) })
-  await page.route('**/ops/catalog/cloud_b', (r) => r.fulfill(json(CLOUD_B)))
+  await page.route('**/ops/catalog/cloud_b', (r) => r.fulfill(json({ ...CLOUD_B, version: '1.0.0', previewHash: 'ph_gate' })))
   await page.route('**/apps/*/views/*:open', (r) => r.fulfill(json({ url: '/v1/apps/views/ops', expiresAt: new Date(Date.now() + 60_000).toISOString(), sha256: '', version: '1.0.0' })))
   await page.route('**/apps/views/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: opsHtml }))
   await page.route('**/apps/*/state/*', (r) => r.fulfill(json({ state: null, maxBytes: 65536 })))

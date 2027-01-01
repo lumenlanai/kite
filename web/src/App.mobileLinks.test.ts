@@ -17,7 +17,7 @@ const replies: Record<string, unknown> = {
   '/api/decisions': { decisions: [ask('d1'), ask('d2'), page, run], kinds: ['ask', 'view', 'flow_run'], accessPending: { total: 0, complete: true } },
   '/api/me/ui-prefs': { uiMode: 'easy', focus: 'developer', revision: 1, setBy: 'user' },
   '/api/debug-tunnels': { tunnels: [], enabled: true },
-  '/api/ops/catalog/cloudflare': cloudflare,
+  '/api/ops/catalog/cloudflare': { ...cloudflare, version: '1.0.0', previewHash: 'ph' },
   '/api/ops/overview': { connections: [] },
 }
 

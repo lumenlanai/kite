@@ -79,7 +79,7 @@ beforeEach(() => {
   setActivePinia(pinia)
   useWebCapsStore().mcpCredentialVault = true
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.mocked(opsApi.service).mockReset().mockImplementation(async (id) => ({ ...(id === 'aliyun' ? aliyun : cloudflare), version: '1.2.0', previewHash: `ph-${id}` }))
+  vi.mocked(opsApi.service).mockReset().mockImplementation(async (id, o) => ({ ...(id === 'aliyun' ? aliyun : cloudflare), ...(o?.serviceId ? {} : { version: '1.2.0', previewHash: `ph-${id}` }) }))
   vi.mocked(opsApi.begin).mockReset().mockResolvedValue({ serviceId: 'svc_pending', serverTargetId: 'srv_1' })
   vi.mocked(opsApi.activate).mockReset().mockResolvedValue(conn())
   vi.mocked(opsApi.setPolicy).mockReset().mockResolvedValue(conn())

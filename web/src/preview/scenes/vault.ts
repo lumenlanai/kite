@@ -60,7 +60,7 @@ const scene: Scene = {
     error: { props: { page: true }, seed: seed('error') },
     signin: { props: { at: 'signin' }, seed: seed('many') },
     'signin-new': { props: { at: 'signin' }, seed: seed('empty') },
-    ops: { props: { at: 'ops' }, seed: () => { seed('normal')(); opsApi.service = async () => pair } },
+    ops: { props: { at: 'ops' }, seed: () => { seed('normal')(); opsApi.service = async () => ({ ...pair, version: '1.0.0', previewHash: 'ph_pair' }) } },
     connect: { props: {}, seed: seed('many') },
     'connect-new': { props: {}, seed: seed('empty') },
     'connect-unchecked': { props: { method: { ...token, checked: false } }, seed: seed('empty') },

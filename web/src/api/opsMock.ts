@@ -3,6 +3,7 @@
 // 页面右下角的小面板可以切「云版（凭据保管）/ 个人版（直接填写）」与凭据保管里「0 份 / 2 份」凭据，切完刷新生效。
 // i18n-allow-block: 示例数据里的中文名称，不会出现在生产界面
 import type { OpsCallView, OpsCatalogEntry, OpsConnection, OpsPolicy, OpsResource } from '../wire/events'
+import { OpsApiError } from './ops'
 import { isMockAutomationCall, markBotConfirmAnswered } from './mockFeed'
 
 const L = (zh: string, en: string) => ({ zh, en })
@@ -74,7 +75,12 @@ export function mockOps(method: string, path: string, body: unknown): unknown {
     return {}
   }
   const one = /^\/ops\/catalog\/([^?]+)/.exec(path)
-  if (one) return { ...CATALOG.find((x) => x.id === decodeURIComponent(one[1]!)), version: '1.0.0', previewHash: `ph_${one[1]}` }
+  if (one) {
+    const hit = CATALOG.find((x) => x.id === decodeURIComponent(one[1]!))
+    if (!hit) throw new OpsApiError('not_found', 404)
+    // 换凭据（带 serviceId）给的是已装的那一份，没有版本与确认值。
+    return path.includes('serviceId=') ? hit : { ...hit, version: '1.0.0', previewHash: `ph_${one[1]}` }
+  }
   if (path.startsWith('/ops/catalog')) return { entries: CATALOG.map(({ id, name, blurb, source }) => ({ id, name, blurb, source })) }
   if (path.startsWith('/ops/overview')) return { connections: [connA(), connB()] }
   if (path.endsWith('/policy') && method === 'PATCH') {
@@ -87,7 +93,7 @@ export function mockOps(method: string, path: string, body: unknown): unknown {
   }
   if (path.includes('/svc_cloud_b/resources')) return { status: 'ok', total: 3, rows: connB().resources?.rows ?? [], fetchedAt: fetchedAt() }
   if (path.includes('/resources')) return { status: 'ok', total: ROWS.length, rows: path.includes('cursor=') ? ROWS.slice(12) : ROWS.slice(0, 12), next: path.includes('cursor=') ? undefined : 'c2', fetchedAt: fetchedAt() }
-  if (path === '/ops/connections' && method === 'POST') return connA()
+  if (path === '/ops/connections' && method === 'POST') return { serviceId: connA().serviceId }
   return {}
 }
 // i18n-allow-block-end
