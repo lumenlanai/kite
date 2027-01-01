@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -65,6 +66,30 @@ type mcpTestCatalog struct {
 type opsTestTransport func(*http.Request) (*http.Response, error)
 
 func (p opsTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return p(req) }
+
+// opsAliyunRegionCheck 逐个核对发往两个公网接入点的请求：它们只服务 cn-hangzhou。
+func opsAliyunRegionCheck(t *testing.T, next opsTestTransport) opsTestTransport {
+	return func(req *http.Request) (*http.Response, error) {
+		if host := req.URL.Hostname(); host == "ecs-cn-hangzhou.aliyuncs.com" || host == "vpc.aliyuncs.com" {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			raw, err := io.ReadAll(body)
+			if err != nil {
+				return nil, err
+			}
+			form, err := url.ParseQuery(string(raw))
+			if err != nil {
+				return nil, err
+			}
+			if region := form.Get("RegionId"); region != "cn-hangzhou" {
+				t.Errorf("%s %s: RegionId %q", host, form.Get("Action"), region)
+			}
+		}
+		return next(req)
+	}
+}
 
 type mcpTestChecks struct{}
 
@@ -424,7 +449,7 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			defer hostsMu.Unlock()
 			return slices.Clone(hosts)
 		}
-		doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		doer.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
 			hostsMu.Lock()
 			hosts = append(hosts, req.URL.Host)
 			hostsMu.Unlock()

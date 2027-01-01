@@ -842,7 +842,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	var denied atomic.Int32
 	denied.Store(1)
 	cloudflare := doer.Transport
-	doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+	doer.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Hostname(), ".aliyuncs.com") {
 			return cloudflare.RoundTrip(req)
 		}
