@@ -120,9 +120,10 @@ it('首屏直接打开调整顶栏：appsStore 未加载时自动拉 kind=app �
   expect(store.loaded).toBe(true)
 })
 
+const me = { id: 'u1', nickname: '测试', avatarUrl: '', role: 'user', adminLevel: '' }
 /** 登录后的顶栏：应用列表由 served 给，其它入口的读取不在这里测。 */
 function signIn(served: { now: never[] }) {
-  useAuthStore().user = { sub: 'u1', name: '测试', email: 'u1@example.test' } as never
+  useAuthStore().user = me
   vi.spyOn(useNotifyStore(), 'refreshUnread').mockResolvedValue(undefined as never)
   vi.spyOn(useActionAttentionStore(), 'refresh').mockResolvedValue(undefined as never)
   vi.spyOn(useDecisionsStore(), 'load').mockResolvedValue(undefined as never)
@@ -149,7 +150,7 @@ it('应用装好后顶栏当场出现入口；没登录时不读；离开页面�
   await flushPromises()
   expect(list).toHaveBeenCalledTimes(2)
 
-  useAuthStore().user = { sub: 'u1' } as never
+  useAuthStore().user = me
   wrapper!.unmount()
   wrapper = undefined
   announceAppsChanged()
