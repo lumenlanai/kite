@@ -424,6 +424,15 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	stored, err = app.opsCalls().get(t.Context(), external.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "external", stored.Via)
+	// 外部服务的写操作做完还能再做：同参数再发起出新卡，不把上次的成功当这次的结果。
+	mcpCheck.Equal(t, "succeeded", stored.Status)
+	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
+	repeated := call()
+	mcpCheck.NoError(t, json.Unmarshal(repeated, &rpc))
+	mcpCheck.Equal(t, "needs_confirmation", rpc.Result.StructuredContent.Status, string(repeated))
+	mcpCheck.NotEqual(t, external.CallID, rpc.Result.StructuredContent.CallID)
+	again := web.Request(http.MethodPost, "/v1/ops/calls/"+rpc.Result.StructuredContent.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, again.Code, again.Body.String())
 
 	t.Run("automation tools require the owner", func(t *testing.T) {
 		const owner, machine = "user-alice", "m-mcp-fixture"

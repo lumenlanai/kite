@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -118,27 +117,18 @@ func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, err
 		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey))
 }
 
-// opsRepeatableWrites 是做完之后还会再做一次的写操作（开机、停机、改设置、增删记录）。
-// 不在这里的写操作按「重复执行会多建一份或多花一份钱」处理：成功过的记录在确认时限内仍认回。
-var opsRepeatableWrites = map[string][]string{
-	"aliyun":     {"ensure_network", "stop_server", "start_server", "release_server", "sync_ingress_profile", "associate_eip"},
-	"volcengine": {"ensure_network", "stop_server", "start_server", "release_server"},
-	"cloudflare": {"create_dns_record", "update_dns_record", "delete_dns_record", "set_ssl_mode", "set_always_use_https",
-		"set_origin_pull", "revoke_origin_certificate"},
-	"postmark": {"create_domain", "verify_dkim", "verify_return_path", "delete_domain"},
-}
-
-// opsEquivalentCall 找应当认回的旧调用：同一幂等键总是认回原来那条；否则只认确认时限内同参数、仍有效的记录。
-// 可以再做一次的操作结束后不再认回，只认还在等确认或正在执行的，免得出两张卡、发两次。
+// opsEquivalentCall 找应当认回的旧调用。同一幂等键总是认回原来那条；否则只认确认时限内同参数、
+// 还在等确认或正在执行的记录，免得出两张卡、发两次。成功后仍认回的只有重复执行会多建一份的例外。
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, catalogID string, call opsCall) (opsCall, error) {
-	pendingOnly := call.Tool == opsPolicyTool || slices.Contains(opsRepeatableWrites[catalogID], call.Tool)
+	keepSucceeded := catalogID == "aliyun" && call.Tool == "create_server" ||
+		catalogID == "cloudflare" && call.Tool == "issue_origin_certificate"
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
-		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown','rejected','denied')
-			AND (NOT ? OR status IN ('awaiting_confirmation','confirmed','running'))))
+		AND (idem_key=? OR (created_at_ms>=? AND (status IN ('awaiting_confirmation','confirmed','running')
+			OR ? AND status='succeeded')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey,
-		call.CreatedAt-opsApprovalTTL.Milliseconds(), pendingOnly, call.IdemKey))
+		call.CreatedAt-opsApprovalTTL.Milliseconds(), keepSucceeded, call.IdemKey))
 }
 
 func (s opsCallStore) priorUnknown(ctx context.Context, call opsCall) (bool, error) {

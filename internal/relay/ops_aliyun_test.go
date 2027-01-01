@@ -30,6 +30,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	var acquired, attached, released, bound, detached, failAllocation, missingBilling bool
 	var runCount, dryCount, groupReads int
 	var run url.Values
+	runAnswer := ""
 	releaseActions := []string{}
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		response := func(body string) (*http.Response, error) {
@@ -136,6 +137,12 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			if args.Get("DryRun") == "true" {
 				dryCount++
 				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"Code":"DryRunOperation","Message":"Request validation has been passed with DryRun flag set."}`))}, nil
+			}
+			switch runAnswer {
+			case "refused":
+				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"Code":"InsufficientBalance"}`))}, nil
+			case "no-id":
+				return response(`{"InstanceIdSets":{"InstanceIdSet":[]}}`)
 			}
 			runCount++
 			run = args
@@ -432,5 +439,21 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 		run.Del(auth)
 	}
 	mcpCheck.Equal(t, wantLegacy, run)
+
+	// 云厂商明确拒绝新建后，同参数立即再发起能出新卡。
+	const refusedArgs = `{"region":"cn-hangzhou","zone":"cn-hangzhou-h","instanceType":"ecs.e-c1m1.large","image":"ubuntu-fixture","name":"refused","diskGiB":40,"bandwidthMbps":5,"ingress":"ssh-relay","sshCidrs":["203.0.113.10/32"]}`
+	runAnswer = "refused"
+	_, _, short := tool("create_server", "short-of-balance", refusedArgs)
+	mcpCheck.Contains(t, confirm(short), "server_insufficient_balance")
+	_, reopened, topped := tool("create_server", "topped-up", refusedArgs)
+	if topped.CallID == short.CallID || topped.Status != "awaiting_confirmation" {
+		t.Fatalf("preview after a refused create: %s", reopened)
+	}
+	// 受理了却没带回实例编号：机器可能已经建出来，记结果未知，不记失败。
+	runAnswer = "no-id"
+	confirm(topped)
+	record, err = app.opsCalls().get(t.Context(), topped.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "unknown", record.Status)
 
 }
