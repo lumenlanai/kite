@@ -331,6 +331,7 @@ type RelayLink struct {
 	// Relay-issued generations accompany PTY input. Enter may answer a menu or be empty,
 	// so capture the latest generation at the native completion signal, without a FIFO.
 	turnMu     sync.Mutex
+	keptTurn   map[string]string // guarded by turnMu; see keepTurnGeneration
 	latestTurn map[string]string
 
 	// remote 关联跨机委派**发起方**的 reqID → 等待通道：RemoteExec/RemoteAgent 上行后据此
@@ -506,6 +507,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	l.installPhaseDrainer()
 	l.wireSessionSettled()
 	l.sup.SetTurnGenerationCapture(l.peekTUITurnGeneration)
+	l.sup.SetTurnGenerationKeeper(l.keepTurnGeneration)
 	// 真 TUI 官方 hook/notify 需要回调当前 daemon 的短命 tui-event 子命令。与 MCP 工具注入正交：
 	// MCPInject=0 也必须保留任务完成提醒；解析失败只降级提醒，不影响 daemon 主流程。
 	if exe, err := os.Executable(); err != nil {
@@ -3009,6 +3011,23 @@ func (l *RelayLink) peekTUITurnGeneration(sessionID string) string {
 	return generation
 }
 
+// keepTurnGeneration stops a late daemon-native turn.started from replacing generation as the
+// session's current turn until the returned release runs. The arbiter calls it while holding its
+// own lock, which is the order every publication already takes (arbiter, then turnMu).
+func (l *RelayLink) keepTurnGeneration(sessionID, generation string) func() {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+	if l.keptTurn == nil {
+		l.keptTurn = make(map[string]string)
+	}
+	l.keptTurn[sessionID] = generation
+	return func() {
+		l.turnMu.Lock()
+		defer l.turnMu.Unlock()
+		delete(l.keptTurn, sessionID)
+	}
+}
+
 func (l *RelayLink) attachTurnGeneration(f wire.Frame) wire.Frame {
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
@@ -3049,6 +3068,9 @@ func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
 	case wire.TypeTurnStarted:
 		var started wire.TurnStarted
 		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
+			if kept := l.keptTurn[started.SessionID]; kept != "" && l.latestTurn[started.SessionID] == kept {
+				return
+			}
 			if l.latestTurn == nil {
 				l.latestTurn = make(map[string]string)
 			}

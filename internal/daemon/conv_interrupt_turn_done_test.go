@@ -296,8 +296,9 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 	// generation but is still waiting out arbitration: late evidence must not open a second turn.
 	const sid, run, vendor = "s-late-start", "run-late-start", "claude-code"
 	type rig struct {
-		sup *ProcSupervisor
-		ps  *ptySession
+		sup  *ProcSupervisor
+		ps   *ptySession
+		link *RelayLink
 		// loadedAt is after the conversation was attached and before the turn arbiter existed.
 		loadedAt int64
 		stop     func(text, prompt string, observedAt int64)
@@ -318,9 +319,9 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
 		var mu sync.Mutex
 		var turns []string
-		sup := NewProcSupervisor(t.Context(), &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
-		link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan linkItem, 128)}
-		sup.SetTurnGenerationCapture(link.peekTUITurnGeneration)
+		// A real link, so its own wiring of the supervisor is what runs.
+		link := NewRelayLinkWithProbe(t.Context(), &Config{}, zap.NewNop(), func(context.Context, []string, agentDiscoveryFunc) []wire.AgentInfo { return nil })
+		sup := link.sup
 		sup.SetCriticalEmitter(func(f wire.Frame) bool {
 			var turn struct {
 				Generation string `json:"generation"`
@@ -341,7 +342,7 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		return rig{
-			sup: sup, ps: ps, loadedAt: loadedAt,
+			sup: sup, ps: ps, link: link, loadedAt: loadedAt,
 			// The record is used as the hook scanner builds it: no stable identity, one event per payload.
 			stop: func(text, prompt string, observedAt int64) {
 				t.Helper()
@@ -429,6 +430,50 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 				r.expect(started(1), done(1))
 			}
 			assertNoOpenTurn(t, r.sup)
+		})
+	}
+	// A web message reaches the daemon while a terminal turn the relay has not heard of yet is still
+	// unreported. Both sentences get answered; every turn must end and nothing may stay open.
+	for _, crossing := range []string{"fast_answer", "slow_answer", "relay_turn_no_longer_open"} {
+		t.Run("web_message_crosses_terminal_turn/"+crossing, func(t *testing.T) {
+			r := newRig(t)
+			const relayG = "relay-g"
+			startedG, doneG := string(wire.TypeTurnStarted)+" "+relayG, string(wire.TypeTurnDone)+" "+relayG
+			at := time.Now().Add(time.Second).UnixMilli()
+			web := func() { r.link.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: relayG}) }
+			switch crossing {
+			case "fast_answer": // answered before its start was reported
+				r.stop("first", "p-first", at)
+				r.reserved()
+				web()
+				r.settle()
+				r.expect(started(1), done(1))
+				r.stop("second", "p-web", at+10)
+				r.settle()
+				r.expect(started(1), done(1), startedG, doneG)
+			case "slow_answer": // still being answered when the web message arrives
+				r.sup.openNativeTurn(sid, "p-first", at, "transcript")
+				web()
+				r.stop("first", "p-first", at+5)
+				r.settle()
+				r.sup.openNativeTurn(sid, "p-web", at+10, "transcript")
+				r.stop("second", "p-web", at+20)
+				r.settle()
+				r.expect(started(1), startedG, doneG, started(2), done(2))
+			default: // the conversation was reopened; its turn must not shadow the next terminal one
+				web()
+				if err := r.sup.bindArbiterRun(sid, vendor, run+"-reopened", ""); err != nil {
+					t.Fatal(err)
+				}
+				r.sup.openNativeTurn(sid, "p-next", at, "transcript")
+				r.stop("next", "p-next", at+10)
+				r.settle()
+				r.expect(started(1), done(1))
+			}
+			assertNoOpenTurn(t, r.sup)
+			if left := r.link.peekTUITurnGeneration(sid); left != "" {
+				t.Fatalf("turn %s is still the current one", left)
+			}
 		})
 	}
 	// With the Stop hook active, the turn's own "working" report can still be in the output buffer

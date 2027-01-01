@@ -60,10 +60,13 @@ type turnArbiter struct {
 	// so the session is not idle for an upgrade drain even though no turn is open.
 	backgroundLive bool
 	onShells       func(int, string, string)
-	stop           <-chan struct{}
-	retryDelay     time.Duration
-	emit           func(wire.Frame) bool
-	log            *zap.Logger
+	// keepTurn holds a relay turn as the link's current one while an earlier native turn is
+	// reported late, so that report does not take its place. Returns the release.
+	keepTurn   func(generation string) func()
+	stop       <-chan struct{}
+	retryDelay time.Duration
+	emit       func(wire.Frame) bool
+	log        *zap.Logger
 }
 
 var _ TurnArbiter = (*turnArbiter)(nil)
@@ -116,6 +119,12 @@ func (p *ProcSupervisor) sessionTurnArbiter(sessionID, vendor string) *turnArbit
 			a.stop = p.ctx.Done()
 		}
 		a.onShells = func(n int, run, generation string) { p.reportStoppedShells(sessionID, n, run, generation) }
+		a.keepTurn = func(generation string) func() {
+			if p.keepTurnGeneration == nil {
+				return func() {}
+			}
+			return p.keepTurnGeneration(sessionID, generation)
+		}
 		p.turnArbiters[sessionID] = a
 	}
 	return a
@@ -589,6 +598,10 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 			started, err := wire.NewFrame(wire.TypeTurnStarted, wire.TurnStarted{RunID: fact.RunID, SessionID: fact.SessionID, Generation: fact.Generation})
 			if err != nil {
 				return turnRejected
+			}
+			// A relay turn opened after this one is still open: this start is a late report.
+			if open := a.openGen; open != "" && open != fact.Generation && !strings.HasPrefix(open, "d:") && a.keepTurn != nil {
+				defer a.keepTurn(open)()
 			}
 			if !a.emit(started) {
 				return turnAppendFailed
