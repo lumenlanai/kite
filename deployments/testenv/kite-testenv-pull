@@ -35,7 +35,7 @@ flock -n 9 || exit 0
 tag= prev= id= phase= started= stopped= offset=0 migrated=false daemon_ahead=false
 skipped='[]' health='{"process":false,"ready":false,"web":false,"public":false}'
 manifest_sha= asset_sha= daemon_release=not_ready
-boot=false candidate= candidate_set=false
+boot=false candidate= candidate_set=false addons_restarted=false
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 release_tag() { [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc(0|[1-9][0-9]*))?$ ]]; }
@@ -625,21 +625,29 @@ halt() {
 # relay so it reloads the bundled directory; leave normal permissions untouched.
 heal_release_addons() {
     local version="$1"
-    local directory="$opt/releases/$version/addons" pending
-    [[ -d "$directory" ]] || return 0
-    pending=$(find "$directory" \( \
-        -type d ! -perm -0055 -o \
-        -type f ! -perm -0044 -o \
-        -type f -perm /0111 ! -perm -0011 \
-    \) -print -quit 2>/dev/null)
-    [[ -n "$pending" ]] || return 0
-    chmod -R a+rX "$directory" || return 1
+    local directory="$opt/releases/$version/addons" pending marker="$state/addons-restart-pending"
+    addons_restarted=false
+    pending=
+    if [[ -d "$directory" ]]; then
+        pending=$(find "$directory" \( \
+            -type d ! -perm -0055 -o \
+            -type f ! -perm -0044 -o \
+            -type f -perm /0111 ! -perm -0011 \
+        \) -print -quit 2>/dev/null)
+    fi
+    [[ -n "$pending" || -e "$marker" ]] || return 0
+    if [[ -n "$pending" ]]; then
+        printf '%s\n' "$version" | atomic_write "$marker" || return 1
+        chmod -R a+rX "$directory" || return 1
+    fi
     "$systemctl" restart kite-relay.service || return 1
+    rm -f -- "$marker" || return 1
+    addons_restarted=true
 }
 
 run_pull() {
     local floor endpoint=/latest key=latest pin="" verifier="$opt/current/kite-relay" rc reason
-    local cache previous_result attempts=0 blocked=false deadline
+    local cache previous_result attempts=0 blocked=false deadline healthy=false
     local -a pin_arg=() allow=()
     local select_tag='select(.draft == false and .prerelease == false) | .tag_name | strings' refusal=not_stable
     "$self/kite-testenv-publish" || heartbeat publish_failed
@@ -674,7 +682,13 @@ run_pull() {
             heartbeat addons_heal_failed
             return
         fi
-        if health_once "$tag" full; then
+        healthy=false
+        if "$addons_restarted"; then
+            wait_health "$tag" full && healthy=true
+        else
+            health_once "$tag" full && healthy=true
+        fi
+        if "$healthy"; then
             begin
             manifest_sha=$(sha256sum -- "$opt/releases/$tag/distribution/manifest.json")
             manifest_sha=${manifest_sha%% *}

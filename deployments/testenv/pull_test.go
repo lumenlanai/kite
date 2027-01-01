@@ -523,6 +523,75 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		}
 	})
 
+	t.Run("a failed addon restart is retried from the pending marker", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeJSON(t, f.upstream+"/latest", apiRelease(oldVersion, false, false, false))
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		if err := filepath.WalkDir(addons, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, 0700)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", []string{"TEST_FAULT=restartonce"})
+		marker := f.data + "/state/addons-restart-pending"
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("pending marker was not kept after a failed restart: %v", err)
+		}
+		if events := string(readFixture(t, f.root+"/events")); !strings.Contains(events, "systemctl restart kite-relay.service") {
+			t.Fatalf("first restart was not attempted: %s", events)
+		}
+		if info, err := os.Stat(addons); err != nil || info.Mode().Perm()&0o055 != 0o055 {
+			t.Fatalf("permissions were not healed: %v %v", info, err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); !strings.Contains(events, "systemctl restart kite-relay.service") {
+			t.Fatalf("the pending restart was not retried: %s", events)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("pending marker remained after a successful restart: %v", err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("a third pull restarted relay without a pending marker: %s", events)
+		}
+	})
+
+	t.Run("first install waits for health after an addon permission restart", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeFixture(t, f.data+"/state/first-install", []byte(oldVersion+"\n"), 0600)
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		if err := filepath.WalkDir(addons, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, 0700)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", []string{
+			"KITE_TESTENV_HEALTH_SECONDS=5", "KITE_TESTENV_POLL_SECONDS=1", "TEST_HEALTH_FAILS=2",
+		})
+		receipt := f.latest(t)
+		if receipt["result"] != "installed" || receipt["tag"] != oldVersion {
+			t.Fatalf("receipt=%v events=%s", receipt, string(readFixture(t, f.root+"/events")))
+		}
+		if _, err := os.Stat(f.data + "/state/addons-restart-pending"); !os.IsNotExist(err) {
+			t.Fatalf("pending marker remained: %v", err)
+		}
+		if fails := string(readFixture(t, f.root+"/health-fails")); fails != "2" {
+			t.Fatalf("health probes failed %s times, want 2", fails)
+		}
+	})
+
 	// A candidate environment has no login and no timer: one pull must end in a public answer.
 	for _, test := range []struct{ name, config, result, reason, fault string }{
 		{"candidate installed", candidate, "installed", "none", ""},
@@ -834,6 +903,14 @@ case "$endpoint" in
     *'releases?per_page=30') cat "$base/list" > "$output" ;;
     */releases/download/*) cat "$base/${endpoint#*/download/}" > "$output" ;;
     */readyz)
+        if [[ -n "${TEST_HEALTH_FAILS:-}" && -f "$TEST_ROOT/restarted" ]]; then
+            fails=0
+            [[ ! -f "$TEST_ROOT/health-fails" ]] || fails=$(<"$TEST_ROOT/health-fails")
+            if (( fails < TEST_HEALTH_FAILS )); then
+                printf '%s' $((fails + 1)) > "$TEST_ROOT/health-fails"
+                exit 22
+            fi
+        fi
         if [[ "${TEST_FAULT:-}" == health && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
         if [[ "${TEST_BAD_VERSION:-}" == "$(cat "$TEST_ROOT/version")" ]]; then exit 22; fi
         if [[ "${TEST_FAULT:-}" == restarthealth && -f "$TEST_ROOT/restarted" && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
@@ -859,6 +936,10 @@ case "$1" in
     stop) [[ "${TEST_FAULT:-}" != stop ]] ;;
     show) echo 42 ;;
     start|restart)
+        if [[ "$1" == restart && "${TEST_FAULT:-}" == restartonce && ! -f "$TEST_ROOT/restart-failed" ]]; then
+            touch "$TEST_ROOT/restart-failed"
+            exit 1
+        fi
         current="$TEST_ROOT/opt/kite/current"
         readlink -f "$current/kite-relay" | xargs -r -I{} ln -sfn "{}" "$TEST_ROOT/proc/42/exe"
         version=$(<"$current/VERSION")
