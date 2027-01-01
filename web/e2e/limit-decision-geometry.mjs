@@ -113,6 +113,8 @@ async function checkRestricted(page, lang, label) {
       await page.waitForTimeout(450)
     }
     check(shown, `${label}: 受限登录里没找到 ${name} 卡`)
+    // 翻页时上一张卡离场完成前还在牌堆顶，等它走了再按「顶上这一张」断言。
+    if (shown) await page.waitForFunction((s) => document.querySelectorAll(s).length === 1, `${TOP} [data-testid="relogin"]`, { timeout: 10000 }).catch(() => check(false, `${label} ${name}: 牌堆顶一直不是恰好一个按钮`))
     if (shown) boxes[name] = await checkRelogin(page, TOP, lang, label, name)
   }
   check((await page.locator(`${TOP} [data-testid="ops-call-reject"]`).count()) === 1, `${label}: 去连接卡上「不用了」不见了`)
