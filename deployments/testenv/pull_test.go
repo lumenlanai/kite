@@ -441,6 +441,88 @@ func TestPullReleaseAndRollback(t *testing.T) {
 		}
 	})
 
+	t.Run("download timeout scales and never hard-caps large packages at 180 seconds", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		f.invoke(t, "kite-testenv-pull", nil)
+		events := string(readFixture(t, f.root+"/events"))
+		var manifestArgs, assetArgs string
+		for _, line := range strings.Split(events, "\n") {
+			if !strings.HasPrefix(line, "curl-args ") || !strings.Contains(line, "/releases/download/") {
+				continue
+			}
+			switch {
+			case strings.Contains(line, "/"+serverArchive):
+				assetArgs = line
+			case strings.Contains(line, "/manifest.json"):
+				manifestArgs = line
+			}
+		}
+		if assetArgs == "" || manifestArgs == "" {
+			t.Fatalf("release downloads were not invoked: %s", events)
+		}
+		for label, args := range map[string]string{"asset": assetArgs, "manifest": manifestArgs} {
+			for _, want := range []string{"--speed-time 60", "--speed-limit 10240"} {
+				if !strings.Contains(args, want) {
+					t.Errorf("%s download missing %q: %s", label, want, args)
+				}
+			}
+		}
+		if !strings.Contains(assetArgs, "--max-time 1462") {
+			t.Errorf("large package timeout = %s, want --max-time 1462", assetArgs)
+		}
+		if !strings.Contains(manifestArgs, "--max-time 600") {
+			t.Errorf("manifest timeout = %s, want --max-time 600", manifestArgs)
+		}
+		if strings.Contains(assetArgs, "--max-time 180") {
+			t.Errorf("large package still uses the old 180s cap: %s", assetArgs)
+		}
+	})
+
+	t.Run("same version heals addon permissions and restarts only when changed", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		writeJSON(t, f.upstream+"/latest", apiRelease(oldVersion, false, false, false))
+		addons := f.opt + "/releases/" + oldVersion + "/addons"
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("healthy addon permissions triggered a restart: %s", events)
+		}
+		if err := filepath.WalkDir(addons, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chmod(path, 0700)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		events := string(readFixture(t, f.root+"/events"))
+		if !strings.Contains(events, "systemctl restart kite-relay.service") {
+			t.Fatalf("healed addon permissions did not restart relay: %s", events)
+		}
+		for _, path := range []string{addons, addons + "/preload", addons + "/preload/demo.zip"} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := os.FileMode(0o044)
+			if info.IsDir() {
+				want = 0o055
+			}
+			if mode := info.Mode().Perm(); mode&want != want {
+				t.Errorf("%s mode = %o, want a+rX mask %o", path, mode, want)
+			}
+		}
+		writeFixture(t, f.root+"/events", nil, 0600)
+		f.invoke(t, "kite-testenv-pull", nil)
+		if events := string(readFixture(t, f.root+"/events")); strings.Contains(events, "systemctl restart") {
+			t.Fatalf("healed addon permissions restarted relay again: %s", events)
+		}
+	})
+
 	// A candidate environment has no login and no timer: one pull must end in a public answer.
 	for _, test := range []struct{ name, config, result, reason, fault string }{
 		{"candidate installed", candidate, "installed", "none", ""},
@@ -727,18 +809,20 @@ esac
 
 const curlFixture = `#!/usr/bin/env bash
 set -euo pipefail
+original="$*"
 output=/dev/stdout headers= write= endpoint=
 while (($#)); do
     case "$1" in
         -o) output=$2; shift 2 ;;
         -D) headers=$2; shift 2 ;;
         -w) write=$2; shift 2 ;;
-        -H|--proto|--proto-redir|--max-time|--max-filesize|--resolve|--noproxy) shift 2 ;;
+        -H|--proto|--proto-redir|--max-time|--max-filesize|--speed-time|--speed-limit|--resolve|--noproxy) shift 2 ;;
         http*) endpoint=$1; shift ;;
         *) shift ;;
     esac
 done
 printf 'curl %s\n' "$endpoint" >> "$TEST_ROOT/events"
+printf 'curl-args %s\n' "$original" >> "$TEST_ROOT/events"
 base="$TEST_ROOT/github"
 case "$endpoint" in
     */releases/latest) cat "$base/latest" > "$output" ;;

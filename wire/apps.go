@@ -8,6 +8,10 @@ import "encoding/json"
 // The frame carries no business content; the application reads it again.
 const TypeAppEvent Type = "app.event"
 
+// TypeAppsChanged tells the web console that the installed apps changed.
+// The payload is an empty object; pages read the app list again.
+const TypeAppsChanged Type = "apps.changed"
+
 // CapAppEventsV1 is declared by a web connection that receives app.event.
 const CapAppEventsV1 = "app.events.v1"
 
