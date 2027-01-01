@@ -233,7 +233,8 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: keyID, Public: pub})}
 	app.addons.mu.Unlock()
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		if body, found := published[req.URL.Path]; found {
+		// Wherever the directory address of a test puts them.
+		if body, found := published[path.Join(path.Base(path.Dir(req.URL.Path)), path.Base(req.URL.Path))]; found {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
 		}
 		if !strings.HasSuffix(path.Dir(req.URL.Path), "/"+release.Name+"/"+version) && priorClient != nil {
@@ -271,7 +272,7 @@ func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Cli
 	published := map[string][]byte{}
 	if icon, ok := addon.SelectIcon(files.Icons); ok {
 		manifest.Icon = &icon.IconRef
-		published["/v1/icons/"+icon.SHA256] = icon.Body
+		published["icons/"+icon.SHA256] = icon.Body
 	}
 	said := addon.Detail{Plugin: string(files.PluginJSON), MCP: string(files.MCPJSON), Skill: files.Skill}
 	if len(options) > 0 && options[0].publish != nil {
@@ -282,7 +283,7 @@ func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Cli
 	sum := sha256.Sum256(detail)
 	summary := manifest.Summary(release.Source)
 	summary.DetailSHA256 = hex.EncodeToString(sum[:])
-	published["/v1/details/"+summary.DetailSHA256+".json"] = detail
+	published["details/"+summary.DetailSHA256+".json"] = detail
 	raw, err := json.Marshal(summary)
 	mcpCheck.NoError(t, err)
 	return raw, published
@@ -1983,7 +1984,16 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 		serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{name: "atlas", prefix: prefix, minCore: strings.Join(minCore, "")})
 		next := *app.addons.catalog.index
 		next.GeneratedAt = time.Now().UTC().Add(time.Duration(len(next.Plugins)) * time.Second)
-		body, err := json.Marshal(next)
+		said := []addon.Summary{}
+		for _, release := range next.Plugins {
+			if summary, found := next.Summary(release.Name, release.Version); found {
+				said = append(said, summary)
+			}
+		}
+		body, err := json.Marshal(struct {
+			addon.Index
+			Summaries []addon.Summary `json:"summaries"`
+		}{next, said})
 		mcpCheck.NoError(t, err)
 		signature, err := json.Marshal(gin.H{"keyId": "directory", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))})
 		mcpCheck.NoError(t, err)
@@ -2032,10 +2042,11 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 	app.addons.catalog.index = older
 	reads.Store(0)
 	// Turned off while the check is reading: the check shows that.
+	asked := countAddonReads(app)
 	packages := app.addons.download.Transport
 	var once sync.Once
 	app.addons.download.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
-		if strings.HasSuffix(req.URL.Path, "/release.json") {
+		if strings.Contains(req.URL.Path, "/details/") {
 			once.Do(func() { web.do("alice", http.MethodPost, path+":set-state", gin.H{"state": "disabled"}, http.StatusOK) })
 		}
 		return packages.RoundTrip(req)
@@ -2047,6 +2058,7 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 		mcpCheck.Equal(t, "1.1.0", view(http.MethodPost, path+":check-update").AvailableVersion)
 	}
 	mcpCheck.Equal(t, int32(1), reads.Load())
+	mcpCheck.True(t, asked.details.Load() == 1 && asked.packages.Load() == 0, "checking downloaded a package", asked.counts())
 	// Without the directory a known update can still be installed, but "nothing newer" is not claimed.
 	down.Store(true)
 	later()
@@ -2069,6 +2081,7 @@ func testOfficialUpdateFromDirectory(t *testing.T) {
 			t.Fatal("the update did not finish")
 		}
 	}
+	mcpCheck.Equal(t, int32(1), asked.packages.Load(), "updating reads the package once")
 	mcpCheck.Contains(t, web.do("alice", http.MethodPost, path+":check-update", nil, http.StatusServiceUnavailable), "plugin_unavailable")
 	down.Store(false)
 	// A failed read is shared only briefly: the directory is asked again.
