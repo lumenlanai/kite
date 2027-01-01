@@ -331,7 +331,7 @@ type RelayLink struct {
 	// Relay-issued generations accompany PTY input. Enter may answer a menu or be empty,
 	// so capture the latest generation at the native completion signal, without a FIFO.
 	turnMu     sync.Mutex
-	keptTurn   map[string]string // guarded by turnMu; see keepTurnGeneration
+	keptTurn   map[turnRef]int // guarded by turnMu; see keepTurnGeneration
 	latestTurn map[string]string
 
 	// remote 关联跨机委派**发起方**的 reqID → 等待通道：RemoteExec/RemoteAgent 上行后据此
@@ -2992,6 +2992,8 @@ func (l *RelayLink) noteTurnStarted(started wire.TurnStarted) {
 	if started.SessionID == "" || started.Generation == "" {
 		return
 	}
+	// Until the arbiter has the turn it cannot protect it; an earlier turn may be reported meanwhile.
+	defer l.keepTurnGeneration(started.SessionID, started.Generation)()
 	l.turnMu.Lock()
 	if l.latestTurn == nil {
 		l.latestTurn = make(map[string]string)
@@ -3051,7 +3053,7 @@ func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
 	case wire.TypeTurnStarted:
 		var started wire.TurnStarted
 		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
-			if kept := l.keptTurn[started.SessionID]; kept != "" && l.latestTurn[started.SessionID] == kept {
+			if l.keptTurn[turnRef{started.SessionID, l.latestTurn[started.SessionID]}] > 0 {
 				return
 			}
 			if l.latestTurn == nil {

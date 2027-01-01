@@ -83,20 +83,26 @@ func (p *ProcSupervisor) SetTurnGenerationKeeper(fn func(sessionID, generation s
 	p.keepTurnGeneration = fn
 }
 
+type turnRef struct{ sessionID, generation string }
+
 // keepTurnGeneration stops a late daemon-native turn.started from replacing generation as the
-// session's current turn until the returned release runs. The arbiter calls it while holding its
-// own lock, which is the order every publication already takes (arbiter, then turnMu).
+// session's current turn until the returned release runs. Registration holds it until the arbiter
+// has the turn; the arbiter holds it, under its own lock, while it reports an earlier turn. Holds are
+// counted, so one release never drops another's. Lock order stays arbiter, then turnMu.
 func (l *RelayLink) keepTurnGeneration(sessionID, generation string) func() {
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
 	if l.keptTurn == nil {
-		l.keptTurn = make(map[string]string)
+		l.keptTurn = make(map[turnRef]int)
 	}
-	l.keptTurn[sessionID] = generation
+	ref := turnRef{sessionID, generation}
+	l.keptTurn[ref]++
 	return func() {
 		l.turnMu.Lock()
 		defer l.turnMu.Unlock()
-		delete(l.keptTurn, sessionID)
+		if l.keptTurn[ref]--; l.keptTurn[ref] <= 0 {
+			delete(l.keptTurn, ref)
+		}
 	}
 }
 

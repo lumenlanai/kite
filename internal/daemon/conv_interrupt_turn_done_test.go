@@ -434,7 +434,7 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 	}
 	// A web message reaches the daemon while a terminal turn the relay has not heard of yet is still
 	// unreported. Both sentences get answered; every turn must end and nothing may stay open.
-	for _, crossing := range []string{"fast_answer", "slow_answer", "relay_turn_no_longer_open"} {
+	for _, crossing := range []string{"fast_answer", "registered_while_start_reported", "slow_answer", "relay_turn_no_longer_open"} {
 		t.Run("web_message_crosses_terminal_turn/"+crossing, func(t *testing.T) {
 			r := newRig(t)
 			const relayG = "relay-g"
@@ -447,6 +447,28 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 				r.reserved()
 				web()
 				r.settle()
+				r.expect(started(1), done(1))
+				r.stop("second", "p-web", at+10)
+				r.settle()
+				r.expect(started(1), done(1), startedG, doneG)
+			case "registered_while_start_reported": // recorded by the link, not yet by the arbiter
+				emit, registered := r.sup.emitCritical, make(chan struct{})
+				var once sync.Once
+				r.sup.SetCriticalEmitter(func(f wire.Frame) bool {
+					if f.Type == wire.TypeTurnStarted {
+						once.Do(func() {
+							// The arbiter is locked while it publishes, so registration stops after its first step.
+							go func() { defer close(registered); web() }()
+							for end := time.Now().Add(3 * time.Second); r.link.peekTUITurnGeneration(sid) != relayG && time.Now().Before(end); {
+								time.Sleep(time.Millisecond)
+							}
+						})
+					}
+					return emit(f)
+				})
+				r.stop("first", "p-first", at)
+				r.settle()
+				<-registered
 				r.expect(started(1), done(1))
 				r.stop("second", "p-web", at+10)
 				r.settle()
