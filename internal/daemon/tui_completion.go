@@ -2056,6 +2056,21 @@ func (p *ProcSupervisor) openNativeTurnNow(sessionID string, tui bool, meta sess
 	}
 }
 
+// tuiCompletionClass maps a completion signal to the terminal fact it stands for and its source.
+func tuiCompletionClass(record tuiCompletionRecord, code string) (FactKind, string) {
+	kind := FactTurnSucceeded
+	if code == "cancelled" {
+		kind = FactTurnInterrupted
+	}
+	if record.ModelStop != nil || strings.HasPrefix(code, "agent_") {
+		kind = FactTurnFailed
+	}
+	if record.Source == programStatusSource {
+		return kind, programStatusSource
+	}
+	return kind, "vendor"
+}
+
 func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiCompletionRecord) bool {
 	vendor = wire.VendorOf(vendor)
 	now := time.Now()
@@ -2241,17 +2256,7 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			return
 		}
 		defer arbiter.forgetClosing(generation) // every exit releases it, reported or not
-		kind := FactTurnSucceeded
-		if code == "cancelled" {
-			kind = FactTurnInterrupted
-		}
-		if record.ModelStop != nil || strings.HasPrefix(code, "agent_") {
-			kind = FactTurnFailed
-		}
-		source := "vendor"
-		if record.Source == programStatusSource {
-			source = programStatusSource
-		}
+		kind, source := tuiCompletionClass(record, code)
 		candidate := Fact{SessionID: sessionID, RunID: runID, Generation: generation,
 			Kind: kind, Source: source, Code: code, Text: message, At: time.UnixMilli(record.ObservedAtMs),
 			Completion: &TurnCompletionFact{Background: record.Background, ModelStop: record.ModelStop, Model: record.Model, Detail: record.Detail}}
