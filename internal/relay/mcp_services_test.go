@@ -524,6 +524,28 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
 			mcpCheck.Contains(t, string(called.Data), item.want)
 			assertRedacted(string(called.Data))
+			if item.vendor == "aliyun" {
+				// 每种地域各开一个子用例，只看本次调用新增的主机。
+				for _, probe := range []struct {
+					name, tool, args string
+					endpoints        []string
+				}{
+					{"no region", "aliyun__list_resources", `{}`, []string{"ecs-cn-hangzhou.aliyuncs.com"}},
+					{"cn-hangzhou", "aliyun__list_network", `{"region":"cn-hangzhou"}`, []string{"ecs-cn-hangzhou.aliyuncs.com", "vpc.aliyuncs.com"}},
+					{"cn-beijing", "aliyun__list_network", `{"region":"cn-beijing"}`, []string{"ecs.cn-beijing.aliyuncs.com", "vpc.cn-beijing.aliyuncs.com"}},
+				} {
+					t.Run(probe.name, func(t *testing.T) {
+						before := len(requested())
+						called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+							wire.MCPServicesCall{Name: probe.tool, Arguments: json.RawMessage(probe.args)})
+						added := requested()[before:]
+						for _, endpoint := range probe.endpoints {
+							mcpCheck.True(t, slices.Contains(added, endpoint), endpoint, added)
+						}
+						mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
+					})
+				}
+			}
 			want := map[string]string{"aliyun": `"publicAddresses":["192.0.2.4","198.51.100.7"]`, "volcengine": `"publicAddresses":["203.0.113.8"]`}[item.vendor]
 			if want != "" {
 				addresses := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
@@ -531,20 +553,6 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				mcpCheck.Equal(t, wire.ActionToolStatusOK, addresses.Status, addresses.Message)
 				mcpCheck.Contains(t, string(addresses.Data), want)
 				mcpCheck.NotContains(t, string(addresses.Data), "10.3.0.4")
-			}
-			if item.vendor == "aliyun" {
-				mcpCheck.Contains(t, requested(), "ecs-cn-hangzhou.aliyuncs.com")
-				for region, endpoints := range map[string][]string{
-					"cn-hangzhou": {"ecs-cn-hangzhou.aliyuncs.com", "vpc.aliyuncs.com"},
-					"cn-beijing":  {"ecs.cn-beijing.aliyuncs.com", "vpc.cn-beijing.aliyuncs.com"},
-				} {
-					network := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
-						wire.MCPServicesCall{Name: "aliyun__list_network", Arguments: json.RawMessage(`{"region":"` + region + `"}`)})
-					mcpCheck.Equal(t, wire.ActionToolStatusOK, network.Status, network.Message)
-					for _, endpoint := range endpoints {
-						mcpCheck.Contains(t, requested(), endpoint)
-					}
-				}
 			}
 		}
 		for _, runnerArgs := range []string{`{}`, `{"org":"fixture"}`, `{"owner":"fixture","repo":"example"}`} {
