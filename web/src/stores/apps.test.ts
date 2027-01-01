@@ -41,18 +41,29 @@ it('load 在途时收到 force=true 只排队一次后续重取，最终用新�
   expect(store.apps.map((a) => a.name)).toEqual(['old', 'new'])
 })
 
-it('旧 load 返回时不覆盖更新的 setPlugins(fresh)', async () => {
+it('旧 load 返回时不覆盖更新的 setPlugins(fresh)，再读一次取最新；一直被更新时最多重读 3 次', async () => {
   let release!: (v: PluginView[]) => void
-  const held = new Promise<PluginView[]>((go) => { release = go })
-  const list = vi.spyOn(pluginsApi, 'list').mockReturnValueOnce(held)
+  let releaseAgain!: (v: PluginView[]) => void
+  const list = vi.spyOn(pluginsApi, 'list')
+    .mockReturnValueOnce(new Promise((go) => { release = go }))
+    .mockReturnValueOnce(new Promise((go) => { releaseAgain = go }))
   const store = useAppsStore()
   const loading = store.load()
   store.setPlugins([app('fresh')])
   release([app('stale')])
-  await loading
   await flushPromises()
-  expect(list).toHaveBeenCalledTimes(1)
+  expect(list).toHaveBeenCalledTimes(2)
   expect(store.apps.map((a) => a.name)).toEqual(['fresh'])
+  releaseAgain([app('fresh'), app('latest')])
+  await loading
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(store.apps.map((a) => a.name)).toEqual(['fresh', 'latest'])
+
+  list.mockClear()
+  list.mockImplementation(async () => { store.setPlugins([app('local')]); return [app('stale')] })
+  await store.load(true)
+  expect(list).toHaveBeenCalledTimes(4)
+  expect(store.apps.map((a) => a.name)).toEqual(['local'])
 })
 
 const viewer = (installId: string, createdAtMs: number, source = 'third_party'): PluginView => {
