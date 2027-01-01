@@ -271,7 +271,7 @@ it('行上开机先弹带报价的确认：同意只确认一次，结果走浮�
   const sent = { instanceId: 'i-1', region: 'cn-hangzhou' }
   // 网页传的参数要过得了真实目录：字段都认得，必填的都带。
   for (const name of ['start_server', 'stop_server']) {
-    const schema = opsCatalog.find((e) => e.id === 'aliyun')!.tools.find((x) => x.name === name)!.inputSchema!
+    const schema: { properties?: object; required?: string[] } = opsCatalog.find((e) => e.id === 'aliyun')!.tools.find((x) => x.name === name)!.inputSchema!
     expect(Object.keys(sent).filter((k) => !(k in schema.properties!))).toEqual([])
     expect((schema.required ?? []).filter((k) => !(k in sent))).toEqual([])
   }
