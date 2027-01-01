@@ -329,6 +329,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.Equal(t, int32(1), startCount.Load())
 
 	// 开机、停机做完还会再做：上一次成功后出新卡并真的下发；还在等确认时重复发起是同一张卡。
+	asked := web.Request(http.MethodPatch, "/v1/ops/connections/"+service.ServiceID+"/policy",
+		gin.H{"policy": gin.H{"read": "direct", "write": "ask", "cost": "ask", "delete": "ask", "unrated": "ask"}, "idempotencyKey": "ask-writes"})
+	mcpCheck.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
 	pendingStop := func() opsCall {
 		t.Helper()
 		for range 2 {
