@@ -293,11 +293,11 @@ func newAppCollector(a *App) *appCollector {
 			[]string{"result"}, nil),
 		heldBytes: prometheus.NewDesc(
 			"kite_relay_held_bytes",
-			"常驻内存里各类内容的正文字节数，按 kind 分：screens 已结束对话的最终终端画面 / recentEvents 最近事件 / records 已解码记录（估算）/ uploads 未写完的档案上传。",
+			"Payload bytes held in memory by kind: screens (final terminal screens), recentEvents, records (decoded session records, estimated), uploads (unfinished document uploads).",
 			[]string{"kind"}, nil),
 		heldItems: prometheus.NewDesc(
 			"kite_relay_held_items",
-			"常驻内存里各类内容的份数，kind 同 kite_relay_held_bytes；screens 的份数即带画面的对话数。",
+			"Items held in memory by the same kinds as kite_relay_held_bytes; screens counts sessions that hold a screen.",
 			[]string{"kind"}, nil),
 	}
 }
