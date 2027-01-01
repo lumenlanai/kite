@@ -369,7 +369,8 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			},
 			settle: func() {
 				t.Helper()
-				if !sup.awaitPendingTUIOutcomes(sid) {
+				// The wait also returns once its limit passes, so count what is still pending.
+				if !sup.awaitPendingTUIOutcomes(sid) || sup.pendingTUICompletionCount(sid) != 0 {
 					t.Fatal("Stop arbitration did not settle")
 				}
 			},
