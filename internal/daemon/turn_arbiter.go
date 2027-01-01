@@ -52,6 +52,9 @@ type turnArbiter struct {
 	enterConfirmed           bool
 	closedPrompts            []string
 	lastTerminalAt           int64
+	// closing: completions that took their generation but have not settled yet, keyed by
+	// generation. Opening evidence of such a turn that arrives late must not open another one.
+	closing map[string]closingTurn
 	// backgroundLive: the last accepted turn ended with native background work still running
 	// (Claude Code Stop background_tasks). The agent resumes on its own when that work finishes,
 	// so the session is not idle for an upgrade drain even though no turn is open.
@@ -64,6 +67,13 @@ type turnArbiter struct {
 }
 
 var _ TurnArbiter = (*turnArbiter)(nil)
+
+// closingTurn identifies a pending completion: by its prompt, or by the time it was observed
+// when the completion carries no prompt identity.
+type closingTurn struct {
+	promptID string
+	atMs     int64
+}
 
 // errArbiterHeldForUpgrade rejects every entry that would open a new turn
 // boundary while an upgrade drain holds the arbiter. observe is exempt: a turn
@@ -156,7 +166,7 @@ func (a *turnArbiter) observeUntilSettled(fact Fact) bool {
 }
 
 func newTurnArbiter(sessionID, vendor, stateDir string, emit func(wire.Frame) bool, log *zap.Logger) *turnArbiter {
-	a := &turnArbiter{sessionID: sessionID, vendor: vendor, emit: emit, log: log, seen: make(map[string]struct{}), pending: make(map[string]wire.Frame), pendingKinds: make(map[string]FactKind), started: make(map[string]struct{}), begun: make(map[string]struct{}), nativeEvents: make(map[string]string), retiredRuns: make(map[string]struct{})}
+	a := &turnArbiter{sessionID: sessionID, vendor: vendor, emit: emit, log: log, seen: make(map[string]struct{}), pending: make(map[string]wire.Frame), pendingKinds: make(map[string]FactKind), started: make(map[string]struct{}), begun: make(map[string]struct{}), nativeEvents: make(map[string]string), closing: make(map[string]closingTurn), retiredRuns: make(map[string]struct{})}
 	a.lastTerminalAt = time.Now().UnixMilli()
 	if stateDir != "" {
 		a.path = filepath.Join(stateDir, "turn-generation.json")
@@ -232,6 +242,11 @@ func (a *turnArbiter) OpenNative(runID, promptID string, atMs int64) (string, bo
 	if atMs <= a.lastTerminalAt {
 		return "", false, nil
 	}
+	for _, turn := range a.closing {
+		if turn.promptID != "" && turn.promptID == promptID || turn.promptID == "" && atMs <= turn.atMs {
+			return "", false, nil
+		}
+	}
 	return a.openNativeLocked(runID, promptID)
 }
 
@@ -285,6 +300,7 @@ func (a *turnArbiter) acceptRunLocked(runID string) error {
 		a.retiredRuns[a.runID] = struct{}{}
 		a.openGen, a.openPrompt = "", ""
 		a.enterGen, a.enterConfirmed = "", false
+		clear(a.closing)
 	}
 	a.runID = runID
 	return nil
@@ -320,12 +336,15 @@ func (a *turnArbiter) NativeGeneration(runID string) (string, error) {
 	return a.nativeGenerationLocked(runID)
 }
 
-func (a *turnArbiter) captureNativeCompletion(runID, eventID, generation string, stable bool) (string, error) {
+// captureNativeCompletion gives a completion its generation and marks that turn as closing in
+// the same critical section; the caller releases the mark with forgetClosing once it settles.
+func (a *turnArbiter) captureNativeCompletion(runID, eventID, generation string, stable bool, turn closingTurn) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := runID + "\x00" + eventID
 	if stable {
 		if existing, ok := a.nativeEvents[key]; ok {
+			a.closing[existing] = turn
 			return existing, nil
 		}
 	}
@@ -349,7 +368,14 @@ func (a *turnArbiter) captureNativeCompletion(runID, eventID, generation string,
 	if stable {
 		a.nativeEvents[key] = generation
 	}
+	a.closing[generation] = turn
 	return generation, nil
+}
+
+func (a *turnArbiter) forgetClosing(generation string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.closing, generation)
 }
 
 func (a *turnArbiter) nativeGenerationLocked(runID string) (string, error) {
@@ -732,6 +758,7 @@ func (p *ProcSupervisor) bindArbiterResume(sessionID, vendor, runID string) erro
 	a.enterGen, a.enterConfirmed = "", false
 	clear(a.pending)
 	clear(a.pendingKinds)
+	clear(a.closing)
 	a.runID = runID
 	return nil
 }
@@ -739,11 +766,13 @@ func (p *ProcSupervisor) bindArbiterResume(sessionID, vendor, runID string) erro
 // A native blocked proof can invalidate an unpersisted successful completion,
 // as in the existing PTY arbitration. It cannot revoke a concrete failure winner.
 func (a *turnArbiter) abandonPendingCompletion(fact Fact) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// Released here, before the caller lets the barrier pass: this completion will not be reported.
+	delete(a.closing, fact.Generation)
 	if fact.Kind != FactTurnSucceeded {
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	key := fact.RunID + "\x00" + fact.Generation
 	if a.pendingKinds[key] == FactTurnSucceeded {
 		delete(a.pending, key)

@@ -2228,7 +2228,11 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 		if strings.TrimSpace(message) == "" && code != "cancelled" { // 用户自己打断的一轮不补摘要，也就不提醒
 			message = p.sessionLastAssistantText(sessionID)
 		}
-		generation, err := arbiter.captureNativeCompletion(runID, record.EventID, token.generation, record.StableID)
+		closing := closingTurn{promptID: record.PromptID, atMs: record.ObservedAtMs}
+		if closing.atMs <= 0 {
+			closing.atMs = now.UnixMilli()
+		}
+		generation, err := arbiter.captureNativeCompletion(runID, record.EventID, token.generation, record.StableID, closing)
 		if err != nil {
 			if p.log != nil {
 				p.log.Error("native turn generation failed", zap.Error(err))
@@ -2236,6 +2240,7 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			p.finishTUICompletion(sessionID, record, false)
 			return
 		}
+		defer arbiter.forgetClosing(generation) // every exit releases it, reported or not
 		kind := FactTurnSucceeded
 		if code == "cancelled" {
 			kind = FactTurnInterrupted
