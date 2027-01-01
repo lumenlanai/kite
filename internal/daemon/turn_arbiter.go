@@ -60,50 +60,50 @@ type turnArbiter struct {
 	// so the session is not idle for an upgrade drain even though no turn is open.
 	backgroundLive bool
 	onShells       func(int, string, string)
-	// keepTurn holds a relay turn as the link's current one while an earlier native turn is
-	// reported late, so that report does not take its place. Returns the release.
-	keepTurn   func(generation string) func()
-	stop       <-chan struct{}
-	retryDelay time.Duration
-	emit       func(wire.Frame) bool
-	log        *zap.Logger
+	link           turnLink // nil without a RelayLink
+	stop           <-chan struct{}
+	retryDelay     time.Duration
+	emit           func(wire.Frame) bool
+	log            *zap.Logger
 }
 
 var _ TurnArbiter = (*turnArbiter)(nil)
 
+// turnLink is the RelayLink's record of each session's current turn. The arbiter calls it while
+// holding its own lock, so the record and the open turn change together; lock order is arbiter, turnMu.
+type turnLink interface {
+	// keepTurnGeneration stops a late native turn.started from replacing generation until released.
+	keepTurnGeneration(sessionID, generation string) func()
+	dropTurnGeneration(sessionID string)
+}
+
 // turnLinkHooks is what RelayLink injects into the supervisor about a session's current turn.
 type turnLinkHooks struct {
 	captureTurnGeneration func(string) string
-	keepTurnGeneration    func(string, string) func()
+	turnLink              turnLink
 }
 
-// SetTurnGenerationKeeper injects the hold the arbiter takes on a relay turn while it reports
-// an earlier native turn late. Set once during RelayLink construction.
-func (p *ProcSupervisor) SetTurnGenerationKeeper(fn func(sessionID, generation string) func()) {
-	p.keepTurnGeneration = fn
-}
+// SetTurnLink is set once during RelayLink construction, before any session.
+func (p *ProcSupervisor) SetTurnLink(link turnLink) { p.turnLink = link }
 
-type turnRef struct{ sessionID, generation string }
-
-// keepTurnGeneration stops a late daemon-native turn.started from replacing generation as the
-// session's current turn until the returned release runs. Registration holds it until the arbiter
-// has the turn; the arbiter holds it, under its own lock, while it reports an earlier turn. Holds are
-// counted, so one release never drops another's. Lock order stays arbiter, then turnMu.
 func (l *RelayLink) keepTurnGeneration(sessionID, generation string) func() {
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
 	if l.keptTurn == nil {
-		l.keptTurn = make(map[turnRef]int)
+		l.keptTurn = make(map[string]string)
 	}
-	ref := turnRef{sessionID, generation}
-	l.keptTurn[ref]++
+	l.keptTurn[sessionID] = generation
 	return func() {
 		l.turnMu.Lock()
 		defer l.turnMu.Unlock()
-		if l.keptTurn[ref]--; l.keptTurn[ref] <= 0 {
-			delete(l.keptTurn, ref)
-		}
+		delete(l.keptTurn, sessionID)
 	}
+}
+
+func (l *RelayLink) dropTurnGeneration(sessionID string) {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+	delete(l.latestTurn, sessionID)
 }
 
 // closingTurn identifies a pending completion: by its prompt, or by the time it was observed
@@ -154,12 +154,7 @@ func (p *ProcSupervisor) sessionTurnArbiter(sessionID, vendor string) *turnArbit
 			a.stop = p.ctx.Done()
 		}
 		a.onShells = func(n int, run, generation string) { p.reportStoppedShells(sessionID, n, run, generation) }
-		a.keepTurn = func(generation string) func() {
-			if p.keepTurnGeneration == nil {
-				return func() {}
-			}
-			return p.keepTurnGeneration(sessionID, generation)
-		}
+		a.link = p.turnLink
 		p.turnArbiters[sessionID] = a
 	}
 	return a
@@ -173,18 +168,36 @@ func (a *turnArbiter) currentRun() string {
 
 // A source retry after durable success is settled even though Observe rejects
 // the duplicate. This lets the existing PTY append retry loop terminate.
-func (a *turnArbiter) observeOrCommitted(fact Fact, promptID ...string) bool {
+func (a *turnArbiter) observeOrCommitted(fact Fact, promptID ...string) turnObservation {
 	prompt := ""
 	if len(promptID) > 0 {
 		prompt = promptID[0]
 	}
-	if a.observePrompt(fact, prompt) == turnAccepted {
-		return true
+	result := a.observePrompt(fact, prompt)
+	if result == turnAccepted {
+		return result
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	_, committed := a.seen[fact.RunID+"\x00"+fact.Generation]
-	return committed
+	if _, committed := a.seen[fact.RunID+"\x00"+fact.Generation]; committed {
+		return turnAccepted
+	}
+	return result
+}
+
+func (a *turnArbiter) rejectionReason(fact Fact) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.loadErr != nil {
+		return "state_unavailable"
+	}
+	if fact.RunID != a.runID {
+		return "stale_run"
+	}
+	if _, known := a.begun[fact.RunID+"\x00"+fact.Generation]; !known {
+		return "unknown_generation"
+	}
+	return "invalid_terminal"
 }
 
 // Void-emitter sources must retain the candidate until its durable append succeeds.
@@ -242,13 +255,35 @@ func (a *turnArbiter) Begin(runID, generation string) error {
 	if err := a.acceptRunLocked(runID); err != nil {
 		return err
 	}
-	if strings.HasPrefix(a.openGen, "d:") && a.openGen != generation {
+	a.openLocked(runID, generation)
+	return nil
+}
+
+// register accepts a turn the relay opened and has the link record it in the same critical section.
+// Unlike Begin it also accepts during an upgrade drain: the message is already being written, and
+// HoldIdle checks again. A generation that has ended is not opened again.
+func (a *turnArbiter) register(runID, generation string, record func()) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.acceptRunLocked(runID); err != nil {
+		return err
+	}
+	if _, ended := a.seen[runID+"\x00"+generation]; ended {
+		return errors.New("turn boundary has already ended")
+	}
+	a.openLocked(runID, generation)
+	record()
+	return nil
+}
+
+func (a *turnArbiter) openLocked(runID, generation string) {
+	// A native turn whose completion is still pending keeps its record, so it can be reported.
+	if _, ending := a.closing[a.openGen]; !ending && strings.HasPrefix(a.openGen, "d:") && a.openGen != generation {
 		delete(a.begun, runID+"\x00"+a.openGen)
 		delete(a.started, runID+"\x00"+a.openGen)
 	}
 	a.openGen = generation
 	a.begun[runID+"\x00"+generation] = struct{}{}
-	return nil
 }
 
 func (a *turnArbiter) ArmEnterTurn(runID, gen string) bool {
@@ -357,9 +392,16 @@ func (a *turnArbiter) acceptRunLocked(runID string) error {
 		a.openGen, a.openPrompt = "", ""
 		a.enterGen, a.enterConfirmed = "", false
 		clear(a.closing)
+		a.dropLinkTurnLocked()
 	}
 	a.runID = runID
 	return nil
+}
+
+func (a *turnArbiter) dropLinkTurnLocked() {
+	if a.link != nil {
+		a.link.dropTurnGeneration(a.sessionID)
+	}
 }
 
 func (p *ProcSupervisor) acceptArbiterInput(in AcceptedInput, vendor string) error {
@@ -372,8 +414,9 @@ func (p *ProcSupervisor) acceptArbiterInput(in AcceptedInput, vendor string) err
 	return a.acceptRunLocked(in.RunID)
 }
 
-func (l *RelayLink) acceptArbiterTurnStarted(started wire.TurnStarted) {
+func (l *RelayLink) acceptArbiterTurnStarted(started wire.TurnStarted, record func()) {
 	if l.sup == nil {
+		record()
 		return
 	}
 	a := l.sup.sessionTurnArbiter(started.SessionID, "")
@@ -381,7 +424,7 @@ func (l *RelayLink) acceptArbiterTurnStarted(started wire.TurnStarted) {
 	if runID == "" {
 		runID = a.currentRun()
 	}
-	if err := l.sup.acceptArbiterInput(AcceptedInput{SessionID: started.SessionID, RunID: runID, Generation: started.Generation}, ""); err != nil && l.log != nil {
+	if err := a.register(runID, started.Generation, record); err != nil && l.log != nil {
 		l.log.Warn("turn boundary rejected", zap.Error(err))
 	}
 }
@@ -508,17 +551,8 @@ func (a *turnArbiter) nativeGenerationLocked(runID string) (string, error) {
 func (a *turnArbiter) holdIdle(runID string) (release func(), idle bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.held || a.loadErr != nil || a.runID != runID || len(a.pending) > 0 || a.backgroundLive {
+	if a.held || !a.idleLocked(runID) {
 		return nil, false
-	}
-	prefix := runID + "\x00"
-	for key := range a.begun {
-		if !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		if _, terminal := a.seen[key]; !terminal {
-			return nil, false
-		}
 	}
 	a.held = true
 	var once sync.Once
@@ -529,6 +563,29 @@ func (a *turnArbiter) holdIdle(runID string) (release func(), idle bool) {
 			a.mu.Unlock()
 		})
 	}, true
+}
+
+// stillIdle reports whether no relay turn was registered since holdIdle.
+func (a *turnArbiter) stillIdle(runID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.idleLocked(runID)
+}
+
+func (a *turnArbiter) idleLocked(runID string) bool {
+	if a.loadErr != nil || a.runID != runID || len(a.pending) > 0 || a.backgroundLive {
+		return false
+	}
+	prefix := runID + "\x00"
+	for key := range a.begun {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if _, terminal := a.seen[key]; !terminal {
+			return false
+		}
+	}
+	return true
 }
 
 type turnObservation uint8
@@ -635,8 +692,8 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 				return turnRejected
 			}
 			// A relay turn opened after this one is still open: this start is a late report.
-			if open := a.openGen; open != "" && open != fact.Generation && !strings.HasPrefix(open, "d:") && a.keepTurn != nil {
-				defer a.keepTurn(open)()
+			if open := a.openGen; open != "" && open != fact.Generation && !strings.HasPrefix(open, "d:") && a.link != nil {
+				defer a.link.keepTurnGeneration(a.sessionID, open)()
 			}
 			if !a.emit(started) {
 				return turnAppendFailed
@@ -819,6 +876,7 @@ func (p *ProcSupervisor) bindArbiterResume(sessionID, vendor, runID string) erro
 	clear(a.pending)
 	clear(a.pendingKinds)
 	clear(a.closing)
+	a.dropLinkTurnLocked()
 	a.runID = runID
 	return nil
 }

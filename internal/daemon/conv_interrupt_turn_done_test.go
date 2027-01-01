@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -432,15 +433,45 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			assertNoOpenTurn(t, r.sup)
 		})
 	}
-	// A web message reaches the daemon while a terminal turn the relay has not heard of yet is still
-	// unreported. Both sentences get answered; every turn must end and nothing may stay open.
-	for _, crossing := range []string{"fast_answer", "registered_while_start_reported", "slow_answer", "relay_turn_no_longer_open"} {
+	// A web message reaches the daemon around a terminal turn. Every sentence gets answered; every turn must
+	// end, nothing may stay open, and the link may only ever name a turn the arbiter accepted.
+	for _, crossing := range []string{"fast_answer", "registered_while_start_reported", "slow_answer", "completion_pending",
+		"stale_run", "ended_turn_joined", "reopened", "upgrade_hold"} {
 		t.Run("web_message_crosses_terminal_turn/"+crossing, func(t *testing.T) {
 			r := newRig(t)
 			const relayG = "relay-g"
 			startedG, doneG := string(wire.TypeTurnStarted)+" "+relayG, string(wire.TypeTurnDone)+" "+relayG
 			at := time.Now().Add(time.Second).UnixMilli()
+			arb := r.sup.sessionTurnArbiter(sid, vendor)
 			web := func() { r.link.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: relayG}) }
+			linked := func(want string) {
+				t.Helper()
+				if got := r.link.peekTUITurnGeneration(sid); got != want {
+					t.Fatalf("current turn is %q, want %q", got, want)
+				}
+			}
+			// The completion has taken its generation and is waiting out arbitration.
+			pending := func(n uint64) {
+				t.Helper()
+				g, _ := wire.DaemonGeneration(sid, n)
+				for end := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+					arb.mu.Lock()
+					_, ok := arb.closing[g]
+					arb.mu.Unlock()
+					if ok {
+						return
+					}
+					if time.Now().After(end) {
+						t.Fatalf("no completion pending for %s", g)
+					}
+				}
+			}
+			reopen := func(next string) {
+				t.Helper()
+				if err := r.sup.bindArbiterRun(sid, vendor, next, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
 			switch crossing {
 			case "fast_answer": // answered before its start was reported: a new conversation's first sentence, or a terminal one
 				r.stop("first", "p-first", at)
@@ -451,16 +482,19 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 				r.stop("second", "p-web", at+10)
 				r.settle()
 				r.expect(started(1), done(1), startedG, doneG)
-			case "registered_while_start_reported": // recorded by the link, not yet by the arbiter
-				emit, registered := r.sup.emitCritical, make(chan struct{})
+			case "registered_while_start_reported":
+				emit, registered, caught := r.sup.emitCritical, make(chan struct{}), false
 				var once sync.Once
 				r.sup.SetCriticalEmitter(func(f wire.Frame) bool {
 					if f.Type == wire.TypeTurnStarted {
 						once.Do(func() {
-							// The arbiter is locked while it publishes, so registration stops after its first step.
+							// The arbiter is locked while it publishes: wait until registration is queued on it.
 							go func() { defer close(registered); web() }()
-							for end := time.Now().Add(3 * time.Second); r.link.peekTUITurnGeneration(sid) != relayG && time.Now().Before(end); {
-								time.Sleep(time.Millisecond)
+							buf := make([]byte, 1<<20)
+							for end := time.Now().Add(3 * time.Second); !caught && time.Now().Before(end); time.Sleep(time.Millisecond) {
+								for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+									caught = caught || strings.Contains(g, "(*turnArbiter).register(") && strings.Contains(g, "Mutex")
+								}
 							}
 						})
 					}
@@ -469,6 +503,9 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 				r.stop("first", "p-first", at)
 				r.settle()
 				<-registered
+				if !caught {
+					t.Fatal("registration did not arrive while the start was being published")
+				}
 				r.expect(started(1), done(1))
 				r.stop("second", "p-web", at+10)
 				r.settle()
@@ -482,20 +519,64 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 				r.stop("second", "p-web", at+20)
 				r.settle()
 				r.expect(started(1), startedG, doneG, started(2), done(2))
-			default: // the conversation was reopened; its turn must not shadow the next terminal one
+			case "completion_pending": // answered, its report still pending when the web message arrives
+				r.sup.openNativeTurn(sid, "p-first", at, "transcript")
+				r.stop("first", "p-first", at+5)
+				pending(1)
 				web()
-				if err := r.sup.bindArbiterRun(sid, vendor, run+"-reopened", ""); err != nil {
-					t.Fatal(err)
-				}
+				r.settle()
+				r.expect(started(1), done(1))
+				r.stop("second", "p-web", at+10)
+				r.settle()
+				r.expect(started(1), done(1), startedG, doneG)
+			case "stale_run": // registration for a replaced run, after the new run opened its own turn
+				reopen(run + "-reopened")
 				r.sup.openNativeTurn(sid, "p-next", at, "transcript")
+				r.link.noteTurnStarted(wire.TurnStarted{SessionID: sid, RunID: run, Generation: relayG})
 				r.stop("next", "p-next", at+10)
 				r.settle()
 				r.expect(started(1), done(1))
+			case "ended_turn_joined": // "send now" borrows a turn that has just ended
+				web()
+				r.stop("first", "p-first", at)
+				r.settle()
+				web()
+				linked("")
+				r.sup.openNativeTurn(sid, "p-join", at+10, "transcript")
+				r.stop("joined", "p-join", at+20)
+				r.settle()
+				r.expect(startedG, doneG, started(1), done(1))
+			case "reopened": // neither the old turn nor a pending old completion survives into the new run
+				web()
+				reopen(run + "-reopened")
+				linked("")
+				r.stop("next", "p-next", at)
+				r.settle()
+				r.expect(started(1), done(1))
+				r.stop("late", "p-late", at+10)
+				pending(2)
+				reopen(run + "-again")
+				r.settle() // refused for good, so it is dropped instead of retried
+				r.expect(started(1), done(1))
+			default: // a message already being written as an upgrade drain takes hold
+				release, idle := arb.holdIdle(run)
+				if !idle {
+					t.Fatal("not idle")
+				}
+				web()
+				linked(relayG)
+				if arb.stillIdle(run) {
+					t.Fatal("the drain does not see the registered turn")
+				}
+				r.link.noteTurnStarted(wire.TurnStarted{SessionID: sid, RunID: "run-other", Generation: "relay-other"})
+				linked(relayG)
+				release()
+				r.stop("first", "p-first", at)
+				r.settle()
+				r.expect(startedG, doneG)
 			}
 			assertNoOpenTurn(t, r.sup)
-			if left := r.link.peekTUITurnGeneration(sid); left != "" {
-				t.Fatalf("turn %s is still the current one", left)
-			}
+			linked("")
 		})
 	}
 	// With the Stop hook active, the turn's own "working" report can still be in the output buffer
