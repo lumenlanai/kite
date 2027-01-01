@@ -442,7 +442,7 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			at := time.Now().Add(time.Second).UnixMilli()
 			web := func() { r.link.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: relayG}) }
 			switch crossing {
-			case "fast_answer": // answered before its start was reported
+			case "fast_answer": // answered before its start was reported: a new conversation's first sentence, or a terminal one
 				r.stop("first", "p-first", at)
 				r.reserved()
 				web()
