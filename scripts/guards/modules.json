@@ -669,6 +669,7 @@
         "orchestrator_action_wait.go",
         "cloud/secret_service.go",
         "session_delivery.go",
+        "session_delivery_confirm.go",
         "session_delivery_receipts.go",
         "session_delivery_recent.go",
         "session_delivery_sender.go",
