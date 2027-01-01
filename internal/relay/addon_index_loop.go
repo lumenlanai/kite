@@ -139,11 +139,28 @@ func (a *App) checkAddonDirectory(ctx context.Context, install addonInstall) (st
 		return "", false, unavailable
 	}
 	revoked, failed := a.addonRevokedCheck(ctx)
-	release, found := latestAddonRelease(index, install.Name, install.Source, revoked)
-	if *failed || readErr != nil && (!found || !newerAddonVersion(release.Version, install.Version)) {
+	release, found := a.addonUpdateRelease(index, install, revoked)
+	if *failed || readErr != nil && !found {
 		return "", false, unavailable
 	}
 	return release.Version, found, nil
+}
+
+// addonUpdateRelease picks the release an installed plugin is offered: the
+// newest one this core can run when it is newer than the installed version;
+// otherwise the newest newer release so its required core can be reported and
+// an earlier offer withdrawn.
+func (a *App) addonUpdateRelease(index *addon.Index, install addonInstall,
+	revoked func(name, version string) bool) (addon.Release, bool) {
+	usable, found, _ := a.latestAddonReleaseForCore(index, install.Name, install.Source, revoked)
+	if found && newerAddonVersion(usable.Version, install.Version) {
+		return usable, true
+	}
+	latest, ok := latestAddonRelease(index, install.Name, install.Source, revoked)
+	if !ok || !newerAddonVersion(latest.Version, install.Version) {
+		return addon.Release{}, false
+	}
+	return latest, true
 }
 
 // checkAddonUpdate looks for a newer version where the plugin came from: the
@@ -335,8 +352,8 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 	}
 	for _, install := range installed {
 		revoked, failed := a.addonRevokedCheck(ctx)
-		release, found := latestAddonRelease(index, install.Name, install.Source, revoked)
-		if *failed || !found || !newerAddonVersion(release.Version, install.Version) {
+		release, found := a.addonUpdateRelease(index, install, revoked)
+		if *failed || !found {
 			continue
 		}
 		old, err := install.manifest()
