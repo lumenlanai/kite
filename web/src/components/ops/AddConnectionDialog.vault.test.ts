@@ -356,7 +356,7 @@ it('没有现成列表：只取名称与来源，选中才取那一项；各自�
 
   one.mockRejectedValueOnce(new OpsApiError('plugin_unavailable', 503))
   await click(options[1])
-  expect([one.mock.calls, q('ops-add-entry').getAttribute('data-state'), machines.mock.calls.length]).toEqual([[['aliyun', { refresh: false }]], 'failed', 0])
+  expect([one.mock.calls, q('ops-add-entry')?.getAttribute('data-state'), machines.mock.calls.length]).toEqual([[['aliyun', { refresh: false }]], 'failed', 0])
   await click(q('ops-add-entry-retry'))
   expect([one.mock.calls.length, one.mock.lastCall, list.mock.calls.length, machines.mock.calls.length]).toEqual([2, ['aliyun', { refresh: true }], 2, 1])
   // 提交后被告知有变化：浮层说明，重取这一项，再提交带新的确认值。

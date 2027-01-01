@@ -885,7 +885,7 @@ it('读不到插件、要更新云鸢、版本号没变内容变了：各说清�
   reading = new Promise((go) => { arrive = go })
   refuse = { code: 'plugin_unavailable' }
   await click(tid('plugins-find-add-beta'))
-  const shown = () => [$(tid('plugin-pane-title'))!.textContent, !!$(tid('plugin-add-url')), !!$(tid('plugin-add-reading')), $<HTMLButtonElement>(tid('plugin-install'))!.disabled]
+  const shown = () => [$(tid('plugin-pane-title'))!.textContent, !!$(tid('plugin-add-url')), !!$(tid('plugin-add-reading')), $<HTMLButtonElement>(tid('plugin-install'))?.disabled]
   expect(shown()).toEqual(['安装 乙发信', false, true, true])
   arrive()
   await vi.waitFor(() => expect($(tid('plugin-add-unread'))?.querySelector('p')!.textContent).toBe('没读到这个插件的信息，稍后再试。'))
