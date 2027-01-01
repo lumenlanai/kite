@@ -922,14 +922,19 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   let first = true
   let failing = true
   let looks = 0
-  const installs: Json[] = []
+  const [installs, gates] = [[] as Json[], [] as (() => void)[]]
+  // 安装期间发出的那次列表读取，等安装有了结果才回来；停下后的重取更晚。
+  let [racing, polled] = ['' as '' | 'stop' | 'ahead', () => {}]
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const p = url.replace(/^\/api/, '')
+    if (racing && (p === '/plugins/inspect' || (p === '/plugins' && init?.method !== 'POST'))) { polled(); await new Promise<void>((go) => gates.push(go)) }
     if (p === '/plugins/inspect') return reply(200, {
       ...preview('plan'), planHash: `plan-${++looks}`, listing: listing('plan', '周计划'), permissions, dependencies: [dep('board', '看板', 'outdated', { installId: 'ad_board' }), dep('notes', '笔记', 'missing')],
       plan: [{ plugin: 'board', action: first ? 'update_first' : 'upgrade', optional: false }, { plugin: 'notes', action: 'install', optional: false }], affectedApps: [{ installId: 'ad_r', name: lt('复盘'), effect: 'limited' }],
     })
     if (p === '/plugins' && init?.method === 'POST') {
+      if (racing) await new Promise<void>((go) => { polled = go })
+      if (racing === 'ahead') { first = true; return reply(409, { code: 'plugin_dependency_update_first', field: 'dependencies.board' }) }
       installs.push(JSON.parse(init.body as string) as Json)
       if (failing) return reply(200, { status: 'incomplete', steps: [{ plugin: 'board', status: 'done' }, { plugin: 'notes', status: 'failed', code: 'plugin_unavailable' }, { plugin: 'plan', status: 'pending' }] })
       const plugin = base({ installId: 'ad_plan', name: 'plan', displayName: lt('周计划'), permissions, availableVersion: '1.1.0', availableDiff: diff, dependencies: [dep('board', '看板', 'disabled', { installId: 'ad_board' })] })
@@ -951,27 +956,43 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   const hint = () => $(tid('plugin-install-hint'))?.textContent ?? ''
   const runs = () => $$('.pdr-row').map((x) => x.dataset.run ?? '')
   const choose = (id: string, v: string) => click(`${tid(`app-permission-${id}`)} [data-v="${v}"]`)
+  const race = async (how: 'stop' | 'ahead') => {
+    racing = how
+    await click(tid('plugin-install'))
+    await vi.waitFor(() => expect(gates).toHaveLength(2), { timeout: 4000 })
+    racing = ''
+    for (const go of gates.splice(0)) { go(); await wait(20) }
+  }
   await vi.waitFor(() => expect($(tid('plugin-confirm-uses'))).not.toBeNull())
   // 要先单独更新的插件：给出入口，装不了。
   expect([go().disabled, hint(), $(tid('plugin-dep-go-board'))!.textContent]).toEqual([true, '先更新「看板」再安装', '去更新'])
-  first = false
-  await click(tid('plugins-crumb-root'))
-  await router.push('/?settings=plugins&add=install&plugin=plan')
-  await vi.waitFor(() => expect(hint()).toBe('还有 2 项没选'))
+  const reopen = async () => {
+    first = false
+    await click(tid('plugins-crumb-root'))
+    await router.push('/?settings=plugins&add=install&plugin=plan')
+    await vi.waitFor(() => expect(hint()).toBe('还有 2 项没选'))
+  }
+  // 点了安装才知道要先更新它：那一行照样给出入口。
+  await reopen()
+  for (const id of ['conversations', 'action_files']) await choose(id, 'allow')
+  await race('ahead')
+  expect([runs(), $(tid('plugin-dep-go-board'))?.textContent, hint()]).toEqual([['', ''], '去更新', '先更新「看板」再安装'])
+  useToasts().items.value.splice(0)
+  await reopen()
   expect([go().disabled, go().textContent, $$('[data-v][aria-checked="true"]').length, $(tid('plugin-confirm-affected'))!.textContent]).toEqual([true, '安装 2 项', 0, '顺带更新后，这些应用会受影响：复盘'])
   expect([$(tid('app-reach-sent'))!.textContent, $(tid('app-reach-written'))!.textContent]).toEqual(['看到的内容可能发到：api.example.test、它自己的程序', '看到的内容可能写进：笔记'])
   await choose('conversations', 'allow')
   expect([go().disabled, hint()]).toEqual([true, '还有 1 项没选'])
   await choose('action_files', 'deny')
   expect([go().disabled, hint()]).toEqual([false, ''])
-  await click(tid('plugin-install'))
+  await race('stop')
   expect([runs(), go().textContent, toasts()]).toEqual([['done', 'failed'], '继续安装', ['暂时连不上，请稍后再试。已安装 1 项，「笔记」没装上。继续安装会从这里开始']])
   failing = false
   await vi.waitFor(() => expect(go().disabled).toBe(false))
   await click(tid('plugin-install'))
   await vi.waitFor(() => expect($(tid('plugin-detail-uses'))).not.toBeNull())
   expect(installs.map((x) => x.choices)).toEqual([{ conversations: 'allow', action_files: 'deny' }, { conversations: 'allow', action_files: 'deny' }])
-  expect(installs.map((x) => x.planHash)).toEqual(['plan-2', 'plan-3']) // 停下后重取了一次，带的是新的
+  expect(installs.map((x) => x.planHash)).toEqual(['plan-4', 'plan-5']) // 停下后重取了一次，带的是新的
   expect(installs[0]!.idempotencyKey).toBe(installs[1]!.idempotencyKey)
   // 更新前：每一处要你确认的变化都写得出原因。
   await router.push('/?settings=plugins&plugin=ad_plan&open=upgrade')
@@ -1011,7 +1032,7 @@ it('安装应用：权限逐项选完才能装；停在半路从断点接着装�
   for (let i = 0; i < 3; i++) await letGo()
   await vi.waitFor(() => expect(saved()).toEqual({ ...tiers, write: 'off', cost: 'off', delete: 'off' }))
   await vi.waitFor(() => expect([chosen(), toasts()]).toEqual([['direct', 'off', 'off', 'off', 'ask'], ['「没标级别」没改成，稍后再试']]))
-})
+}, 15_000)
 
 it('安装失败的插件在目录列表、详情和依赖里都写安装失败，不写成已下载或已停用（中英双语）', async () => {
   const { default: SettingsDialog } = await import('./SettingsDialog.vue')

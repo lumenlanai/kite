@@ -15,7 +15,7 @@ import { useAuthStore } from '../../stores/auth'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { useViewport } from '../../composables/useViewport'
 import { handsOffToApp, isMobileKeptRoute } from '../../util/mobileHandoff'
-import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
+import { OpsApiError, opsApi, opsErrorText, startUnpriced } from '../../api/ops'
 import { lt, opsMoney, opsNeedsYouReason, vaultParams } from '../../util/opsFormat'
 import { ecoProductUrl } from '../../api/config'
 import { botAt } from '../bots/botTime'
@@ -140,6 +140,7 @@ function outcomeText(call: OpsCallView): { text: string; ok: boolean } {
     case 'stale': return { text: t('decision.ops.outcome.stale'), ok: false }
     case 'failed': {
       if (['mcp_credential_gone', 'ops_credential_unusable', 'mcp_binding_expired'].includes(call.code ?? '')) return { text: t('decision.ops.outcome.credential'), ok: false }
+      if (startUnpriced(call.code, call.tool)) return { text: t('ops.err.startBillingUnknown'), ok: false }
       const why = opsErrorText(new OpsApiError(call.code ?? ''))
       return { text: why === t('ops.err.generic') ? t('decision.ops.outcome.failed') : t('decision.ops.outcome.failedWhy', { why }), ok: false }
     }
@@ -172,7 +173,7 @@ async function answer(yes: boolean) {
     else if (yes && err && ['ops_needs_you', 'ops_needs_presence', 'mcp_vault_unreachable'].includes(err.code)) wait(err)
     else {
       withdraw()
-      toastError(opsErrorText(e))
+      toastError(opsErrorText(e, '', c.value.tool))
     }
   }
 }

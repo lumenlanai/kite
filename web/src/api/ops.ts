@@ -69,8 +69,12 @@ const BY_CODE: Record<string, MessageKey> = {
   server_release_unknown: 'ops.err.releaseUnknown',
 }
 
+/** 算不准费用而没开机：询价、创建等也会回这个码，只有开机才说「没有发起开机」。 */
+export const startUnpriced = (code: string | undefined, tool: string) => code === 'server_billing_unknown' && /(?:^|_)(?<!preview_)start_server$/.test(tool)
+
 /** 错误码 → 用户语言的一句话；认不得的码、非本模块的错误一律走兜底。 */
-export function opsErrorText(e: unknown, name = ''): string {
+export function opsErrorText(e: unknown, name = '', tool = ''): string {
+  if (e instanceof OpsApiError && startUnpriced(e.code, tool)) return t('ops.err.startBillingUnknown')
   if (e instanceof OpsApiError && e.code === 'ops_upstream_rejected' && e.vendorCode) return t('ops.err.upstreamRejectedWhy', { why: e.vendorCode })
   const key = e instanceof OpsApiError ? BY_CODE[e.code] : undefined
   return t(key ?? 'ops.err.generic', { vault: t('ops.vault'), name })

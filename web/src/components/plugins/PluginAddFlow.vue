@@ -156,6 +156,8 @@ async function reread() {
   const pv = inspected.value && await pluginsApi.inspect(inspected.value).catch(() => null)
   if (!pv || my !== readSeq) return
   preview.value = pv
+  // 要先更新的那几行让出位置给「去更新」。
+  run.value = Object.fromEntries(Object.entries(run.value).filter(([name]) => !updateFirst.value.includes(name)))
   if (runOptions.value.length && !runOptions.value.includes(runKind.value)) runKind.value = defaultRun(pv)
   choices.value = Object.fromEntries(Object.entries(choices.value).filter(([id]) => asks.value.some((a) => a.id === id)))
 }
@@ -195,14 +197,17 @@ function advance(list: PluginView[]) {
   }
   run.value = next
 }
-let poll: ReturnType<typeof setInterval> | undefined
+let unfollow = () => {}
+/** 跟到安装请求有结果为止：之后才回来的列表不再改各行。 */
 function follow() {
   if (!todo().length) return
   advance([])
-  poll = setInterval(async () => {
+  let on = true
+  const poll = setInterval(async () => {
     const list = await pluginsApi.list().catch(() => null)
-    if (list && busy.value) advance(list)
+    if (list && on) advance(list)
   }, 1500)
+  unfollow = () => { on = false; clearInterval(poll) }
 }
 /** 停在哪一项：装好的留着，没装上的标红，其余回到原来的样子。 */
 function settle(steps: PluginStep[]) {
@@ -228,7 +233,7 @@ async function install() {
   // 装好就要去授权的：趁这一下点击先把窗口打开，等装好再开会被浏览器拦下。
   if (canAuthorize(firstMethod(connect.value))) holdConnectWindow()
   try {
-    const r = await pluginsApi.install({ inspectId: preview.value.inspectId, previewHash: preview.value.previewHash, ...(preview.value.planHash ? { planHash: preview.value.planHash } : {}), runOn: runOn(), policy: policy.value, idempotencyKey: idempotencyKey.value, ...(asks.value.length ? { choices: choices.value } : {}) })
+    const r = await pluginsApi.install({ inspectId: preview.value.inspectId, previewHash: preview.value.previewHash, ...(preview.value.planHash ? { planHash: preview.value.planHash } : {}), runOn: runOn(), policy: policy.value, idempotencyKey: idempotencyKey.value, ...(asks.value.length ? { choices: choices.value } : {}) }).finally(() => unfollow())
     if (r.plugin) emit('installed', r.plugin.installId, lt(r.plugin.displayName))
     else { dropConnectWindow(); settle(r.steps ?? []); await reread() }
   } catch (e) {
@@ -242,10 +247,9 @@ async function install() {
     if (ahead || (e instanceof PluginApiError && e.code === 'plugin_preview_stale')) await reread()
   } finally {
     busy.value = false
-    clearInterval(poll)
   }
 }
-onBeforeUnmount(() => clearInterval(poll))
+onBeforeUnmount(() => unfollow())
 // 还没装完人就走了：没有人接着去授权，窗口关掉。
 onBeforeUnmount(() => { if (busy.value) dropConnectWindow() })
 </script>
