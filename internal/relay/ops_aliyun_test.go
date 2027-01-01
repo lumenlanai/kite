@@ -345,7 +345,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	instanceStatus, instanceBandwidth, instanceNetCharge = "Stopped", 5, "PayByBandwidth"
 	_, fixed, refused := tool("start_server", "start-fixed-bandwidth", startArgs)
 	mcpCheck.Contains(t, fixed, "server_billing_unknown")
-	mcpCheck.Nil(t, refused.Preview)
+	mcpCheck.True(t, refused.Preview == nil)
 	instanceNetCharge = "PayByTraffic"
 	metered := openStart("start-metered")
 	instanceNetCharge = "PayByBandwidth"
