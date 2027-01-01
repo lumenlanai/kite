@@ -464,6 +464,8 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	runAnswer = ""
 	hooks := &opsHooksFixture{RelayPlugin: frameTestPlugin{name: "ops-hooks-fixture"}}
 	app.plugins = append(app.plugins, hooks)
+	app.mcp.catalog, err = app.mcp.catalog.Overlay(opsInternalCatalog{})
+	mcpCheck.NoError(t, err)
 	internal := hostMCP{app}.Ops()
 	createWithHooks := func(name string) opsCall {
 		t.Helper()
@@ -490,6 +492,20 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	unprepared := createWithHooks("unprepared")
 	mcpCheck.Equal(t, "failed", unprepared.Status)
 	mcpCheck.Equal(t, before+1, runCount)
+}
+
+// opsInternalCatalog 像云版那样把新建服务器标成只走内部入口。
+type opsInternalCatalog struct{ ext.OpsEdition }
+
+func (opsInternalCatalog) CatalogOverlay(base []ext.OpsCatalogEntry) []ext.OpsCatalogEntry {
+	for _, entry := range base {
+		for i := range entry.Tools {
+			if entry.ID == "aliyun" && entry.Tools[i].Name == "create_server" {
+				entry.Tools[i].Internal = true
+			}
+		}
+	}
+	return base
 }
 
 type opsHooksFixture struct {
