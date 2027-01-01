@@ -1087,6 +1087,7 @@ func TestPermissionSwitchHoldsMessages(t *testing.T) {
 	for _, name := range []string{"reverted", "both_fail"} {
 		t.Run(name, func(t *testing.T) {
 			r := newWatchRig(t, "s-perm-hold-"+name)
+			settleAtOnce(r.app)
 			r.setMode("manual")
 			r.dc.sessionResumeModeCap, r.dc.sessionResumeModeV2Cap, r.dc.termDeliverCap = true, true, true
 			r.app.registry.ApplyReportedAgents("M1", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true,
