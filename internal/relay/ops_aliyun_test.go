@@ -22,14 +22,14 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	app, router, _ := setupMCP(t, vault)
 	web := relaytestHTTP(router, "alice")
 	price := "0.021258"
-	var acquired, attached, released, bound, detached, failAllocation, missingBilling bool
-	var runCount, dryCount, groupReads int
-	var run url.Values
-	releaseActions := []string{}
 	instanceStatus := "Running"
 	var startCount atomic.Int32
 	var started url.Values
 	var describedIDs atomic.Value
+	var acquired, attached, released, bound, detached, failAllocation, missingBilling bool
+	var runCount, dryCount, groupReads int
+	var run url.Values
+	releaseActions := []string{}
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		response := func(body string) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
