@@ -349,15 +349,7 @@ func (s *ptySession) observeTool(sig convproj.ToolSignal) {
 	}
 	s.convProj.ObserveTool(sig)
 	if carrierExact(s.convVendor) == carrierClaudeTx {
-		path, _ := s.convSrcPath.Load().(string)
-		if path == "" {
-			// Wake the existing tail owner; never perform filesystem work or
-			// acquire a panel/feed lock on the hook's receive path.
-			select {
-			case s.claudeTranscriptWake <- struct{}{}:
-			default:
-			}
-		}
+		s.wakeClaudeTranscript()
 	}
 	if sig.Event == convproj.ToolPre {
 		// poll-ok: 钩子事件（ObserveTool）是主信号；这里只是新条目 150 ms 发布延迟到点的一次补时钟，不是轮询

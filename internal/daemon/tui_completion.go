@@ -1794,6 +1794,9 @@ func (p *ProcSupervisor) withTUIInputEpoch(sessionID string, expected termSessio
 	latch.generation = ""
 	had := p.dropTUIBlockedLocked(sessionID)
 	p.mu.Unlock()
+	if ps, ok := sess.(*ptySession); ok {
+		ps.wakeClaudeTranscript()
+	}
 	if !had {
 		return nil
 	}
