@@ -270,6 +270,7 @@ func TestOpsCredentialRouteCountsAndChecksOneCredential(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	var connection struct{ ServiceID string }
 	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &connection))
+	awaitNamedAddon(t, app, "user-alice", "mosaic") // its preparation reads the clients swapped below
 	serveSignedAddonFixture(t, app, "official", "2.0.0", `,"credentials":{"type":"token",
 		"fields":[{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"}],
 		"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`, addonFixtureOptions{category: "ops"})

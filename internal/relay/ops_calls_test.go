@@ -789,7 +789,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(raw, &agent))
 		for from, entry := range map[string]wire.OpsCatalogEntry{"web": one, "agent": agent.Ops} {
 			mcpCheck.Equal(t, "kite", entry.Source, from)
-			mcpCheck.Equal(t, []string{}, entry.Provides, from)
+			mcpCheck.Equal(t, []string{"activity"}, entry.Provides, from)
 			mcpCheck.Equal(t, 1, len(entry.Tools), from)
 			mcpCheck.Equal(t, 0, len(entry.Fields), from)
 		}

@@ -709,7 +709,7 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 	reply := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: shown.InspectID, PreviewHash: shown.PreviewHash,
 		PlanHash: shown.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "hoist-web"})
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_preview_stale")
-	mcpCheck.Equal(t, int32(0), reads.packages.Load())
+	mcpCheck.Equal(t, int32(1), reads.packages.Load(), "the app's own package, none for the dependency")
 	absent("hoistpin", "loophoist")
 
 	card := ask(sessiontools.InstallPlugin, gin.H{"name": "loophoist", "reason": "Add it", "idempotencyKey": "hoist-down"})
