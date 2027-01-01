@@ -333,7 +333,7 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 	var target string
 	begin := func(key string) string {
 		t.Helper()
-		res := web.Request(http.MethodPost, "/v1/ops/connections", gin.H{"catalogId": "mosaic", "scope": "user", "idempotencyKey": key})
+		res := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "mosaic", Scope: "user", IdempotencyKey: key}))
 		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
 		var body struct{ ServiceID, ServerTargetID string }
 		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))

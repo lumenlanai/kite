@@ -194,13 +194,23 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		}
 		var found wire.PluginCatalogPage
 		call(sessiontools.SearchPlugins, gin.H{"query": "loop"}, &found)
-		mcpCheck.True(t, len(found.Items) == 1 && found.Items[0].App && len(found.Items[0].Dependencies) == 1, found.Items)
+		mcpCheck.True(t, len(found.Items) == 1 && found.Items[0].App, found.Items)
+		reads := countAddonReads(lapp)
+		var looked wire.PluginInstallPreview
+		call(sessiontools.GetPlugin, gin.H{"name": "loopagent"}, &looked)
+		mcpCheck.Equal(t, "davit", looked.Dependencies[0].Plugin)
+		mcpCheck.Equal(t, [4]int32{0, 2, 0, 0}, reads.counts(), "the app and what it depends on")
+		var dependency wire.PluginInstallPreview
+		call(sessiontools.GetPlugin, gin.H{"name": "davit"}, &dependency)
+		mcpCheck.True(t, len(dependency.Permissions.Connect) == 1 && dependency.Permissions.Connect[0].ID == "default", dependency.Permissions)
 		var pending wire.PluginInstallResult
 		call(sessiontools.InstallPlugin, gin.H{"name": "loopagent", "reason": "Set up the loop", "idempotencyKey": "loop-agent"}, &pending)
 		mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+		mcpCheck.Equal(t, [4]int32{0, 2, 0, 0}, reads.counts(), "the card downloads nothing")
 		person := relaytestHTTP(lrouter, "alice")
 		approved := person.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
 		mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+		mcpCheck.Equal(t, [4]int32{0, 2, 0, 2}, reads.counts(), "one package each, once agreed")
 		// Which accounts to connect comes from the plan alone.
 		connected := 0
 		for _, step := range pending.Plan {
@@ -1032,8 +1042,8 @@ func testFlowWalkthrough(t *testing.T) {
 		"get_record":{"risk":"read","label":{"en":"Record"}},
 		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},"plan_release":{"risk":"read","internal":true,"label":{"en":"Plan delete"}}}`})
 	web := relaytestHTTP(router, "alice")
-	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "example",
-		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}})
+	added := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "example",
+		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}}))
 	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	awaitAddonActive(t, app, awaitNamedAddon(t, app, "user-alice", "example").ID)
 	state, unit, down, lag := "ready", int64(200), false, false

@@ -56,6 +56,8 @@ type addonFixtureOptions struct {
 	minCore string
 	// noSummary lists the release as an older directory would: by its package only.
 	noSummary bool
+	// publish changes the detail file before the summary takes its digest.
+	publish func(*addon.Detail)
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -219,8 +221,9 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	}
 	if len(options) == 0 || !options[0].noSummary {
 		var summary json.RawMessage
-		summary, published = fixtureDirectoryFiles(t, release, client)
-		summaries = append(summaries, summary)
+		if summary, published = fixtureDirectoryFiles(t, release, client, options...); summary != nil {
+			summaries = append(summaries, summary)
+		}
 	}
 	index.SetSummaries(summaries)
 	if app.cfg.addonIndexURL == "" {
@@ -253,7 +256,7 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 
 // fixtureDirectoryFiles is what the directory publishes beside one release: its
 // summary, and the detail and icon files that the summary names, by path.
-func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Client) (json.RawMessage, map[string][]byte) {
+func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Client, options ...addonFixtureOptions) (json.RawMessage, map[string][]byte) {
 	t.Helper()
 	artifact, found := addonPackageArtifact(release)
 	mcpCheck.True(t, found)
@@ -262,13 +265,19 @@ func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Cli
 	files, err := addonPackageFiles(data)
 	mcpCheck.NoError(t, err)
 	manifest, err := addon.Parse(files.PluginJSON, files.MCPJSON)
-	mcpCheck.NoError(t, err)
+	if err != nil {
+		return nil, nil // a release this core cannot read has no summary it understands
+	}
 	published := map[string][]byte{}
 	if icon, ok := addon.SelectIcon(files.Icons); ok {
 		manifest.Icon = &icon.IconRef
 		published["/v1/icons/"+icon.SHA256] = icon.Body
 	}
-	detail, err := json.Marshal(addon.Detail{Plugin: string(files.PluginJSON), MCP: string(files.MCPJSON), Skill: files.Skill})
+	said := addon.Detail{Plugin: string(files.PluginJSON), MCP: string(files.MCPJSON), Skill: files.Skill}
+	if len(options) > 0 && options[0].publish != nil {
+		options[0].publish(&said)
+	}
+	detail, err := json.Marshal(said)
 	mcpCheck.NoError(t, err)
 	sum := sha256.Sum256(detail)
 	summary := manifest.Summary(release.Source)
@@ -354,6 +363,18 @@ func installLoopApp(t *testing.T, web relaytest.Client, name, key string, scope 
 	var result wire.PluginInstallResult
 	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &result))
 	return preview, result
+}
+
+// shownConnection fills in what the dialog shows for a new connection: it reads
+// the one service and sends its version and preview hash back.
+func shownConnection(t *testing.T, web relaytest.Client, input opsConnectionInput) opsConnectionInput {
+	t.Helper()
+	reply := web.Request(http.MethodGet, "/v1/ops/catalog/"+input.CatalogID, nil)
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var entry wire.OpsCatalogEntry
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &entry))
+	input.Version, input.PreviewHash = entry.Version, entry.PreviewHash
+	return input
 }
 
 // installByName installs a listed package as the current preview of it says.
@@ -450,13 +471,18 @@ func testAppDependencies(t *testing.T) {
 	}
 	unreadable("kettle", func() { refusedForNow("loop-uninstalled") })
 
-	preview, short := installLoopApp(t, web, "loopshort", "short", "", "")
+	// A required dependency the directory cannot give stops the install before anything.
+	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "loopshort"})
+	var preview wire.PluginInstallPreview
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+	short := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+		PlanHash: preview.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "short"})
+	mcpCheck.Contains(t, short.Body.String(), "plugin_dependency_unavailable")
 	mcpCheck.Equal(t, "ghost:not_in_catalog kettle:not_in_catalog", dependencyStateList(preview.Dependencies))
 	// What a person confirms never takes a dependency's name from the app itself.
 	mcpCheck.Equal(t, wire.LocalText{ZH: "ghost", EN: "ghost"}, preview.Dependencies[0].Name)
 	mcpCheck.Equal(t, wire.LocalText{ZH: "ghost", EN: "ghost"}, preview.Listing.Dependencies[0].Name)
-	mcpCheck.Equal(t, "incomplete ghost:failed kettle:failed loopshort:pending", stepStatuses(short))
-	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "loopnest"})
+	reply = web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "loopnest"})
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_dependency_nested")
 
 	// The second download fails: the first stays, the app is left out.

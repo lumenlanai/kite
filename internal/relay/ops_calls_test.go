@@ -953,8 +953,8 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			mcpTestJSON(reply, gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
 			return reply.Result(), nil
 		})
-		added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "github", Scope: "user",
-			Fields: map[string]string{"token": "ops-pr-fixture"}, IdempotencyKey: "pr-github"})
+		added := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "github", Scope: "user",
+			Fields: map[string]string{"token": "ops-pr-fixture"}, IdempotencyKey: "pr-github"}))
 		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 		var github wire.OpsConnection
 		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &github))

@@ -40,8 +40,8 @@ func TestFlowPreapproval(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), into))
 	}
 	var connection struct{ ServiceID string }
-	post("/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic", Scope: "user", IdempotencyKey: "approved",
-		Fields: map[string]string{"token": "flow-fixture"}}, &connection)
+	post("/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "mosaic", Scope: "user", IdempotencyKey: "approved",
+		Fields: map[string]string{"token": "flow-fixture"}}), &connection)
 	service, err := app.mcp.store.getService(ctx, connection.ServiceID)
 	mcpCheck.NoError(t, err)
 	awaitAddonActive(t, app, service.AddonInstallID)

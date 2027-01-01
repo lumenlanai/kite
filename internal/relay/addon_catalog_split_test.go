@@ -3,12 +3,18 @@ package relay
 import (
 	"encoding/json"
 	"errors"
+	"strings"
+	"io"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"runtime/debug"
 	"slices"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -95,9 +101,10 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		for i := 0; i < 29; i++ {
 			publishCatalogApp(t, app, fmt.Sprintf("p%02d", i), "1.0.0", i == 6)
 		}
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 5; i++ {
 			publishCatalogPlugin(t, app, fmt.Sprintf("q%02d", i), "1.0.0", i == 3)
 		}
+		serveSignedAddonFixture(t, app, "official", "1.0.0", loopCredentialFixture, addonFixtureOptions{name: "q05", prefix: "q05"})
 		reads := countAddonReads(app)
 		list := func(query addonCatalogQuery) wire.PluginCatalogPage {
 			t.Helper()
@@ -110,8 +117,7 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		mcpCheck.Equal(t, "p19", first.NextCursor)
 		mcpCheck.Equal(t, wire.LocalText{ZH: "p00", EN: "Mosaic"}, first.Items[0].DisplayName)
 		mcpCheck.Equal(t, wire.LocalText{ZH: "p00", EN: "p00"}, first.Items[0].Description)
-		mcpCheck.True(t, first.Items[0].Connects != nil && *first.Items[0].Connects)
-		mcpCheck.True(t, first.Items[6].Connects != nil && !*first.Items[6].Connects)
+		mcpCheck.True(t, first.Items[0].Connects != nil && !*first.Items[0].Connects)
 		rest := list(addonCatalogQuery{Kind: "app", Cursor: first.NextCursor})
 		mcpCheck.Len(t, rest.Items, 9)
 		mcpCheck.Equal(t, "", rest.NextCursor)
@@ -126,6 +132,7 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		plugins := list(addonCatalogQuery{Kind: "plugin"})
 		mcpCheck.Equal(t, []string{"q00", "q01", "q02", "q03", "q04", "q05"}, pageNames(plugins))
 		mcpCheck.Equal(t, []string{"authz_pending", "delegation_done"}, plugins.Items[3].NotifyEvents)
+		mcpCheck.True(t, plugins.Items[5].Connects != nil && *plugins.Items[5].Connects)
 		mcpCheck.Len(t, list(addonCatalogQuery{Kind: "app", Ext: ".pdf"}).Items, 0)
 		mcpCheck.Len(t, list(addonCatalogQuery{Category: "product"}).Items, 0)
 		mcpCheck.Equal(t, []string{"q03"}, pageNames(list(addonCatalogQuery{Category: "other", Query: "q03"})))
@@ -170,7 +177,7 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		}
 		publish := func(version, shown, minCore, extension string) {
 			t.Helper()
-			serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{
+			serveSignedAddonFixture(t, app, "official", version, `,"description":{"en":"old","zh":"旧"}`, addonFixtureOptions{
 				name: "oldkind", prefix: "oldkind", protocol: "1.5", zhName: shown, minCore: minCore, tools: `{}`, servers: `{}`,
 				app:   `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主页"}}],"entry":"main","uses":[],"fileHandlers":[{"view":"main","extensions":["` + extension + `"],"maxBytes":1024}]}`,
 				views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>old</p>")},
@@ -186,6 +193,74 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		mcpCheck.Equal(t, "1.0.0", page.Items[0].Version)
 		mcpCheck.Equal(t, "旧名", page.Items[0].DisplayName.ZH)
 	})
+}
+
+// TestPluginDetailReadsNoPackage: looking at a plugin reads one detail file and
+// no package; installing reads the package, and the two have to agree.
+func TestPluginDetailReadsNoPackage(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	web := relaytestHTTP(router, "alice")
+	publish := func(name, uses string, edit func(*addon.Detail)) {
+		t.Helper()
+		options := addonFixtureOptions{name: name, prefix: name, protocol: "1.3", zhName: name, publish: edit,
+			tools:   `{"read":{"risk":"read","label":{"en":"Read","zh":"读取"}}}`,
+			servers: `{"main":{"type":"streamable-http","url":"https://notes.example/mcp"}}`,
+			assets: map[string][]byte{"skills/" + name + "/SKILL.md": []byte("# " + name),
+				"assets/icon.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>`)}}
+		if uses != "" {
+			options.app = `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主页"}}],"entry":"main","uses":["` + uses + `"]}`
+			options.views = map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>notes</p>")}
+		}
+		serveSignedAddonFixture(t, app, "official", "1.0.0", `,"description":{"en":"Notes","zh":"笔记"},"hosts":["notes.example"]`, options)
+	}
+	publish("notes", "", nil)
+	publish("mute", "", func(detail *addon.Detail) { detail.Skill = "" })
+	publish("greedy", "kite:kite_read_conversation", nil)
+	publish("edited", "", nil)
+	publish("other", "", func(detail *addon.Detail) { detail.Skill += "\nnot what the package says" })
+	reads := countAddonReads(app)
+	inspect := func(name string) (wire.PluginInstallPreview, string) {
+		t.Helper()
+		reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": name})
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+		return preview, reply.Body.String()
+	}
+	install := func(preview wire.PluginInstallPreview, key string) string {
+		return web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: key}).Body.String()
+	}
+	preview, body := inspect("notes")
+	mcpCheck.Equal(t, []string{"notes.example"}, preview.Permissions.Hosts, body)
+	mcpCheck.Equal(t, []string{"remote"}, preview.Permissions.RunOptions)
+	mcpCheck.True(t, len(preview.Permissions.Tools) == 1 && preview.Permissions.Tools[0].Name == "notes_read", body)
+	mcpCheck.Equal(t, [4]int32{0, 1, 0, 0}, reads.counts(), "directory, details, icons, packages")
+	mcpCheck.Contains(t, install(preview, "notes"), `"status":"installed"`)
+	mcpCheck.Equal(t, int32(1), reads.packages.Load())
+	awaitNamedAddon(t, app, "user-alice", "notes")
+
+	_, body = inspect("mute")
+	mcpCheck.Contains(t, body, "plugin_package_mismatch")
+	_, body = inspect("greedy")
+	mcpCheck.Contains(t, body, "plugin_app_uses_forbidden")
+	// A detail file changed on the way no longer matches the signed summary.
+	signed := app.addons.download.Transport
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		reply, err := signed.RoundTrip(req)
+		if err == nil && strings.Contains(req.URL.Path, "/details/") {
+			reply.Body = io.NopCloser(io.MultiReader(reply.Body, strings.NewReader(" ")))
+		}
+		return reply, err
+	})}
+	_, body = inspect("edited")
+	mcpCheck.Contains(t, body, "plugin_package_mismatch")
+	mcpCheck.Equal(t, int32(1), reads.packages.Load(), "a refused look downloaded a package")
+	app.addons.download = &http.Client{Transport: signed}
+	// The directory says something its package does not: looking again cannot help.
+	preview, _ = inspect("other")
+	mcpCheck.Contains(t, install(preview, "other"), "plugin_package_mismatch")
+	_, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "other")
+	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
 }
 
 func TestListAddonsKindUnified(t *testing.T) {

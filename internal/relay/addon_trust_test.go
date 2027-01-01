@@ -121,6 +121,18 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
 	mcpCheck.NoError(t, err)
 	input.PreviewHash = preview.PreviewHash
+	// A package whose bytes are not the ones published installs nothing.
+	published := app.addons.download
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+		reply, err := published.Transport.RoundTrip(r)
+		if err == nil && strings.HasSuffix(r.URL.Path, ".zip") {
+			reply.Body = io.NopCloser(io.MultiReader(reply.Body, strings.NewReader("\x00")))
+		}
+		return reply, err
+	})}
+	_, err = app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
+	mcpCheck.Equal(t, "plugin_package_mismatch", mcpFailureCode(err))
+	app.addons.download = published
 	installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
 	if err != nil || installed.Plugin == nil {
 		t.Fatalf("revocable fixture installation failed: %v", err)
@@ -140,10 +152,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		var packageMode int
 		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(req.URL.Path, ".zip") {
-				switch packageMode {
-				case 1:
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(append(bytes.Clone(archive), 0)))}, nil
-				case 2:
+				if packageMode == 2 {
 					return nil, errors.New("fixture package unavailable")
 				}
 			}
@@ -165,8 +174,6 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		}
 		mcpCheck.Equal(t, svg, icon.Body.Bytes())
 		mcpCheck.Equal(t, http.StatusUnauthorized, relaytestHTTP(router, "").Request(http.MethodGet, iconPath+svgSHA, nil).Code)
-		packageMode = 1
-		mcpCheck.Contains(t, web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"name": "mosaic"}).Body.String(), "plugin_package_mismatch")
 		packageMode = 2
 		app.cfg.addonDir = t.TempDir()
 		mcpCheck.NoError(t, os.WriteFile(filepath.Join(app.cfg.addonDir, release.Artifacts[0].SHA256+".zip"), archive, 0600))
@@ -446,6 +453,53 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		mcpCheck.Contains(t, again.Body.String(), "app_view_unavailable")
 	})
 	t.Run("J13 newer protocol releases", testAddonProtocolReleases)
+	t.Run("C26 directory icons on demand", testDirectoryIcons)
+}
+
+// testDirectoryIcons: an icon is fetched when it is asked for, only when the
+// directory names it, and only as the directory names it.
+func testDirectoryIcons(t *testing.T) {
+	app, router, _ := setupMCP(t)
+	web := relaytestHTTP(router, "alice")
+	icons := map[string]string{}
+	for i, name := range []string{"kept", "altered", "away"} {
+		svg := fmt.Appendf(nil, `<svg xmlns="http://www.w3.org/2000/svg"><rect width="%d" height="7"/></svg>`, i+7)
+		icons[name] = fmt.Sprintf("%x", sha256.Sum256(svg))
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: name, prefix: name,
+			assets: map[string][]byte{"assets/icon.svg": svg}})
+	}
+	var broken, away atomic.Bool
+	var asked atomic.Int32
+	signed := app.addons.download.Transport
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/icons/") {
+			asked.Add(1)
+			if away.Load() {
+				return nil, errors.New("fixture directory unavailable")
+			}
+			if broken.Load() {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("<svg/>"))}, nil
+			}
+		}
+		return signed.RoundTrip(req)
+	})}
+	get := func(digest, query string) int {
+		return web.Request(http.MethodGet, "/v1/plugins/icons/"+digest+query, nil).Code
+	}
+	mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, "/v1/plugins/catalog", nil).Code)
+	mcpCheck.Equal(t, http.StatusNotFound, get(icons["kept"], ""))
+	mcpCheck.Equal(t, http.StatusNotFound, get(strings.Repeat("a", 64), "?catalog=1"))
+	mcpCheck.Equal(t, int32(0), asked.Load())
+	mcpCheck.Equal(t, http.StatusOK, get(icons["kept"], "?catalog=1"))
+	mcpCheck.Equal(t, http.StatusOK, get(icons["kept"], "?catalog=1"))
+	mcpCheck.Equal(t, int32(1), asked.Load(), "a stored icon was fetched again")
+	broken.Store(true)
+	mcpCheck.Equal(t, http.StatusNotFound, get(icons["altered"], "?catalog=1"))
+	broken.Store(false)
+	away.Store(true)
+	mcpCheck.Equal(t, http.StatusServiceUnavailable, get(icons["away"], "?catalog=1"))
+	away.Store(false)
+	mcpCheck.Equal(t, http.StatusOK, get(icons["away"], "?catalog=1"))
 }
 
 // One signed directory serves both: cores up to 0.51 read plugins alone, this

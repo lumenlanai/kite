@@ -376,7 +376,7 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	app.mcp.upstream.outbound.client.Transport = upstream
 	add := func(key string) (added struct{ ServiceID string }) {
 		t.Helper()
-		body := opsConnectionInput{CatalogID: "vaultops", Scope: "user", IdempotencyKey: key, Fields: map[string]string{"token": vaultMarkOne}}
+		body := shownConnection(t, relaytestHTTP(router, "alice"), opsConnectionInput{CatalogID: "vaultops", Scope: "user", IdempotencyKey: key, Fields: map[string]string{"token": vaultMarkOne}})
 		mcpCheck.NoError(t, json.Unmarshal([]byte(request("alice", http.MethodPost, "/v1/ops/connections", body, http.StatusOK)), &added))
 		return added
 	}

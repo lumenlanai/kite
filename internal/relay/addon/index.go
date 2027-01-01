@@ -210,7 +210,7 @@ func (i *Index) SetSummaries(listed []json.RawMessage) {
 }
 
 func (s Summary) valid() bool {
-	if s.DisplayName.ZH == "" || s.DisplayName.EN == "" || !validSHA256(s.DetailSHA256) ||
+	if s.DisplayName.ZH == "" && s.DisplayName.EN == "" || !validSHA256(s.DetailSHA256) ||
 		s.Category != "ops" && s.Category != "product" && s.Category != "other" ||
 		s.OpsSource != "" && s.OpsSource != "official" && s.OpsSource != "kite" ||
 		s.Icon != nil && (!validSHA256(s.Icon.SHA256) || s.Icon.Type != "image/svg+xml" && s.Icon.Type != "image/png") {
