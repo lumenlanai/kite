@@ -260,8 +260,8 @@ export const mockPlugins = {
     await wait(260)
     const url = 'url' in input ? input.url : ''
     // 示例：地址里带 private / plain 的，按「内网没放行」「公网用了 http」被挡（方便在调试页看这两句提示）
-    if (/private/.test(url)) throw new PluginApiError('mcp_upstream_denied', 500, 'url', 'private')
-    if (/plain/.test(url)) throw new PluginApiError('mcp_upstream_denied', 500, 'url', 'plaintext')
+    if (/private/.test(url)) throw new PluginApiError('mcp_upstream_denied', 422, 'url', 'private')
+    if (/plain/.test(url)) throw new PluginApiError('mcp_upstream_denied', 422, 'url', 'plaintext')
     const own = extra.find((x) => 'name' in input && x.listing.name === input.name)
     if (own) { previews.set(own.inspectId, own); return { ...own, planHash: planHashOf(own) } }
     const third = !!url

@@ -709,8 +709,26 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 	reply := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: shown.InspectID, PreviewHash: shown.PreviewHash,
 		PlanHash: shown.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "hoist-web"})
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_preview_stale")
-	mcpCheck.Equal(t, int32(1), reads.packages.Load(), "the app's own package, none for the dependency")
+	mcpCheck.Equal(t, int32(0), reads.packages.Load(), "a changed dependency downloads nothing")
 	absent("hoistpin", "loophoist")
+
+	// The plugin itself moved on since it was shown: its version, or where it connects.
+	for _, moved := range []struct{ name, before, after, servers string }{
+		{"movepin", "7.0.0", "7.0.1", ""},
+		{"farpin", "7.1.0", "7.1.1", `{"mosaic":{"type":"streamable-http","url":"https://moved.example/mcp"}}`},
+	} {
+		publishLoopPlugin(t, app, moved.name, moved.before, "")
+		seen, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: moved.name})
+		mcpCheck.NoError(t, err)
+		serveSignedAddonFixture(t, app, "official", moved.after, "", addonFixtureOptions{name: moved.name, prefix: moved.name,
+			tools: loopToolsFixture, servers: moved.servers, detail: json.RawMessage(`{"deletes":[{"kind":"file","name":"a"}],"lines":[]}`)})
+		reads = countAddonReads(app)
+		reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: seen.InspectID, PreviewHash: seen.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: moved.name + "-web"})
+		mcpCheck.Contains(t, reply.Body.String(), "plugin_preview_stale", moved.name)
+		mcpCheck.Equal(t, int32(0), reads.packages.Load(), moved.name)
+		absent(moved.name)
+	}
 
 	card := ask(sessiontools.InstallPlugin, gin.H{"name": "loophoist", "reason": "Add it", "idempotencyKey": "hoist-down"})
 	app.addons.details.mu.Lock()

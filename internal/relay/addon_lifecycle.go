@@ -193,11 +193,29 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		input.Path, input.MachineID = request.Path, request.MachineID
 	}
 	input.actor = actor
-	candidate, err := a.resolveAddonCandidate(ctx, input)
+	// What was shown is compared before the package is read wherever a detail
+	// file says it. A default install was shown to nobody.
+	look, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
+	detailed := false
+	if !input.defaultInstall {
+		if detailed, err = a.addonHasDetail(look, input); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+	}
+	var candidate addonCandidate
+	if detailed {
+		candidate, err = a.readAddonDetail(look, input)
+	} else {
+		candidate, err = a.resolveAddonCandidate(ctx, input)
+	}
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
 	if candidate.preview(input).PreviewHash != input.PreviewHash {
+		if detailed {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+		}
 		return wire.PluginInstallResult{}, a.previewMismatch(ctx, input, input.PreviewHash)
 	}
 	source := wire.PluginSource(candidate.Release.Source)
@@ -261,6 +279,17 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	plan, err := a.addonPlanToRun(ctx, actor, input, candidate.Manifest)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
+	}
+	if detailed {
+		// Only now is the package read, the release that was just checked.
+		pinned := input
+		pinned.Version = candidate.Release.Version
+		if candidate, err = a.resolveAddonCandidate(ctx, pinned); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+		if candidate.preview(input).PreviewHash != input.PreviewHash {
+			return wire.PluginInstallResult{}, a.previewMismatch(ctx, input, input.PreviewHash)
+		}
 	}
 	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn, plan)
 	if err != nil {

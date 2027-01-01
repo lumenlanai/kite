@@ -82,8 +82,8 @@ async function fake(url: string, init?: RequestInit): Promise<Response> {
   }
   if (method === 'POST' && p === '/plugins/inspect') {
     const u = String(body.url ?? '')
-    if (u.includes('10.0.0.5')) return reply(500, { code: 'mcp_upstream_denied', field: 'url', reason: 'private' })
-    if (u.includes('plain')) return reply(500, { code: 'mcp_upstream_denied', field: 'url', reason: 'plaintext' })
+    if (u.includes('10.0.0.5')) return reply(422, { code: 'mcp_upstream_denied', field: 'url', reason: 'private' })
+    if (u.includes('plain')) return reply(422, { code: 'mcp_upstream_denied', field: 'url', reason: 'plaintext' })
     return reply(200, preview(String(body.name ?? 'beta')))
   }
   const pol = /^\/ops\/connections\/([^/]+)\/policy$/.exec(p)
