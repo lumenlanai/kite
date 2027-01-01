@@ -234,6 +234,17 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.Contains(t, confirm(stale), "ops_preview_stale")
 	mcpCheck.Equal(t, 0, runCount)
 
+	// 预览失败被拒后云厂商恢复正常：同参数立即再发起能出新卡。
+	retryArgs := strings.Replace(args, "core-env", "retry-env", 1)
+	price = "-1"
+	_, failed, refusedCreate := tool("create_server", "price-down", retryArgs)
+	mcpCheck.True(t, refusedCreate.Preview == nil, failed)
+	price = "0.021258"
+	_, recovered, fresh := tool("create_server", "price-back", retryArgs)
+	if fresh.Preview == nil || fresh.Status != "awaiting_confirmation" {
+		t.Fatalf("preview after a refused request: %s", recovered)
+	}
+
 	price = "0.021258"
 	_, _, approval := tool("create_server", "within-band", args)
 	changed, err := app.sealMCP("ops-call-args|"+approval.CallID, `{"region":"cn-hangzhou","instanceType":"changed","bandwidthMbps":1}`)
