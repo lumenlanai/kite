@@ -346,6 +346,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	_, fixed, refused := tool("start_server", "start-fixed-bandwidth", startArgs)
 	mcpCheck.Contains(t, fixed, "server_billing_unknown")
 	mcpCheck.True(t, refused.Preview == nil)
+	// 被拒的记录同样会在时限内被认回，挪到时限外再发起。
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET created_at_ms=created_at_ms-? WHERE id=?", opsApprovalTTL.Milliseconds()+1, refused.CallID)
+	mcpCheck.NoError(t, err)
 	instanceNetCharge = "PayByTraffic"
 	metered := openStart("start-metered")
 	instanceNetCharge = "PayByBandwidth"
