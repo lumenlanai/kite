@@ -370,10 +370,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		serveSignedAddonFixture(t, capp, "builtin", "1.0.1", "", addonFixtureOptions{name: "lister", prefix: "lister", category: "ops",
 			protocol: "1.1", servers: `{}`, tools: `{}`, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><p>ops</p>`)},
 			app: `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`})
-		listerPreview, err := capp.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "lister"})
-		mcpCheck.NoError(t, err)
-		lister, err := capp.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: listerPreview.InspectID,
-			PreviewHash: listerPreview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "j11-lister"})
+		lister, err := installByName(t, capp, "lister", "j11-lister")
 		mcpCheck.NoError(t, err)
 		awaitAddonActive(t, capp, lister.Plugin.InstallID)
 		granted := client.Request(http.MethodPost, "/v1/plugins/"+lister.Plugin.InstallID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow"}})
