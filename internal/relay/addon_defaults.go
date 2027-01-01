@@ -157,13 +157,25 @@ func (a *App) startAddonDefaults(ctx context.Context, actor string) {
 	if len(defaults) == 0 {
 		return
 	}
-	index, _ := a.addonDirectoryNow()
-	if index == nil {
+	pending := make([]string, 0, len(defaults))
+	for _, name := range defaults {
+		handled, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, addonDefaultKey(name)))
+		if err != nil || handled {
+			continue
+		}
+		pending = append(pending, name)
+	}
+	if len(pending) == 0 {
 		return
 	}
+	index, _ := a.addonDirectoryNow()
 	wanted := false
-	for _, name := range defaults {
+	for _, name := range pending {
 		if _, found := a.addonDefaultRelease(ctx, index, name); found {
+			wanted = true
+			break
+		}
+		if _, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
 			wanted = true
 			break
 		}
@@ -187,19 +199,10 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 		return
 	}
 	index, _ := a.addonDirectoryNow()
-	if index == nil {
-		return
-	}
 	installed := false
 	for _, name := range a.defaultAddonNames() {
-		release, found := a.addonDefaultRelease(ctx, index, name)
-		if !found {
-			continue
-		}
-		input := addonInstallInput{Name: name, Version: release.Version, Scope: "user", ScopeID: actor,
-			IdempotencyKey: addonDefaultKey(name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
-		found, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, input.IdempotencyKey))
-		if err != nil || found {
+		handled, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, addonDefaultKey(name)))
+		if err != nil || handled {
 			continue
 		}
 		existing, err := a.addonInstallNamed(ctx, "user", actor, name)
@@ -212,6 +215,12 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
+		release, found := a.addonDefaultRelease(ctx, index, name)
+		if !found {
+			continue
+		}
+		input := addonInstallInput{Name: name, Version: release.Version, Scope: "user", ScopeID: actor,
+			IdempotencyKey: addonDefaultKey(name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
 		candidate, err := a.resolveAddonCandidate(ctx, input)
 		if err != nil || candidate.Release.Source != string(builtinPluginSource) || !slices.Contains(addonRunOptions(candidate), "remote") {
 			continue
