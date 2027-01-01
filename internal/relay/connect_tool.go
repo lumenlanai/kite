@@ -50,6 +50,17 @@ func agentPluginView(v wire.PluginView) wire.PluginView {
 	return v
 }
 
+// pluginListItem is an installed plugin without its tool table.
+func pluginListItem(v wire.PluginView) wire.PluginListItem {
+	return wire.PluginListItem{
+		InstallID: v.InstallID, Kind: v.Kind, Name: v.Name, DisplayName: v.DisplayName, Description: v.Description,
+		Category: v.Category, Version: v.Version, Source: v.Source, Scope: v.Scope, State: v.State, Code: v.Code,
+		RunOn: v.RunOn, ServiceID: v.ServiceID, SkillID: v.SkillID, CredentialState: v.CredentialState,
+		Connection: v.Connection, AvailableVersion: v.AvailableVersion, AppState: v.AppState, App: v.App,
+		ToolCount: len(v.Permissions.Tools), Editable: v.Editable,
+	}
+}
+
 // connectionsNeedingAction 列出账号要本人处理的插件：没连、将到期、失效。
 func connectionsNeedingAction(items []wire.PluginView) []string {
 	out := []string{}
@@ -331,7 +342,7 @@ func (a *App) pluginManifestNamed(ctx context.Context, member, ref string) (*add
 			return manifest, err
 		}
 	}
-	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: ref})
+	candidate, err := a.readAddonDetail(ctx, addonInstallInput{Name: ref})
 	if err != nil {
 		return nil, err
 	}

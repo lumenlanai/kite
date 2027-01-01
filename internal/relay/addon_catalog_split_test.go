@@ -1,16 +1,13 @@
 package relay
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -59,7 +56,6 @@ func setCatalogRelease(t *testing.T, app *App, name, version string, isApp *bool
 		r := &app.addons.catalog.index.Plugins[i]
 		if r.Name == name && r.Version == version {
 			r.App, r.FileExtensions, r.NotifyEvents = isApp, extensions, events
-			app.addons.catalog.listings = nil
 			return
 		}
 	}
@@ -94,96 +90,51 @@ func publishInstallablePlugin(t *testing.T, app *App, name string) {
 }
 
 func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
-	t.Run("mixed 35 packages paginate by effective release after filtering", func(t *testing.T) {
+	t.Run("mixed 35 packages are listed, filtered and paged from summaries alone", func(t *testing.T) {
 		app, router, _ := setupMCP(t)
-		yes, no := true, false
 		for i := 0; i < 29; i++ {
-			name := fmt.Sprintf("p%02d", i)
-			docx := i == 6
-			publishCatalogApp(t, app, name, "1.0.0", docx)
-			// p05 is an old directory entry without the app flag: cold parsing must keep it.
-			switch {
-			case i == 5:
-				setCatalogRelease(t, app, name, "1.0.0", nil, nil, nil)
-			case docx:
-				setCatalogRelease(t, app, name, "1.0.0", &yes, []string{".docx"}, nil)
-			default:
-				setCatalogRelease(t, app, name, "1.0.0", &yes, nil, nil)
-			}
+			publishCatalogApp(t, app, fmt.Sprintf("p%02d", i), "1.0.0", i == 6)
 		}
 		for i := 0; i < 6; i++ {
-			name := fmt.Sprintf("q%02d", i)
-			notify := i == 3
-			publishCatalogPlugin(t, app, name, "1.0.0", notify)
-			if notify {
-				setCatalogRelease(t, app, name, "1.0.0", &no, nil, []string{"authz_pending", "delegation_done"})
-			} else {
-				setCatalogRelease(t, app, name, "1.0.0", &no, nil, nil)
-			}
+			publishCatalogPlugin(t, app, fmt.Sprintf("q%02d", i), "1.0.0", i == 3)
 		}
-
-		first, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app"})
-		mcpCheck.NoError(t, err)
+		reads := countAddonReads(app)
+		list := func(query addonCatalogQuery) wire.PluginCatalogPage {
+			t.Helper()
+			page, err := app.addonCatalogPage(t.Context(), "user-alice", query)
+			mcpCheck.NoError(t, err)
+			return page
+		}
+		first := list(addonCatalogQuery{Kind: "app"})
 		mcpCheck.Len(t, first.Items, 20)
 		mcpCheck.Equal(t, "p19", first.NextCursor)
-		for _, item := range first.Items {
-			mcpCheck.True(t, item.App)
-			mcpCheck.False(t, item.Name >= "q00")
-		}
-		rest, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Cursor: first.NextCursor})
-		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, wire.LocalText{ZH: "p00", EN: "Mosaic"}, first.Items[0].DisplayName)
+		mcpCheck.Equal(t, wire.LocalText{ZH: "p00", EN: "p00"}, first.Items[0].Description)
+		mcpCheck.True(t, first.Items[0].Connects != nil && *first.Items[0].Connects)
+		mcpCheck.True(t, first.Items[6].Connects != nil && !*first.Items[6].Connects)
+		rest := list(addonCatalogQuery{Kind: "app", Cursor: first.NextCursor})
 		mcpCheck.Len(t, rest.Items, 9)
 		mcpCheck.Equal(t, "", rest.NextCursor)
-		names := append(pageNames(first), pageNames(rest)...)
-		slices.Sort(names)
-		mcpCheck.Equal(t, []string{"p00", "p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19", "p20", "p21", "p22", "p23", "p24", "p25", "p26", "p27", "p28"}, names)
-
-		plugins, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "plugin"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"q00", "q01", "q02", "q03", "q04", "q05"}, pageNames(plugins))
-		mcpCheck.Equal(t, []string{"authz_pending", "delegation_done"}, plugins.Items[3].NotifyEvents)
-
-		docs, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Ext: ".docx"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"p06"}, pageNames(docs))
-		mcpCheck.Equal(t, []string{".docx"}, docs.Items[0].FileExtensions)
-
-		none, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Ext: ".pdf"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Len(t, none.Items, 0)
-		mcpCheck.Equal(t, "", none.NextCursor)
-
-		// The old entry (App nil) is kept by cold parsing and carries no directory extensions.
-		legacy, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Cursor: "p00"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.True(t, slices.Contains(pageNames(legacy), "p05"))
-
-		// Budget stops after 32 cold parses; the cursor names the last finished package, not the one that failed to finish.
-		scanned, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Category: "missing"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Len(t, scanned.Items, 0)
-		mcpCheck.Equal(t, "q02", scanned.NextCursor)
-		remaining, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Category: "missing", Cursor: scanned.NextCursor})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Len(t, remaining.Items, 0)
-		mcpCheck.Equal(t, "", remaining.NextCursor)
-
-		// Effective release: the newest compatible release says app=true even when an older release said app=false.
-		publishCatalogApp(t, app, "p29", "1.1.0", false)
-		publishCatalogPlugin(t, app, "p29", "0.9.0", false)
-		setCatalogRelease(t, app, "p29", "1.1.0", &yes, nil, nil)
-		setCatalogRelease(t, app, "p29", "0.9.0", &no, nil, nil)
-		effective, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Cursor: "p28"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"p29"}, pageNames(effective))
-		mcpCheck.Equal(t, "1.1.0", effective.Items[0].Version)
-
 		web := relaytestHTTP(router, "alice")
 		ok := web.Request(http.MethodGet, "/v1/plugins/catalog?kind=app&ext=.docx", nil)
 		mcpCheck.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
 		var page wire.PluginCatalogPage
 		mcpCheck.NoError(t, json.Unmarshal(ok.Body.Bytes(), &page))
 		mcpCheck.Equal(t, []string{"p06"}, pageNames(page))
+		mcpCheck.Equal(t, []string{".docx"}, page.Items[0].FileExtensions)
+
+		plugins := list(addonCatalogQuery{Kind: "plugin"})
+		mcpCheck.Equal(t, []string{"q00", "q01", "q02", "q03", "q04", "q05"}, pageNames(plugins))
+		mcpCheck.Equal(t, []string{"authz_pending", "delegation_done"}, plugins.Items[3].NotifyEvents)
+		mcpCheck.Len(t, list(addonCatalogQuery{Kind: "app", Ext: ".pdf"}).Items, 0)
+		mcpCheck.Len(t, list(addonCatalogQuery{Category: "product"}).Items, 0)
+		mcpCheck.Equal(t, []string{"q03"}, pageNames(list(addonCatalogQuery{Category: "other", Query: "q03"})))
+		// Exactly twenty match and only others follow: there is no next page.
+		last := list(addonCatalogQuery{Kind: "app", Cursor: "p08"})
+		mcpCheck.Len(t, last.Items, 20)
+		mcpCheck.Equal(t, "", last.NextCursor)
+		mcpCheck.Equal(t, [4]int32{}, reads.counts(), "directory, details, icons, packages")
+
 		for _, query := range []string{"kind=everything", "ext=DOCX", "ext=.toolongextension"} {
 			bad := web.Request(http.MethodGet, "/v1/plugins/catalog?"+query, nil)
 			mcpCheck.Equal(t, http.StatusBadRequest, bad.Code, query, bad.Body.String())
@@ -191,29 +142,22 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy index without App keeps ops by cold parsing", func(t *testing.T) {
+	t.Run("legacy index without App lists registered names without reading packages", func(t *testing.T) {
 		app, _, _ := setupMCP(t)
-		publishCatalogApp(t, app, "ops", "1.0.0", false)
-		// No metadata on the release: App is nil (not false) and FileExtensions/NotifyEvents are unknown.
-		asApp, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"ops"}, pageNames(asApp))
-		mcpCheck.True(t, asApp.Items[0].App)
-		asPlugin, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "plugin"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Len(t, asPlugin.Items, 0)
-	})
-
-	t.Run("app entry without listed extensions is checked against its package", func(t *testing.T) {
-		app, _, _ := setupMCP(t)
+		bare := addonFixtureOptions{name: "ops", prefix: "ops", noSummary: true}
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", bare)
+		bare.name, bare.prefix = "docs", "docs"
+		serveSignedAddonFixture(t, app, "official", "1.0.0", "", bare)
 		yes := true
-		publishCatalogApp(t, app, "docs", "1.0.0", true)
-		setCatalogRelease(t, app, "docs", "1.0.0", &yes, nil, nil)
-		for ext, want := range map[string][]string{".docx": {"docs"}, ".pdf": {}} {
-			page, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Ext: ext})
+		setCatalogRelease(t, app, "docs", "1.0.0", &yes, []string{".docx"}, nil)
+		reads := countAddonReads(app)
+		for kind, want := range map[string]string{"app": "docs", "plugin": "ops"} {
+			page, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: kind})
 			mcpCheck.NoError(t, err)
-			mcpCheck.Equal(t, want, pageNames(page), ext)
+			mcpCheck.Equal(t, []string{want}, pageNames(page), kind)
+			mcpCheck.Equal(t, wire.LocalText{ZH: want, EN: want}, page.Items[0].DisplayName)
 		}
+		mcpCheck.Equal(t, [4]int32{}, reads.counts())
 	})
 
 	t.Run("filter keeps the core-compatible release when a newer one needs more core", func(t *testing.T) {
@@ -224,53 +168,23 @@ func TestCatalogEffectiveReleaseFilterAndCursor(t *testing.T) {
 		app.readBuildInfo = func() (*debug.BuildInfo, bool) {
 			return &debug.BuildInfo{Main: debug.Module{Path: coreModulePath}}, true
 		}
-		yes, no := true, false
-		publishCatalogApp(t, app, "oldkind", "1.0.0", true)
-		setCatalogRelease(t, app, "oldkind", "1.0.0", &yes, []string{".docx"}, nil)
-		serveSignedAddonFixture(t, app, "official", "2.0.0", `,"description":{"en":"oldkind","zh":"oldkind"}`, addonFixtureOptions{
-			name: "oldkind", prefix: "oldkind", protocol: "1.5", zhName: "oldkind", minCore: "0.57.0",
-			tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`, servers: `{"main":{"type":"streamable-http","url":"https://oldkind.example/mcp"}}`,
-			assets: map[string][]byte{"skills/oldkind/SKILL.md": []byte("# oldkind")},
-		})
-		setCatalogRelease(t, app, "oldkind", "2.0.0", &no, []string{".pdf"}, nil)
-		page, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Ext: ".docx"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"oldkind"}, pageNames(page))
-		mcpCheck.Equal(t, "1.0.0", page.Items[0].Version)
+		publish := func(version, shown, minCore, extension string) {
+			t.Helper()
+			serveSignedAddonFixture(t, app, "official", version, "", addonFixtureOptions{
+				name: "oldkind", prefix: "oldkind", protocol: "1.5", zhName: shown, minCore: minCore, tools: `{}`, servers: `{}`,
+				app:   `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"en":"Main","zh":"主页"}}],"entry":"main","uses":[],"fileHandlers":[{"view":"main","extensions":["` + extension + `"],"maxBytes":1024}]}`,
+				views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte("<!doctype html><p>old</p>")},
+			})
+		}
+		publish("1.0.0", "旧名", "", ".docx")
+		publish("2.0.0", "新名", "0.57.0", ".pdf")
 		ok := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/plugins/catalog?kind=app&ext=.docx", nil)
 		mcpCheck.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
-		var httpPage wire.PluginCatalogPage
-		mcpCheck.NoError(t, json.Unmarshal(ok.Body.Bytes(), &httpPage))
-		mcpCheck.Equal(t, []string{"oldkind"}, pageNames(httpPage))
-	})
-
-	t.Run("timeout keeps cursor on the last completed item", func(t *testing.T) {
-		app, _, _ := setupMCP(t)
-		yes := true
-		publishCatalogApp(t, app, "afast", "1.0.0", false)
-		publishCatalogApp(t, app, "bslow", "1.0.0", false)
-		publishCatalogApp(t, app, "cnext", "1.0.0", false)
-		for _, name := range []string{"afast", "bslow", "cnext"} {
-			setCatalogRelease(t, app, name, "1.0.0", &yes, nil, nil)
-		}
-		prior := app.addons.download
-		app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
-			if strings.Contains(req.URL.Path, "/bslow/") {
-				<-req.Context().Done()
-				return nil, req.Context().Err()
-			}
-			return prior.Transport.RoundTrip(req)
-		})}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		page, err := app.addonCatalogPage(ctx, "user-alice", addonCatalogQuery{Kind: "app"})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"afast"}, pageNames(page))
-		mcpCheck.Equal(t, "afast", page.NextCursor)
-		app.addons.download = prior
-		again, err := app.addonCatalogPage(t.Context(), "user-alice", addonCatalogQuery{Kind: "app", Cursor: page.NextCursor})
-		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, []string{"bslow", "cnext"}, pageNames(again))
+		var page wire.PluginCatalogPage
+		mcpCheck.NoError(t, json.Unmarshal(ok.Body.Bytes(), &page))
+		mcpCheck.Equal(t, []string{"oldkind"}, pageNames(page))
+		mcpCheck.Equal(t, "1.0.0", page.Items[0].Version)
+		mcpCheck.Equal(t, "旧名", page.Items[0].DisplayName.ZH)
 	})
 }
 

@@ -136,6 +136,7 @@ type addonStore struct {
 	catalog      addonCatalog
 	download     *http.Client
 	directory    addonDirectoryCheck
+	details      addonDetails
 	cards        map[addonCardCacheKey]addonCardCacheEntry
 	defaultLoads cache.Pending[string, struct{}]
 	// cloudPreparing marks update requests to the runner that are under way.

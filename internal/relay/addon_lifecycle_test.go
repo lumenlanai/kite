@@ -54,6 +54,8 @@ type addonFixtureOptions struct {
 	also    string // a second platform
 	native  string
 	minCore string
+	// noSummary lists the release as an older directory would: by its package only.
+	noSummary bool
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -206,10 +208,31 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 		index = *prior.index
 	}
 	index.Plugins = append(slices.Clone(index.Plugins), release)
+	var published map[string][]byte
+	var summaries []json.RawMessage
+	for _, listed := range index.Plugins[:len(index.Plugins)-1] {
+		if summary, found := prior.index.Summary(listed.Name, listed.Version); found && (listed.Name != release.Name || listed.Version != version) {
+			raw, err := json.Marshal(summary)
+			mcpCheck.NoError(t, err)
+			summaries = append(summaries, raw)
+		}
+	}
+	if len(options) == 0 || !options[0].noSummary {
+		var summary json.RawMessage
+		summary, published = fixtureDirectoryFiles(t, release, client)
+		summaries = append(summaries, summary)
+	}
+	index.SetSummaries(summaries)
+	if app.cfg.addonIndexURL == "" {
+		app.cfg.addonIndexURL = "https://plugins.lumenlan.com/v1/index.json"
+	}
 	app.addons.mu.Lock() // an earlier install may still be preparing
 	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: keyID, Public: pub})}
 	app.addons.mu.Unlock()
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		if body, found := published[req.URL.Path]; found {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
 		if !strings.HasSuffix(path.Dir(req.URL.Path), "/"+release.Name+"/"+version) && priorClient != nil {
 			return priorClient.Transport.RoundTrip(req)
 		}
@@ -226,6 +249,61 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})}
+}
+
+// fixtureDirectoryFiles is what the directory publishes beside one release: its
+// summary, and the detail and icon files that the summary names, by path.
+func fixtureDirectoryFiles(t *testing.T, release addon.Release, client *http.Client) (json.RawMessage, map[string][]byte) {
+	t.Helper()
+	artifact, found := addonPackageArtifact(release)
+	mcpCheck.True(t, found)
+	data, err := downloadAddon(t.Context(), client, "https://fixture.example/"+path.Base(artifact.URL), 64<<20, "user")
+	mcpCheck.NoError(t, err)
+	files, err := addonPackageFiles(data)
+	mcpCheck.NoError(t, err)
+	manifest, err := addon.Parse(files.PluginJSON, files.MCPJSON)
+	mcpCheck.NoError(t, err)
+	published := map[string][]byte{}
+	if icon, ok := addon.SelectIcon(files.Icons); ok {
+		manifest.Icon = &icon.IconRef
+		published["/v1/icons/"+icon.SHA256] = icon.Data
+	}
+	detail, err := json.Marshal(addon.Detail{Plugin: string(files.PluginJSON), MCP: string(files.MCPJSON), Skill: files.Skill})
+	mcpCheck.NoError(t, err)
+	sum := sha256.Sum256(detail)
+	summary := manifest.Summary(release.Source)
+	summary.DetailSHA256 = hex.EncodeToString(sum[:])
+	published["/v1/details/"+summary.DetailSHA256+".json"] = detail
+	raw, err := json.Marshal(summary)
+	mcpCheck.NoError(t, err)
+	return raw, published
+}
+
+// addonReads counts what the directory is asked for, by kind of file.
+type addonReads struct{ directory, details, icons, packages atomic.Int32 }
+
+func (r *addonReads) counts() [4]int32 {
+	return [4]int32{r.directory.Load(), r.details.Load(), r.icons.Load(), r.packages.Load()}
+}
+
+// countAddonReads counts from now on; publish everything first.
+func countAddonReads(app *App) *addonReads {
+	reads := &addonReads{}
+	prior := app.addons.download.Transport
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasPrefix(path.Base(req.URL.Path), "index.json"):
+			reads.directory.Add(1)
+		case strings.Contains(req.URL.Path, "/details/"):
+			reads.details.Add(1)
+		case strings.Contains(req.URL.Path, "/icons/"):
+			reads.icons.Add(1)
+		case strings.HasSuffix(req.URL.Path, ".zip"):
+			reads.packages.Add(1)
+		}
+		return prior.RoundTrip(req)
+	})}
+	return reads
 }
 
 const loopToolsFixture = `{"read":{"risk":"read","label":{"en":"Read","zh":"读取"}},"drop":{"risk":"delete","previewTool":"peek","label":{"en":"Drop","zh":"删除"}},
@@ -271,7 +349,7 @@ func installLoopApp(t *testing.T, web relaytest.Client, name, key string, scope 
 	var preview wire.PluginInstallPreview
 	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
 	reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
-		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: key, Scope: scope, ScopeID: scopeID})
+		PlanHash: preview.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: key, Scope: scope, ScopeID: scopeID})
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	var result wire.PluginInstallResult
 	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &result))
@@ -281,11 +359,11 @@ func installLoopApp(t *testing.T, web relaytest.Client, name, key string, scope 
 // installByName installs a listed package as the current preview of it says.
 func installByName(t *testing.T, app *App, name, key string) (wire.PluginInstallResult, error) {
 	input := addonInstallInput{Name: name, IdempotencyKey: key, RunOn: wire.PluginRunOn{Kind: "remote"}}
-	candidate, err := app.resolveAddonCandidate(t.Context(), input)
+	preview, err := app.inspectAddon(t.Context(), "user-alice", input)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	input.PreviewHash = candidate.preview(input).PreviewHash
+	input.PreviewHash, input.PlanHash = preview.PreviewHash, preview.PlanHash
 	return app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, input)
 }
 
@@ -412,7 +490,13 @@ func testAppDependencies(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			results[i], failures[i] = installByName(t, app, name, "together-"+name)
+			// The other install can change the plan: look again, then confirm.
+			for try := 0; try < 3; try++ {
+				results[i], failures[i] = installByName(t, app, name, "together-"+name)
+				if mcpFailureCode(failures[i]) != "plugin_preview_stale" {
+					return
+				}
+			}
 		}()
 	}
 	wait.Wait()
@@ -540,7 +624,7 @@ func testAppDependencies(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, wire.PluginPlanStep{Plugin: "kettle", Action: "update_first"}, wide.Plan[len(wide.Plan)-1])
 	reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: wide.InspectID, PreviewHash: wide.PreviewHash,
-		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "loop-wide"})
+		PlanHash: wide.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "loop-wide"})
 	mcpCheck.Contains(t, reply.Body.String(), "plugin_dependency_update_first")
 	_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "gaff")
 	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)

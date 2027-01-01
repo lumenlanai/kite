@@ -75,6 +75,8 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 		CatalogID    string `json:"catalogId"`
 		CredentialID string `json:"credentialId"`
 		MethodID     string `json:"methodId"`
+		// ServiceID is the connection whose credential is being changed.
+		ServiceID string `json:"serviceId"`
 	}
 	if decodeStrictJSONBody(c, 1024, &input) != nil {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", ""))
@@ -84,12 +86,20 @@ func (a *App) postOpsCredentials(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", "credentialId"))
 		return
 	}
-	candidate, err := a.resolveAddonCandidate(c.Request.Context(), addonInstallInput{Name: input.CatalogID})
+	var manifest *addon.Manifest
+	var err error
+	if input.ServiceID != "" {
+		_, manifest, _, err = a.opsReplaceTarget(c.Request.Context(), actor, input.ServiceID, input.CatalogID)
+	} else {
+		var candidate addonCandidate
+		candidate, err = a.readAddonDetail(c.Request.Context(), addonInstallInput{Name: input.CatalogID})
+		manifest = candidate.Manifest
+	}
 	if err != nil {
 		writeOpsReply(c, nil, err)
 		return
 	}
-	query, ok := a.opsChooserQuery(c.Request.Context(), candidate.Manifest, input.MethodID)
+	query, ok := a.opsChooserQuery(c.Request.Context(), manifest, input.MethodID)
 	chooser := a.opsCredentialChooser()
 	if !ok || chooser == nil {
 		writeOpsReply(c, nil, mcpFailure("ops_credentials_unsupported", ""))
@@ -125,7 +135,7 @@ func (a *App) listOpsCredentialsTool(ctx context.Context, who mcpCaller, raw jso
 	if input.Plugin == "" {
 		return nil, mcpFailure("mcp_input_invalid", "plugin")
 	}
-	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: input.Plugin})
+	candidate, err := a.readAddonDetail(ctx, addonInstallInput{Name: input.Plugin})
 	if err != nil {
 		return nil, err
 	}

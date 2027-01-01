@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,9 @@ type Index struct {
 	Revocations []Revocation   `json:"revoked"`
 	// SHA256 is the digest of the signed index.json bytes.
 	SHA256 string `json:"-"`
+	// summaries and icons are built by SetSummaries and only read afterwards.
+	summaries map[[2]string]Summary
+	icons     map[string]IconRef
 }
 
 type ReservedName struct {
@@ -74,30 +78,18 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 	if client == nil {
 		client = http.DefaultClient
 	}
-	requestClient := *client
-	requestClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !sameIndexOrigin(indexURL, req.URL) || req.URL.User != nil {
-			return addonsig.ErrInvalid
-		}
-		if client.CheckRedirect != nil {
-			return client.CheckRedirect(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("too many plugin directory redirects")
-		}
-		return nil
-	}
+	requestClient := directoryClient(client, indexURL)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	body, err := fetchIndexBytes(ctx, &requestClient, indexURL.String(), 8<<20)
+	body, err := fetchIndexBytes(ctx, requestClient, indexURL.String(), 8<<20)
 	if err != nil {
 		return nil, err
 	}
 	sigURL := *indexURL
 	sigURL.Path += ".sig"
 	sigURL.RawPath = ""
-	data, err := fetchIndexBytes(ctx, &requestClient, sigURL.String(), 4096)
+	data, err := fetchIndexBytes(ctx, requestClient, sigURL.String(), 4096)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", addonsig.ErrInvalid, err)
 	}
@@ -110,6 +102,8 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 		// releases they cannot install are listed here, keyed by protocol. Every supported
 		// slot is read, including protocolReleases["1.6"].
 		ProtocolReleases map[string][]Release `json:"protocolReleases"`
+		// Read one at a time: a bad summary must not cost the directory.
+		Summaries []json.RawMessage `json:"summaries"`
 	}
 	if err := json.Unmarshal(body, &document); err != nil {
 		return nil, fmt.Errorf("decode plugin directory: %w", err)
@@ -127,9 +121,43 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 		}
 	}
 	index.Reserved = reserved
+	index.SetSummaries(document.Summaries)
 	sum := sha256.Sum256(body)
 	index.SHA256 = hex.EncodeToString(sum[:])
 	return &index, nil
+}
+
+// directoryClient follows redirects only within the directory's origin.
+func directoryClient(client *http.Client, indexURL *url.URL) *http.Client {
+	bound := *client
+	bound.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !sameIndexOrigin(indexURL, req.URL) || req.URL.User != nil {
+			return addonsig.ErrInvalid
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("too many plugin directory redirects")
+		}
+		return nil
+	}
+	return &bound
+}
+
+// FetchDirectoryFile reads a file the directory keeps beside its index, such as
+// "details/<sha256>.json". The caller checks the digest.
+func FetchDirectoryFile(ctx context.Context, client *http.Client, indexAddress, name string, limit int64) ([]byte, error) {
+	indexURL, err := url.Parse(indexAddress)
+	if err != nil || indexURL.Scheme != "https" || indexURL.Hostname() == "" || indexURL.User != nil {
+		return nil, addonsig.ErrInvalid
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	fileURL := *indexURL
+	fileURL.Path, fileURL.RawPath, fileURL.RawQuery, fileURL.Fragment = path.Join(path.Dir(indexURL.Path), name), "", "", ""
+	return fetchIndexBytes(ctx, directoryClient(client, indexURL), fileURL.String(), limit)
 }
 
 // acceptedReleases keeps the releases this core can install. A name and version
@@ -147,6 +175,59 @@ func acceptedReleases(listed []Release, indexURL *url.URL) []Release {
 		}
 	}
 	return accepted
+}
+
+// SetSummaries keeps the summaries that are well formed and name exactly one
+// accepted release. Any other release simply has none.
+func (i *Index) SetSummaries(listed []json.RawMessage) {
+	read := make([]Summary, 0, len(listed))
+	count := make(map[[2]string]int, len(listed))
+	for _, raw := range listed {
+		var required struct {
+			App      *bool `json:"app"`
+			Connects *bool `json:"connects"`
+		}
+		var summary Summary
+		if json.Unmarshal(raw, &required) != nil || json.Unmarshal(raw, &summary) != nil {
+			continue
+		}
+		count[[2]string{summary.Name, summary.Version}]++
+		if required.App != nil && required.Connects != nil && summary.valid() {
+			read = append(read, summary)
+		}
+	}
+	i.summaries, i.icons = make(map[[2]string]Summary), make(map[string]IconRef)
+	for _, summary := range read {
+		key := [2]string{summary.Name, summary.Version}
+		if _, released := i.Release(summary.Name, summary.Version); !released || count[key] != 1 {
+			continue
+		}
+		i.summaries[key] = summary
+		if summary.Icon != nil {
+			i.icons[summary.Icon.SHA256] = *summary.Icon
+		}
+	}
+}
+
+func (s Summary) valid() bool {
+	if s.DisplayName.ZH == "" || s.DisplayName.EN == "" || !validSHA256(s.DetailSHA256) ||
+		s.Category != "ops" && s.Category != "product" && s.Category != "other" ||
+		s.OpsSource != "" && s.OpsSource != "official" && s.OpsSource != "kite" ||
+		s.Icon != nil && (!validSHA256(s.Icon.SHA256) || s.Icon.Type != "image/svg+xml" && s.Icon.Type != "image/png") {
+		return false
+	}
+	return !slices.ContainsFunc(s.FileExtensions, func(ext string) bool { return !extensionPattern.MatchString(ext) })
+}
+
+func (i *Index) Summary(name, version string) (Summary, bool) {
+	summary, found := i.summaries[[2]string{name, version}]
+	return summary, found
+}
+
+// Icon finds an icon this directory names.
+func (i *Index) Icon(sha256 string) (IconRef, bool) {
+	icon, found := i.icons[sha256]
+	return icon, found
 }
 
 func (i *Index) Release(name, version string) (Release, bool) {

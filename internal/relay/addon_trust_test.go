@@ -170,7 +170,6 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		packageMode = 2
 		app.cfg.addonDir = t.TempDir()
 		mcpCheck.NoError(t, os.WriteFile(filepath.Join(app.cfg.addonDir, release.Artifacts[0].SHA256+".zip"), archive, 0600))
-		app.addons.catalog.listings = nil
 		mcpCheck.Equal(t, svgSHA, catalog())
 		mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, iconPath+svgSHA, nil).Code)
 		// An installed official plugin stays downloadable when the directory is
@@ -213,7 +212,6 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		app.addons.mu.Lock()
 		app.addons.catalog.index = catalogIndex
 		app.addons.mu.Unlock()
-		app.addons.catalog.listings = nil
 	})
 	_, err = app.setAddonState(t.Context(), "user-alice", id, "disabled", nil)
 	mcpCheck.NoError(t, err)

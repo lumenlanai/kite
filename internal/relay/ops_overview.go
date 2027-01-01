@@ -147,18 +147,28 @@ func opsCredentialSpec(entry ext.OpsCatalogEntry) ext.OpsCredentialSpec {
 }
 
 func (a *App) opsCatalogCandidate(ctx context.Context, name string) (addonCandidate, ext.OpsCatalogEntry, error) {
-	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name})
+	candidate, err := a.readAddonDetail(ctx, addonInstallInput{Name: name})
 	if err != nil {
 		return candidate, ext.OpsCatalogEntry{}, err
 	}
-	if candidate.Manifest.Category != "ops" {
+	if candidate.Manifest.Category != "ops" || !opsNeedsConnection(candidate.Manifest) {
 		return candidate, ext.OpsCatalogEntry{}, mcpFailure("ops_catalog_unknown", "catalogId")
 	}
-	options := addonRunOptions(candidate)
-	if len(options) == 0 {
-		return candidate, ext.OpsCatalogEntry{}, mcpFailure("plugin_run_location_not_allowed", "")
+	entry, ok := a.opsEntryOf(candidate)
+	if !ok {
+		return candidate, entry, mcpFailure("plugin_run_location_not_allowed", "")
 	}
-	return candidate, a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), nil
+	return candidate, entry, nil
+}
+
+// opsEntryOf is the one projection of a service that is not connected yet, for
+// the web and for agents. False when there is nothing to connect or nowhere to run.
+func (a *App) opsEntryOf(candidate addonCandidate) (ext.OpsCatalogEntry, bool) {
+	options := addonRunOptions(candidate)
+	if candidate.Manifest.Category != "ops" || !opsNeedsConnection(candidate.Manifest) || len(options) == 0 {
+		return ext.OpsCatalogEntry{}, false
+	}
+	return a.opsOverlay(candidate.Manifest.OpsEntry(wire.PluginSource(candidate.Release.Source), options[0])), true
 }
 
 func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry ext.OpsCatalogEntry, refresh, namesOnly bool) wire.OpsConnection {

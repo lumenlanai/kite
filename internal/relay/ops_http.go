@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -25,6 +26,7 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 		return
 	}
 	web.GET("/ops/catalog", a.getOpsCatalog)
+	web.GET("/ops/catalog/:id", a.getOpsCatalogEntry)
 	web.POST("/ops/credentials", a.postOpsCredentials)
 	web.GET("/ops/overview", a.getOpsOverview)
 	web.GET("/ops/connections/:serviceId/resources", a.getOpsResources)
@@ -41,9 +43,59 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 
 func (a *App) getOpsCatalog(c *gin.Context) {
 	if _, ok := a.mcpWebActor(c, false); ok {
-		catalog := a.opsViews(c.Request.Context())
-		c.JSON(http.StatusOK, gin.H{"entries": catalog.entries, "partial": len(catalog.unknown) > 0})
+		if c.Query("refresh") == "1" {
+			_ = a.readAddonDirectory(c.Request.Context())
+		}
+		items, err := a.opsViews(c.Request.Context())
+		writeOpsReply(c, gin.H{"entries": items}, err)
 	}
+}
+
+// getOpsCatalogEntry is one service: for a connection whose credential is being
+// changed from its installed plugin, otherwise from the directory's detail.
+func (a *App) getOpsCatalogEntry(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	if serviceID := c.Query("serviceId"); serviceID != "" {
+		_, _, entry, err := a.opsReplaceTarget(ctx, actor, serviceID, c.Param("id"))
+		writeOpsReply(c, a.opsCatalogView(entry), err)
+		return
+	}
+	if c.Query("refresh") == "1" && a.addonCatalogMissing() {
+		_ = a.readAddonDirectory(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
+	candidate, entry, err := a.opsCatalogCandidate(ctx, c.Param("id"))
+	if err != nil {
+		writeOpsReply(c, nil, err)
+		return
+	}
+	view := a.opsCatalogView(entry)
+	view.Version, view.PreviewHash = candidate.Manifest.Version, candidate.preview(addonInstallInput{}).PreviewHash
+	writeOpsReply(c, view, nil)
+}
+
+// opsReplaceTarget checks whose connection is being changed and that it is this
+// service's, and returns what its installed plugin declares.
+func (a *App) opsReplaceTarget(ctx context.Context, actor, serviceID, catalogID string) (mcpService, *addon.Manifest, ext.OpsCatalogEntry, error) {
+	service, err := a.mcpAdminService(ctx, actor, serviceID)
+	if err != nil {
+		return service, nil, ext.OpsCatalogEntry{}, err
+	}
+	entry, ok := a.opsCatalogEntryFor(ctx, service)
+	if !ok || entry.ID != catalogID || service.Scope != "user" || service.ScopeID != actor || !a.opsConnectable(ctx, service) {
+		return service, nil, entry, mcpFailure("mcp_service_not_found", "")
+	}
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return service, nil, entry, err
+	}
+	manifest, err := install.manifest()
+	return service, manifest, entry, err
 }
 
 func (a *App) getOpsOverview(c *gin.Context) {
@@ -155,6 +207,9 @@ type opsConnectionInput struct {
 	EgressMachine  string            `json:"egressMachineId"`
 	IdempotencyKey string            `json:"idempotencyKey"`
 	ReplaceService string            `json:"replaceServiceId"`
+	// Version and PreviewHash are what the person was shown of a new connection.
+	Version     string `json:"version"`
+	PreviewHash string `json:"previewHash"`
 }
 
 func (a *App) postOpsConnection(c *gin.Context) {
@@ -172,7 +227,18 @@ func (a *App) postOpsConnection(c *gin.Context) {
 }
 
 func (a *App) createOpsConnection(ctx context.Context, actor string, input opsConnectionInput) (gin.H, error) {
-	candidate, entry, err := a.opsCatalogCandidate(ctx, input.CatalogID)
+	var (
+		replaced  mcpService
+		candidate addonCandidate
+		entry     ext.OpsCatalogEntry
+		err       error
+	)
+	// Changing a credential reads the installed plugin, never the directory.
+	if input.ReplaceService != "" {
+		replaced, _, entry, err = a.opsReplaceTarget(ctx, actor, input.ReplaceService, input.CatalogID)
+	} else {
+		candidate, entry, err = a.opsCatalogCandidate(ctx, input.CatalogID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -194,20 +260,17 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		}
 	}
 	if input.ReplaceService != "" {
-		service, err := a.mcpAdminService(ctx, actor, input.ReplaceService)
-		if err != nil {
-			return nil, err
-		}
-		installed, ok := a.opsCatalogEntryFor(ctx, service)
-		if !ok || installed.ID != entry.ID || service.Scope != "user" || service.ScopeID != actor {
-			return nil, mcpFailure("mcp_service_not_found", "")
-		}
 		if len(input.Fields) > 0 {
-			if err := a.saveLocalOpsFields(ctx, service, actor, input.Fields, true); err != nil {
+			if err := a.saveLocalOpsFields(ctx, replaced, actor, input.Fields, true); err != nil {
 				return nil, err
 			}
 		}
-		return opsBegunResult(service), nil
+		return opsBegunResult(replaced), nil
+	}
+	// No package is read unless the person saw this very version.
+	shown := candidate.preview(addonInstallInput{}).PreviewHash
+	if input.Version != candidate.Manifest.Version || input.PreviewHash != shown {
+		return nil, addonProblem{Code: "plugin_preview_stale"}
 	}
 	policy := defaultOpsPolicy()
 	if input.Policy != nil {
@@ -218,7 +281,8 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		}
 		policy.Write = input.WriteMode
 	}
-	request := addonInstallInput{Name: entry.ID, Scope: input.Scope, ScopeID: input.ScopeID, Policy: policy, IdempotencyKey: input.IdempotencyKey}
+	request := addonInstallInput{Name: entry.ID, Version: input.Version, Scope: input.Scope, ScopeID: input.ScopeID,
+		Policy: policy, IdempotencyKey: input.IdempotencyKey}
 	if cloud && entry.Standard["create_server"] != "" {
 		// The cloud edition keeps the servers this connection creates under one
 		// target; the web page carries it into server setup.
@@ -227,7 +291,7 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 	// installAddon resolves an existing same-origin install before checking
 	// prefix availability for a new one.
 	preview := candidate.preview(request)
-	request.PreviewHash = preview.PreviewHash
+	request.PreviewHash = input.PreviewHash
 	switch {
 	case input.EgressMachine != "":
 		request.RunOn = wire.PluginRunOn{Kind: "machine", MachineID: input.EgressMachine}
@@ -570,24 +634,22 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		if !input.IncludeCatalog {
 			return a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who, pick)
 		}
-		read := make(chan opsCatalog, 1)
-		go func() { read <- a.opsViews(ctx) }()
 		view, err := a.opsOverview(ctx, who.member, input.Scope, input.Refresh, &who, pick)
-		catalog := <-read
 		if err != nil {
 			return view, err
 		}
-		var connected []wire.OpsCatalogEntry
 		for _, connection := range view.Connections {
-			if svc, err := a.mcp.store.getService(ctx, connection.ServiceID); err == nil {
-				if entry, found := a.opsCatalogEntryFor(ctx, svc); found {
-					connected = append(connected, a.opsCatalogView(entry))
-				}
+			svc, err := a.mcp.store.getService(ctx, connection.ServiceID)
+			if err != nil || connection.Access == "not_allowed" {
+				continue
+			}
+			if entry, found := a.opsCatalogEntryFor(ctx, svc); found &&
+				!slices.ContainsFunc(view.Entries, func(e wire.OpsCatalogEntry) bool { return e.ID == entry.ID }) {
+				view.Entries = append(view.Entries, a.opsCatalogView(entry))
 			}
 		}
-		catalog = catalog.withConnected(connected)
-		view.Catalog, view.CatalogPartial = catalog.entries, len(catalog.unknown) > 0
-		return view, nil
+		view.Catalog, err = a.opsViews(ctx)
+		return view, err
 	case sessiontools.TestOpsConnection:
 		var input struct {
 			ServiceID string `json:"serviceId"`

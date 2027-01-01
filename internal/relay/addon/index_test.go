@@ -33,11 +33,16 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 			"artifacts":[{"platform":"any","url":"https://plugins.lumenlan.com/v1/packages/%s/1.0.0/p.zip","sha256":%q}]}`,
 			name, protocol, digest, extra, name, digest)
 	}
+	summary := func(name, app string) string {
+		return fmt.Sprintf(`{"name":%q,"version":"1.0.0","displayName":{"zh":"名","en":"Name"},"description":{"zh":"","en":""},
+			"category":"other","app":%s,"connects":false,"detailSha256":%q}`, name, app, digest)
+	}
 	body := []byte(`{"plugins":[` + release("unmarked", "1.4", "") + "," + release("listed-twice", "1.4", "") + `],
 		"protocolReleases":{"1.5":[` + release("viewer", "1.5", `,"app":true,"fileExtensions":[".abc"]`) + "," +
 		release("channel", "1.5", `,"app":false,"notifyEvents":["authz_pending"]`) + "," +
 		release("listed-twice", "1.5", "") + "," + release("future", "1.7", "") + `],
-		"1.6":[` + release("current", "1.6", `,"app":true,"fileExtensions":[".def"],"notifyEvents":["delegation_done"]`) + `]}}`)
+		"1.6":[` + release("current", "1.6", `,"app":true,"fileExtensions":[".def"],"notifyEvents":["delegation_done"]`) + `]},
+		"summaries":[` + summary("viewer", `true`) + "," + summary("channel", `"false"`) + `]}`)
 	client := &http.Client{Transport: directory(func(path string) []byte {
 		if !strings.HasSuffix(path, ".sig") {
 			return body
@@ -61,6 +66,11 @@ func TestIndexProtocolReleases15AndTriStateApp(t *testing.T) {
 	want := "unmarked unsaid [] []|viewer true [.abc] []|channel false [] [authz_pending]|current true [.def] [delegation_done]"
 	if got := strings.Join(seen, "|"); got != want {
 		t.Fatalf("releases = %s", got)
+	}
+	// A summary that does not parse costs only itself.
+	viewer, said := index.Summary("viewer", "1.0.0")
+	if _, broken := index.Summary("channel", "1.0.0"); broken || !said || !viewer.App || viewer.DetailSHA256 != digest {
+		t.Fatalf("summaries: viewer %+v %v, channel %v", viewer, said, broken)
 	}
 	if current, ok := index.Release("current", "1.0.0"); !ok || current.Protocol != "1.6" {
 		t.Fatalf("1.6 slot release = %+v, %v", current, ok)
