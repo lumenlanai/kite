@@ -173,7 +173,6 @@
   "ops.preview.start_server": "Start server",
   "ops.preview.release_server": "Release server",
   "ops.preview.system_disk_with_server": "The system disk is deleted along with the server.",
-  "ops.preview.price_on_volcengine": "Check the price in Volcano Engine",
   "tool.get_ops_overview.desc": "Show ops services, permission tiers, costs and resources. When reading is disallowed, returns only the service name, policy and access status.",
   "tool.list_ops_resources.desc": "Page through ops resources. For Postmark, omit kind, leave it empty, or use mail_domain. Pass next for the next page. On failure, check code or the field in the input error. The terminal field shows whether the user can open or connect a server.",
   "tool.list_ops_calls.desc": "List ops call records page by page. Filter by service, member, action, session or time.",

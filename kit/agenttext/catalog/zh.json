@@ -173,7 +173,6 @@
   "ops.preview.start_server": "启动服务器",
   "ops.preview.release_server": "释放服务器",
   "ops.preview.system_disk_with_server": "系统盘会随服务器一起删除",
-  "ops.preview.price_on_volcengine": "以火山引擎页面为准",
   "tool.get_ops_overview.desc": "查看运维服务、权限档位、费用与资源概况。只读为不允许时，只回服务名称、档位和访问状态。",
   "tool.list_ops_resources.desc": "分页查看运维服务的资源。Postmark 的 kind 可省略、留空或填 mail_domain，下一页沿用返回的 next。失败时检查 code 或输入错误的 field。终端字段包含可打开或可接入的情况。",
   "tool.list_ops_calls.desc": "分页查看运维调用记录。可按服务、成员、对话、会话或时间筛选。",

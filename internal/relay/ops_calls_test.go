@@ -1112,3 +1112,136 @@ func TestOpsApprovalWaitsForCredential(t *testing.T) {
 	mcpCheck.NotEqual(t, http.StatusOK, refused.Code)
 	mcpCheck.NotContains(t, refused.Body.String(), held.CallID)
 }
+
+func TestVolcengineStartUsesApprovedQuote(t *testing.T) {
+	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "volcengine-quote-fixture"}}
+	app, router, _ := setupMCP(t, vault)
+	web := relaytestHTTP(router, "alice")
+	price, status, strategy, granularity := "0.8", "STOPPED", "NoSpot", "小时"
+	var startCount atomic.Int32
+	var started, described atomic.Value
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		result := func(body string) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ResponseMetadata":{},"Result":` + body + `}`))}, nil
+		}
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		switch action := req.URL.Query().Get("Action"); action {
+		case "DescribeInstances":
+			described.Store(req.Form.Get("InstanceIds.1"))
+			return result(fmt.Sprintf(`{"Instances":[{"InstanceId":"i-fixture","InstanceName":"fixture","InstanceTypeId":"ecs.g1ie.xlarge","ZoneId":"cn-beijing-a","Status":%q,"InstanceChargeType":"PostPaid","SpotStrategy":%q}]}`, status, strategy))
+		case "ListProductStructure":
+			// 同规格还有预付费项和别的规格，只有后付费且规格一致的那一项能用来询价。
+			item := `{"ConfigurationCode":%q,"ChargeItemCode":%q,"PaymentMethod":%q,"ElementCode":"ecs.g1ie","RegionCode":"cn-beijing","BillingGranularity":%q,"FactorList":[{"FactorCode":"type","FactorValueCode":%q}]}`
+			return result(`{"ChargeItemList":[` + strings.Join([]string{
+				fmt.Sprintf(item, "monthly", "monthly-item", "Pre", granularity, "xlarge"),
+				fmt.Sprintf(item, "other-size", "other-item", "Post", granularity, "2xlarge"),
+				fmt.Sprintf(item, "hourly", "hourly-item", "Post", granularity, "xlarge"),
+			}, ",") + `]}`)
+		case "QueryPriceForPayAsYouGo":
+			raw, err := io.ReadAll(req.Body)
+			if err != nil || !strings.Contains(string(raw), `"ChargeItemCode":"hourly-item"`) {
+				return nil, fmt.Errorf("unexpected price request %s", raw)
+			}
+			return result(fmt.Sprintf(`{"Currency":"CNY","ConfigList":[{"ConfigurationCode":"hourly","ChargeItemCode":"hourly-item","Price":%q}]}`, price))
+		case "DescribeSpotPriceHistory":
+			return result(fmt.Sprintf(`{"SpotPrices":[{"InstanceTypeId":"ecs.g1ie.xlarge","ZoneId":"cn-beijing-a","Timestamp":"2026-01-01T02:00:00+08:00","SpotPrice":%s},{"InstanceTypeId":"ecs.g1ie.xlarge","ZoneId":"cn-beijing-a","Timestamp":"2026-01-01T01:00:00+08:00","SpotPrice":9}]}`, price))
+		case "StartInstance":
+			startCount.Add(1)
+			started.Store(req.PostForm.Get("InstanceId") + " " + strings.Split(req.Header.Get("Authorization"), "/")[2])
+			return result(`{}`)
+		default:
+			return nil, fmt.Errorf("unexpected Volcano Engine action %q", action)
+		}
+	})
+
+	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "volcengine", Scope: "user",
+		Fields: map[string]string{"access_key_id": "fixture-id", "access_key_secret": "fake"}, IdempotencyKey: "volcengine-quote"})
+	var service struct{ ServiceID string }
+	if added.Code != http.StatusOK || json.Unmarshal(added.Body.Bytes(), &service) != nil || service.ServiceID == "" {
+		t.Fatalf("add Volcano Engine fixture: %d %s", added.Code, added.Body)
+	}
+	// 调用不带地域：卡上、下发和核对都用同一个默认地域。
+	open := func(key string) (string, wire.OpsCallView) {
+		t.Helper()
+		response := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": service.ServiceID, "tool": "start_server",
+			"idempotencyKey": key, "arguments": gin.H{"instanceId": "i-fixture"}})
+		var result struct{ Call wire.OpsCallView }
+		_ = json.Unmarshal(response.Body.Bytes(), &result)
+		return response.Body.String(), result.Call
+	}
+	card := func(key string) wire.OpsCallView {
+		t.Helper()
+		price, status, strategy = "0.8", "STOPPED", "NoSpot"
+		body, call := open(key)
+		if call.Preview == nil || call.Status != "awaiting_confirmation" {
+			t.Fatalf("start preview %s: %s", key, body)
+		}
+		return call
+	}
+	confirm := func(call wire.OpsCallView) string {
+		return web.Request(http.MethodPost, "/v1/ops/calls/"+call.CallID+"/confirm",
+			gin.H{"previewHash": call.Preview.PreviewHash}).Body.String()
+	}
+
+	first := card("start")
+	mcpCheck.Equal(t, &wire.OpsQuote{Unit: wire.Money{AmountMinor: 80, Currency: "CNY"}, Per: "hour"}, first.Preview.Quote)
+	const target = "fixture · i-fixture · cn-beijing"
+	mcpCheck.Equal(t, wire.LocalText{ZH: target, EN: target}, first.Preview.Lines[0])
+	mcpCheck.Contains(t, first.Preview.Lines[1].ZH, "CNY 0.8000")
+
+	answers := make([]string, 2)
+	var wait sync.WaitGroup
+	for i := range answers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			answers[i] = confirm(first)
+		}()
+	}
+	wait.Wait()
+	mcpCheck.Contains(t, answers[0]+answers[1], `"status":"succeeded"`)
+	mcpCheck.Contains(t, answers[0]+answers[1], "ops_call_settled")
+	mcpCheck.Contains(t, confirm(first), "ops_call_settled")
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+	mcpCheck.Equal(t, "i-fixture cn-beijing", started.Load())
+
+	// 开机结果没收到时，按同一台实例查状态，不重新下发。
+	_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='unknown',finished_at_ms=? WHERE id=?", time.Now().UnixMilli(), first.CallID)
+	mcpCheck.NoError(t, err)
+	status = "RUNNING"
+	described.Store("")
+	app.reconcileOpsCalls(t.Context(), time.Now())
+	settled, err := app.opsCalls().get(t.Context(), first.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "succeeded", settled.Status)
+	mcpCheck.Equal(t, "i-fixture", described.Load())
+
+	// 成功过的调用在确认时限内会被同参数的新请求认回，挪到时限外再开新卡。
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET created_at_ms=created_at_ms-? WHERE id=?", opsApprovalTTL.Milliseconds()+1, first.CallID)
+	mcpCheck.NoError(t, err)
+	repriced := card("repriced")
+	price = "0.9"
+	mcpCheck.Contains(t, confirm(repriced), "ops_preview_stale")
+	moved := card("moved")
+	status = "RUNNING"
+	mcpCheck.Contains(t, confirm(moved), "ops_preview_stale")
+	rebilled := card("rebilled")
+	strategy = "SpotAsPriceGo"
+	mcpCheck.Contains(t, confirm(rebilled), "ops_preview_stale")
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+
+	price = "0.036"
+	body, spot := open("spot")
+	if spot.Preview == nil || spot.Preview.Quote == nil {
+		t.Fatalf("spot preview: %s", body)
+	}
+	mcpCheck.Contains(t, spot.Preview.Lines[1].ZH, "CNY 0.0360")
+
+	// 认不出按小时计价的计费项时不报价，也就开不了机。
+	strategy, granularity = "NoSpot", "秒"
+	body, _ = open("unpriced")
+	mcpCheck.Contains(t, body, "server_billing_unknown")
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+}

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -23,6 +22,7 @@ type volcengine struct{ transport }
 type volcInstance struct {
 	InstanceId, InstanceName, InstanceTypeId, ImageId, ZoneId, Status string
 	VpcId                                                             string
+	InstanceChargeType, SpotStrategy                                  string
 	NetworkInterfaces                                                 []struct{ SecurityGroupIds []string }
 	EipAddress                                                        struct{ AllocationId, IpAddress string }
 	Tags                                                              []struct{ Key, Value string }
@@ -53,16 +53,7 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 	case "list_network":
 		return v.networkList(ctx, cred, input.Region)
 	case "preview_start_server":
-		instance, err := v.instance(ctx, cred, input)
-		if err != nil {
-			return nil, err
-		}
-		input.InstanceType, input.Image, input.Name = instance.InstanceTypeId, instance.ImageId, instance.InstanceName
-		config := strings.Trim(input.Name+" · "+input.InstanceType+" · "+input.Region, " ·")
-		return json.Marshal(wire.OpsPreview{
-			Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.price_on_volcengine", nil), EN: agenttext.T(agenttext.EN, "ops.preview.price_on_volcengine", nil)},
-			Lines:   []wire.LocalText{{ZH: config, EN: config}},
-		})
+		return v.startPreview(ctx, cred, input)
 	case "ensure_network":
 		network, err := v.ensureNetwork(ctx, cred, input, callID)
 		if err != nil {
@@ -162,6 +153,9 @@ func (v volcengine) rpcRaw(ctx context.Context, cred *OpsCredential, product, re
 	case "storage_ebs":
 		method = http.MethodGet
 	case "ecs":
+		if action == "DescribeSpotPriceHistory" {
+			method = http.MethodGet
+		}
 		if region == "ap-southeast-3" && action == "DescribeInstances" {
 			host, method = "ecs.ap-southeast-3.volcengineapi.com", http.MethodGet
 		}

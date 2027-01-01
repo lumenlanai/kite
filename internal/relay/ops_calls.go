@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -205,7 +206,9 @@ func (call *opsCall) savePreview(preview opsStoredPreview, args json.RawMessage)
 			preview.Reconcile = &opsconn.ReconcileTarget{}
 		}
 		if preview.ServerQuote == nil {
-			preview.Reconcile.Region, preview.Reconcile.InstanceID = target.Region, target.InstanceID
+			// 调用没带地域时，沿用预览里连接器定下的那个。
+			preview.Reconcile.Region = cmp.Or(target.Region, preview.Reconcile.Region)
+			preview.Reconcile.InstanceID = cmp.Or(target.InstanceID, preview.Reconcile.InstanceID)
 		}
 	}
 	call.Preview, _ = json.Marshal(preview)
