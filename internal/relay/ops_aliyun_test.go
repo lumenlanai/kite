@@ -24,7 +24,8 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	var runCount, dryCount, groupReads int
 	var run url.Values
 	releaseActions := []string{}
-	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+	actionHosts := map[string]string{}
+	app.mcp.upstream.outbound.client.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
 		response := func(body string) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
@@ -38,6 +39,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			return nil, err
 		}
 		args := req.PostForm
+		actionHosts[args.Get("Action")] = req.URL.Hostname()
 		if args.Get("RegionId") == "cn-hangzhou" {
 			switch args.Get("Action") {
 			case "DescribeVSwitches":
@@ -174,6 +176,8 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			acquired = false
 			releaseActions = append(releaseActions, "release IP")
 			return response(`{"RequestId":"fixture"}`)
+		case "StartInstance", "StopInstance":
+			return response(`{"RequestId":"fixture"}`)
 		case "DeleteInstances":
 			released = true
 			releaseActions = append(releaseActions, "release ECS")
@@ -275,4 +279,16 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	}
 	mcpCheck.Equal(t, wantLegacy, run)
 
+	// 杭州实例的开机预览、停机、释放；请求里的地域由传输层逐个核对。
+	for _, step := range []struct{ tool, action string }{
+		{"preview_start_server", "DescribeInstances"}, {"stop_server", "StopInstance"}, {"release_server", "DeleteInstances"},
+	} {
+		clear(actionHosts)
+		_, body, call := tool(step.tool, "hangzhou-"+step.tool, `{"region":"cn-hangzhou","instanceId":"i-fixture"}`)
+		if call.Preview != nil && !strings.Contains(body, `"status":"succeeded"`) {
+			body = confirm(call)
+		}
+		mcpCheck.Contains(t, body, `"status":"succeeded"`)
+		mcpCheck.Equal(t, "ecs-cn-hangzhou.aliyuncs.com", actionHosts[step.action], step.tool)
+	}
 }
