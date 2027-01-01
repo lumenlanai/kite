@@ -418,6 +418,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	_, fixed, refused := tool("start_server", "start-fixed-bandwidth", startArgs)
 	mcpCheck.Contains(t, fixed, "server_billing_unknown")
 	mcpCheck.True(t, refused.Preview == nil)
+	said := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+		wire.MCPServicesCall{Name: "aliyun__start_server", Arguments: json.RawMessage(startArgs)})
+	mcpCheck.Equal(t, "算不准这台服务器开机后的费用，所以没有发起开机。常见原因是按固定带宽计费，或镜像等需要另外付费。请到云厂商控制台启动它，费用以控制台显示为准。", said.Message)
 	instanceNetCharge = "PayByTraffic"
 	metered := openStart("start-metered")
 	instanceNetCharge = "PayByBandwidth"

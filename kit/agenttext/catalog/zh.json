@@ -110,6 +110,7 @@
   "mcp.scope.user": "我的",
   "mcp.result.hidden": "[已隐藏]",
   "ops.error.ops_not_allowed": "你没有允许智能体做这类操作",
+  "ops.error.server_billing_unknown.start": "算不准这台服务器开机后的费用，所以没有发起开机。常见原因是按固定带宽计费，或镜像等需要另外付费。请到云厂商控制台启动它，费用以控制台显示为准。",
   "ops.error.mcp_input_invalid": "请检查资源类型或分页参数。",
   "ops.tool.withdraw": "运维操作传 needs_confirmation.decisionIds 中的原卡号。撤回后用 kite_get_ops_call 查结局，再次调用原工具需用户重新确认。",
   "ops.error.ops_policy_invalid": "会花钱和会删除的操作最多只能设成先问你",
