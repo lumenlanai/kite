@@ -15,7 +15,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install addonInstall, old *addon.Manifest, version string) (addonCandidate, addon.PluginDiff, error) {
+func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install addonInstall, old *addon.Manifest, version string, full bool) (addonCandidate, addon.PluginDiff, error) {
 	input := addonInstallInput{Name: install.Name, Version: version, actor: actor}
 	if machine := addonLocalMachine(install.Origin); machine != "" {
 		rest, _ := strings.CutPrefix(install.Origin, "kite-local://")
@@ -24,7 +24,12 @@ func (a *App) addonUpdateCandidate(ctx context.Context, actor string, install ad
 	} else if install.Source == "third_party" {
 		input = addonInstallInput{URL: install.Origin, Scope: install.Scope, actor: actor}
 	}
-	candidate, err := a.resolveAddonCandidate(ctx, input)
+	// Only updating needs the package; every look reads the detail.
+	read := a.readAddonDetail
+	if full {
+		read = a.resolveAddonCandidate
+	}
+	candidate, err := read(ctx, input)
 	if err != nil {
 		return addonCandidate{}, addon.PluginDiff{}, err
 	}
@@ -49,7 +54,7 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	candidate, diff, err := a.addonUpdateCandidate(ctx, actor, install, manifest, version)
+	candidate, diff, err := a.addonUpdateCandidate(ctx, actor, install, manifest, version, true)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
@@ -69,8 +74,15 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	if (!local && !newerAddonVersion(candidate.Manifest.Version, install.Version)) || install.PendingVersion.Valid {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
-	if !confirmed && (diff.Widens() || install.Source == "third_party") || previewHash != "" && previewHash != frozen {
+	if !confirmed && (diff.Widens() || install.Source == "third_party") {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+	}
+	if previewHash != "" && previewHash != frozen {
+		shown := addonInstallInput{}
+		if install.Source != "third_party" && !local {
+			shown = addonInstallInput{Name: install.Name, Version: candidate.Manifest.Version, actor: actor}
+		}
+		return wire.PluginInstallResult{}, a.previewMismatch(ctx, shown, previewHash)
 	}
 	if !slices.Contains(addonRunOptions(candidate), install.RunKind) {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}

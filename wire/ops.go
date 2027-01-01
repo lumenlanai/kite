@@ -40,8 +40,6 @@ type OpsCatalogEntry struct {
 	// back with it.
 	Version     string `json:"version,omitempty"`
 	PreviewHash string `json:"previewHash,omitempty"`
-	// Unread says the service is listed but its details could not be read just now.
-	Unread bool `json:"unread,omitempty"`
 }
 
 // OpsCatalogItem is one service in the list of those that can be connected.
@@ -273,13 +271,13 @@ type OpsNeedsConfirmation struct {
 }
 
 type OpsOverview struct {
-	Connections []OpsConnection   `json:"connections"`
-	Catalog     []OpsCatalogEntry `json:"catalog,omitempty"`
+	Connections []OpsConnection  `json:"connections"`
+	Catalog     []OpsCatalogItem `json:"catalog,omitempty"`
 	// Entries describes the connected services from their installed plugins. It
-	// comes with a list that asked no service (probe false).
+	// comes with a list that asked no service (probe false) or with the catalog.
 	Entries []OpsCatalogEntry `json:"entries,omitempty"`
-	// CatalogPartial says the catalog may lack services that could not be read.
-	CatalogPartial bool `json:"catalogPartial,omitempty"`
+	// CatalogCode says why the services that can be connected were not read.
+	CatalogCode string `json:"catalogCode,omitempty"`
 }
 
 type OpsCallsPage struct {

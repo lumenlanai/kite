@@ -475,9 +475,9 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`,
 			addonFixtureOptions{category: "ops", name: "aliyun", prefix: "aliyun",
 				tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})
-		added := client.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{
+		added := client.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, client, opsConnectionInput{
 			CatalogID: "aliyun", Scope: "user", Fields: map[string]string{"token": canary}, IdempotencyKey: "signed-redaction",
-		})
+		}))
 		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 		var installed struct{ ServiceID string }
 		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &installed))
@@ -1721,7 +1721,12 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	mcpCheck.Equal(t, `{"status":"unknown"}`, stored.Answer)
 
 	// 删除卡冻结时没带正文，应用读卡时补上。
-	removal, _ := preview(gin.H{"scope": "user", "op": "delete", "skillId": skillID})
+	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.UninstallPlugin, gin.H{"installId": skillID, "reason": "Unused"})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+	var opened struct{ DecisionID string }
+	mcpCheck.NoError(t, json.Unmarshal(reply.Data, &opened))
+	removal := opened.DecisionID
+	mcpCheck.True(t, strings.HasPrefix(removal, "sk_"), string(reply.Data))
 	want(phone.Request("GET", "/v1/decisions/"+removal, nil), 200, `"bodyBefore":"Fifth body"`)
 	mcpCheck.NotContains(t, web.Request("GET", "/v1/decisions?status=pending&kind=all", nil).Body.String(), `"bodyBefore"`)
 	// 正文只给应用本人，不进智能体的工具结果。

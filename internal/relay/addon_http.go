@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -245,16 +244,27 @@ func (a *App) httpInspectAddon(c *gin.Context) {
 		Path, MachineID    string
 		Scope              wire.MCPSource
 		ScopeID            string
+		Refresh            bool
 	}
 	if decodeStrictJSONBody(c, 8192, &input) != nil {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
 		return
+	}
+	if input.Refresh && a.addonCatalogMissing() {
+		_ = a.readAddonDirectory(c.Request.Context())
 	}
 	preview, err := a.inspectAddon(c.Request.Context(), actor, addonInstallInput{
 		Name: input.Name, Version: input.Version, URL: input.URL, Path: input.Path, MachineID: input.MachineID,
 		Scope: input.Scope, ScopeID: input.ScopeID,
 	})
 	addonHTTPResult(c, preview, err)
+}
+
+// addonCatalogMissing reports that no directory has been read yet.
+func (a *App) addonCatalogMissing() bool {
+	a.addons.mu.RLock()
+	defer a.addons.mu.RUnlock()
+	return a.addons.catalog.index == nil
 }
 
 func (a *App) httpInstallAddon(c *gin.Context) {
@@ -443,7 +453,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCa
 	if filter.Refresh {
 		_ = a.readAddonDirectory(ctx)
 	}
-	index, _ := a.addonDirectoryNow()
+	index, local := a.addonDirectoryNow()
 	if index == nil {
 		if a.cfg.addonIndexURL == "" {
 			page.Unconfigured = true
@@ -451,65 +461,31 @@ func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCa
 		}
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
-	a.startAddonDefaults(ctx, actor)
-	query, category, cursor := strings.ToLower(strings.TrimSpace(filter.Query)), filter.Category, filter.Cursor
+	query, category := strings.ToLower(strings.TrimSpace(filter.Query)), filter.Category
 	names := make(map[string]bool)
 	for _, release := range index.Plugins {
-		if release.Name > cursor && !names[release.Name] {
+		if release.Name > filter.Cursor {
 			names[release.Name] = true
 		}
 	}
-	ordered := make([]string, 0, len(names))
-	for name := range names {
-		ordered = append(ordered, name)
-	}
-	slices.Sort(ordered)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	revoked, revocationUnknown := a.addonRevokedCheck(ctx)
-	read := 0
-	for i, name := range ordered {
-		if read == 32 || len(page.Items) == 20 {
-			page.NextCursor = ordered[i-1]
-			break
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		release, found, _ := a.latestAddonReleaseForCore(index, name, "", revoked)
+		if *revocationUnknown {
+			return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
-		// What the directory says about the release that would be installed
-		// rules a plugin out without reading its package. A directory that says
-		// nothing about apps leaves that to the package.
-		if filter.Kind != "" || filter.Ext != "" {
-			release, found, _ := a.latestAddonReleaseForCore(index, name, "", revoked)
-			if found && !*revocationUnknown && release.App != nil {
-				known := filter
-				// An app whose directory entry lists no extensions at all may
-				// still open this one: only its package can tell.
-				if *release.App && release.FileExtensions == nil {
-					known.Ext = ""
-				}
-				if !known.matches(*release.App, release.FileExtensions) {
-					continue
-				}
-			}
-		}
-		read++
-		item, err := a.addonCatalogListing(ctx, index, name)
-		if err != nil {
-			if ctx.Err() != nil {
-				if i == 0 {
-					return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-				}
-				page.NextCursor = ordered[i-1]
-				break
-			}
+		if !found {
 			continue
 		}
+		item := a.addonListing(index, release, local)
 		if !filter.matches(item.App, item.FileExtensions) || category != "" && item.Category != category ||
 			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description.ZH+" "+item.Description.EN), query) {
 			continue
 		}
-		// The cached listing is shared, and naming a dependency reads another one.
-		item.Dependencies = slices.Clone(item.Dependencies)
-		for i, dep := range item.Dependencies {
-			item.Dependencies[i].Name = a.pluginName(ctx, nil, dep.Plugin)
+		// A cursor is given only when something that matches follows.
+		if len(page.Items) == 20 {
+			page.NextCursor = page.Items[19].Name
+			break
 		}
 		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
 			item.InstallID = installed.ID
@@ -517,42 +493,6 @@ func (a *App) addonCatalogPage(ctx context.Context, actor string, filter addonCa
 		page.Items = append(page.Items, item)
 	}
 	return page, nil
-}
-
-func (a *App) addonCatalogListing(ctx context.Context, index *addon.Index, name string) (wire.PluginListing, error) {
-	a.addons.mu.RLock()
-	listing, found := a.addons.catalog.listings[name]
-	found = found && a.addons.catalog.index == index
-	a.addons.mu.RUnlock()
-	if found {
-		return listing, nil
-	}
-	revoked, failed := a.addonRevokedCheck(ctx)
-	release, found, needCore := a.latestAddonReleaseForCore(index, name, "", revoked)
-	if *failed {
-		return wire.PluginListing{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-	}
-	if !found {
-		if needCore != "" {
-			return wire.PluginListing{}, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
-		}
-		return wire.PluginListing{}, addonProblem{Code: "not_found"}
-	}
-	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name, Version: release.Version})
-	if err != nil {
-		return wire.PluginListing{}, err
-	}
-	listing = candidate.preview(addonInstallInput{}).Listing
-	a.cacheAddonIcon(ctx, candidate)
-	a.addons.mu.Lock()
-	if a.addons.catalog.index == index {
-		if a.addons.catalog.listings == nil {
-			a.addons.catalog.listings = make(map[string]wire.PluginListing)
-		}
-		a.addons.catalog.listings[name] = listing
-	}
-	a.addons.mu.Unlock()
-	return listing, nil
 }
 
 func (a *App) httpAddonIcon(c *gin.Context) {
@@ -563,8 +503,15 @@ func (a *App) httpAddonIcon(c *gin.Context) {
 	}
 	icon, err := a.addons.getIcon(c.Request.Context(), digest)
 	if errors.Is(err, sql.ErrNoRows) {
-		c.Status(http.StatusNotFound)
-		return
+		// Only the catalog list may go to the directory for one it names.
+		if c.Query("catalog") != "1" {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		if icon, err = a.directoryIcon(c.Request.Context(), digest); err != nil {
+			c.Status(addonHTTPStatus(opsFailureCode(err)))
+			return
+		}
 	}
 	if err != nil {
 		c.Status(http.StatusServiceUnavailable)

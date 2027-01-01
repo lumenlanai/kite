@@ -115,8 +115,8 @@ func flowDefinitionsAndPreviews(t *testing.T) {
 	guide := map[string][]byte{"skills/mosaic/SKILL.md": []byte("# Mosaic\n")}
 	serveSignedAddonFixture(t, app, "official", "1.0.0", declared, addonFixtureOptions{category: "ops", protocol: "1.3", tools: flowDefinitionTools, assets: guide})
 	web := relaytestHTTP(router, "alice")
-	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
-		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}})
+	added := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "mosaic",
+		Scope: "user", IdempotencyKey: "flows", Fields: map[string]string{"token": "flow-fixture"}}))
 	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	var connection struct{ ServiceID string }
 	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &connection))

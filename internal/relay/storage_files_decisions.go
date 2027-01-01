@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -240,6 +241,12 @@ func (a *App) answerStorageDecision(c *gin.Context) {
 		return
 	}
 	var approval *appApproval
+	if confirmApp && group != "" {
+		// 整组清除只在网页办：摘要只绑首张单。验票之前拒，票不核销。
+		a.auditConfirm(c, owner, ext.ConfirmOp{Action: ext.ConfirmCardAnswer, Resource: id}, "", "denied", codeUnavailable)
+		cardError(c, http.StatusServiceUnavailable, codeUnavailable)
+		return
+	}
 	if confirmApp {
 		var ok bool
 		if approval, ok = a.appCardApproval(c, owner, id, raw); !ok {

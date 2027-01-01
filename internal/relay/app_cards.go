@@ -149,7 +149,15 @@ func (a *App) appCardPreview(ctx context.Context, owner, class string, v *decisi
 			return "", false
 		}
 		// 卡上写的与摘要绑的是同一份。
-		_, now := a.storage.references(ctx, owner, v.Storage.Selections)
+		selections := v.Storage.Selections
+		if len(selections) == 0 { // 超过卡片上限时卡上不带选择项；按全量查，与答复时同一份。
+			full, err := a.storage.getStorageCleanup(ctx, owner, v.ID)
+			if err != nil {
+				return "", false
+			}
+			selections = full.Selections
+		}
+		_, now := a.storage.references(ctx, owner, selections)
 		unknown := storageAppRefsUnknown(*v.Storage, now)
 		v.Storage.ExternalRefsUnknown = unknown
 		return storageAppDigest(v.Storage.Hash, unknown), true

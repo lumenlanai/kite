@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -356,12 +357,12 @@ func (a *App) findPluginName(ctx context.Context, installed *pluginIndex, name s
 			return wire.LocalText(at.manifest.DisplayName), true
 		}
 	}
-	a.addons.mu.RLock()
-	index := a.addons.catalog.index
-	a.addons.mu.RUnlock()
-	if index != nil {
-		if listing, err := a.addonCatalogListing(ctx, index, name); err == nil {
-			return listing.DisplayName, true
+	if index, local := a.addonDirectoryNow(); index != nil {
+		revoked, failed := a.addonRevokedCheck(ctx)
+		if release, found, _ := a.latestAddonReleaseForCore(index, name, "", revoked); found && !*failed {
+			if summary, described := a.releaseSummary(index, release, local); described {
+				return wire.LocalText(summary.DisplayName), true
+			}
 		}
 	}
 	return wire.LocalText{ZH: name, EN: name}, false
@@ -500,52 +501,93 @@ func (a *App) fillDiffDependencies(ctx context.Context, member string, diff *wir
 	}
 }
 
+// addonPlan is what installing an app would do about its dependencies.
+type addonPlan struct {
+	states   []wire.PluginDependency
+	installs []pluginAt
+	steps    []wire.PluginPlanStep
+	affected []wire.PluginAffectedApp
+	// targets are the checked releases to install or update, by plugin.
+	targets map[string]addonTargetRelease
+	// hash is what a person confirms; empty without dependencies.
+	hash string
+}
+
+// addonTargetRelease is the release a step was judged by, or why it cannot be had.
+type addonTargetRelease struct {
+	candidate addonCandidate
+	hash      string
+	err       error
+}
+
 // dependencyPlan is what installing an app would do about its dependencies for
 // everyone in the target scope, and which apps would lose a tool to the updates.
-func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPSource, m *addon.Manifest) (
-	[]wire.PluginDependency, []wire.PluginPlanStep, []wire.PluginAffectedApp, error) {
-	states, installs, err := a.dependencyStatesFrom(ctx, member, m, mcpScopeRank(scope))
+// A detail that cannot be read now fails the whole plan: half a plan is never shown.
+func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPSource, m *addon.Manifest) (addonPlan, error) {
+	plan := addonPlan{targets: make(map[string]addonTargetRelease)}
+	var err error
+	plan.states, plan.installs, err = a.dependencyStatesFrom(ctx, member, m, mcpScopeRank(scope))
 	if err == nil {
-		err = cmp.Or(nestedInstalled(installs), unconfirmedDependency(states, installs))
+		err = cmp.Or(nestedInstalled(plan.installs), unconfirmedDependency(plan.states, plan.installs))
 	}
-	if err != nil {
-		return nil, nil, nil, err
+	if err != nil || len(m.Dependencies) == 0 {
+		return plan, err
 	}
-	var plan []wire.PluginPlanStep
-	var affected []wire.PluginAffectedApp
 	add := func(dep wire.PluginDependency, action string) {
-		plan = append(plan, wire.PluginPlanStep{Plugin: dep.Plugin, Action: action, Optional: dep.Optional})
+		plan.steps = append(plan.steps, wire.PluginPlanStep{Plugin: dep.Plugin, Action: action, Optional: dep.Optional})
 	}
-	for i, dep := range states {
+	// keep records what was judged, and passes on only "could not be read".
+	keep := func(plugin string, target addonTargetRelease) error {
+		var problem addonProblem
+		if errors.As(target.err, &problem) && problem.Code == "plugin_unavailable" {
+			return target.err
+		}
+		if target.err == nil {
+			target.hash = target.candidate.preview(addonInstallInput{}).PreviewHash
+		}
+		plan.targets[plugin] = target
+		return nil
+	}
+	for i, dep := range plan.states {
+		at := plan.installs[i]
 		switch dep.State {
 		case "missing":
 			add(dep, "install")
-			candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: dep.Plugin, Scope: scope, actor: member})
-			if err != nil {
-				continue // installing reports why
+			candidate, err := a.readAddonDetail(ctx, addonInstallInput{Name: dep.Plugin, Scope: scope, actor: member})
+			if err == nil && len(candidate.Manifest.Dependencies) > 0 {
+				return plan, nestedProblem(dep.Plugin)
 			}
-			if len(candidate.Manifest.Dependencies) > 0 {
-				return nil, nil, nil, nestedProblem(dep.Plugin)
+			connects := err == nil && candidate.Manifest.TakesConnection()
+			if err == nil && newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) {
+				err = a.dependencyTooOld(ctx, dep, "")
 			}
-			if candidate.Manifest.TakesConnection() {
+			if err := keep(dep.Plugin, addonTargetRelease{candidate: candidate, err: err}); err != nil {
+				return plan, err
+			}
+			if connects {
 				add(dep, "connect")
 			}
 		case "outdated":
-			next, widens, err := a.dependencyUpdate(ctx, member, installs[i])
-			unusable := err == nil && (next == nil || newerAddonVersion(dep.MinVersion, next.Version) ||
-				!newerAddonVersion(next.Version, installs[i].install.Version))
+			candidate, diff, err := a.addonUpdateCandidate(ctx, member, at.install, at.manifest, "", false)
+			if err == nil && (newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) ||
+				!newerAddonVersion(candidate.Manifest.Version, at.install.Version)) {
+				err = a.dependencyTooOld(ctx, dep, at.install.Version)
+			}
+			if err := keep(dep.Plugin, addonTargetRelease{candidate: candidate, err: err}); err != nil {
+				return plan, err
+			}
 			switch {
-			case err != nil || unusable:
+			case err != nil:
 				add(dep, "upgrade") // installing reports why
-			case widens:
+			case diff.Widens():
 				add(dep, "update_first")
 			default:
 				add(dep, "upgrade")
-				lost, err := a.affectedApps(ctx, member, installs[i].install, next)
+				lost, err := a.affectedApps(ctx, member, at.install, candidate.Manifest)
 				if err != nil {
-					return nil, nil, nil, err
+					return plan, err
 				}
-				affected = mergeAffected(affected, lost)
+				plan.affected = mergeAffected(plan.affected, lost)
 			}
 		case "disabled", "failed":
 			add(dep, "enable")
@@ -553,17 +595,70 @@ func (a *App) dependencyPlan(ctx context.Context, member string, scope wire.MCPS
 			add(dep, "connect")
 		}
 	}
-	return states, plan, affected, nil
+	plan.hash = plan.digest()
+	return plan, nil
 }
 
-// dependencyUpdate is the update an install would apply to a dependency. One
-// that asks for more is left to its own confirmation.
-func (a *App) dependencyUpdate(ctx context.Context, member string, at pluginAt) (*addon.Manifest, bool, error) {
-	candidate, diff, err := a.addonUpdateCandidate(ctx, member, at.install, at.manifest, "")
-	if err != nil {
-		return nil, false, err
+// dependencyTooOld says why the directory has nothing new enough.
+func (a *App) dependencyTooOld(ctx context.Context, dep wire.PluginDependency, installed string) error {
+	if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion, installed); needCore != "" {
+		return addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
 	}
-	return candidate.Manifest, diff.Widens(), nil
+	return addonProblem{Code: "plugin_dependency_unavailable"}
+}
+
+// digest covers each change, the apps that lose something and the exact release
+// of each dependency. Connecting an account is left out: installing never does it.
+func (p addonPlan) digest() string {
+	var covered []string
+	for _, step := range p.steps {
+		if step.Action == "connect" {
+			continue
+		}
+		target, code := p.targets[step.Plugin], ""
+		if target.err != nil {
+			code = mcpFailureCode(target.err)
+		}
+		covered = append(covered, step.Plugin, step.Action, strconv.FormatBool(step.Optional), code)
+		if target.err == nil && target.candidate.Manifest != nil {
+			covered = append(covered, target.candidate.Manifest.Version, target.hash)
+		}
+	}
+	for _, app := range p.affected {
+		covered = append(covered, app.InstallID, app.Effect)
+	}
+	raw, _ := json.Marshal(covered)
+	return opsDigest(raw)
+}
+
+// confirmAddonPlan works the plan out again before anything changes. What cannot
+// be done is said first, as it is clearer than "look again".
+func (a *App) confirmAddonPlan(ctx context.Context, member string, scope wire.MCPSource, m *addon.Manifest, shown string) (addonPlan, error) {
+	ctx, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
+	plan, err := a.dependencyPlan(ctx, member, scope, m)
+	if err == nil {
+		err = plan.refused()
+	}
+	if err == nil && plan.hash != shown {
+		err = addonProblem{Code: "plugin_preview_stale"}
+	}
+	return plan, err
+}
+
+// refused is a required dependency that installing cannot bring up.
+func (p addonPlan) refused() error {
+	for _, step := range p.steps {
+		if step.Action == "update_first" && !step.Optional {
+			return updateFirstProblem(step.Plugin)
+		}
+	}
+	for _, dep := range p.states {
+		if !dep.Optional && (dep.State == "not_in_catalog" || dep.State == "untrusted") {
+			return addonProblem{Code: "plugin_dependency_unavailable", Field: "dependencies." + dep.Plugin}
+		}
+	}
+	return nil
 }
 
 // mergeAffected adds up what several updates take from each app.
@@ -608,11 +703,12 @@ func (a *App) describeDependencies(ctx context.Context, member string, scope wir
 	if len(manifest.Dependencies) == 0 {
 		return nil
 	}
-	states, plan, affected, err := a.dependencyPlan(withPluginIndex(ctx), member, scope, manifest)
+	plan, err := a.dependencyPlan(withPluginIndex(ctx), member, scope, manifest)
 	if err != nil {
 		return err
 	}
-	out.Dependencies, out.Plan, out.AffectedApps = states, plan, affected
+	states := plan.states
+	out.Dependencies, out.Plan, out.AffectedApps, out.PlanHash = states, plan.steps, plan.affected, plan.hash
 	out.Listing.Dependencies = slices.Clone(out.Listing.Dependencies)
 	for i := range out.Listing.Dependencies {
 		out.Listing.Dependencies[i].Name = states[i].Name
@@ -638,43 +734,25 @@ func (input addonInstallInput) withDependencies() bool {
 	return input.WithDependencies == nil || *input.WithDependencies
 }
 
-// installDependencies brings an app's dependencies up one by one, each in its
-// own transaction. A required one that fails stops there: what is installed
-// stays, and stopped tells the caller to leave the app out.
+// installDependencies brings an app's dependencies up one by one as the
+// confirmed plan says, each in its own transaction. A required one that fails
+// stops there: what is installed stays, and stopped tells the caller to leave
+// the app out.
 func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addonInstallInput, m *addon.Manifest,
-	runOn wire.PluginRunOn) (steps []wire.PluginStep, stopped bool, err error) {
-	states, installs, err := a.dependencyStatesFrom(ctx, who.member, m, mcpScopeRank(input.Scope))
-	if err == nil {
-		err = nestedInstalled(installs)
-	}
-	if err == nil && input.withDependencies() {
-		err = unconfirmedDependency(states, installs)
-	}
-	if err != nil || !input.withDependencies() {
-		return nil, false, err
-	}
-	// Updates that need their own confirmation are found before anything is installed.
-	updateFirst := make(map[string]bool)
-	for i, dep := range states {
-		if dep.State != "outdated" {
-			continue
-		}
-		if next, widens, err := a.dependencyUpdate(ctx, who.member, installs[i]); err == nil && widens &&
-			next != nil && !newerAddonVersion(dep.MinVersion, next.Version) &&
-			newerAddonVersion(next.Version, installs[i].install.Version) {
-			if !dep.Optional {
-				return nil, false, updateFirstProblem(dep.Plugin)
-			}
-			updateFirst[dep.Plugin] = true
+	runOn wire.PluginRunOn, plan addonPlan) (steps []wire.PluginStep, stopped bool, err error) {
+	// An update that needs its own confirmation stops everything before the first step.
+	for _, step := range plan.steps {
+		if step.Action == "update_first" && !step.Optional {
+			return nil, false, updateFirstProblem(step.Plugin)
 		}
 	}
-	for i, dep := range states {
+	for i, dep := range plan.states {
 		step := wire.PluginStep{Plugin: dep.Plugin, Status: "pending"}
-		if updateFirst[dep.Plugin] {
+		if slices.Contains(plan.steps, wire.PluginPlanStep{Plugin: dep.Plugin, Action: "update_first", Optional: true}) {
 			step.Status = "skipped"
 		} else if !stopped {
 			var failure error
-			step.Status, step.Code, failure = a.installDependency(ctx, who, input, runOn, dep, installs[i])
+			step.Status, step.Code, failure = a.installDependency(ctx, who, input, runOn, dep, plan.installs[i], plan.targets[dep.Plugin])
 			stopped = step.Status == "failed" && !dep.Optional
 			if failure != nil && !dep.Optional {
 				steps = append(steps, step)
@@ -686,30 +764,51 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 	return steps, stopped, nil
 }
 
+// addonPlanToRun is the plan an install carries out. A card already checked
+// hands it over; the server's own default installs have nobody who confirmed
+// one; an app that is installed and needs nothing done is not asked again.
+func (a *App) addonPlanToRun(ctx context.Context, actor string, input addonInstallInput, m *addon.Manifest) (addonPlan, error) {
+	if !input.withDependencies() {
+		_, installs, err := a.dependencyStatesFrom(ctx, actor, m, mcpScopeRank(input.Scope))
+		if err == nil {
+			err = nestedInstalled(installs)
+		}
+		return addonPlan{}, err
+	}
+	if input.plan != nil {
+		return *input.plan, nil
+	}
+	if len(m.Dependencies) == 0 {
+		return addonPlan{}, nil
+	}
+	if input.defaultInstall {
+		return a.dependencyPlan(ctx, actor, input.Scope, m)
+	}
+	plan, err := a.confirmAddonPlan(ctx, actor, input.Scope, m, input.PlanHash)
+	var problem addonProblem
+	if errors.As(err, &problem) && problem.Code == "plugin_preview_stale" && !planChangesPlugins(plan.steps) {
+		if _, notInstalled := a.addonInstallNamed(ctx, input.Scope, input.ScopeID, m.Name); notInstalled == nil {
+			return plan, nil
+		}
+	}
+	return plan, err
+}
+
 // installDependency returns how one dependency ended: done, skipped, or failed
 // with its code. A failure that names a needed core is returned itself so the
 // caller can tell which core is required.
 func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonInstallInput, runOn wire.PluginRunOn,
-	dep wire.PluginDependency, at pluginAt) (status, code string, failure error) {
+	dep wire.PluginDependency, at pluginAt, target addonTargetRelease) (status, code string, failure error) {
 	var err error
 	switch dep.State {
 	case "missing":
-		status, err = a.addDependency(ctx, who, app, runOn, dep)
+		if err = target.err; err == nil {
+			status, err = a.addDependency(ctx, who, app, runOn, dep, target)
+		}
 	case "outdated":
-		candidate, _, candidateErr := a.addonUpdateCandidate(ctx, who.member, at.install, at.manifest, "")
-		switch {
-		case candidateErr != nil:
-			err = candidateErr
-		case newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) ||
-			!newerAddonVersion(candidate.Manifest.Version, at.install.Version):
-			if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion, at.install.Version); needCore != "" {
-				err = addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
-			} else {
-				err = addonProblem{Code: "plugin_dependency_unavailable"}
-			}
-		default:
+		if err = target.err; err == nil {
 			status = "done"
-			_, err = a.upgradeAddon(ctx, who.member, at.install.ID, "", "", false)
+			_, err = a.upgradeAddon(ctx, who.member, at.install.ID, target.candidate.Manifest.Version, target.hash, false)
 		}
 	case "disabled", "failed":
 		status = "done"
@@ -730,27 +829,15 @@ func (a *App) installDependency(ctx context.Context, who mcpCaller, app addonIns
 	return status, "", nil
 }
 
-// addDependency installs one missing dependency. Two apps installing the same
-// one at once take turns, and the second finds it installed.
+// addDependency installs one missing dependency, the release that was checked.
+// Two apps installing the same one at once take turns, and the second finds it
+// installed.
 func (a *App) addDependency(ctx context.Context, who mcpCaller, app addonInstallInput, runOn wire.PluginRunOn,
-	dep wire.PluginDependency) (string, error) {
-	input := addonInstallInput{Name: dep.Plugin, Scope: app.Scope, ScopeID: app.ScopeID,
+	dep wire.PluginDependency, target addonTargetRelease) (string, error) {
+	input := addonInstallInput{Name: dep.Plugin, Version: target.candidate.Manifest.Version, PreviewHash: target.hash,
+		Scope: app.Scope, ScopeID: app.ScopeID,
 		IdempotencyKey: opsDigest([]byte(app.IdempotencyKey), []byte(dep.Plugin)), actor: who.member}
-	candidate, err := a.resolveAddonCandidate(ctx, input)
-	if err != nil {
-		return "", err
-	}
-	if len(candidate.Manifest.Dependencies) > 0 {
-		return "", addonProblem{Code: "plugin_dependency_nested"}
-	}
-	if newerAddonVersion(dep.MinVersion, candidate.Manifest.Version) {
-		if needCore := a.dependencyCoreNeed(ctx, dep.Plugin, dep.MinVersion, ""); needCore != "" {
-			return "", addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
-		}
-		return "", addonProblem{Code: "plugin_dependency_unavailable"}
-	}
-	input.PreviewHash = candidate.preview(input).PreviewHash
-	options := addonRunOptions(candidate)
+	options := addonRunOptions(target.candidate)
 	switch {
 	case slices.Contains(options, runOn.Kind):
 		input.RunOn = runOn
@@ -871,7 +958,7 @@ func (a *App) changeAffects(ctx context.Context, member, op string, change addon
 		return a.affectedApps(ctx, member, install, nil)
 	case op == addonUpgradeOp:
 		if next == nil {
-			candidate, _, err := a.addonUpdateCandidate(ctx, member, install, manifest, change.Version)
+			candidate, _, err := a.addonUpdateCandidate(ctx, member, install, manifest, change.Version, false)
 			if err != nil {
 				return nil, err
 			}
@@ -882,27 +969,43 @@ func (a *App) changeAffects(ctx context.Context, member, op string, change addon
 	return nil, nil
 }
 
-// confirmationStale reports a card that no longer says what running it would do.
-func (a *App) confirmationStale(ctx context.Context, member, op string, frozen addonFrozenChange) (bool, error) {
+// confirmationStale reports a card that no longer says what running it would
+// do. A plan it worked out is handed to the install. What cannot be read now is
+// an error: nothing runs unchecked.
+func (a *App) confirmationStale(ctx context.Context, member, op string, frozen addonFrozenChange) (*addonPlan, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
 	if input := frozen.Install; input != nil && frozen.Preview != nil && input.withDependencies() {
 		request := *input
 		request.actor = member
-		candidate, err := a.resolveAddonCandidate(ctx, request)
-		if err != nil || len(candidate.Manifest.Dependencies) == 0 {
-			return false, nil // installing reports why
+		candidate, err := a.readAddonDetail(ctx, request)
+		var problem addonProblem
+		if errors.As(err, &problem) && problem.Code == "plugin_unavailable" {
+			return nil, false, err
 		}
-		_, plan, affected, err := a.dependencyPlan(ctx, member, input.Scope, candidate.Manifest)
-		return planGrew(frozen.Preview.Plan, plan) || affectedGrew(frozen.Affected, affected), err
+		if err != nil || len(candidate.Manifest.Dependencies) == 0 {
+			return nil, false, nil // installing reports why
+		}
+		if input.PlanHash != "" {
+			plan, err := a.confirmAddonPlan(ctx, member, input.Scope, candidate.Manifest, input.PlanHash)
+			if errors.As(err, &problem) && problem.Code == "plugin_preview_stale" {
+				return nil, true, nil
+			}
+			return &plan, false, err
+		}
+		// compat: T-49 (scripts/guards/transitions.md) — a card opened before plans had a confirmation value.
+		plan, err := a.dependencyPlan(ctx, member, input.Scope, candidate.Manifest)
+		return &plan, planGrew(frozen.Preview.Plan, plan.steps) || affectedGrew(frozen.Affected, plan.affected), err
 	}
 	if frozen.Change == nil || op == addonDisconnectOp {
-		return false, nil
+		return nil, false, nil
 	}
 	install, _, manifest, err := a.getAddon(ctx, member, frozen.Change.InstallID, false)
 	if err != nil {
-		return false, nil // applying the change reports why
+		return nil, false, nil // applying the change reports why
 	}
 	affected, err := a.changeAffects(ctx, member, op, *frozen.Change, install, manifest, nil)
-	return affectedGrew(frozen.Affected, affected), err
+	return nil, affectedGrew(frozen.Affected, affected), err
 }
 
 // auditDependencyBlocked records an app's call refused because the plugin behind

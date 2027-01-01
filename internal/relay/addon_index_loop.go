@@ -22,10 +22,9 @@ import (
 )
 
 type addonCatalog struct {
-	index    *addon.Index
-	names    addonCatalogNames
-	keys     addonsig.KeySet
-	listings map[string]wire.PluginListing
+	index *addon.Index
+	names addonCatalogNames
+	keys  addonsig.KeySet
 }
 
 func init() {
@@ -191,7 +190,7 @@ func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.Plug
 	var candidate addonCandidate
 	var diff addon.PluginDiff
 	if found {
-		if candidate, diff, err = a.addonUpdateCandidate(ctx, actor, install, manifest, version); err != nil {
+		if candidate, diff, err = a.addonUpdateCandidate(ctx, actor, install, manifest, version, false); err != nil {
 			a.withdrawAddonUpdate(ctx, install, err)
 			return wire.PluginView{}, err
 		}
@@ -360,8 +359,9 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		if err != nil {
 			continue
 		}
-		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version)
+		candidate, diff, err := a.addonUpdateCandidate(ctx, install.InstalledBy, install, old, release.Version, false)
 		if err != nil {
+			a.log.Warn("unable to check a plugin for an update", zap.String("install", install.ID), zap.Error(err))
 			a.withdrawAddonUpdate(ctx, install, err)
 			continue
 		}
@@ -376,7 +376,9 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		}
 		if install.Source == "builtin" && !diff.Widens() {
 			hash := candidate.preview(addonInstallInput{}).PreviewHash
-			_, _ = a.upgradeAddon(ctx, install.InstalledBy, install.ID, release.Version, hash, true)
+			if _, err := a.upgradeAddon(ctx, install.InstalledBy, install.ID, release.Version, hash, true); err != nil {
+				a.log.Warn("unable to update a built-in plugin", zap.String("install", install.ID), zap.Error(err))
+			}
 		}
 	}
 }
