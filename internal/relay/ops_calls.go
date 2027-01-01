@@ -434,7 +434,7 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? FOR UPDATE", call.ServiceID).Scan(&id); err != nil {
 			return err
 		}
-		previous, err := opsEquivalentCall(ctx, tx, call)
+		previous, err := opsEquivalentCall(ctx, tx, svc.CatalogID, call)
 		if err == nil {
 			call, reused = previous, true
 			return nil

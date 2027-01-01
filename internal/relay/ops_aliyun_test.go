@@ -19,12 +19,12 @@ import (
 
 func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "aliyun-quote-fixture"}}
-	app, router, _ := setupMCP(t, vault)
+	app, router, daemon := setupMCP(t, vault)
 	web := relaytestHTTP(router, "alice")
 	price := "0.021258"
 	instanceStatus := "Running"
 	instanceBandwidth, instanceNetCharge := 0, ""
-	var startCount atomic.Int32
+	var startCount, stopCount atomic.Int32
 	var started url.Values
 	var describedIDs atomic.Value
 	var acquired, attached, released, bound, detached, failAllocation, missingBilling bool
@@ -61,6 +61,10 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 		if args.Get("Action") == "StartInstance" {
 			startCount.Add(1)
 			started = args
+			return response(`{"RequestId":"fixture"}`)
+		}
+		if args.Get("Action") == "StopInstance" {
+			stopCount.Add(1)
 			return response(`{"RequestId":"fixture"}`)
 		}
 		switch args.Get("Action") {
@@ -249,6 +253,10 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	for field, value := range want {
 		mcpCheck.Equal(t, value, run.Get(field), field)
 	}
+	// 新建服务器重复做会多建一台：成功后同参数再发起仍认回原来那条。
+	_, _, again := tool("create_server", "within-band-again", args)
+	mcpCheck.Equal(t, approval.CallID, again.CallID)
+	mcpCheck.Equal(t, 1, runCount)
 	record, err := app.opsCalls().get(t.Context(), approval.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Contains(t, string(record.Result), `"computePerHour":0.024`)
@@ -320,10 +328,38 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.Equal(t, `["i-fixture"]`, describedIDs.Load())
 	mcpCheck.Equal(t, int32(1), startCount.Load())
 
-	// 成功过的调用在确认时限内会被同参数的新请求认回，挪到时限外再开新卡。
-	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET created_at_ms=created_at_ms-? WHERE id=?", opsApprovalTTL.Milliseconds()+1, first.CallID)
-	mcpCheck.NoError(t, err)
+	// 开机、停机做完还会再做：上一次成功后出新卡并真的下发；还在等确认时重复发起是同一张卡。
+	pendingStop := func() opsCall {
+		t.Helper()
+		for range 2 {
+			got := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+				wire.MCPServicesCall{Name: "aliyun__stop_server", Arguments: json.RawMessage(startArgs)})
+			mcpCheck.Equal(t, "", got.ErrorCode, got.Message)
+		}
+		var id string
+		var count int
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*), COALESCE(MAX(id),'') FROM ops_calls WHERE tool='stop_server' AND status='awaiting_confirmation'").Scan(&count, &id))
+		mcpCheck.Equal(t, 1, count)
+		row, err := app.opsCalls().get(t.Context(), id)
+		mcpCheck.NoError(t, err)
+		return row
+	}
+	stop := func() {
+		t.Helper()
+		row := pendingStop()
+		body := web.Request(http.MethodPost, "/v1/ops/calls/"+row.ID+"/confirm", gin.H{"previewHash": row.PreviewHash}).Body.String()
+		mcpCheck.Contains(t, body, `"status":"succeeded"`)
+	}
+	stop()
+	second := openStart("start-again")
+	mcpCheck.Contains(t, confirm(second), `"status":"succeeded"`)
+	mcpCheck.Equal(t, int32(2), startCount.Load())
+	stop()
+	mcpCheck.Equal(t, int32(2), stopCount.Load())
+
 	repriced := openStart("start-repriced")
+	mcpCheck.Equal(t, repriced.CallID, openStart("start-repriced-again").CallID)
 	price = "0.032"
 	mcpCheck.Contains(t, confirm(repriced), "ops_preview_stale")
 	price = "0.024"
@@ -338,7 +374,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET preview_json=? WHERE id=?", raw, legacy.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Contains(t, confirm(legacy), "ops_preview_stale")
-	mcpCheck.Equal(t, int32(1), startCount.Load())
+	mcpCheck.Equal(t, int32(2), startCount.Load())
 
 	// 普通公网带宽只按流量报价：固定带宽计费不出卡，出卡后改成固定带宽也不下发。
 	bound, acquired = false, false
@@ -346,14 +382,11 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	_, fixed, refused := tool("start_server", "start-fixed-bandwidth", startArgs)
 	mcpCheck.Contains(t, fixed, "server_billing_unknown")
 	mcpCheck.True(t, refused.Preview == nil)
-	// 被拒的记录同样会在时限内被认回，挪到时限外再发起。
-	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET created_at_ms=created_at_ms-? WHERE tool='start_server' AND status='denied'", opsApprovalTTL.Milliseconds()+1)
-	mcpCheck.NoError(t, err)
 	instanceNetCharge = "PayByTraffic"
 	metered := openStart("start-metered")
 	instanceNetCharge = "PayByBandwidth"
 	mcpCheck.Contains(t, confirm(metered), "server_billing_unknown")
-	mcpCheck.Equal(t, int32(1), startCount.Load())
+	mcpCheck.Equal(t, int32(2), startCount.Load())
 	instanceBandwidth, instanceNetCharge = 0, ""
 	bound, acquired = true, true
 	instanceStatus = "Running"
