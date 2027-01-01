@@ -9,6 +9,7 @@ import { config } from '../../api/config'
 import { installTestAuth } from '../../test/auth.fixture'
 import { setLocale } from '../../i18n'
 import { useAppsStore } from '../../stores/apps'
+import { announceAppsChanged } from '../../apps/flowRuns'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import { bootKiteApp, createKiteApp, kiteRouterOf } from '../../kite-core/createKiteApp'
 import type { AuthProvider } from '@lumenlanai/kite-web'
@@ -192,6 +193,85 @@ it('settings=apps&item&open：应用页签消费并清掉 open，隐藏的插件
   await vi.waitFor(() => expect($(tid('plugin-confirm-go'))).not.toBeNull())
   expect(document.querySelector('[data-testid="settings-apps"] [data-testid="plugin-pane-title"]')!.textContent).toContain('看板')
   expect(document.querySelector('[data-testid="settings-plugins"] [data-testid="plugin-confirm"]')).toBeNull()
+})
+
+const appsSum = () => $(tid('settings-tab-apps'))!.querySelector('.sd-nav-sum')!.textContent!.trim()
+const openInstalled = async () => { document.querySelectorAll<HTMLElement>(`${tid('apps-tabs')} [role="tab"]`)[1]!.click(); await wait() }
+const listReads = () => reqs.filter((r) => r.path === '/plugins' && r.query.get('kind') === 'app').length
+
+it('停在「已下载」时后台装好应用：列表与左侧计数当场更新，搜索词、页签、滚动位置和打开的弹框不变；关掉后不再响应', async () => {
+  await mountSettings('apps')
+  await vi.waitFor(() => expect($(tid('apps-ready'))).not.toBeNull())
+  await openInstalled()
+  await vi.waitFor(() => expect($(tid('apps-row-ad_board'))).not.toBeNull())
+  expect(appsSum()).toBe('2 个应用')
+  const search = $<HTMLInputElement>(tid('apps-search'))!
+  search.value = '看板'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await wait()
+  expect($(tid('apps-row-ad_ops'))).toBeNull()
+  const scroller = $(tid('apps-overview'))!
+  scroller.scrollTop = 120
+  await click(tid('apps-adjust'))
+  const dialog = $(tid('app-nav-dialog'))
+  expect(dialog).not.toBeNull()
+
+  const before = listReads()
+  apps.push(app('board2', 'ad_board2', '看板二号'))
+  announceAppsChanged()
+  await flushPromises()
+  expect($('.sp-skel')).toBeNull()
+  await vi.waitFor(() => expect($(tid('apps-row-ad_board2'))).not.toBeNull())
+  expect(appsSum()).toBe('3 个应用')
+  expect(useAppsStore().apps.map((a) => a.name)).toEqual(['ops', 'board', 'board2'])
+  expect(listReads()).toBe(before + 1)
+  expect($(tid('apps-search'))).toBe(search)
+  expect(search.value).toBe('看板')
+  expect($(tid('apps-row-ad_ops'))).toBeNull()
+  expect($(tid('apps-overview'))).toBe(scroller)
+  expect(scroller.dataset.tab).toBe('installed')
+  expect(scroller.scrollTop).toBe(120)
+  expect($(tid('app-nav-dialog'))).toBe(dialog)
+
+  wrapper!.unmount()
+  wrapper = undefined
+  announceAppsChanged()
+  await wait()
+  expect(listReads()).toBe(before + 1)
+})
+
+it('停在「全部」时后台装好应用：那一项当场变成已装，目录不重新取', async () => {
+  await mountSettings('apps')
+  await vi.waitFor(() => expect($(tid('apps-find-add-doc'))).not.toBeNull())
+  apps.push(app('doc', 'ad_doc', '文档'))
+  announceAppsChanged()
+  await vi.waitFor(() => expect($(tid('apps-find-open-doc'))).not.toBeNull())
+  expect(appsSum()).toBe('3 个应用')
+  expect($(tid('apps-overview'))!.dataset.tab).toBe('all')
+  expect(reqs.filter((r) => r.path === '/plugins/catalog').length).toBe(1)
+})
+
+it('卸载确认开着时应用变了：左侧计数更新，确认视图和它手里的那一项不变', async () => {
+  await mountSettings('apps')
+  await vi.waitFor(() => expect($(tid('apps-ready'))).not.toBeNull())
+  await openInstalled()
+  await vi.waitFor(() => expect($(tid('apps-row-more-ad_board'))).not.toBeNull())
+  await click(tid('apps-row-more-ad_board'))
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent!.includes('卸载'))
+  expect(item).toBeDefined()
+  item!.click()
+  await vi.waitFor(() => expect($(tid('plugin-confirm'))).not.toBeNull())
+  const pane = $(tid('plugin-confirm'))
+
+  // 卸载请求还没回来，变化的通知先到：列表里已经没有它，确认视图仍要留着等结果。
+  apps = [apps[0]!, app('doc', 'ad_doc', '文档'), app('note', 'ad_note', '便签')]
+  announceAppsChanged()
+  await vi.waitFor(() => expect(appsSum()).toBe('3 个应用'))
+  expect($(tid('plugin-confirm'))).toBe(pane)
+  expect($(tid('plugin-pane-title'))!.textContent).toContain('看板')
+  await click(tid('apps-crumb-root'))
+  await vi.waitFor(() => expect($(tid('apps-row-ad_note'))).not.toBeNull())
+  expect($(tid('apps-row-ad_board'))).toBeNull()
 })
 
 const user = { id: 'u1', nickname: 'Lin', avatarUrl: '', role: 'user', adminLevel: '' }

@@ -11,7 +11,7 @@
 //   &confirm=third_party 带着 &url 直接读取并到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
 //   ?add=install&plugin=<目录里的名字> 直接到它的安装确认（应用缺它用到的插件时来）；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { lt, opsList, RISK_KEY } from '../../util/opsFormat'
 import type { LocalText, OpsPolicy } from '../../wire/events'
@@ -19,6 +19,7 @@ import type { PluginDependency } from '../../wire/plugins'
 import { isContentUpdate, upgradeOutcome, pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
 import { useAppsStore } from '../../stores/apps'
 import { clearOpsPluginCache } from '../../apps/hostOpen'
+import { onAppsChanged } from '../../apps/flowRuns'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import type { AddCategory } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
@@ -69,7 +70,9 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   /** 选中的编号；空串 = 列表页。 */
   const selId = ref('')
   const sel = computed(() => list.value?.find((x) => x.installId === selId.value) ?? null)
-  const byId = (id?: string) => (id ? list.value?.find((x) => x.installId === id) : undefined)
+  /** 流程开着时悄悄重读了列表：流程手里的那一项留着原样，不在背后换掉或抽走；离开流程就放下。 */
+  const held = shallowRef<PluginView | null>(null)
+  const byId = (id?: string) => (!id ? undefined : held.value?.installId === id ? held.value : list.value?.find((x) => x.installId === id))
 
   const view = ref<HubView>({ v: 'detail' })
   /** 列表页当前页签；从详情或流程回来时回到它，搜索词也保留。应用默认看目录，插件默认看已下载。 */
@@ -77,7 +80,7 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
     ? route.query.tab : (opts.initialTab ?? (mode === 'app' ? 'all' : 'installed'))
   const tab = ref<ListTab>(initialTab)
   const viewKey = ref(0)
-  function show(v: HubView) { view.value = v; viewKey.value++ }
+  function show(v: HubView) { held.value = null; view.value = v; viewKey.value++ }
   function back() { show({ v: 'detail' }) }
   let pickSeq = 0
   async function pick(id: string) {
@@ -152,6 +155,8 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   }
   let running: Promise<void> | null = null
   let pending: 'load' | 'refresh' | null = null
+  /** 应用变了、还没读到变化后的列表：读的途中本地又改过而作废时要补读一次。 */
+  let appsStale = false
   async function fetchOnce(purpose: 'load' | 'refresh') {
     const mine = ++changes
     if (purpose === 'load' && !list.value) {
@@ -159,7 +164,12 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
     }
     try {
       const next = await pluginsApi.list({ kind: mode })
-      if (mine !== changes) return
+      if (mine !== changes) {
+        if (appsStale) pending ??= 'refresh'
+        return
+      }
+      appsStale = false
+      if (purpose === 'refresh' && 'id' in view.value) held.value = byId(view.value.id) ?? null
       list.value = next
       complete.value = true
       if (purpose === 'load') placed.value = Object.fromEntries(next.map((x) => [x.installId, groupOf(x)]))
@@ -167,6 +177,7 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
       report()
       void hydrate()
     } catch {
+      appsStale = false
       if (mine !== changes) return
       if (purpose === 'load' && !list.value) {
         failed.value = true
@@ -197,6 +208,7 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
     if (!list.value) return
     const previous = list.value.find((x) => x.installId === p.installId)
     changes++
+    if (held.value?.installId === p.installId) held.value = p
     list.value = previous ? list.value.map((x) => (x.installId === p.installId ? p : x)) : [p, ...list.value]
     settlePlaces()
     report()
@@ -217,6 +229,8 @@ export function usePluginsHub(opts: { mode: HubMode; initialTab?: ListTab; onSum
   const onBack = () => { if (document.visibilityState === 'visible' && view.value.v === 'detail') void refresh() }
   onMounted(() => { window.addEventListener('focus', onBack); document.addEventListener('visibilitychange', onBack) })
   onBeforeUnmount(() => { window.removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack) })
+  // 应用在后台装好或卸载：停在应用页也当场跟上。列表还没读过时也读，「全部」里的那一项才会变成已装。
+  if (mode === 'app') onBeforeUnmount(onAppsChanged(() => { appsStale = true; void request('refresh') }))
   /** 应用用到的插件那一行上的按钮：启用当场办（应用页列表里没有这项依赖，不能走 act 的按列表找），其余去那个插件自己的界面。 */
   async function onDep(d: PluginDependency, a: DepAct) {
     if (a === 'enable' && d.installId) {
