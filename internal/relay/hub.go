@@ -806,6 +806,14 @@ func (h *Hub) DaemonSupportsTermMenuResult(machineID string) bool {
 	return ok && c.termMenuResultCap
 }
 
+// DaemonSupportsMenuApproval：这台机器的 daemon 给命令审批菜单打 approval 标记。
+func (h *Hub) DaemonSupportsMenuApproval(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.daemons[machineID]
+	return ok && c.menuApprovalCap
+}
+
 // DaemonSupportsConvAnswer：这台机器的 daemon 认 conv.answer，并对每一条都回 conv.answer.result。
 func (h *Hub) DaemonSupportsConvAnswer(machineID string) bool {
 	h.mu.RLock()

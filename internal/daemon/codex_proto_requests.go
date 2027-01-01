@@ -274,7 +274,7 @@ func (s *ptySession) syncCodexApprovalLocked() {
 	if !ok {
 		return
 	}
-	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: a.menuID, Prompt: a.prompt, Detail: a.detail, Options: a.options}
+	spec := convproj.WaitingSpec{Kind: wire.ConvWaitApproval, MenuID: a.menuID, Prompt: a.prompt, Detail: a.detail, Options: a.options, Risk: wire.ApprovalRiskNormal}
 	// 记录里的这一轮还没读到时卡放不出来：下一次记录到达时再来（flushConvLines 投影完会补开）。
 	if s.convProj.OpenWaiting(spec) {
 		s.convWaitID = a.menuID

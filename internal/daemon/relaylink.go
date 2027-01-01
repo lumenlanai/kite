@@ -1129,6 +1129,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.setWorkspaceNegotiation(nil, false)
 	if l.sup != nil {
 		l.sup.shellsEnabled.Store(false)
+		l.sup.menuApprovalAck.Store(false)
+		defer l.sup.menuApprovalAck.Store(false) // 断线立即清零
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+l.cfg.Token)
@@ -1912,8 +1914,10 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			go l.sendAddonInventory(gen)
 		}
 		l.sup.shellsEnabled.Store(wire.HasCap(ack.Caps, wire.CapSessionShellsV1))
+		l.sup.menuApprovalAck.Store(wire.HasCap(ack.Caps, wire.CapMenuApprovalV1))
 		go l.sup.resendShells()
 		go l.sup.resendConvSubtasks()
+		go l.sup.resendMenus()
 		go l.jobs.ResendActive() // 发布任务：补报断线期间错过的状态（nil 安全）
 		// Persisted TUI restore itself waits on the started barrier. Trigger it only after an
 		// accepted hello ACK is being read, never synchronously before Run/ConnectOnce. restoreOnce
@@ -3811,7 +3815,7 @@ func (l *RelayLink) caps() []string {
 		wire.CapDaemonRestartPlan, wire.CapUpgradeStateInHeartbeat, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
 		wire.CapFileTreeWatch, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
-		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
+		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapMenuApprovalV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1, wire.CapWatchV1, wire.CapHelloStartingRunsV1,
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。

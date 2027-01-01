@@ -1,0 +1,23 @@
+ │ echo step 08
+ │ echo step 09
+ │ echo step 10
+ │ echo step 11
+ │ echo step 12
+ │ echo step 13
+ │ echo step 14
+ │ echo step 15
+ │ echo step 16
+ │ echo step 17
+ │ rm -rf /srv/demo/build-artifacts
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Dangerous rm operation on working directory or its ancestor:
+ │ /srv/demo/build-artifacts
+ ⚠ Claude Code will automatically block this request in 1:49, to avoid holding
+ up an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 7 more lines
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

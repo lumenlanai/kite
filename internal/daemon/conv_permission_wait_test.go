@@ -5,17 +5,22 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
@@ -32,22 +37,41 @@ type permRig struct {
 	socket, key, events string
 }
 
+type failingKeys struct {
+	approvalKeys
+	calls *int
+}
+
+func (k failingKeys) Write([]byte) (int, error) {
+	*k.calls++
+	return 0, os.ErrClosed
+}
+
+type failingConn struct{ net.Conn }
+
+func (failingConn) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
 type permHook struct {
 	out  bytes.Buffer
 	done chan error
 }
 
-func newPermRig(t *testing.T) *permRig {
+func newPermRig(t *testing.T) *permRig { return newPermRigOn(t, nil) }
+
+// newPermRigOn 用给定的监督器搭台（nil = 自己建一个，帧收进 menus / results）。
+func newPermRigOn(t *testing.T, sup *ProcSupervisor) *permRig {
 	t.Helper()
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
 	r := &permRig{t: t, menus: make(chan wire.Frame, 256), results: make(chan wire.Frame, 16), events: filepath.Join(t.TempDir(), "events.jsonl")}
-	r.sup = NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
-		for typ, ch := range map[wire.Type]chan wire.Frame{wire.TypeTermMenu: r.menus, wire.TypeTermMenuResult: r.results} {
-			if f.Type == typ {
-				ch <- f
+	if r.sup = sup; sup == nil {
+		r.sup = NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
+			for typ, ch := range map[wire.Type]chan wire.Frame{wire.TypeTermMenu: r.menus, wire.TypeTermMenuResult: r.results} {
+				if f.Type == typ {
+					ch <- f
+				}
 			}
-		}
-	}, nil, zap.NewNop())
+		}, nil, zap.NewNop())
+	}
 	ep, err := startMCPEndpoint(t.Context(), &RelayLink{sup: r.sup, ctx: t.Context(), log: zap.NewNop(), send: make(chan linkItem, 64)}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
@@ -288,6 +312,246 @@ func TestPermissionHookAnswersCard(t *testing.T) {
 	}
 }
 
+// 审批框的风险标记：被终端收起一截的框认得出；警示区不认措辞；命令对不上就按认不出；
+// 服务端没声明认得标记时，收起的框仍不带可点项。
+func TestPermissionBoxRiskMarks(t *testing.T) {
+	command := "set -eu\n"
+	for i := 1; i <= 17; i++ {
+		command += fmt.Sprintf("echo step %02d\n", i)
+	}
+	command += "rm -rf /srv/demo/build-artifacts"
+	warning := " │ Dangerous rm operation on working directory or its ancestor:\n │ /srv/demo/build-artifacts\n" +
+		" ⚠ Claude Code will automatically block this request in 1:49, to avoid holding\n up an unattended session"
+	r := newPermRig(t)
+	open := func(screen, run string) (wire.ConvItem, wire.TermMenu) {
+		t.Helper()
+		r.open()
+		_, card := r.held(screen, "Bash", map[string]any{"command": run})
+		var menu wire.TermMenu
+		r.until("menu frame", func() bool {
+			for len(r.menus) > 0 {
+				frame := <-r.menus
+				_ = frame.Decode(&menu)
+			}
+			return menu.MenuID == card.MenuID
+		})
+		return *card, menu
+	}
+	marked := func(name string, menu wire.TermMenu, risk string, ownerOnly bool, options int) {
+		t.Helper()
+		a := menu.Approval
+		if a == nil || a.Risk != risk || a.OwnerOnly != ownerOnly || a.DenyIndex == nil || *a.DenyIndex != 1 || len(menu.Options) != options {
+			t.Fatalf("%s: approval %+v options %+v", name, a, menu.Options)
+		}
+	}
+
+	// 服务端没声明：标记照带，可点项照旧是空的。
+	_, menu := open(permScreenFixture(t, "bash-collapsed-dangerous"), command)
+	marked("old server", menu, "high", true, 0)
+
+	r.sup.menuApprovalAck.Store(true)
+	before := time.Now()
+	card, menu := open(permScreenFixture(t, "bash-collapsed-dangerous"), command)
+	marked("collapsed dangerous", menu, "high", true, 2)
+	note := "Dangerous rm operation on working directory or its ancestor:\n/srv/demo/build-artifacts\n" +
+		"⚠ Claude Code will automatically block this request in 1:49, to avoid holding\nup an unattended session"
+	if card.Risk != "high" || card.RiskNote != note || card.AutoDenyAt < before.Add(109*time.Second).UnixMilli() || card.AutoDenyAt > time.Now().Add(109*time.Second).UnixMilli() {
+		t.Fatalf("collapsed dangerous card: risk=%q note=%q autoDenyAt=%d", card.Risk, card.RiskNote, card.AutoDenyAt)
+	}
+
+	// 另一种警示措辞、没有倒计时。
+	card, menu = open(permScreenFixture(t, "bash-collapsed-dangerous", warning, " ⚠ This command removes files outside the project"), command)
+	marked("other wording", menu, "high", true, 2)
+	if card.RiskNote != "⚠ This command removes files outside the project" || card.AutoDenyAt != 0 {
+		t.Fatalf("other wording card: note=%q autoDenyAt=%d", card.RiskNote, card.AutoDenyAt)
+	}
+
+	// 收起的普通框：风险 normal，但只给本人。
+	ordinary := permScreenFixture(t, "bash-collapsed-dangerous", warning, " Rule Bash(echo:*) from shared project settings says to ask.\n /permissions to update rules")
+	card, menu = open(ordinary, command)
+	marked("collapsed ordinary", menu, "normal", true, 2)
+	if card.Risk != "normal" || card.RiskNote != "" {
+		t.Fatalf("collapsed ordinary card: risk=%q note=%q", card.Risk, card.RiskNote)
+	}
+
+	// 屏上最后一行命令和钩子给的差一个字：按认不出处理。
+	card, menu = open(ordinary, strings.TrimSuffix(command, "s")+"z")
+	marked("mismatched command", menu, "unknown", true, 0)
+	if card.Risk != "unknown" {
+		t.Fatalf("mismatched command card: %q", card.Risk)
+	}
+
+	// 危险提示夹在折行的规则说明里，照样是高风险。
+	_, menu = open(permScreenFixture(t, "bash-collapsed-dangerous", warning, " Rule Bash(echo:*) from shared project settings\n Dangerous rm operation below\n says to ask."), command)
+	marked("warning inside a rule note", menu, "high", true, 2)
+
+	// 倒计时只认警示区：命令正文里的同样文字不算；之后警示区真的出现倒计时才补到卡上。
+	plain := " Rule Bash(echo:*) from shared project settings says to ask.\n /permissions to update rules"
+	quoting := permScreenFixture(t, "bash-collapsed-dangerous", warning, plain, "echo step 08", "echo will automatically block this request in 9:00\n │ echo step 08")
+	card, _ = open(quoting, strings.Replace(command, "echo step 08", "echo will automatically block this request in 9:00\necho step 08", 1))
+	r.paint(quoting)
+	if now := r.card(); now.AutoDenyAt != 0 {
+		t.Fatalf("countdown read from the command body: %d", now.AutoDenyAt)
+	}
+	counting := strings.Replace(quoting, plain, plain+"\n ⚠ Claude Code will automatically block this request in 0:40, to avoid holding", 1)
+	before = time.Now()
+	r.paint(counting)
+	if now := r.card(); now.State != wire.ConvWaitOpen || now.AutoDenyAt < before.Add(40*time.Second).UnixMilli() || now.AutoDenyAt > time.Now().Add(40*time.Second).UnixMilli() {
+		t.Fatalf("late countdown: %+v", now)
+	}
+	// 卡已经收起后到的倒计时不能把它开回来。
+	r.ps.convMu.Lock()
+	r.ps.convProj.ResolveWaiting(card.MenuID, wire.ConvWaitAnswered, "")
+	r.ps.permWait.autoDenyAt = 0
+	r.ps.noteCountdownLocked(r.ps.permWait, []byte(counting))
+	r.ps.convMu.Unlock()
+	if now := r.card(); now.State != wire.ConvWaitAnswered {
+		t.Fatalf("countdown reopened an answered card: %+v", now)
+	}
+
+	// 「Approve」开头的项只有单独的和 once 是只同意这一次。
+	labels := []string{"Approve", "Approve once", "Approve for this session", "Approve and remember this command"}
+	asked := detectedMenu{approval: &menuApproval{}}
+	for i, label := range labels {
+		asked.options = append(asked.options, menuOpt{index: i, label: label})
+	}
+	if got, _ := offeredMenuOptions(asked); len(got) != 4 || got[0].Widens || got[1].Widens || !got[2].Widens || !got[3].Widens {
+		t.Fatalf("approve options: %+v", got)
+	}
+
+	// 完整可见的普通框智能体可答；「以后不再询问」这类项单独标出。
+	card, menu = open(permScreenFixture(t, "bash-four-options"), "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' ")
+	if a := menu.Approval; a == nil || a.Risk != "normal" || a.OwnerOnly || card.Risk != "normal" || len(menu.Options) != 3 || // 切自动档那一项本来就不带
+		menu.Options[0].Widens || !menu.Options[1].Widens || menu.Options[2].Widens {
+		t.Fatalf("four options: approval %+v options %+v", a, menu.Options)
+	}
+}
+
+// 服务端重启后手上没有菜单帧：电脑端重连、认过能力后补发停在菜单上的当前帧，带不带可点项按这一刻算。
+func TestPermissionMenuResentAfterReconnect(t *testing.T) {
+	frames := make(chan wire.TermMenu, 256)
+	var r *permRig // 连上之前就建好
+	var connections atomic.Int32
+	drop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
+		var caps []string
+		if connections.Add(1) > 1 { // 第一次连上的是还不认得审批标记的服务端
+			caps = []string{"menu.approval.v1"}
+		}
+		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: caps})
+		if ws.WriteJSON(ack) != nil {
+			return
+		}
+		go func() { <-drop; _ = ws.Close() }()
+		for {
+			var frame wire.Frame
+			if ws.ReadJSON(&frame) != nil {
+				return
+			}
+			var menu wire.TermMenu
+			if frame.Type == wire.TypeTermMenuResult {
+				r.results <- frame
+			} else if frame.Type == wire.TypeTermMenu && frame.Decode(&menu) == nil {
+				frames <- menu
+			}
+		}
+	}))
+	defer server.Close()
+	link := NewRelayLinkWithProbe(t.Context(), &Config{MachineID: "m-resend", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"),
+		Workspace: t.TempDir(), Heartbeat: time.Second, MenuDetect: true}, zap.NewNop(),
+		func(context.Context, []string, agentDiscoveryFunc) []wire.AgentInfo { return nil })
+	r = newPermRigOn(t, link.sup)
+	var done chan error
+	connect := func() {
+		done = make(chan error, 1)
+		go func(done chan error) { done <- link.ConnectOnce(t.Context()) }(done)
+	}
+	disconnect := func() {
+		t.Helper()
+		drop <- struct{}{}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("daemon did not notice the disconnect")
+		}
+		if link.sup.menuApprovalAck.Load() {
+			t.Fatal("server capability survived the disconnect")
+		}
+	}
+	await := func(what string, match func(wire.TermMenu) bool) wire.TermMenu {
+		t.Helper()
+		for timeout := time.After(5 * time.Second); ; {
+			select {
+			case menu := <-frames:
+				if match(menu) {
+					return menu
+				}
+			case <-timeout:
+				t.Fatalf("no menu frame: %s", what)
+			}
+		}
+	}
+
+	command := "set -eu\n"
+	for i := 1; i <= 17; i++ {
+		command += fmt.Sprintf("echo step %02d\n", i)
+	}
+	command += "rm -rf /srv/demo/build-artifacts"
+	connect()
+	_, card := r.held(permScreenFixture(t, "bash-collapsed-dangerous"), "Bash", map[string]any{"command": command})
+	of := func(options int) func(wire.TermMenu) bool {
+		return func(m wire.TermMenu) bool { return m.MenuID == card.MenuID && len(m.Options) == options }
+	}
+	await("first card", of(0))
+	disconnect()
+	connect()
+	if menu := await("resent hook card", of(2)); menu.Approval == nil || menu.Approval.Risk != "high" || !menu.Approval.OwnerOnly {
+		t.Fatalf("resent approval: %+v", menu.Approval)
+	}
+
+	// 答过的不补。
+	if reason := r.pick(card.MenuID, 1); reason != "" {
+		t.Fatalf("deny: %q", reason)
+	}
+	disconnect()
+	for len(frames) > 0 {
+		<-frames
+	}
+	connect()
+	for quiet := time.After(time.Second); ; {
+		select {
+		case menu := <-frames:
+			if menu.MenuID == card.MenuID && len(menu.Options) > 0 {
+				t.Fatalf("answered card resent: %+v", menu)
+			}
+			continue
+		case <-quiet:
+		}
+		break
+	}
+
+	// 读屏认出的菜单同样补发。
+	r.ps.releasePermission()
+	r.paint(permScreenFixture(t, "bash"))
+	r.ps.maybeDetectMenu()
+	read := await("screen menu", func(m wire.TermMenu) bool { return !strings.HasPrefix(m.MenuID, "conv:") && len(m.Options) == 2 })
+	disconnect()
+	for len(frames) > 0 {
+		<-frames
+	}
+	connect()
+	await("resent screen menu", func(m wire.TermMenu) bool { return m.MenuID == read.MenuID && len(m.Options) == 2 })
+	disconnect()
+}
+
 // T2：绝不自动允许；没接住就回原来的路径。
 func TestPermissionHookFallsBack(t *testing.T) {
 	refusing := fmt.Sprintf("/tmp/kite-pw-%d", time.Now().UnixNano()) // macOS 限制 socket 路径长度
@@ -420,6 +684,26 @@ func TestPermissionHookSettles(t *testing.T) {
 			slices.Sort(got)
 			if !slices.Equal(got, []string{"", wire.MenuReasonAnswerTaken}) || strings.Count(r.output(h), permAllowed) != 1 {
 				t.Fatalf("reasons %v out %q", got, h.out.String())
+			}
+		},
+		"failed key write is not repeated": func(t *testing.T, r *permRig) {
+			calls := 0
+			r.ps.be = failingKeys{approvalKeys: approvalKeys{written: r.keys}, calls: &calls}
+			_, card := r.held(permScreenFixture(t, "bash-four-options"), "Bash", map[string]any{"command": "env | grep -i -E '^KITE[A-Z_]*(SESSION|ACTION)[A-Z_]*ID=' "})
+			first, second := r.pick(card.MenuID, 1), r.pick(card.MenuID, 1)
+			if first != wire.MenuReasonWriteFailed || second != wire.MenuReasonAnswerTaken || calls != 1 {
+				t.Fatalf("reasons %q %q writes %d", first, second, calls)
+			}
+			r.elapse() // 框还在：交给读屏那条路，不能卡死
+			r.until("handed over", func() bool { return !r.ps.permHeld.Load() })
+		},
+		"reply that never reaches the hook": func(t *testing.T, r *permRig) {
+			h, card := r.held(screen, "Bash", permEcho)
+			r.ps.convMu.Lock()
+			r.ps.permWait.conn = failingConn{r.ps.permWait.conn}
+			r.ps.convMu.Unlock()
+			if reason := r.pick(card.MenuID, 0); reason != wire.MenuReasonNotWritten || r.output(h) != "" || r.ps.permHeld.Load() {
+				t.Fatalf("reason %q out %q", reason, h.out.String())
 			}
 		},
 		"box gone": func(t *testing.T, r *permRig) {
