@@ -366,6 +366,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		mcpCheck.Contains(t, string(listed), `"authorizing"`)
 		mcpCheck.NotContains(t, string(listed), `"permissions"`)
 		// An app lists the same plugins with everything it draws from.
+		signInService := capp.mcp.upstream.outbound.client.Transport // the fixture below replaces it
 		serveSignedAddonFixture(t, capp, "builtin", "1.0.1", "", addonFixtureOptions{name: "lister", prefix: "lister", category: "ops",
 			protocol: "1.1", servers: `{}`, tools: `{}`, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><p>ops</p>`)},
 			app: `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`})
@@ -389,6 +390,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			mcpCheck.Contains(t, fromApp, part)
 		}
 		mcpCheck.NotContains(t, fromApp, "flowId")
+		capp.mcp.upstream.outbound.client.Transport = signInService
 		mcpCheck.Contains(t, signIn.finish(authorizing, http.StatusOK), `"outcome":"done"`)
 		awaitAddonActive(t, capp, id)
 		for deadline := time.Now().Add(10 * time.Second); notices("s-connect-done") == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
