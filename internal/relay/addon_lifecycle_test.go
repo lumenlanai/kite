@@ -593,11 +593,11 @@ func testDependencyCorePicks(t *testing.T) {
 			detail: json.RawMessage(`{"deletes":[{"kind":"file","name":"a"}],"lines":[]}`),
 		})
 	}
-	publishApp := func(t *testing.T, app *App) {
+	publishApp := func(t *testing.T, app *App, optional bool) {
 		t.Helper()
 		upstream := app.mcp.upstream.outbound.client.Transport
 		serveSignedAddonFixture(t, app, "official", "1.0.0",
-			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("depcore", "1.2.0", false)+`]`,
+			`,"description":{"en":"Loop","zh":"循环"},"dependencies":[`+loopDependency("depcore", "1.2.0", optional)+`]`,
 			addonFixtureOptions{name: "depapp", prefix: "depapp", protocol: "1.3", zhName: "应用depapp", servers: `{}`, tools: `{}`,
 				app:    `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"主页","en":"Main"}}],"entry":"main","uses":[]}`,
 				views:  map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><html><body>loop</body></html>`)},
@@ -625,7 +625,7 @@ func testDependencyCorePicks(t *testing.T) {
 		awaitNamedAddon(t, app, "user-alice", "depcore")
 		publishDep(t, app, "1.1.0", "0.56.0")
 		publishDep(t, app, "1.2.0", "0.57.0")
-		publishApp(t, app)
+		publishApp(t, app, false)
 		_, err = installByName(t, app, "depapp", "depapp-installed")
 		checkProblem(t, err)
 		kept, ok := b7Installed(app, "depcore")
@@ -643,7 +643,7 @@ func testDependencyCorePicks(t *testing.T) {
 				publishDep(t, app, "1.1.0", "0.56.0")
 			}
 			publishDep(t, app, "1.2.0", "0.57.0")
-			publishApp(t, app)
+			publishApp(t, app, false)
 			_, err := installByName(t, app, "depapp", "depapp-missing")
 			checkProblem(t, err)
 			_, dependency := b7Installed(app, "depcore")
@@ -652,6 +652,25 @@ func testDependencyCorePicks(t *testing.T) {
 			mcpCheck.False(t, installedApp)
 		})
 	}
+
+	t.Run("an optional dependency needing a newer core does not block the app", func(t *testing.T) {
+		app, _, _ := setupMCP(t)
+		setCore(app)
+		publishDep(t, app, "1.1.0", "0.56.0")
+		publishDep(t, app, "1.2.0", "0.57.0")
+		publishApp(t, app, true)
+		result, err := installByName(t, app, "depapp", "depapp-optional")
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "installed", result.Status)
+		mcpCheck.Equal(t, []wire.PluginStep{
+			{Plugin: "depcore", Status: "failed", Code: "plugin_protocol_unsupported"},
+			{Plugin: "depapp", Status: "done"},
+		}, result.Steps)
+		_, dependency := b7Installed(app, "depcore")
+		mcpCheck.False(t, dependency)
+		_, installedApp := b7Installed(app, "depapp")
+		mcpCheck.True(t, installedApp)
+	})
 }
 
 // testPreparingDependency: a dependency that is not up yet, or did not come up,

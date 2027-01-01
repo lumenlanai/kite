@@ -673,7 +673,7 @@ func (a *App) installDependencies(ctx context.Context, who mcpCaller, input addo
 			var failure error
 			step.Status, step.Code, failure = a.installDependency(ctx, who, input, runOn, dep, installs[i])
 			stopped = step.Status == "failed" && !dep.Optional
-			if failure != nil {
+			if failure != nil && !dep.Optional {
 				steps = append(steps, step)
 				return steps, stopped, failure
 			}
