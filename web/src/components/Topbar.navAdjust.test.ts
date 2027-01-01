@@ -181,6 +181,33 @@ it('新应用出现时，已有入口的顺序与用户的顶栏设置都不变'
   expect(save).not.toHaveBeenCalled()
 })
 
+it('设置页更早发出的旧列表在重读途中返回，顶栏最终仍出现新应用，顶栏设置不变', async () => {
+  const ui = useUiModeStore()
+  const nav0 = { order: ['b', 'a'], hidden: ['c'], home: 'b' }
+  ui.appNav = structuredClone(nav0)
+  const served = { now: ['a', 'b', 'c'].map(app) }
+  const list = signIn(served)
+  const { nav } = await mountTopbar()
+  const store = useAppsStore()
+
+  const old = served.now
+  served.now = ['fresh', 'a', 'b', 'c'].map(app)
+  let release!: (v: never[]) => void
+  list.mockReturnValueOnce(new Promise<never[]>((go) => { release = go }))
+  announceAppsChanged()
+  await flushPromises()
+  expect(list).toHaveBeenCalledTimes(2)
+  // 设置页在安装前发出的读取先回来，把旧列表同步进来。
+  store.setPlugins(old)
+  release(served.now)
+  await flushPromises()
+
+  expect(list).toHaveBeenCalledTimes(3)
+  expect(store.plugins?.map((p) => p.name)).toEqual(['fresh', 'a', 'b', 'c'])
+  expect(shownApps(nav)).toEqual(['b', 'a', 'fresh'])
+  expect(ui.appNav).toEqual(nav0)
+})
+
 it('切回标签页时补读一次，错过的新应用也会出现', async () => {
   const served = { now: [] as never[] }
   signIn(served)
