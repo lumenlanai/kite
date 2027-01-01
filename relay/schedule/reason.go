@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/lumenlanai/kite/kit/redact"
 )
 
 // Reasoner lets an error name its failure class for the scheduler log.
@@ -78,25 +80,59 @@ func Reason(err error) string {
 // shows the innermost error of each chain, because the outer layers only
 // carry the code that Reason already reports. The text is cut at 300 bytes.
 func Detail(err error) string {
-	var walk func(error) string
-	walk = func(e error) string {
-		if joined, ok := e.(interface{ Unwrap() []error }); ok {
-			var parts []string
-			for _, x := range joined.Unwrap() {
-				if x != nil {
-					parts = append(parts, walk(x))
-				}
-			}
-			return strings.Join(parts, "; ")
-		}
-		if inner := errors.Unwrap(e); inner != nil {
-			return walk(inner)
-		}
-		return e.Error()
-	}
+	message := detail(err)
+	return message[:min(len(message), 300)]
+}
+
+func detail(err error) string {
 	if err == nil {
 		return ""
 	}
-	message := walk(err)
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var parts []string
+		for _, x := range joined.Unwrap() {
+			if x != nil {
+				parts = append(parts, detail(x))
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return detail(inner)
+	}
+	return err.Error()
+}
+
+var (
+	detailURL    = regexp.MustCompile(`"?[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+"?`)
+	detailEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+`)
+	detailCode   = regexp.MustCompile(`"(code|error)"\s*:\s*"([a-z][a-z0-9_.]{2,63})"`)
+	detailQuoted = regexp.MustCompile("\"[^\"]*\"?|'[^']*'?|`[^`]*`?")
+	detailID     = regexp.MustCompile(`\b(?:[a-z]{1,8}-[A-Za-z0-9-]*\d[A-Za-z0-9-]*|[a-z]{1,8}_[A-Za-z0-9-]*\d[A-Za-z0-9_-]*|[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,}){0,4}|\d{6,})\b`)
+	detailOwner  = regexp.MustCompile(`(?i)\b(owner|user|account|actor|email|phone|name|title)(=|:\s*|\s+)[^\s;,]+`)
+)
+
+// SafeDetail is Detail for jobs whose errors may carry request or account data:
+// credentials, query strings, quoted values, account fields and identifiers are
+// removed, so the log says what failed without saying for whom.
+func SafeDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := redact.String(detail(err))
+	message = detailURL.ReplaceAllStringFunc(message, func(raw string) string {
+		raw, _, _ = strings.Cut(strings.Trim(raw, `"`), "?")
+		raw, _, _ = strings.Cut(raw, "#")
+		scheme, rest, _ := strings.Cut(raw, "://")
+		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		return scheme + "://" + rest
+	})
+	message = detailCode.ReplaceAllString(message, "$1=$2 ")
+	message = detailQuoted.ReplaceAllString(message, "[value]")
+	message = detailEmail.ReplaceAllString(message, "[email]")
+	message = detailOwner.ReplaceAllString(message, "$1$2[value]")
+	message = detailID.ReplaceAllString(message, "[id]")
 	return message[:min(len(message), 300)]
 }
