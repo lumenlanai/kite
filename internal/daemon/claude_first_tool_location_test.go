@@ -13,8 +13,8 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -114,8 +114,10 @@ func TestClaudeTranscriptPollingRemainsNoHookFallback(t *testing.T) {
 		attached bool
 	}{{"input_then_file", 2, true}, {"input_long_ago", claudeTodoLocateHot + 1, false}} {
 		t.Run(tc.name, func(t *testing.T) {
+			config := t.TempDir() // every case here uses the same native ID
+			t.Setenv("CLAUDE_CONFIG_DIR", config)
 			synctest.Test(t, func(t *testing.T) {
-				ps, tail, path, stop := coldClaudeTail(t, config, filepath.Join(workspace, tc.name))
+				ps, tail, path, stop := coldClaudeTail(t, config, workspace)
 				ps.sup.sessions = map[string]adapter.Session{ps.sessionID: ps}
 				ps.sup.sessMeta = map[string]sessionMeta{ps.sessionID: {vendor: "claude-code"}}
 				// Tick 110: the slow looks are at 121 and 145, clear of both cases below.
@@ -158,11 +160,11 @@ func TestClaudeTranscriptPollingRemainsNoHookFallback(t *testing.T) {
 		}
 		sup := NewProcSupervisor(t.Context(), &Config{ClaudeBin: bin, MachineID: "m1"}, func(wire.Frame) {}, nil, zap.NewNop())
 		t.Cleanup(func() { releaseAndWaitTestSessions(t, sup, sup.CloseAll) })
-		if _, err := sup.StartAgent(wire.SessionStart{Agent: "claude", Workspace: workspace, StartedBy: "owner", InitialPrompt: "start"}); err != nil || ps == nil {
+		if _, err := sup.StartAgent(wire.SessionStart{Agent: "claude", Workspace: workspace, StartedBy: "owner", InitialPrompt: "say hello"}); err != nil || ps == nil {
 			t.Fatalf("start: %v", err)
 		}
 		at := slices.Index(argv, "--session-id")
-		if at < 0 || !slices.Contains(argv, "start") {
+		if at < 0 || !slices.Contains(argv, "say hello") {
 			t.Fatalf("first message did not go on the command line: %q", argv)
 		}
 		time.Sleep(2 * nativeTick) // the first look has happened and found nothing
