@@ -141,6 +141,7 @@
   "GET /v1/onboarding",
   "GET /v1/ops/calls",
   "GET /v1/ops/catalog",
+  "GET /v1/ops/catalog/:id",
   "GET /v1/ops/connections/:serviceId/resources",
   "GET /v1/ops/overview",
   "GET /v1/plans",

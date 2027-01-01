@@ -8,6 +8,10 @@ from scripts.guards.g_os1_core_isolation import imports, under
 
 CORE_RULES = "internal/relay/addon/manifest_rules.go"
 SDK_RULES = "pluginsdk/manifest/rules.go"
+COPIES = (
+    (CORE_RULES, SDK_RULES),
+    ("internal/relay/addon/summary_rules.go", "pluginsdk/manifest/summary.go"),
+)
 PIN_NAMES = r'"(?:postmark|aliyun|volcengine|cloudflare|github)"'
 CATALOG_VENDOR = re.compile(
     rf'(?:\bCatalogID\s*(?:==|!=)\s*{PIN_NAMES}|'
@@ -20,14 +24,15 @@ SDK_SERVER = "github.com/lumenlanai/kite/pluginsdk/server"
 
 def run(root: Path) -> list[Violation]:
     findings = []
-    core, sdk = root / CORE_RULES, root / SDK_RULES
-    if not core.is_file() or not sdk.is_file():
-        findings.append(Violation(SDK_RULES, "Core and SDK manifest rules must both exist"))
-    else:
+    for core_path, sdk_path in COPIES:
+        core, sdk = root / core_path, root / sdk_path
+        if not core.is_file() or not sdk.is_file():
+            findings.append(Violation(sdk_path, "Core and SDK manifest rules must both exist"))
+            continue
         core_package, _, core_body = core.read_bytes().partition(b"\n")
         sdk_package, _, sdk_body = sdk.read_bytes().partition(b"\n")
         if core_package != b"package addon" or sdk_package != b"package manifest" or core_body != sdk_body:
-            findings.append(Violation(SDK_RULES, "Core and SDK manifest rules differ"))
+            findings.append(Violation(sdk_path, "Core and SDK manifest rules differ"))
 
     for file in tracked_files(root):
         if not file.startswith("internal/relay/") or not file.endswith(".go"):
@@ -53,6 +58,6 @@ def run(root: Path) -> list[Violation]:
 
 GATE = Gate(
     "G-ADDON", "插件清单副本与 relay 导入边界",
-    ("internal/relay/*", SDK_RULES),
+    ("internal/relay/*", *(sdk for _, sdk in COPIES)),
     run, baseline=False,
 )

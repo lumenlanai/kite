@@ -43,6 +43,7 @@ type addonInstallInput struct {
 	MachineID      string           `json:"machineId,omitempty"`
 	InspectID      string           `json:"inspectId,omitempty"`
 	PreviewHash    string           `json:"previewHash,omitempty"`
+	PlanHash       string           `json:"planHash,omitempty"`
 	RunOn          wire.PluginRunOn `json:"runOn"`
 	Policy         wire.OpsPolicy   `json:"policy"`
 	Scope          wire.MCPSource   `json:"scope"`
@@ -54,7 +55,9 @@ type addonInstallInput struct {
 	// WithDependencies also brings up what the app depends on; unset means yes.
 	WithDependencies *bool `json:"withDependencies,omitempty"`
 	defaultInstall   bool
-	actor            string
+	// plan is the dependency plan a card's recheck just worked out.
+	plan  *addonPlan
+	actor string
 	// serviceID is the service id allotted when a confirmation card opened,
 	// from the requester and idempotency key; empty derives it from the caller.
 	serviceID string
@@ -101,7 +104,9 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	}
 	input.Scope, input.ScopeID = scope, scopeID
 	input.actor = actor
-	candidate, err := a.resolveAddonCandidate(ctx, input)
+	ctx, cancel := context.WithTimeout(ctx, addonLookWait)
+	defer cancel()
+	candidate, err := a.readAddonDetail(ctx, input)
 	if err != nil {
 		return wire.PluginInstallPreview{}, err
 	}
@@ -123,6 +128,8 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 		Category: manifest.Category, Version: manifest.Version, Source: wire.PluginSource(c.Release.Source),
 		App: manifest.App != nil,
 	}
+	connects := manifest.TakesConnection()
+	listing.Connects = &connects
 	if manifest.App != nil {
 		for _, handler := range manifest.App.FileHandlers {
 			listing.FileExtensions = append(listing.FileExtensions, handler.Extensions...)
@@ -191,7 +198,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		return wire.PluginInstallResult{}, err
 	}
 	if candidate.preview(input).PreviewHash != input.PreviewHash {
-		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
+		return wire.PluginInstallResult{}, a.previewMismatch(ctx, input, input.PreviewHash)
 	}
 	source := wire.PluginSource(candidate.Release.Source)
 	if source != "third_party" {
@@ -251,7 +258,11 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		}
 	}
 	input.Scope, input.ScopeID = scope, scopeID
-	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn)
+	plan, err := a.addonPlanToRun(ctx, actor, input, candidate.Manifest)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn, plan)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
@@ -1180,11 +1191,8 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	if !addonDigest(release.ManifestSHA256) {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
-	artifact, found := addonArtifactFor(release.Artifacts, "any")
-	if !found && release.Source != "third_party" && len(release.Artifacts) > 0 {
-		artifact, found = release.Artifacts[0], true
-	}
-	if !found || !addonDigest(artifact.SHA256) {
+	artifact, found := addonPackageArtifact(release)
+	if !found {
 		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
 	}
 	var data []byte
@@ -1200,38 +1208,66 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	if err != nil {
 		return addonCandidate{}, err
 	}
-	if !addonMatchesDigest(data, artifact.SHA256) {
-		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+	return a.addonPackageCandidate(release, candidate.Origin, data)
+}
+
+// addonPackageArtifact is the package read to learn what a release says.
+func addonPackageArtifact(release addon.Release) (addon.Artifact, bool) {
+	artifact, found := addonArtifactFor(release.Artifacts, "any")
+	if !found && release.Source != "third_party" && len(release.Artifacts) > 0 {
+		artifact, found = release.Artifacts[0], true
 	}
-	files, err := addonPackageFiles(data)
-	if err != nil {
-		return addonCandidate{}, err
-	}
-	if !addonMatchesDigest(files.PluginJSON, release.ManifestSHA256) {
-		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+	return artifact, found && addonDigest(artifact.SHA256)
+}
+
+// checkAddonFiles is what a package and a detail file both have to pass.
+func (a *App) checkAddonFiles(release addon.Release, files addonFiles) (*addon.Manifest, error) {
+	if !addonDigest(release.ManifestSHA256) || !addonMatchesDigest(files.PluginJSON, release.ManifestSHA256) {
+		return nil, addonProblem{Code: "plugin_package_mismatch"}
 	}
 	manifest, err := addon.Parse(files.PluginJSON, files.MCPJSON)
 	if err != nil {
 		var inputErr *addon.InputError
 		switch {
 		case errors.Is(err, addon.ErrProtocolUnsupported):
-			return addonCandidate{}, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: release.MinCore}
+			return nil, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: release.MinCore}
 		case errors.Is(err, addon.ErrRequiresUnsupported):
-			return addonCandidate{}, addonProblem{Code: "plugin_requires_unsupported"}
+			return nil, addonProblem{Code: "plugin_requires_unsupported"}
 		case errors.As(err, &inputErr):
-			return addonCandidate{}, addonProblem{Code: "mcp_input_invalid", Field: inputErr.Field}
+			return nil, addonProblem{Code: "mcp_input_invalid", Field: inputErr.Field}
 		default:
-			return addonCandidate{}, err
+			return nil, err
 		}
 	}
 	if manifest.Name != release.Name || manifest.Version != release.Version || manifest.Protocol != release.Protocol {
-		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+		return nil, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	if a.addonNeedsNewerCore(release.MinCore) {
+		return nil, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: release.MinCore}
 	}
 	// From 1.3 an agent has to be able to read how to use a plugin it installs.
 	if files.Skill == "" && manifest.NeedsGuide() {
-		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch", Field: "skills"}
+		return nil, addonProblem{Code: "plugin_package_mismatch", Field: "skills"}
 	}
 	if err := a.validateAddonAppManifest(manifest); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+// addonPackageCandidate reads a downloaded package of a release.
+func (a *App) addonPackageCandidate(release addon.Release, origin string, data []byte) (addonCandidate, error) {
+	candidate := addonCandidate{Release: release, Origin: origin}
+	artifact, found := addonPackageArtifact(release)
+	if !found || !addonMatchesDigest(data, artifact.SHA256) {
+		return addonCandidate{}, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	files, err := addonPackageFiles(data)
+	if err != nil {
+		return addonCandidate{}, err
+	}
+	manifest, err := a.checkAddonFiles(release, files)
+	if err != nil {
 		return addonCandidate{}, err
 	}
 	if manifest.App != nil {
@@ -1284,23 +1320,25 @@ func newerAddonVersion(next, current string) bool {
 	return err == nil && cmp > 0
 }
 
-func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version, releaseDigest string) (addon.Release, string, error) {
+// pickAddonRelease chooses the release of a directory plugin, refuses a revoked
+// one and says where it comes from. Looking and installing share it.
+func (a *App) pickAddonRelease(ctx context.Context, name, version string) (addon.Release, string, bool, error) {
 	index, local := a.addonDirectoryNow()
 	if index == nil {
-		return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+		return addon.Release{}, "", false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
 	var release addon.Release
 	if version != "" {
 		release, _ = index.Release(name, version)
 		if release.Name == "" {
-			return release, "", addonProblem{Code: "not_found"}
+			return release, "", false, addonProblem{Code: "not_found"}
 		}
 		revoked, err := a.addonReleaseRevoked(ctx, release.Name, release.Version)
 		if err != nil {
-			return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+			return addon.Release{}, "", false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
 		if revoked {
-			return addon.Release{}, "", addonProblem{Code: "plugin_revoked"}
+			return addon.Release{}, "", false, addonProblem{Code: "plugin_revoked"}
 		}
 	} else {
 		revoked, failed := a.addonRevokedCheck(ctx)
@@ -1312,14 +1350,25 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		var needCore string
 		release, found, needCore = a.latestAddonReleaseForCore(index, name, source, revoked)
 		if *failed {
-			return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+			return addon.Release{}, "", false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 		}
 		if !found {
 			if needCore != "" {
-				return release, "", addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
+				return release, "", false, addonProblem{Code: "plugin_protocol_unsupported", NeedCore: needCore}
 			}
-			return release, "", addonProblem{Code: "not_found"}
+			return release, "", false, addonProblem{Code: "not_found"}
 		}
+	}
+	if local {
+		return release, a.localAddonOrigin(release), true, nil
+	}
+	return release, a.cfg.addonIndexURL + "#" + release.Name, false, nil
+}
+
+func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, name, version, releaseDigest string) (addon.Release, string, error) {
+	release, location, local, err := a.pickAddonRelease(ctx, name, version)
+	if err != nil {
+		return release, "", err
 	}
 	if local {
 		if releaseDigest != "" {
@@ -1328,7 +1377,7 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 				return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 			}
 		}
-		return release, a.localAddonOrigin(release), nil
+		return release, location, nil
 	}
 	a.addons.mu.RLock()
 	catalog := a.addons.catalog
@@ -1365,7 +1414,7 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		signedRelease.Source != release.Source || !slices.Equal(signedRelease.Artifacts, release.Artifacts) {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
-	return release, a.cfg.addonIndexURL + "#" + release.Name, nil
+	return release, location, nil
 }
 
 func (a *App) getAddon(ctx context.Context, actor, id string, manage bool) (addonInstall, mcpService, *addon.Manifest, error) {

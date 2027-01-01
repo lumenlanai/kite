@@ -194,13 +194,23 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		}
 		var found wire.PluginCatalogPage
 		call(sessiontools.SearchPlugins, gin.H{"query": "loop"}, &found)
-		mcpCheck.True(t, len(found.Items) == 1 && found.Items[0].App && len(found.Items[0].Dependencies) == 1, found.Items)
+		mcpCheck.True(t, len(found.Items) == 1 && found.Items[0].App, found.Items)
+		reads := countAddonReads(lapp)
+		var looked wire.PluginInstallPreview
+		call(sessiontools.GetPlugin, gin.H{"name": "loopagent"}, &looked)
+		mcpCheck.Equal(t, "davit", looked.Dependencies[0].Plugin)
+		mcpCheck.Equal(t, [4]int32{0, 2, 0, 0}, reads.counts(), "the app and what it depends on")
+		var dependency wire.PluginInstallPreview
+		call(sessiontools.GetPlugin, gin.H{"name": "davit"}, &dependency)
+		mcpCheck.True(t, len(dependency.Permissions.Connect) == 1 && dependency.Permissions.Connect[0].ID == "default", dependency.Permissions)
 		var pending wire.PluginInstallResult
 		call(sessiontools.InstallPlugin, gin.H{"name": "loopagent", "reason": "Set up the loop", "idempotencyKey": "loop-agent"}, &pending)
 		mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+		mcpCheck.Equal(t, [4]int32{0, 2, 0, 0}, reads.counts(), "the card downloads nothing")
 		person := relaytestHTTP(lrouter, "alice")
 		approved := person.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
 		mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+		mcpCheck.Equal(t, [4]int32{0, 2, 0, 2}, reads.counts(), "one package each, once agreed")
 		// Which accounts to connect comes from the plan alone.
 		connected := 0
 		for _, step := range pending.Plan {
@@ -347,7 +357,38 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		// The computer is away while the owner signs in: the result waits for it.
 		capp.hub.removeDaemon("m-mcp-fixture", cdaemon)
 		signIn := &signInCase{t: t, app: capp, router: crouter, provider: provider, plugins: []wire.PluginView{*receipt.Result.Plugin}}
-		signIn.connect(0)
+		authorizing := signIn.start(0)
+		result, err := capp.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.ListPlugins, json.RawMessage(`{}`))
+		mcpCheck.NoError(t, err)
+		listed, err := json.Marshal(result)
+		mcpCheck.NoError(t, err)
+		seen.Write(listed)
+		mcpCheck.Contains(t, string(listed), `"authorizing"`)
+		mcpCheck.NotContains(t, string(listed), `"permissions"`)
+		// An app lists the same plugins with everything it draws from.
+		signInService := capp.mcp.upstream.outbound.client.Transport // the fixture below replaces it
+		serveSignedAddonFixture(t, capp, "builtin", "1.0.1", "", addonFixtureOptions{name: "lister", prefix: "lister", category: "ops",
+			protocol: "1.1", servers: `{}`, tools: `{}`, views: map[string][]byte{"com.lumenlan.kite/ui/main.html": []byte(`<!doctype html><p>ops</p>`)},
+			app: `,"app":{"views":[{"name":"main","file":"com.lumenlan.kite/ui/main.html","title":{"zh":"运维","en":"Ops"}}],"entry":"main","uses":["category:ops","kite:kite_get_ops_overview"],"nav":{"default":"shown"}},"requires":[]`})
+		lister, err := installByName(t, capp, "lister", "j11-lister")
+		mcpCheck.NoError(t, err)
+		awaitAddonActive(t, capp, lister.Plugin.InstallID)
+		granted := client.Request(http.MethodPost, "/v1/plugins/"+lister.Plugin.InstallID+":set-permissions", gin.H{"choices": gin.H{"ops_view": "allow"}})
+		mcpCheck.Equal(t, http.StatusOK, granted.Code, granted.Body.String())
+		asApp := client.Request(http.MethodPost, "/v1/apps/"+lister.Plugin.InstallID+"/calls", gin.H{"view": "main",
+			"name": sessiontools.ListPlugins, "arguments": gin.H{}, "idempotencyKey": ""})
+		var appReply struct {
+			Result struct{ Content []struct{ Text string } }
+		}
+		mcpCheck.NoError(t, json.Unmarshal(asApp.Body.Bytes(), &appReply))
+		mcpCheck.True(t, len(appReply.Result.Content) == 1, asApp.Body.String())
+		fromApp := appReply.Result.Content[0].Text
+		for _, part := range []string{`"cards":`, `"toolPrefix":`, `"permissions":{"tools":[{`, `"toolCount":`, `"authorizing"`} {
+			mcpCheck.Contains(t, fromApp, part)
+		}
+		mcpCheck.NotContains(t, fromApp, "flowId")
+		capp.mcp.upstream.outbound.client.Transport = signInService
+		mcpCheck.Contains(t, signIn.finish(authorizing, http.StatusOK), `"outcome":"done"`)
 		awaitAddonActive(t, capp, id)
 		for deadline := time.Now().Add(10 * time.Second); notices("s-connect-done") == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		}
@@ -1032,8 +1073,8 @@ func testFlowWalkthrough(t *testing.T) {
 		"get_record":{"risk":"read","label":{"en":"Record"}},
 		"plan":{"risk":"read","internal":true,"label":{"en":"Plan"}},"plan_release":{"risk":"read","internal":true,"label":{"en":"Plan delete"}}}`})
 	web := relaytestHTTP(router, "alice")
-	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "example",
-		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}})
+	added := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "example",
+		Scope: "user", IdempotencyKey: "walk", Fields: map[string]string{"token": "flow-fixture"}}))
 	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 	awaitAddonActive(t, app, awaitNamedAddon(t, app, "user-alice", "example").ID)
 	state, unit, down, lag := "ready", int64(200), false, false

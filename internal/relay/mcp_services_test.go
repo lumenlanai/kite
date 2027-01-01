@@ -475,9 +475,9 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`,
 			addonFixtureOptions{category: "ops", name: "aliyun", prefix: "aliyun",
 				tools: `{"read":{"risk":"read","label":{"en":"Read"}}}`})
-		added := client.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{
+		added := client.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, client, opsConnectionInput{
 			CatalogID: "aliyun", Scope: "user", Fields: map[string]string{"token": canary}, IdempotencyKey: "signed-redaction",
-		})
+		}))
 		mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
 		var installed struct{ ServiceID string }
 		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &installed))

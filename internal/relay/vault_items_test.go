@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -376,10 +377,28 @@ func TestVaultItemSharedByPlugins(t *testing.T) {
 	app.mcp.upstream.outbound.client.Transport = upstream
 	add := func(key string) (added struct{ ServiceID string }) {
 		t.Helper()
-		body := opsConnectionInput{CatalogID: "vaultops", Scope: "user", IdempotencyKey: key, Fields: map[string]string{"token": vaultMarkOne}}
+		body := shownConnection(t, relaytestHTTP(router, "alice"), opsConnectionInput{CatalogID: "vaultops", Scope: "user", IdempotencyKey: key, Fields: map[string]string{"token": vaultMarkOne}})
 		mcpCheck.NoError(t, json.Unmarshal([]byte(request("alice", http.MethodPost, "/v1/ops/connections", body, http.StatusOK)), &added))
 		return added
 	}
+	// A release shown before cannot be connected once the directory moved on.
+	seen := shownConnection(t, relaytestHTTP(router, "alice"), opsConnectionInput{CatalogID: "vaultops", Scope: "user",
+		IdempotencyKey: "vault-ops-stale", Fields: map[string]string{"token": vaultMarkOne}})
+	serveSignedAddonFixture(t, app, "official", "1.0.1", vaultPluginExtra("vaultops.example"), addonFixtureOptions{
+		name: "vaultops", prefix: "vaultops", protocol: "1.2", category: "ops",
+		tools:   `{"read":{"risk":"read","label":{"en":"Read"}}}`,
+		servers: `{"mosaic":{"type":"streamable-http","url":"https://vaultops.example/moved"}}`,
+	})
+	app.mcp.upstream.outbound.client.Transport = upstream
+	reads := countAddonReads(app)
+	unseen := seen
+	unseen.Version, unseen.PreviewHash, unseen.IdempotencyKey = "", "", "vault-ops-unseen"
+	for _, body := range []opsConnectionInput{seen, unseen} {
+		mcpCheck.Contains(t, request("alice", http.MethodPost, "/v1/ops/connections", body, http.StatusConflict), "plugin_preview_stale")
+	}
+	mcpCheck.Equal(t, int32(0), reads.packages.Load())
+	_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "vaultops")
+	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
 	first := add("vault-ops-first")
 	service, err := app.mcp.store.getService(t.Context(), first.ServiceID)
 	mcpCheck.NoError(t, err)

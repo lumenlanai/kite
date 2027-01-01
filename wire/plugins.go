@@ -235,6 +235,32 @@ type PluginView struct {
 	UsedBy       []PluginAffectedApp `json:"usedBy,omitempty"`
 }
 
+// PluginListItem is one installed plugin in an agent's list: PluginView's basic
+// facts and state, with the number of tools in place of the table.
+type PluginListItem struct {
+	InstallID        string            `json:"installId"`
+	Kind             PluginKind        `json:"kind"`
+	Name             string            `json:"name"`
+	DisplayName      LocalText         `json:"displayName"`
+	Description      LocalText         `json:"description"`
+	Category         string            `json:"category"`
+	Version          string            `json:"version,omitempty"`
+	Source           PluginSource      `json:"source"`
+	Scope            MCPSource         `json:"scope"`
+	State            string            `json:"state"`
+	Code             string            `json:"code,omitempty"`
+	RunOn            PluginRunOn       `json:"runOn"`
+	ServiceID        string            `json:"serviceId,omitempty"`
+	SkillID          string            `json:"skillId,omitempty"`
+	CredentialState  string            `json:"credentialState"`
+	Connection       *PluginConnection `json:"connection,omitempty"`
+	AvailableVersion string            `json:"availableVersion,omitempty"`
+	AppState         string            `json:"appState,omitempty"`
+	App              *PluginApp        `json:"app,omitempty"`
+	ToolCount        int               `json:"toolCount"`
+	Editable         bool              `json:"editable"`
+}
+
 type PluginApp struct {
 	Views        []PluginAppView `json:"views"`
 	Entry        string          `json:"entry"`
@@ -342,6 +368,8 @@ type PluginListing struct {
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
 	App         bool         `json:"app,omitempty"`
+	// Connects says whether an account has to be connected; nil when unknown.
+	Connects *bool `json:"connects,omitempty"`
 	// FileExtensions and NotifyEvents say what the plugin can open and report.
 	FileExtensions []string `json:"fileExtensions,omitempty"`
 	NotifyEvents   []string `json:"notifyEvents,omitempty"`
@@ -356,6 +384,8 @@ type PluginInstallPreview struct {
 	Signed      bool              `json:"signed"`
 	SHA256      string            `json:"sha256"`
 	PreviewHash string            `json:"previewHash"`
+	// PlanHash covers what installing would do to dependencies; empty without any.
+	PlanHash string `json:"planHash,omitempty"`
 
 	Dependencies []PluginDependency `json:"dependencies,omitempty"`
 	Plan         []PluginPlanStep   `json:"plan,omitempty"`

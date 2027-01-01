@@ -319,6 +319,8 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	t.Run("member session and member web", func(t *testing.T) {
 		admin := relaytestHTTP(router, "admin")
 		input := gin.H{"catalogId": "opsfixture", "scope": "org", "policy": deniedPolicy, "idempotencyKey": "ops-org-policy"}
+		shown := shownConnection(t, admin, opsConnectionInput{CatalogID: "opsfixture"})
+		input["version"], input["previewHash"] = shown.Version, shown.PreviewHash
 		added := admin.Request(http.MethodPost, "/v1/ops/connections", input)
 		mcpCheck.Equal(t, 200, added.Code, added.Body.String())
 		var shared struct{ ServiceID string }

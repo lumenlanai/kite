@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -261,6 +262,36 @@ func TestOpsCredentialRouteCountsAndChecksOneCredential(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "credentialId": "c prod"}).Code)
 	mcpCheck.Equal(t, http.StatusBadRequest, web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "limit": 5}).Code)
 	mcpCheck.Equal(t, []ext.OpsCredentialQuery{{Service: "mosaic", CredentialType: "token"}, {Service: "mosaic", CredentialType: "token", ID: "c_prod"}, {Service: "mosaic", CredentialType: "token", ID: "c_gone"}}, fixture.seen())
+
+	// Changing the credential of a connection reads the installed plugin only: the
+	// directory has moved on and cannot be reached.
+	added := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "mosaic",
+		Scope: "user", IdempotencyKey: "kept", Fields: map[string]string{"token": "choice-fixture"}}))
+	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+	var connection struct{ ServiceID string }
+	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &connection))
+	awaitNamedAddon(t, app, "user-alice", "mosaic") // its preparation reads the clients swapped below
+	serveSignedAddonFixture(t, app, "official", "2.0.0", `,"credentials":{"type":"token",
+		"fields":[{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"}],
+		"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`, addonFixtureOptions{category: "ops"})
+	app.addons.download = &http.Client{Transport: opsTestTransport(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("fixture directory unavailable")
+	})}
+	reads := countAddonReads(app)
+	reply := web.Request(http.MethodGet, "/v1/ops/catalog/mosaic?serviceId="+connection.ServiceID, nil)
+	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	var entry wire.OpsCatalogEntry
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &entry))
+	mcpCheck.True(t, len(entry.Fields) == 1 && entry.Fields[0].Key == "token", entry.Fields)
+	counted := web.Request(http.MethodPost, "/v1/ops/credentials", gin.H{"catalogId": "mosaic", "serviceId": connection.ServiceID})
+	mcpCheck.Equal(t, http.StatusOK, counted.Code, counted.Body.String())
+	change := opsConnectionInput{CatalogID: "mosaic", Scope: "user", IdempotencyKey: "change",
+		ReplaceService: connection.ServiceID, Fields: map[string]string{"token": "choice-replaced"}}
+	changed := web.Request(http.MethodPost, "/v1/ops/connections", change)
+	mcpCheck.Equal(t, http.StatusOK, changed.Code, changed.Body.String())
+	mcpCheck.Equal(t, [4]int32{}, reads.counts(), "directory, details, icons, packages")
+	other := relaytestHTTP(router, "bob").Request(http.MethodPost, "/v1/ops/connections", change)
+	mcpCheck.Contains(t, other.Body.String(), "mcp_service_not_found")
 }
 
 func TestOpsCredentialRouteReportsWhyItIsUnavailable(t *testing.T) {
@@ -333,7 +364,7 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 	var target string
 	begin := func(key string) string {
 		t.Helper()
-		res := web.Request(http.MethodPost, "/v1/ops/connections", gin.H{"catalogId": "mosaic", "scope": "user", "idempotencyKey": key})
+		res := web.Request(http.MethodPost, "/v1/ops/connections", shownConnection(t, web, opsConnectionInput{CatalogID: "mosaic", Scope: "user", IdempotencyKey: key}))
 		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
 		var body struct{ ServiceID, ServerTargetID string }
 		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))

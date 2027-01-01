@@ -141,13 +141,14 @@ func testAppDependencyCalls(t *testing.T) {
 		serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{name: "barge", prefix: "barge", tools: loopToolsFixture}), "impostor"))
 	publishLoopPlugin(t, app, "barge", "1.4.0", "")
 	publishLoopApp(t, app, "loopcalls", "2.5.0", loopDependency("barge", "1.0.0", false))
-	_, result := installLoopApp(t, web, "loopcalls", "calls-first", "", "")
-	mcpCheck.Equal(t, "incomplete barge:failed loopcalls:pending", stepStatuses(result))
-	result.Plugin = nil
 	preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{Name: "loopcalls"})
 	mcpCheck.NoError(t, err)
+	// A dependency that cannot be had stops the install before anything.
+	refused := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+		PlanHash: preview.PlanHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "calls-first"})
+	mcpCheck.Contains(t, refused.Body.String(), "plugin_dependency_unavailable")
 	without := false
-	result, err = app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+	result, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
 		PreviewHash: preview.PreviewHash, IdempotencyKey: "calls-alone", RunOn: wire.PluginRunOn{Kind: "remote"}, WithDependencies: &without})
 	mcpCheck.NoError(t, err)
 	id := result.Plugin.InstallID
