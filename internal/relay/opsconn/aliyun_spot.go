@@ -359,6 +359,8 @@ func (a aliyun) detailedPrices(ctx context.Context, cred *OpsCredential, spec ex
 			prices.ComputePerHour = aliAmount(detail.TradePrice)
 		case "systemDisk":
 			prices.DiskPerHour = aliAmount(detail.TradePrice)
+		case "bandwidth":
+			// 询价固定按流量，固定带宽的机器开机预览时已拒绝：这一项是流量单价，不是开机后每小时新增的费用。
 		default:
 			extraCharge = extraCharge || !aliNoCharge(detail.TradePrice)
 		}

@@ -439,16 +439,19 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.Contains(t, ungraded, "server_billing_unknown")
 	diskAttrs = `"Category":"cloud_essd_entry","PerformanceLevel":"PL0"`
 	leveled.Store(0)
-	// 镜像另收费或金额认不出时不出卡；金额为 0 照常出卡。
+	// 镜像另收费或金额认不出时不出卡；金额为 0、带宽项照常出卡，新增运行费只算实例规格价。
 	for i, extra := range []struct{ detail, related, want string }{
 		{`,{"Resource":"image","TradePrice":0.5}`, "", "server_billing_unknown"},
 		{`,{"Resource":"image","TradePrice":"n/a"}`, "", "server_billing_unknown"},
 		{"", `,"RelatedPrice":{"MarketplaceImagePrice":{"TradePrice":100}}`, "server_billing_unknown"},
-		{`,{"Resource":"image","TradePrice":0}`, "", "awaiting_confirmation"},
+		{`,{"Resource":"image","TradePrice":0},{"Resource":"bandwidth","TradePrice":0.8}`, "", "awaiting_confirmation"},
 	} {
 		priceExtra, priceRelated = extra.detail, extra.related
-		_, body, _ := tool("start_server", fmt.Sprint("start-image-", i), startArgs)
+		_, body, call := tool("start_server", fmt.Sprint("start-image-", i), startArgs)
 		mcpCheck.Contains(t, body, extra.want)
+		if call.Preview != nil {
+			mcpCheck.Equal(t, wire.Money{AmountMinor: 2, Currency: "CNY"}, call.Preview.Quote.Unit)
+		}
 	}
 	mcpCheck.Equal(t, int32(0), leveled.Load())
 	priceExtra = ""
