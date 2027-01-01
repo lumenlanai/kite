@@ -544,8 +544,12 @@ func (a *App) settlePermissionSwitch(sid, requestID, state, reason string) {
 		if err := a.sessions.SetPermissionRecord(sid, &record); err != nil {
 			return err
 		}
+		detail := "permission_request mode=" + string(done.Mode) + " request=" + requestID
+		if reason != "" {
+			detail += " reason=" + reason
+		}
 		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: s.MachineID, SessionID: sid, Actor: done.Actor,
-			Result: orDefault(reason, state), Detail: "permission_request mode=" + string(done.Mode) + " request=" + requestID})
+			Result: state, Detail: detail})
 		if state == wire.PermissionRequestApplied {
 			// 另起协程：撤卡要等正在答卡的那次调用放开。
 			go a.withdrawPermissionAsks(sid, done.Mode)

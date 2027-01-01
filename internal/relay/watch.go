@@ -940,7 +940,12 @@ func (w *watchService) finish(ctx context.Context, id string, o watchOutcome) (w
 	if !changed {
 		return done, false, nil
 	}
-	a.audit.Log(AuditEntry{Kind: AuditWatchEnd, MachineID: done.MachineID, Actor: done.Owner, SessionID: done.SessionID, Target: done.ID, Result: string(o.State), Detail: "reason=" + o.Reason})
+	result, detail := string(o.State), "reason="+o.Reason
+	if o.State == wire.WatchStartUnconfirmed {
+		result = "unconfirmed"
+		detail += " state=start_unconfirmed"
+	}
+	a.audit.Log(AuditEntry{Kind: AuditWatchEnd, MachineID: done.MachineID, Actor: done.Owner, SessionID: done.SessionID, Target: done.ID, Result: result, Detail: detail})
 	w.mu.Lock()
 	delete(w.prog, id)
 	w.mu.Unlock()

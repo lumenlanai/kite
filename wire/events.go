@@ -390,9 +390,10 @@ const (
 
 // ── 跨机委派的动作类型，用于授权与审计 ──
 const (
-	RemoteActionExec  = "remote_exec"  // 跨机 shell（写类，过门）
-	RemoteActionAgent = "remote_agent" // 跨机 agent 委派（写类，过门）
-	RemoteActionList  = "remote_list"  // 列自有机群（只读，免门）
+	RemoteActionExec      = "remote_exec"       // 跨机 shell（写类，过门）
+	RemoteActionAgent     = "remote_agent"      // 跨机 agent 委派（写类，过门）
+	RemoteActionList      = "remote_list"       // 列自有机群（只读，免门）
+	RemoteActionDebugPage = "remote_debug_page" // 跨机打开别的电脑上的调试页（写类，过门）
 )
 
 // ── 跨机委派的结果状态，用于回传与审计 ──

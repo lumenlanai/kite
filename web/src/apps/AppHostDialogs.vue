@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器、看会话文件、新建对话、关联对话、这个应用的权限、一家服务允许做什么、允许智能体自己开始发布、处理停下的发布。
+// 应用请宿主打开的几个弹框（kite/host.open）：添加 / 换凭据 / 重新确认一家服务、加入设备、释放服务器、看会话文件、新建对话、关联对话、这个应用的权限、一家服务允许做什么、允许智能体自己开始发布、处理停下的发布、打开与新开调试页、给云电脑开机。
 // 弹框是核心自己的（凭据只在这里经保管页选，应用看不到）；关上之后由 hostOpen.ts 回包，告诉应用有没有改动。
 import { defineAsyncComponent, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { pluginsLink } from '../components/plugins/pluginsLink'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
 import ServerReleaseDialog from '../components/ops/ServerReleaseDialog.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ServerEditDialog from '../components/devices/ServerEditDialog.vue'
 import ServerCredentialDialog from '../components/devices/ServerCredentialDialog.vue'
 import AppPermissionDialog from '../components/plugins/AppPermissionDialog.vue'
@@ -19,6 +20,8 @@ import type { HostDialog } from './hostOpen'
 const FilePreviewModal = defineAsyncComponent(() => import('../components/FilePreviewModal.vue'))
 const AppStartDialog = defineAsyncComponent(() => import('./AppStartDialog.vue'))
 const AppPolicyDialog = defineAsyncComponent(() => import('./AppPolicyDialog.vue'))
+const AppDebugDialog = defineAsyncComponent(() => import('./AppDebugDialog.vue'))
+const ContainerStartDialog = defineAsyncComponent(() => import('./ContainerStartDialog.vue'))
 const FlowGrantDialog = defineAsyncComponent(() => import('../components/flows/FlowGrantDialog.vue'))
 const FlowSettleDialog = defineAsyncComponent(() => import('../components/flows/FlowSettleDialog.vue'))
 const AppLinkDialog = defineAsyncComponent(() => import('./AppLinkDialog.vue'))
@@ -66,6 +69,13 @@ function settings(serviceId: string, focus?: 'egress') {
     </FilePreviewModal>
   </Teleport>
   <AppStartDialog v-else-if="dialog?.kind === 'start'" :app="dialog.app" :prefill="dialog.prefill" @started="dialog.started" @close="finish" />
+  <AppStartDialog v-else-if="dialog?.kind === 'compose'" :machine-id="dialog.machineId" @started="dialog.started" @close="finish" />
+  <ConfirmDialog
+    v-else-if="dialog?.kind === 'page'" open :title="t('apps.page.confirm', { title: dialog.title })" :confirm-label="t('apps.link.go')"
+    data-testid="app-page-confirm" @confirm="dialog.go()" @cancel="finish"
+  />
+  <AppDebugDialog v-else-if="dialog?.kind === 'debug'" :machine-id="dialog.machineId" :port="dialog.port" @opened="changed = true" @close="finish" />
+  <ContainerStartDialog v-else-if="dialog?.kind === 'power'" :key="dialog.containerId" :container-id="dialog.containerId" :name="dialog.name" @started="changed = true" @close="finish" />
   <AppLinkDialog
     v-else-if="dialog?.kind === 'link'" :install-id="dialog.installId" :link-key="dialog.key" :options="dialog.options" :cover="dialog.cover"
     @saved="changed = true; finish()" @close="finish"

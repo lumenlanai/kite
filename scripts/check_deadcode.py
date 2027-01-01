@@ -119,7 +119,12 @@ def parse(output: str) -> set[str]:
 
 
 def go_env(goos: str) -> dict[str, str]:
-    return {**os.environ, "GOOS": goos, "CGO_ENABLED": "0", "GOWORK": "off"}
+    env = {**os.environ, "GOOS": goos, "CGO_ENABLED": "0", "GOWORK": "off"}
+    flags = env.get("GOFLAGS", "").split()
+    if not any(flag.startswith("-buildvcs=") for flag in flags):
+        flags.append("-buildvcs=false")
+    env["GOFLAGS"] = " ".join(flags)
+    return env
 
 
 def parse_go_list(output: str) -> set[str]:

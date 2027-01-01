@@ -18,7 +18,7 @@ const PUBLIC_ROUTES = new Set(['login', 'callback', 'policy', 'help', 'debug-una
 // 站内跳过来（from 是控制台里的一页）→ 留在原页，只在 query 上加一次性意图；从外面进来（书签 / 通知 /
 // 邮件外链，from 是起点或功能性页面）→ 落到首页（再按有没有机器去行动页 / 设备页）开弹框。意图由 App.vue 承接并随即抹掉。
 // 用 router.currentRoute 取 from：redirect 函数只拿得到 to，而导航确认前 currentRoute 仍是出发的那一页。
-const DIALOG_HOST_ROUTES = new Set(['actions', 'release', 'knowledge', 'mail', 'projects', 'debug', 'devices', 'trust'])
+const DIALOG_HOST_ROUTES = new Set(['actions', 'release', 'knowledge', 'mail', 'projects', 'devices', 'trust'])
 
 export function createKiteRouter(plugins: KitePlugin[]): Router {
   const pluginIds = new Set<string>()
@@ -77,8 +77,6 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 应用：带界面的插件（含自带的「运维」）。界面在沙箱框架里，子路径与参数交给应用自己（/apps/ops?service=…）；旧 /ops 地址由 legacyRedirects.ts 接到 /apps/ops。
     { path: '/apps/:name/:rest(.*)*', name: 'app', component: () => import('../views/AppHostView.vue') },
     { path: '/trust', name: 'trust', component: () => import('../views/SecurityHubView.vue') },
-    // 调试：智能体请你看的调试页 + 你已经打开的 + 已结束的，错过提示或关掉之后都从这里找回。
-    { path: '/debug', name: 'debug', component: () => import('../views/DebugHubView.vue') },
     // 版本插件登记的页面（公网：设备、邮件、项目、存储、发布、密钥、创作、帮助、连接、支付回跳；团队：团队区、我的账号、激活）。
     ...pluginRoutes,
     // 旧地址：一跳落到新页，永久保留（来源与说明见 legacyRedirects.ts）。

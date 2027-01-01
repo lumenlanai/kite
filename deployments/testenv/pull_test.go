@@ -63,6 +63,7 @@ func serverBundle(t *testing.T, tag string) []byte {
 		{"web/index.html", []byte("<html><script src=\"/assets/index-test.js\"></script></html>"), 0644},
 		{"web/assets/index-test.js", []byte("console.log('Kite')"), 0644},
 		{"deployments/nginx/nginx.conf", readFixture(t, "../nginx/nginx.conf"), 0644},
+		{"addons/preload/demo.zip", []byte("preload package"), 0600},
 	} {
 		if err := tarfile.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.content))}); err != nil {
 			t.Fatal(err)
@@ -397,6 +398,29 @@ func TestPullReleaseAndRollback(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("staged addon preload is readable by group and others", func(t *testing.T) {
+		f := newHostFixture(t)
+		f.baseline(t)
+		f.invoke(t, "kite-testenv-pull", nil)
+		release := f.opt + "/releases/" + newVersion
+		for _, name := range []string{"addons", "addons/preload"} {
+			info, err := os.Stat(filepath.Join(release, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := info.Mode().Perm(); mode&0o055 != 0o055 {
+				t.Errorf("%s mode = %o, want group/other read and traverse (a+rX)", name, mode)
+			}
+		}
+		info, err := os.Stat(filepath.Join(release, "addons/preload/demo.zip"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode&0o044 != 0o044 {
+			t.Errorf("addons/preload/demo.zip mode = %o, want group/other read (a+rX)", mode)
+		}
+	})
 
 	t.Run("first install records daemon release", func(t *testing.T) {
 		for _, ready := range []bool{true, false} {

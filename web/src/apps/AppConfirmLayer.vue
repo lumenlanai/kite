@@ -1,4 +1,5 @@
 <script setup lang="ts">
+// 标题、来源由应用页按卡的种类写好传进来；决定还没到时没有标题，只写来自哪个应用。
 // 应用发起需要确认的操作时，宿主在应用区上方画这张确认卡（浮层，盖在应用区之上，应用拿不到卡上的按钮）。
 // 卡本身就是「等你决定」里的那张运维卡（DecisionCard），外框加来源行与「稍后」；
 // 卡上的按钮真正画出来（决定到了）500ms 后才能点（应用不能借「用户正要点那个位置」的时机发调用）；决定还没到时的「正在打开」不算。出现与消失不改变顶栏与应用区的位置、大小。
@@ -7,7 +8,7 @@ import { t } from '../i18n'
 import DecisionCard from '../components/agentloop/DecisionCard.vue'
 import type { DecisionView } from '../wire/events'
 
-const props = withDefaults(defineProps<{ decision: DecisionView | null; app: string; plugin: string; action: string; irreversible: boolean; armMs?: number }>(), { armMs: 500 })
+const props = withDefaults(defineProps<{ decision: DecisionView | null; title: string; from: string; irreversible: boolean; armMs?: number }>(), { armMs: 500 })
 const emit = defineEmits<{ later: [] }>()
 
 const armed = ref(false)
@@ -32,13 +33,13 @@ function onKey(e: KeyboardEvent) {
 
 <template>
   <div class="ac-veil" data-testid="app-confirm" @click.self="emit('later')" @keydown="onKey">
-    <div class="ac-card" role="alertdialog" aria-modal="true" :aria-label="t('apps.confirm.title', { app, action })" :data-armed="armed">
-      <p class="ac-title" data-testid="app-confirm-title">{{ t('apps.confirm.title', { app, action }) }}</p>
+    <div class="ac-card" role="alertdialog" aria-modal="true" :aria-label="title || t('apps.loading')" :data-armed="armed">
+      <p v-if="title" class="ac-title" data-testid="app-confirm-title">{{ title }}</p>
       <div class="ac-body" @click.capture="guard">
-        <DecisionCard v-if="decision" :decision="decision" />
+        <DecisionCard v-if="decision" :decision="decision" hide-question />
         <p v-else class="ac-wait" role="status">{{ t('apps.loading') }}</p>
       </div>
-      <p class="ac-from">{{ t('apps.confirm.from', { app, plugin }) }}<template v-if="irreversible"> · {{ t('apps.confirm.irrev') }}</template></p>
+      <p class="ac-from" data-testid="app-confirm-from">{{ from }}<template v-if="irreversible"> · {{ t('apps.confirm.irrev') }}</template></p>
       <div class="ac-acts">
         <button type="button" class="ac-later" data-testid="app-confirm-later" @click="emit('later')">{{ t('apps.confirm.later') }}</button>
       </div>

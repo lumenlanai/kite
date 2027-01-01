@@ -3,7 +3,7 @@
 // 撞上相近的守则时，弹框里出一块金色提示，每个候选三个去处：合并进它 / 改写这一条 / 不是一回事（说一句为什么）。
 import { computed, nextTick, onMounted, ref } from 'vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
-import RuleDialogShell from './RuleDialogShell.vue'
+import SettingsDialogShell from './SettingsDialogShell.vue'
 import RuleScenePicker from './RuleScenePicker.vue'
 import {
   RULE_DETAIL_MAX, RULE_LINE_MAX, RULE_SCENES_MAX, RulesError, createRule, fetchRuleSources, mergeRules, ruleErrorText, ruleFieldText, updateRule,
@@ -141,7 +141,7 @@ async function mergeInto(c: RuleCandidate) {
 </script>
 
 <template>
-  <RuleDialogShell :title="rule ? t('rules.edit.titleEdit') : t('rules.edit.title')" :busy="busy" testid="rule-edit-dialog" @close="emit('close')">
+  <SettingsDialogShell :title="rule ? t('rules.edit.titleEdit') : t('rules.edit.title')" :busy="busy" testid="rule-edit-dialog" @close="emit('close')">
     <label class="rds-f">
       <span>
         {{ t('rules.edit.line') }}
@@ -202,7 +202,7 @@ async function mergeInto(c: RuleCandidate) {
       <button type="button" class="rds-btn" :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button type="button" class="rds-btn primary" :disabled="!canSave" data-testid="rule-edit-save" @click="save">{{ t('rules.edit.save') }}</button>
     </template>
-  </RuleDialogShell>
+  </SettingsDialogShell>
 </template>
 
 <style scoped>

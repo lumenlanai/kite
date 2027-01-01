@@ -1,7 +1,7 @@
 import type { KiteApp, ToolResult } from '../../../packages/kite-app-ui/src'
 
 export class ToolError extends Error {
-  constructor(readonly code: string, message?: string) {
+  constructor(readonly code: string, message?: string, readonly data?: Record<string, unknown>) {
     super(message || code)
     this.name = 'ToolError'
   }
@@ -65,14 +65,15 @@ function contentOf<T>(result: ToolResult): T {
 export async function readTool<T>(app: Pick<KiteApp, 'callTool'>, name: string, args: Record<string, unknown>): Promise<T> {
   let result: ToolResult
   try {
-    result = await app.callTool(name, args)
+    // 参数要跨窗口传，界面里的响应式列表传不过去，先转成纯数据。
+    result = await app.callTool(name, JSON.parse(JSON.stringify(args)))
   } catch (error) {
-    throw new ToolError(errorCode(error) || 'mcp_tool_failed', error instanceof Error ? error.message : '')
+    throw new ToolError(errorCode(error) || 'mcp_tool_failed', error instanceof Error ? error.message : '', (error as { data?: Record<string, unknown> } | null)?.data)
   }
   if (!result) throw new ToolError('mcp_tool_failed')
   if (result.isError) {
     const text = result.content?.find((part) => part.type === 'text')?.text ?? ''
-    throw new ToolError(parseCodeData(result.structuredContent, text) || 'mcp_tool_failed', text)
+    throw new ToolError(parseCodeData(result.structuredContent, text) || 'mcp_tool_failed', text, result.structuredContent as Record<string, unknown> | undefined)
   }
   return contentOf<T>(result)
 }

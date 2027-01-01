@@ -2743,7 +2743,6 @@
     "internal/relay/workbench_machine_mcp.go::broaderRefusal::d71dd2ffc5",
     "internal/relay/workbench_machine_mcp.go::proposeMachineSettingsFrom::1d1910b462",
     "internal/relay/workbench_mcp.go::workbenchTools::73a7f70be4",
-    "internal/relay/workbench_mcp.go::workbenchTools::747e8ea68d",
     "internal/relay/workbench_mcp.go::workbenchTools::eddbe17d3e",
     "internal/relay/workflow_api.go::App.listWorkflowsPage::6681c70ec9",
     "internal/relay/workflow_decisions.go::workflowToolMeaning::3fb9bf41ee",

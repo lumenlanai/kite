@@ -2,7 +2,7 @@
 // 合并守则：从这条出发，勾上几条相近的（最多共 5 条）并成一条。合并后的一句话沿用这一条、可改；
 // 时机已取并集（最多 3 个）、可改；被并入的那几条自动退役，出处合计。
 import { computed, ref } from 'vue'
-import RuleDialogShell from './RuleDialogShell.vue'
+import SettingsDialogShell from './SettingsDialogShell.vue'
 import RuleScenePicker from './RuleScenePicker.vue'
 import { RULE_LINE_MAX, RULE_MERGE_MAX, RULE_SCENES_MAX, mergeRules, ruleErrorText, type RuleView } from '../../api/rules'
 import { t } from '../../i18n'
@@ -46,7 +46,7 @@ async function save() {
 </script>
 
 <template>
-  <RuleDialogShell :title="t('rules.merge.title')" :busy="busy" testid="rule-merge-dialog" @close="emit('close')">
+  <SettingsDialogShell :title="t('rules.merge.title')" :busy="busy" testid="rule-merge-dialog" @close="emit('close')">
     <div class="rds-f">
       <span>{{ t('rules.merge.pick') }}</span>
       <ul class="rmd-list">
@@ -76,7 +76,7 @@ async function save() {
       <button type="button" class="rds-btn" :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button type="button" class="rds-btn primary" :disabled="!canSave" data-testid="rule-merge-save" @click="save">{{ t('rules.merge.save') }}</button>
     </template>
-  </RuleDialogShell>
+  </SettingsDialogShell>
 </template>
 
 <style scoped>

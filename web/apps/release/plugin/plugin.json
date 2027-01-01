@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "release",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "description": "Publish a version or open a test environment, step by step",
   "author": {
     "name": "Lumenlan"

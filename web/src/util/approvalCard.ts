@@ -22,8 +22,15 @@ function askKey(a: DecisionApproval): string {
   return a.variant ? `approval.ask.${a.kind}.${a.variant}` : `approval.ask.${a.kind}`
 }
 
+/** 应用发起的写操作按做法取对象类型；派活分档与守则没有对象。 */
+function appSubject(variant = ''): string {
+  if (variant.startsWith('container_')) return 'container'
+  if (variant.startsWith('debug_')) return 'debug_page'
+  return /^(action|todo|dependency|file)_/.test(variant) ? 'action' : ''
+}
+
 function subjectText(a: DecisionApproval): string {
-  const type = SUBJECT[a.kind]
+  const type = a.kind === 'app_action' ? appSubject(a.variant) : SUBJECT[a.kind]
   if (!type) return ''
   const name = a.subject?.trim()
   return name ? t(`approval.subject.${type}` as MessageKey, { name }) : t(`approval.subject.${type}.anon` as MessageKey)
@@ -52,6 +59,9 @@ export function approvalFactLines(facts: ApprovalFact[] | undefined): { text: st
     if (!has(key)) continue
     const params: Record<string, string | number> = { ...(f.params ?? {}) }
     if (typeof params.mode === 'string' && has(`approval.fact.mode.${params.mode}`)) params.mode = t(`approval.fact.mode.${params.mode}` as MessageKey)
+    if (f.code === 'defaultMode') for (const side of ['from', 'to']) {
+      if (has(`approval.fact.mode.${params[side]}`)) params[side] = t(`approval.fact.mode.${params[side]}` as MessageKey)
+    }
     out.push({ text: t(key, params), warn: f.tone === 'warn' })
   }
   return out

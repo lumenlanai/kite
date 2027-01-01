@@ -283,7 +283,7 @@ func (a *App) removeActionDependency(ctx context.Context, owner string, actor do
 func (a *App) afterDependencyChange(ctx context.Context, t AgentTask, actor dossierActor, note string) {
 	a.refreshOverviewRevision(ctx, t)
 	_, _ = a.appendDossierLog(ctx, t, logKindState, note, actor.writer(), nil)
-	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: t.Owner, Result: "ok", Detail: "task=" + t.ID + " dependency by=" + actor.writer()})
+	a.audit.Log(AuditEntry{Kind: AuditTaskDossier, Actor: t.Owner, Result: "ok", Detail: appAuditDetail(ctx, "task="+t.ID+" dependency by="+actor.writer())})
 	if views, err := a.evaluateDependencies(ctx, t); err == nil && allDependenciesSatisfied(views) {
 		if _, err := a.dossier.SettleDependencies(ctx, t.Owner, t.ID, dependencyViewIDs(views), time.Now()); err != nil {
 			a.log.Warn("relay: 依赖结清标记失败", zap.String("task", t.ID), zap.Error(err))

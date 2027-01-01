@@ -12,7 +12,7 @@ import { splitTail } from '../../util/cjkText'
 import { agoText } from '../../util/agoText'
 import { locale, t, type MessageKey } from '../../i18n'
 import { vFullText } from '../../directives/fullText'
-import { decisionKindOf } from '../../util/decisionKind'
+import { decisionAskerName, decisionKindOf } from '../../util/decisionKind'
 import ServerAccessCard from '../devices/ServerAccessCard.vue'
 import OpsSwitchCard from '../devices/OpsSwitchCard.vue'
 import CustomAgentDecisionCard from '../devices/CustomAgentDecisionCard.vue'
@@ -58,7 +58,7 @@ export interface LocalDecisionHooks {
   /** 卡头的第一句，如「Claude 在等你」。 */
   askedLabel: string
 }
-const props = defineProps<{ decision: DecisionView; local?: LocalDecisionHooks }>()
+const props = defineProps<{ decision: DecisionView; local?: LocalDecisionHooks; /** 外面已经写了这一句问题（应用页的确认层），卡里不再写。 */ hideQuestion?: boolean }>()
 const decisions = useDecisionsStore()
 const fleet = useFleetStore()
 
@@ -168,12 +168,9 @@ function reloadPage() {
   location.reload()
 }
 
-// 会话发问时 relay 可能拿会话标题当名字（形如「claude · repo」）：与机群树同样去掉冗余的工具名前缀。
 const askerName = computed(() => {
   if (d.value.asker?.kind === 'product' && d.value.release?.product === 'kite') return t('notifyCenter.product.kite')
-  const raw = d.value.asker?.name?.trim()
-  if (!raw) return t('decision.fallbackAsker')
-  return d.value.asker.kind === 'session' ? sessionTreeLabel({ id: '', title: raw }) : raw
+  return decisionAskerName(d.value)
 })
 // 发问的会话：优先用机群里它此刻的名字（可能被改过名），其次用待决项里带的标题；都没有就不显示这一行。
 const sessionName = computed(() => {
@@ -230,7 +227,7 @@ const approval = computed(() => d.value.approval)
 const approvalFacts = computed(() => {
   const a = approval.value
   if (!a) return []
-  const facts = approvalFactLines(a.facts)
+  const facts = [...(a.app?.thirdParty ? [{ text: t('approval.app.thirdParty'), warn: false }] : []), ...approvalFactLines(a.facts)]
   if (a.kind !== 'bot_write') return facts
   return [...botWriteLines(a, a.agent ? agentDisplayOf(a.agent) ?? a.agent : '', trigsText({ triggers: a.triggers ?? [] }, useBotsStore())), ...facts]
 })
@@ -581,8 +578,8 @@ function wfReply(action: string) {
       <span v-full-text="askedLabel" class="dc-asker">{{ askedLabel }}</span>
       <span v-if="asked" class="dc-ago">{{ asked }}</span>
     </div>
-    <p v-if="approval" v-full-text="approvalQuestion" class="dc-question" tabindex="0" data-testid="decision-approval-question">{{ approvalQuestion }}</p>
-    <p v-else v-full-text="questionText" class="dc-question" tabindex="0">{{ questionText }}</p>
+    <p v-if="approval && !hideQuestion" v-full-text="approvalQuestion" class="dc-question" tabindex="0" data-testid="decision-approval-question">{{ approvalQuestion }}</p>
+    <p v-else-if="!approval" v-full-text="questionText" class="dc-question" tabindex="0">{{ questionText }}</p>
     <!-- 问题下方的附加内容（例：对话页等待卡里的命令原文，以等宽代码块显示）。 -->
     <slot name="detail" />
     <ul v-if="approvalFacts.length" class="dc-facts" tabindex="0" data-testid="decision-approval-facts">

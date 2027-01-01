@@ -32,12 +32,13 @@ export const SURFACE = {
   knowledgeDocs: 'knowledge.docs',
   settingsConnections: 'settings.connections',
   mailImages: 'settings.mailImages',
-  // 顶栏的「创作 | 开发」切换与流量面板、行动页底部的流量条、全站弹层里的密钥粘贴框、派活设置里的运营开关：版本给组件，没人给就不出东西。
+  // 顶栏的「创作 | 开发」切换与流量面板、行动页底部的流量条、全站弹层里的密钥粘贴框、设置「关于」页末尾的运营开关：版本给组件，没人给就不出东西。
   modeSwitch: 'topbar.modeSwitch',
   topbarActivity: 'topbar.activity',
   trafficPanel: 'topbar.trafficPanel',
   trafficMeter: 'actions.trafficMeter',
   secretRequestDialog: 'routeDialogs.secret',
+  // compat: T-47 云版把运营开关移到自己的管理页后删除这个插槽，退役版本见过渡台账。
   opsSwitch: 'settings.opsSwitch',
   notifyAuthority: 'notify.authority',
   platformAnnouncements: 'notify.platformAnnouncements',

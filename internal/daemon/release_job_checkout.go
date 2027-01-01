@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -114,6 +115,18 @@ func (m *releaseJobManager) syncReleaseCheckout(resolved string, req wire.JobSta
 	head = strings.TrimSpace(head)
 	if err != nil {
 		return nil, wire.JobRejectTreeMismatch, "无法读取发布目录当前的提交", nil
+	}
+	if req.To != "" {
+		if _, err := git(true, "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", "origin",
+			"+refs/tags/"+req.To+":refs/tags/"+req.To); err != nil {
+			// 区分「远端没有这个标签」与网络失败：ls-remote 能连上但查不到 = 没有。
+			out, lsErr := git(true, "ls-remote", "--tags", "origin", "refs/tags/"+req.To)
+			if lsErr == nil && strings.TrimSpace(out) == "" {
+				return nil, wire.JobRejectRollbackTagNotFound, agenttext.T(agenttext.ZH, "release.ev.reject_rollback_tag_not_found", nil), nil
+			}
+			m.log.Warn("发布 checkout 同步：取回退标签失败", zap.String("to", req.To), zap.Error(err))
+			return nil, "", "", errSyncTransient
+		}
 	}
 	if head == req.SourceCommit {
 		return nil, "", "", nil // 已经在这次的提交上

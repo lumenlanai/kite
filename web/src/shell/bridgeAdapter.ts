@@ -172,8 +172,8 @@ export function parseKiteDeepLink(url: string): KiteDeepLinkTarget | null {
     if (machineId && q('upgrade') === '1') return { kind: 'path', path: notifyTargetPath({ kind: 'machine.upgrade', machineId }) }
     return machineId ? { kind: 'machine', machineId } : { kind: 'path', path: '/devices' }
   }
-  if (p === '/debug') {
-    return { kind: 'path', path: q('ask') ? notifyTargetPath({ kind: 'debugAsk', askId: q('ask') }) : '/debug' }
+  if (p === '/debug' || p === '/apps/debug-pages') {
+    return { kind: 'path', path: notifyTargetPath({ kind: 'debugAsk', askId: q('ask') }) }
   }
   if (p === '/trust') {
     return { kind: 'path', path: notifyTargetPath({ kind: 'security', section: q('section') }) }

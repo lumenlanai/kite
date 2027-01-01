@@ -420,15 +420,8 @@ func (a *App) dispatchRemoteWrite(w remoteWriteReq) {
 		a.auditRemote(w.auditKind, w.originMachine, w.claimedActor, w.target, w.action, w.command,
 			wire.RemoteStatusOpPasswordRequired, "parked awaiting approval")
 		// 只在首次创建事件时提示用户（[汇流 DC-5b]）：复用已有事件不再推红点帧、不再建通知、不再外发 webhook。
-		if decided.Fresh && pending != nil {
-			// 红点推送：撞门生成待授权事件 → 定向推给发起 owner 的在线 web（授权中心红点 +1）。
-			// 三段式红线：WS 仅加速，真计数以 REST GET /v1/authz/pending 为准（web 重连 refetch 纠偏）。
-			a.pushAuthzPending(owner, pending)
-			// 「等你决定」里的卡与站内通知（[汇流 DC-5b]）。
-			a.onAccessPendingCreated(owner, accessCommandRef(pending.ID))
-			// 外发扇出：除站内红点，再出站推到 owner 配的群机器人 webhook（异步、失败仅 warn，
-			// 不阻断本授权流程）。带上下文 + 深链回控制台过操作密码门批——不做群内一键批。
-			a.notifyChannels.DispatchAuthzPending(owner, pending)
+		if decided.Fresh {
+			a.announceAccessPending(owner, pending)
 		}
 		// 真异步 park-等审批：**不再秒回 op_password_required 让 agent 当失败**——挂起本次请求、
 		// 限时等审批（发起 daemon 的 awaitRemoteResponse 继续阻塞）。批准→重跑本闸放行；拒绝→回 rejected 终态；
@@ -740,6 +733,10 @@ func (a *App) auditRemote(kind AuditKind, originMachine, claimedActor, targetMac
 		machineForAudit = originMachine
 	}
 	detail := fmt.Sprintf("origin=%s claimed=%s", originMachine, claimedActor)
+	if result == wire.RemoteStatusOpPasswordRequired {
+		result = "denied"
+		detail = "code=op_password_required; " + detail
+	}
 	if command != "" {
 		detail += " cmd=" + command
 	}

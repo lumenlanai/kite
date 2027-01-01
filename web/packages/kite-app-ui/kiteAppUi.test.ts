@@ -59,11 +59,58 @@ describe('kite-app-ui', () => {
     app.onRuns((runs, resync) => heard.push([runs.length, resync]))
     for (const patch of [{ runs: [{ runId: 'rn_1', rev: 2, state: 'running' }] }, { theme: 'light', runsSync: 1 }]) push(APP_RPC_METHODS.hostContextChanged, patch)
     expect(heard).toEqual([[1, false], [0, true]])
+    // 内容变化：一次听一类；页面在后台时只记下，回到前台合成一次；全部重读盖过具体编号
+    const told: unknown[] = []
+    const off = app.onChange('debug', (ids) => told.push(ids))
+    const change = (n: number, ids: string[]) => push(APP_RPC_METHODS.hostContextChanged, { changes: { debug: { n, ids }, fleet: { n, ids: [] } } })
+    change(1, ['t1'])
+    change(1, [])
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    change(2, ['t2'])
+    change(3, ['t3'])
+    expect(told).toEqual([['t1']])
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(told).toEqual([['t1'], ['t2', 't3']])
+    change(4, [])
+    off()
+    change(5, ['t5'])
+    expect(told).toEqual([['t1'], ['t2', 't3'], []])
+    hidden.mockRestore()
     await app.back({ path: '/list' })
     expect(link.request).toHaveBeenLastCalledWith('kite/back', { fallback: { path: '/list', query: {} } })
     const detail = { source: 'plugin', message: '不能这样写' }
     expect(new KiteAppError('failed', 'invalid_params', -32008, { detail }).detail).toEqual(detail)
     root.removeAttribute('style')
+  })
+
+  it('握手没完成前的请求先等着：宿主收到 initialized 之后才发出，结果照常返回；握手失败就跟着失败', async () => {
+    const sent: string[] = []
+    const settle: { ok: (value: unknown) => void; fail: (error: Error) => void }[] = []
+    const slowHost = (): HostLink => ({
+      request: (method) => {
+        sent.push(method)
+        if (method === METHODS.initialize) return new Promise((ok, fail) => settle.push({ ok, fail }))
+        return Promise.resolve({ structuredContent: { items: [1] } })
+      },
+      notify: (method) => { sent.push(method) },
+      onNotification: () => {},
+      close: () => {},
+    })
+    const app = createKiteApp(slowHost())
+    const early = [app.callTool('list'), app.callJSON('list'), app.navigate({ path: '/a' }), app.saveState({ a: 1 }), app.openLink('https://example.com')]
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(sent).toEqual([METHODS.initialize])
+    settle[0]!.ok({ hostContext: {} })
+    expect((await Promise.all(early)).slice(0, 2)).toEqual([{ structuredContent: { items: [1] } }, { items: [1] }])
+    expect(sent).toEqual([METHODS.initialize, METHODS.initialized, METHODS.toolsCall, METHODS.toolsCall, METHODS.navigate, METHODS.setViewState, METHODS.openLink])
+
+    sent.length = 0
+    const broken = createKiteApp(slowHost())
+    const failed = [expect(broken.ready).rejects.toThrow('refused'), expect(broken.callTool('list')).rejects.toThrow('refused')]
+    settle[1]!.fail(new Error('refused'))
+    await Promise.all(failed)
+    expect(sent).toEqual([METHODS.initialize])
   })
 
   it('左栏：选中块与亮珠随选中项移动', async () => {

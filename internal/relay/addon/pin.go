@@ -13,8 +13,9 @@ import (
 const PackageOrigin = "https://plugins.lumenlan.com"
 const ArchiveLimit = 20 << 20
 
-// VerifyPinnedRelease authenticates the exact release bytes and their signed artifact locations.
-func VerifyPinnedRelease(body, signature []byte, name, version, digest string, keys addonsig.KeySet) (Release, error) {
+// VerifyPinnedRelease authenticates the exact release bytes and their signed
+// artifact locations, and checks the release comes from source.
+func VerifyPinnedRelease(body, signature []byte, name, version, digest, source string, keys addonsig.KeySet) (Release, error) {
 	hash := sha256.Sum256(body)
 	if hex.EncodeToString(hash[:]) != digest {
 		return Release{}, errors.New("release digest mismatch")
@@ -27,8 +28,8 @@ func VerifyPinnedRelease(body, signature []byte, name, version, digest string, k
 		return Release{}, err
 	}
 	origin := &url.URL{Scheme: "https", Host: "plugins.lumenlan.com"}
-	if release.Name != name || release.Version != version || release.Source != "official" || !release.valid(origin) {
-		return Release{}, errors.New("release does not match the official pin")
+	if release.Name != name || release.Version != version || release.Source != source || !release.valid(origin) {
+		return Release{}, errors.New("release does not match the pinned source")
 	}
 	return release, nil
 }

@@ -160,7 +160,11 @@ jobs:
         run: |
           # 自带应用随核心发出：包与未签名的 <名>-release.json 单独上传，不进 SHA256SUMS 与发布清单；签名与上架在发布环节另做。
           out=$(mktemp -d "$RUNNER_TEMP/kite-builtin-apps.XXXXXX")
-          node scripts/build-builtin-apps.mjs --out "$out" --min-core "${RELEASE_TAG#v}"
+          min_core="${RELEASE_TAG#v}"
+          if [[ "$min_core" =~ ^(.+)-rc[0-9]+$ ]]; then
+            min_core="${BASH_REMATCH[1]}"
+          fi
+          node scripts/build-builtin-apps.mjs --out "$out" --min-core "$min_core"
           echo "directory=$out" >> "$GITHUB_OUTPUT"
 
       - name: Upload assets to the draft release

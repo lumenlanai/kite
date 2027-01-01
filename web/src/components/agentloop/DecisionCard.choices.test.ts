@@ -540,3 +540,29 @@ describe('提问卡要定的点', () => {
     expect(old.get('[data-testid="decision-context-toggle"]').text()).toContain('看背景')
   })
 })
+
+describe('应用发起的确认卡：卡头写应用的名称，不说成智能体', () => {
+  const appCard = (title: string, asker: Partial<DecisionView['asker']> = {}) => card({
+    id: 'ap_app', kind: 'ask', options: ['同意', '不同意'], optionCodes: ['approval.approve', 'approval.decline'],
+    asker: { kind: 'agent', name: '', ...asker } as DecisionView['asker'],
+    approval: { kind: 'app_action', variant: 'container_stop', subject: '甲', actionId: '', running: 0, max: 0, app: { title, thirdParty: true } },
+  })
+  for (const [lang, named, unnamed, agent] of [['zh', '运维 问你', '应用 问你', '智能体'], ['en', '运维 asks', 'An app asks', 'An agent']] as const) {
+    it(`${lang}：有名称写名称，没名称写「应用」`, () => {
+      locale.value = lang
+      for (const [title, want] of [[' 运维 ', named], ['', unnamed], ['  ', unnamed]] as const) {
+        const head = mount(DecisionCard, { props: { decision: appCard(title) } }).get('.dc-asker').text()
+        expect(head).toBe(want)
+        expect(head).not.toContain(agent)
+      }
+    })
+    it(`${lang}：不是应用发起、又没有名字的卡仍写智能体`, () => {
+      locale.value = lang
+      const w = mount(DecisionCard, { props: { decision: card({ id: 'q_1', kind: 'ask', asker: { kind: 'agent', name: '' } as DecisionView['asker'] }) } })
+      expect(w.get('.dc-asker').text()).toContain(agent)
+    })
+  }
+  it('发起人自己有名字时仍用它的名字', () => {
+    expect(mount(DecisionCard, { props: { decision: appCard('运维', { name: '整理电脑' }) } }).get('.dc-asker').text()).toBe('整理电脑 问你')
+  })
+})

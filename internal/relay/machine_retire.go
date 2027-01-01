@@ -71,7 +71,7 @@ func (a *App) postMachineRetire(c *gin.Context) {
 		// never infer deletion or success from a closed socket.
 		retired, live, readErr := a.retireReadbackCA1(context.Background(), mt)
 		if readErr == nil && retired && !live {
-			a.publishRetiredMachine(mt.MachineID)
+			a.publishRetiredMachine(mt.Owner, mt.MachineID)
 			c.JSON(http.StatusOK, gin.H{"ok": true})
 			return
 		}
@@ -87,14 +87,15 @@ func (a *App) postMachineRetire(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": MachineIdentityRequestUnavailable})
 		return
 	}
-	a.publishRetiredMachine(mt.MachineID)
+	a.publishRetiredMachine(mt.Owner, mt.MachineID)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-func (a *App) publishRetiredMachine(id string) {
+func (a *App) publishRetiredMachine(owner, id string) {
 	if cache, ok := a.authn.(*cachedAuthn); ok {
 		cache.invalidate(id)
 	}
 	a.registry.markRetired(id)
+	a.announceFleetChange(owner, id)
 	a.broadcastFleet()
 }

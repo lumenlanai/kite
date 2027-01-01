@@ -252,7 +252,7 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, name string, ra
 	}
 	if args.Mode == "" && name == wbUpdateMachine {
 		args.Mode = "now"
-		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, MachineID: args.MachineID, Result: "update_machine_without_mode"})
+		a.audit.Log(AuditEntry{Kind: AuditReviewRequest, Actor: owner, MachineID: args.MachineID, Result: "no_mode", Detail: "reason=update_machine_without_mode"})
 	}
 	switch args.Mode {
 	case "now", "when_idle", "cancel", "skip":

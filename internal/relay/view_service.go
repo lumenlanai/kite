@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -90,6 +91,8 @@ func (a *App) broadcastView(owner string, v AgentView) {
 	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool {
 		return c.decisionKinds && (c.actor == owner || isDevEscapeActor(owner))
 	})
+	a.announceAppEvent(owner, "debug", v.ID)
+	a.announceAppEvent(owner, "decision", v.ID)
 }
 
 // ── 创建 / 合并（ask_to_show）──────────────────────────────────────────
@@ -120,6 +123,7 @@ func (a *App) mergeIntoLiveTunnel(owner, machineID, agent string, payload debugA
 	if !ok {
 		return wire.DebugTunnelRequestResult{}, false
 	}
+	a.announceAppEvent(owner, "debug", fresh.ID)
 	a.audit.Log(AuditEntry{
 		Kind: AuditDebugTunnelAsk, MachineID: machineID, Actor: owner,
 		SessionID: payload.SessionID, Result: "ok", Target: target,
@@ -272,6 +276,9 @@ type viewOpenIn struct {
 	Via     string
 	// DelegateAppID 非空时，待看记录必须是替这个产品提的（委托 enter 的产品归属门）。
 	DelegateAppID string
+	// RequiredTunnelID 非空时只允许复用 / 刷新这一条已匹配的存活隧道；它已失效就回
+	// view.tunnel_gone，不新建隧道（供打开了 openedFor 免检的调用方补走跨电脑授权）。
+	RequiredTunnelID string
 }
 
 // viewOpenOut 是打开成功的结果。
@@ -293,6 +300,18 @@ type viewOpenErr struct {
 
 func (e *viewOpenErr) Error() string { return e.Code }
 
+// viewOpenBy 把打开来源译成审计 Detail 里的 by：网页本人、委托应用、会话里的智能体。
+func viewOpenBy(via string) string {
+	switch via {
+	case viewViaDelegate:
+		return "app"
+	case viewViaMCP:
+		return "agent"
+	default:
+		return "user"
+	}
+}
+
 const (
 	viewCodeNotFound    = "not_found"
 	viewCodeGone        = "view.gone"
@@ -301,7 +320,11 @@ const (
 	viewCodeForbidden   = "forbidden"
 	viewCodeTunnelFail  = "tunnel.create_failed"
 	viewCodeUnconfigure = "tunnel.unconfigured"
+	viewCodeTunnelGone  = "view.tunnel_gone"
 )
+
+// errViewTunnelGone 是 tunnelForView 在要求复用指定隧道而它已失效时回的哨兵错误。
+var errViewTunnelGone = errors.New("view.tunnel_gone")
 
 func newAttemptToken() string {
 	b := make([]byte, 16)
@@ -360,10 +383,13 @@ func (a *App) openView(ctx context.Context, in viewOpenIn) (*viewOpenOut, *viewO
 			continue
 		}
 		snap := oc.View // 本次签票的唯一依据，之后不再读表
-		rec, ticket, reused, err := a.tunnelForView(in.Actor, snap)
+		rec, ticket, reused, err := a.tunnelForViewRequired(in.Actor, snap, in.RequiredTunnelID)
 		if err != nil {
 			a.log.Warn("relay: 按待看记录开隧道失败", zap.String("machine", snap.MachineID), zap.Error(err))
 			release()
+			if errors.Is(err, errViewTunnelGone) {
+				return nil, &viewOpenErr{Status: http.StatusConflict, Code: viewCodeTunnelGone}
+			}
 			return nil, viewTunnelOpenFailure(err)
 		}
 		settled, err := a.views.Settle(ctx, snap.ID, attempt, decisionByUser, in.Via, in.IdemKey, rec.ID)
@@ -388,16 +414,17 @@ func (a *App) openView(ctx context.Context, in viewOpenIn) (*viewOpenOut, *viewO
 			return nil, &viewOpenErr{Status: http.StatusConflict, Code: viewCodeBusy}
 		}
 		done, _, _ := a.views.Get(ctx, in.Actor, in.ViewID)
-		detail := fmt.Sprintf("tunnel=%s ttl=%s ask=%s", rec.ID, a.cfg.TunnelTTL, snap.ID)
+		tunnelDetail := fmt.Sprintf("tunnel=%s ttl=%s", rec.ID, a.cfg.TunnelTTL)
 		if reused {
-			detail = fmt.Sprintf("tunnel=%s reuse until=%s ask=%s", rec.ID, rec.ExpiresAt.UTC().Format(time.RFC3339), snap.ID)
+			tunnelDetail = fmt.Sprintf("tunnel=%s reuse until=%s", rec.ID, rec.ExpiresAt.UTC().Format(time.RFC3339))
 		}
+		detail := fmt.Sprintf("%s ask=%s by=%s", tunnelDetail, snap.ID, viewOpenBy(in.Via))
 		if in.Via == viewViaDelegate {
-			detail = "source=delegate app=" + in.DelegateAppID + " ask=" + snap.ID + " " + strings.TrimSuffix(detail, " ask="+snap.ID)
+			detail = "source=delegate app=" + in.DelegateAppID + " ask=" + snap.ID + " " + tunnelDetail + " by=" + viewOpenBy(in.Via)
 		}
 		a.audit.Log(AuditEntry{
 			Kind: AuditDebugTunnelOpen, MachineID: snap.MachineID, Actor: in.Actor,
-			Target: fmt.Sprintf("port=%d", snap.Port), Result: "ok", Detail: detail,
+			Target: fmt.Sprintf("port=%d", snap.Port), Result: "ok", Detail: appAuditDetail(ctx, detail),
 		})
 		a.broadcastView(in.Actor, done)
 		return &viewOpenOut{View: done, Rec: rec, Ticket: ticket, Reused: reused}, nil
@@ -414,31 +441,34 @@ func (a *App) reenterView(ctx context.Context, in viewOpenIn, view AgentView) (*
 	if a.checkDebugPort(ctx, in.Actor, view.MachineID, view.Port) == "ended" {
 		return nil, &viewOpenErr{Status: http.StatusGone, Code: viewCodeGone, Reason: "port_closed"}
 	}
-	if view.OpenedTunnel != "" {
-		if rec, ok := a.tunnelStore.Get(view.OpenedTunnel); ok && rec.Owner == in.Actor && rec.MachineID == view.MachineID {
+	if view.OpenedTunnel != "" && (in.RequiredTunnelID == "" || view.OpenedTunnel == in.RequiredTunnelID) {
+		if rec, ok := a.tunnelStore.Get(view.OpenedTunnel); ok && rec.Owner == in.Actor && rec.MachineID == view.MachineID && int(rec.Port) == view.Port {
 			if ticket, ok := a.tunnelStore.IssueTicket(rec.ID); ok {
-				a.auditReenter(in, view, rec)
+				a.auditReenter(ctx, in, view, rec)
 				return &viewOpenOut{View: view, Rec: rec, Ticket: ticket, Reused: true, Already: true}, nil
 			}
 		}
 	}
-	rec, ticket, _, err := a.tunnelForView(in.Actor, view)
+	rec, ticket, _, err := a.tunnelForViewRequired(in.Actor, view, in.RequiredTunnelID)
 	if err != nil {
 		a.log.Warn("relay: 重新进入待看页面开隧道失败", zap.String("machine", view.MachineID), zap.Error(err))
+		if errors.Is(err, errViewTunnelGone) {
+			return nil, &viewOpenErr{Status: http.StatusConflict, Code: viewCodeTunnelGone}
+		}
 		return nil, viewTunnelOpenFailure(err)
 	}
-	a.auditReenter(in, view, rec)
+	a.auditReenter(ctx, in, view, rec)
 	return &viewOpenOut{View: view, Rec: rec, Ticket: ticket, Reused: true, Already: true}, nil
 }
 
-func (a *App) auditReenter(in viewOpenIn, view AgentView, rec *tunnelRecord) {
-	detail := fmt.Sprintf("tunnel=%s reenter ask=%s", rec.ID, view.ID)
+func (a *App) auditReenter(ctx context.Context, in viewOpenIn, view AgentView, rec *tunnelRecord) {
+	detail := fmt.Sprintf("tunnel=%s reenter ask=%s by=%s", rec.ID, view.ID, viewOpenBy(in.Via))
 	if in.Via == viewViaDelegate {
-		detail = "source=delegate app=" + in.DelegateAppID + " ask=" + view.ID + " tunnel=" + rec.ID + " reenter"
+		detail = "source=delegate app=" + in.DelegateAppID + " ask=" + view.ID + " tunnel=" + rec.ID + " reenter by=" + viewOpenBy(in.Via)
 	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditDebugTunnelOpen, MachineID: view.MachineID, Actor: in.Actor,
-		Target: fmt.Sprintf("port=%d", view.Port), Result: "ok", Detail: detail,
+		Target: fmt.Sprintf("port=%d", view.Port), Result: "ok", Detail: appAuditDetail(ctx, detail),
 	})
 }
 
@@ -446,7 +476,9 @@ func (a *App) auditReenter(in viewOpenIn, view AgentView, rec *tunnelRecord) {
 func (a *App) viewOpenPrecheck(in viewOpenIn, view AgentView) *viewOpenErr {
 	denied := func(status int, code, detail string) *viewOpenErr {
 		if in.Via == viewViaDelegate {
-			detail = "delegate:" + strings.TrimPrefix(detail, "open:") + " app=" + in.DelegateAppID + " ask=" + view.ID
+			detail = "delegate:" + strings.TrimPrefix(detail, "open:") + " app=" + in.DelegateAppID + " ask=" + view.ID + " by=" + viewOpenBy(in.Via)
+		} else {
+			detail = detail + " by=" + viewOpenBy(in.Via)
 		}
 		a.audit.Log(AuditEntry{
 			Kind: AuditDebugTunnelDenied, MachineID: view.MachineID, Actor: in.Actor,
@@ -482,9 +514,28 @@ func viewTunnelOpenFailure(err error) *viewOpenErr {
 	return &viewOpenErr{Status: status, Code: code}
 }
 
-// tunnelForView 按冻结快照找到或创建隧道并签一张一次性进入票：这个端口已经开着一条就复用它
+// tunnelForViewRequired 按冻结快照找到或创建隧道并签一张一次性进入票：这个端口已经开着一条就复用它
 // （名称 / 页面换成快照里的、有效期顺延），不为同一个端口再开第二条、各自计时。
-func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, bool, error) {
+func (a *App) tunnelForViewRequired(owner string, v AgentView, requiredID string) (*tunnelRecord, string, bool, error) {
+	if requiredID != "" {
+		rec, ok := a.tunnelStore.Get(requiredID)
+		if !ok || rec.Owner != owner || rec.MachineID != v.MachineID || int(rec.Port) != v.Port {
+			return nil, "", false, errViewTunnelGone
+		}
+		fresh, ok := a.tunnelStore.Refresh(requiredID, tunnelRefresh{
+			Title: v.Title, Agent: v.Agent, Path: v.Path, SetPath: true, Renew: a.cfg.TunnelTTL,
+			SetFocus: true, Focus: v.ReviewFocus, FocusKey: v.ID,
+		})
+		if !ok {
+			return nil, "", false, errViewTunnelGone
+		}
+		ticket, ticketOK := a.tunnelStore.IssueTicket(requiredID)
+		if !ticketOK {
+			return nil, "", false, errViewTunnelGone
+		}
+		a.announceAppEvent(owner, "debug", fresh.ID)
+		return fresh, ticket, true, nil
+	}
 	if existing, found := a.tunnelStore.FindLive(owner, v.MachineID, uint16(v.Port)); found {
 		fresh, ok := a.tunnelStore.Refresh(existing.ID, tunnelRefresh{
 			Title: v.Title, Agent: v.Agent, Path: v.Path, SetPath: true, Renew: a.cfg.TunnelTTL,
@@ -492,6 +543,7 @@ func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, b
 		})
 		ticket, ticketOK := a.tunnelStore.IssueTicket(existing.ID)
 		if ok && ticketOK {
+			a.announceAppEvent(owner, "debug", fresh.ID)
 			return fresh, ticket, true, nil
 		}
 		// 恰好在这一刻到期了：照常开一条新的。
@@ -502,6 +554,7 @@ func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, b
 	if err != nil {
 		return nil, "", false, err
 	}
+	a.announceAppEvent(owner, "debug", rec.ID)
 	a.tunnelStreams.Register(rec.ID, v.MachineID, rec.Port)
 	return rec, ticket, false, nil
 }
@@ -510,14 +563,19 @@ func (a *App) tunnelForView(owner string, v AgentView) (*tunnelRecord, string, b
 
 // skipView 用户本人「不用看了」。调用方须已确认是用户本人的非委托身份。
 func (a *App) skipView(ctx context.Context, actor, id string) (ViewOpResult, error) {
-	res, err := a.views.Skip(ctx, actor, id, viewViaWeb)
+	return a.skipViewAs(ctx, actor, id, viewViaWeb, "user")
+}
+
+func (a *App) skipViewAs(ctx context.Context, actor, id, via, by string) (ViewOpResult, error) {
+	res, err := a.views.Skip(ctx, actor, id, via)
 	if err != nil {
 		return res, err
 	}
 	if res.Kind == viewOpSkipped {
 		a.audit.Log(AuditEntry{
 			Kind: AuditDebugTunnelAsk, MachineID: res.View.MachineID, Actor: actor,
-			Target: fmt.Sprintf("port=%d", res.View.Port), Result: "ok", Detail: "skipped view=" + id,
+			Target: fmt.Sprintf("port=%d", res.View.Port), Result: "ok",
+			Detail: appAuditDetail(ctx, fmt.Sprintf("skipped view=%s by=%s", id, by)),
 		})
 		a.broadcastView(actor, res.View)
 	}

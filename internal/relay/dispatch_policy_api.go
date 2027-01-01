@@ -33,7 +33,7 @@ type dispatchPolicyUpdateSpec struct {
 	Ignored          []string       `json:"ignored,omitempty"`
 }
 
-func policyConflictError(current uint64) error {
+func policyConflictError(current uint64) hintedError {
 	return hintedError{code: errPolicyConflict, hint: fmt.Sprintf("派活分档在你读取之后被改过（现在是第 %d 版）。重新用 get_dispatch_policy 读一遍，基于最新的再预览。", current)}
 }
 
@@ -95,7 +95,7 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 		return dispatchPolicyRecord{}, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditDispatchPolicy, Actor: owner, Result: "ok",
-		Detail: fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next, nil)))})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("by=%s revision=%d changes=%d", by, rec.Revision, len(describeDispatchPolicyChange(before.Policy, next, nil))))})
 	return rec, nil
 }
 
@@ -207,31 +207,70 @@ func describeDispatchTier(t dispatchTier, name tierModelNamer) string {
 
 func (a *App) agentGetDispatchPolicy(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
 	var p struct {
-		TeamID string `json:"teamId"`
+		TeamID         string `json:"teamId"`
+		IncludeOptions bool   `json:"includeOptions"`
 	}
 	if jsonx.DecodeStrict(raw, &p) != nil || !a.hasTeamPolicy() && p.TeamID != "" {
 		return nil, errors.New("invalid_arguments")
 	}
+	var view dispatchPolicyView
 	if a.hasTeamPolicy() {
 		team, err := a.teamPolicy().TeamDispatchScope(ctx, c.Owner, p.TeamID, false)
 		if err != nil {
 			return nil, err
 		}
-		return a.teamPolicy().TeamDispatchPolicyView(ctx, team)
+		view, err = a.teamPolicy().TeamDispatchPolicyView(ctx, team)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		view, err = a.dispatchPolicyViewFor(ctx, c.Owner, p.IncludeOptions)
+		if err != nil {
+			return nil, err
+		}
+		// 机器范围收窄到这个凭据能用的机器。
+		for i := range view.Tiers {
+			kept := view.Tiers[i].Machines[:0]
+			for _, m := range view.Tiers[i].Machines {
+				if a.agentMachineAllowed(c, m.MachineID) {
+					kept = append(kept, m)
+				}
+			}
+			view.Tiers[i].Machines = kept
+		}
 	}
-	view, err := a.dispatchPolicyViewFor(ctx, c.Owner, false)
-	if err != nil {
-		return nil, err
+	if !p.IncludeOptions {
+		view.Machines = []dispatchMachineOptionsView{}
+		return view, nil
 	}
-	// 机器范围收窄到这个凭据能用的机器。
-	for i := range view.Tiers {
-		kept := view.Tiers[i].Machines[:0]
-		for _, m := range view.Tiers[i].Machines {
+	if !a.hasTeamPolicy() && c.App == nil {
+		// 受限机器凭据只能看到范围内的电脑；应用桥接等同本人，不收窄。
+		kept := make([]dispatchMachineOptionsView, 0, len(view.Machines))
+		for _, m := range view.Machines {
 			if a.agentMachineAllowed(c, m.MachineID) {
 				kept = append(kept, m)
 			}
 		}
-		view.Tiers[i].Machines = kept
+		view.Machines = kept
+	}
+	// 模型显示名统一在核心补：个人与团队拿到的视图都从这里过一遍，只填取得到名字的键。
+	for i := range view.Machines {
+		for j := range view.Machines[i].Agents {
+			agent := &view.Machines[i].Agents[j]
+			var labels map[string]string
+			for _, model := range agent.Models {
+				fields := a.modelFieldsOf(ctx, c.Owner, "", agent.Agent, model, "", "")
+				if fields.ModelLabel == "" || fields.ModelLabel == modelNotListedText() {
+					continue
+				}
+				if labels == nil {
+					labels = map[string]string{}
+				}
+				labels[model] = fields.ModelLabel
+			}
+			agent.ModelLabels = labels
+		}
 	}
 	return view, nil
 }
@@ -399,6 +438,41 @@ func ignoredTeamDefaultTier(raw []byte) []string {
 	return nil
 }
 
+// dispatchPolicyTarget 是一次分档读写的归属与读视图函数：个人走本人，团队走团队那一份。
+type dispatchPolicyTarget struct {
+	Owner string
+	View  func() (dispatchPolicyView, error)
+}
+
+// dispatchPolicyTargetFor 解析一次分档操作的归属：有团队策略时由团队策略给出团队，
+// 视图也取自团队策略；否则就是本人的分档与本人视图。网页接口与应用桥接共用这一处。
+func (a *App) dispatchPolicyTargetFor(ctx context.Context, actor, teamID string, write bool) (dispatchPolicyTarget, error) {
+	if a.hasTeamPolicy() {
+		team, err := a.teamPolicy().TeamDispatchScope(ctx, actor, teamID, write)
+		if err != nil {
+			return dispatchPolicyTarget{}, err
+		}
+		return dispatchPolicyTarget{
+			Owner: "team:" + team,
+			View: func() (dispatchPolicyView, error) {
+				return a.teamPolicy().TeamDispatchPolicyView(ctx, team)
+			},
+		}, nil
+	}
+	return dispatchPolicyTarget{
+		Owner: actor,
+		View: func() (dispatchPolicyView, error) {
+			return a.dispatchPolicyViewFor(ctx, actor, true)
+		},
+	}, nil
+}
+
+func (a *App) markDispatchIgnored(view *dispatchPolicyView, owner string, raw []byte) {
+	if a.hasTeamPolicy() && strings.HasPrefix(owner, "team:") {
+		view.Ignored = ignoredTeamDefaultTier(raw)
+	}
+}
+
 func (a *App) putDispatchPolicy(c *gin.Context) {
 	actor, err := a.resolveWebActor(c)
 	if err != nil {
@@ -417,20 +491,12 @@ func (a *App) putDispatchPolicy(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_arguments"})
 		return
 	}
-	policyOwner := actor
-	viewForOwner := func() (dispatchPolicyView, error) { return a.dispatchPolicyViewFor(c.Request.Context(), actor, true) }
-	if a.hasTeamPolicy() {
-		teamID, err := a.teamPolicy().TeamDispatchScope(c.Request.Context(), actor, c.Query("teamId"), true)
-		if err != nil {
-			a.teamDispatchHTTPError(c, err)
-			return
-		}
-		policyOwner = "team:" + teamID
-		viewForOwner = func() (dispatchPolicyView, error) {
-			return a.teamPolicy().TeamDispatchPolicyView(c.Request.Context(), teamID)
-		}
+	target, err := a.dispatchPolicyTargetFor(c.Request.Context(), actor, c.Query("teamId"), true)
+	if err != nil {
+		a.teamDispatchHTTPError(c, err)
+		return
 	}
-	rec, err := a.applyDispatchPolicy(c.Request.Context(), policyOwner, "user", *body.ExpectedRevision, body.Policy)
+	rec, err := a.applyDispatchPolicy(c.Request.Context(), target.Owner, "user", *body.ExpectedRevision, body.Policy)
 	if err != nil {
 		code := err.Error()
 		status := http.StatusBadRequest
@@ -447,7 +513,8 @@ func (a *App) putDispatchPolicy(c *gin.Context) {
 		switch code {
 		case errPolicyConflict:
 			status = http.StatusConflict
-			if latest, getErr := viewForOwner(); getErr == nil {
+			if latest, getErr := target.View(); getErr == nil {
+				a.markDispatchIgnored(&latest, target.Owner, raw)
 				out["current"] = latest
 			}
 		case "request_unavailable", "team_gateway_unavailable":
@@ -456,15 +523,237 @@ func (a *App) putDispatchPolicy(c *gin.Context) {
 		c.JSON(status, out)
 		return
 	}
-	view, viewErr := viewForOwner()
+	view, viewErr := target.View()
 	if viewErr != nil {
 		c.JSON(http.StatusOK, gin.H{"revision": rec.Revision})
 		return
 	}
-	if a.hasTeamPolicy() {
-		view.Ignored = ignoredTeamDefaultTier(raw)
-	}
+	a.markDispatchIgnored(&view, target.Owner, raw)
 	c.JSON(http.StatusOK, view)
+}
+
+// dispatchPolicyConflictViewError carries the team/personal view to an
+// application when a save lost the revision race, so the reply names the
+// current state instead of sending the application back to an empty screen.
+type dispatchPolicyConflictViewError struct {
+	hintedError
+	Current *dispatchPolicyView
+}
+
+func (e dispatchPolicyConflictViewError) Unwrap() error { return e.hintedError }
+
+// sameDispatchPolicyContent reports whether a save sent with an older
+// expectedRevision carries exactly the content already stored. Retrying such a
+// save after a lost response succeeds with the current revision.
+func (a *App) sameDispatchPolicyContent(ctx context.Context, owner string, current, submitted dispatchPolicy) bool {
+	team := strings.HasPrefix(owner, "team:")
+	if team {
+		submitted.DefaultTier = ""
+	}
+	prepared, err := prepareDispatchPolicy(current, submitted)
+	if err != nil {
+		return false
+	}
+	if team {
+		prepared.DefaultTier = current.DefaultTier
+	}
+	a.stampDispatchPolicyModels(ctx, owner, &prepared, current)
+	if len(prepared.Tiers) != len(current.Tiers) {
+		return false
+	}
+	for i := range prepared.Tiers {
+		got, want := prepared.Tiers[i], current.Tiers[i]
+		if submittedKey := strings.TrimSpace(submitted.Tiers[i].Key); submittedKey != "" && got.Key != want.Key {
+			return false
+		}
+		if strings.TrimSpace(got.Label) != strings.TrimSpace(want.Label) ||
+			strings.TrimSpace(got.Description) != strings.TrimSpace(want.Description) ||
+			strings.TrimSpace(got.Agent) != strings.TrimSpace(want.Agent) ||
+			strings.TrimSpace(got.Model) != strings.TrimSpace(want.Model) ||
+			strings.TrimSpace(got.Effort) != strings.TrimSpace(want.Effort) {
+			return false
+		}
+	}
+	if team {
+		return true
+	}
+	return dispatchDefaultTierIndex(prepared) == dispatchDefaultTierIndex(current)
+}
+
+func dispatchDefaultTierIndex(p dispatchPolicy) int {
+	if p.DefaultTier == "" {
+		return -1
+	}
+	for i, t := range p.Tiers {
+		if t.Key == p.DefaultTier {
+			return i
+		}
+	}
+	return -2
+}
+
+type appDispatchPolicyArgs struct {
+	Policy            *dispatchPolicy `json:"policy"`
+	ExpectedRevision  *uint64         `json:"expectedRevision"`
+	TeamID            string          `json:"teamId"`
+	ConfirmationToken json.RawMessage `json:"confirmationToken"`
+}
+
+func decodeAppDispatchPolicyArgs(raw json.RawMessage) (appDispatchPolicyArgs, error) {
+	var p appDispatchPolicyArgs
+	if jsonx.DecodeStrict(raw, &p) != nil || len(p.ConfirmationToken) != 0 || p.Policy == nil || p.ExpectedRevision == nil {
+		return p, errInvalidArguments
+	}
+	return p, nil
+}
+
+func (a *App) appSaveDispatchPolicy(ctx context.Context, call appWriteCall) (any, error) {
+	p, err := decodeAppDispatchPolicyArgs(call.args)
+	if err != nil {
+		return nil, err
+	}
+	if !a.hasTeamPolicy() && p.TeamID != "" {
+		return nil, errInvalidArguments
+	}
+	target, err := a.dispatchPolicyTargetFor(ctx, call.actor, p.TeamID, true)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := a.applyDispatchPolicy(ctx, target.Owner, "user", *p.ExpectedRevision, *p.Policy)
+	if err != nil {
+		var detail hintedError
+		if errors.As(err, &detail) && detail.code == errPolicyConflict {
+			return a.appDispatchPolicyAfterConflict(ctx, target, call.args, *p.ExpectedRevision, *p.Policy, detail)
+		}
+		return nil, err
+	}
+	view, viewErr := target.View()
+	if viewErr != nil {
+		return map[string]any{"revision": rec.Revision}, nil
+	}
+	a.markDispatchIgnored(&view, target.Owner, call.args)
+	return view, nil
+}
+
+func (a *App) appDispatchPolicyAfterConflict(ctx context.Context, target dispatchPolicyTarget, raw []byte, expected uint64, policy dispatchPolicy, fallback hintedError) (any, error) {
+	current, readErr := a.readDispatchPolicy(ctx, target.Owner)
+	if readErr == nil && current.Revision > expected && a.sameDispatchPolicyContent(ctx, target.Owner, current.Policy, policy) {
+		view, viewErr := target.View()
+		if viewErr != nil {
+			return map[string]any{"revision": current.Revision}, nil
+		}
+		a.markDispatchIgnored(&view, target.Owner, raw)
+		return view, nil
+	}
+	conflict := dispatchPolicyConflictViewError{hintedError: fallback}
+	if readErr == nil {
+		conflict.hintedError = policyConflictError(current.Revision)
+	}
+	if view, viewErr := target.View(); viewErr == nil {
+		a.markDispatchIgnored(&view, target.Owner, raw)
+		conflict.Current = &view
+	}
+	return nil, conflict
+}
+
+func dispatchPolicyChangeFacts(before, after dispatchPolicy, name tierModelNamer) []ext.DecisionApprovalFact {
+	out := []ext.DecisionApprovalFact{}
+	keys, seen := []string{}, map[string]bool{}
+	for _, p := range []dispatchPolicy{before, after} {
+		for _, t := range p.Tiers {
+			if !seen[t.Key] {
+				seen[t.Key] = true
+				keys = append(keys, t.Key)
+			}
+		}
+	}
+	for _, key := range keys {
+		old, hadOld := findDispatchTier(before, key)
+		now, hasNow := findDispatchTier(after, key)
+		switch {
+		case !hadOld:
+			out = append(out, ext.DecisionApprovalFact{Code: "tierAdd", Params: map[string]string{
+				"name": dispatchTierName(now), "to": describeDispatchTier(now, name),
+			}})
+		case !hasNow:
+			out = append(out, ext.DecisionApprovalFact{Code: "tierRemove", Params: map[string]string{
+				"name": dispatchTierName(old),
+			}})
+		default:
+			if old.Label != now.Label || old.Description != now.Description || old.Agent != now.Agent || old.Model != now.Model || old.Effort != now.Effort {
+				out = append(out, ext.DecisionApprovalFact{Code: "tierChange", Params: map[string]string{
+					"name": dispatchTierName(now), "from": describeDispatchTier(old, name), "to": describeDispatchTier(now, name),
+				}})
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) appDispatchPolicyCard(ctx context.Context, call appWriteCall) (appCardFace, error) {
+	p, err := decodeAppDispatchPolicyArgs(call.args)
+	if err != nil {
+		return appCardFace{}, err
+	}
+	if !a.hasTeamPolicy() && p.TeamID != "" {
+		return appCardFace{}, errInvalidArguments
+	}
+	target, err := a.dispatchPolicyTargetFor(ctx, call.actor, p.TeamID, true)
+	if err != nil {
+		return appCardFace{}, err
+	}
+	current, err := a.readDispatchPolicy(ctx, target.Owner)
+	if err != nil {
+		return appCardFace{}, errors.New("request_unavailable")
+	}
+	if current.Revision != *p.ExpectedRevision {
+		conflict := dispatchPolicyConflictViewError{hintedError: policyConflictError(current.Revision)}
+		if view, viewErr := target.View(); viewErr == nil {
+			a.markDispatchIgnored(&view, target.Owner, call.args)
+			conflict.Current = &view
+		}
+		return appCardFace{}, conflict
+	}
+	in := *p.Policy
+	team := strings.HasPrefix(target.Owner, "team:")
+	if team {
+		in.DefaultTier = ""
+	}
+	if in.DefaultTier == current.Policy.DefaultTier && in.DefaultTier != "" {
+		if _, ok := findDispatchTier(in, in.DefaultTier); !ok {
+			in.DefaultTier = ""
+		}
+	}
+	next, err := prepareDispatchPolicy(current.Policy, in)
+	if err != nil {
+		return appCardFace{}, err
+	}
+	a.stampDispatchPolicyModels(ctx, target.Owner, &next, current.Policy)
+	if team {
+		next.DefaultTier = current.Policy.DefaultTier
+		if err := a.teamPolicy().ValidateTeamDispatchPolicy(ctx, strings.TrimPrefix(target.Owner, "team:"), next); err != nil {
+			return appCardFace{}, err
+		}
+	}
+	nameModelOf := func(t dispatchTier) modelFields {
+		return a.modelFieldsOf(ctx, call.actor, "", t.Agent, t.Model, t.ModelLabel, t.Provider)
+	}
+	return appCardFace{
+		Variant: appActionDispatchPolicy,
+		Facts:   dispatchPolicyChangeFacts(current.Policy, next, nameModelOf),
+	}, nil
+}
+
+func init() {
+	appWriteRegister(sessiontools.UpdateDispatchPolicy, appWrite{
+		class: appWriteDirect,
+		run: func(a *App, ctx context.Context, call appWriteCall) (any, error) {
+			return a.appSaveDispatchPolicy(ctx, call)
+		},
+		card: func(a *App, ctx context.Context, call appWriteCall) (appCardFace, error) {
+			return a.appDispatchPolicyCard(ctx, call)
+		},
+	})
 }
 
 func (a *App) teamDispatchHTTPError(c *gin.Context, err error) {

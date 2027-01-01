@@ -850,6 +850,7 @@ func NewAppWithDeps(cfg *Config, log *zap.Logger, deps AppDeps) *App {
 			}
 		}
 		warnConcurrencyConfig(cfg, log)
+		warnAddonPreloadConfig(cfg, log)
 		warnRetiredActionUsageConfig(log)
 	}
 	return newAppWithBundle(cfg, log, deps, deps.Plugins)
@@ -2704,7 +2705,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		}
 		ev.MachineID = machineID // 以连接登记身份为准（daemon 自报仅审计留证）
 		if ev.Brief == nil {
-			a.audit.Log(AuditEntry{Kind: AuditReviewRequest, MachineID: machineID, SessionID: ev.SessionID, Result: "review_without_points"})
+			a.audit.Log(AuditEntry{Kind: AuditReviewRequest, MachineID: machineID, SessionID: ev.SessionID, Result: "no_points", Detail: "reason=review_without_points"})
 		}
 		if ev.TimeoutMs > 0 {
 			exp := time.Now().Add(time.Duration(ev.TimeoutMs) * time.Millisecond)
@@ -3599,10 +3600,15 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame, ingressGen ...ui
 		ev.MachineID = machineID
 		// 补记结果审计（谁 对哪个 workspace 执行了什么写命令、结果如何）——响应帧不带 actor，靠发起锚找回。
 		if ctx, ok := a.takeGitExec(ev.ReqID); ok {
+			result := gitExecResult(ev)
+			detail := textx.TruncForAudit(ctx.workspace)
+			if ev.Refused != "" {
+				detail = "refused=" + ev.Refused + "; " + detail
+			}
 			a.audit.Log(AuditEntry{
 				Kind: AuditGitExec, MachineID: machineID, SessionID: ctx.sessionID, Actor: ctx.actor,
-				Target: gitExecTarget(ctx.op, ctx.branch), Result: gitExecResult(ev),
-				Detail: textx.TruncForAudit(ctx.workspace),
+				Target: gitExecTarget(ctx.op, ctx.branch), Result: result,
+				Detail: detail,
 			})
 		}
 		if ef, e := wire.NewFrame(wire.TypeGitExecResponse, ev); e == nil {
@@ -5671,7 +5677,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if !a.machineOwnerExempt(actor, sess.MachineID) {
 			a.audit.Log(AuditEntry{
 				Kind: AuditGitExec, MachineID: sess.MachineID, SessionID: cmd.SessionID, Actor: actor,
-				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied: grantee write",
+				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied", Detail: "rule=grantee_write",
 			})
 			a.refuseGitExec(origin, cmd, wire.GitExecRefusedScope)
 			return
@@ -5680,7 +5686,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if !wire.IsAllowedGitOp(cmd.Op) {
 			a.audit.Log(AuditEntry{
 				Kind: AuditGitExec, MachineID: sess.MachineID, SessionID: cmd.SessionID, Actor: actor,
-				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied: whitelist",
+				Target: gitExecTarget(cmd.Op, cmd.Branch), Result: "denied", Detail: "rule=whitelist",
 			})
 			a.refuseGitExec(origin, cmd, wire.GitExecRefusedWhitelist)
 			return
@@ -5848,20 +5854,6 @@ func gitExecTarget(op, branch string) string {
 		return textx.TruncForAudit(op + " " + branch)
 	}
 	return textx.TruncForAudit(op)
-}
-
-// gitExecResult 把 daemon 响应折算成审计 Result 稳定串（ok / refused:<reason> / error / unknown）。
-func gitExecResult(ev wire.GitExecResponse) string {
-	switch {
-	case ev.Ok:
-		return "ok"
-	case ev.Refused != "":
-		return "refused: " + ev.Refused
-	case ev.Error != "":
-		return "error"
-	default:
-		return "unknown"
-	}
 }
 
 // refuseGitExec 把一条 relay 侧拒绝的 git.exec 直接回投发起 web 连接（refused 已知，无需等 web 超时），

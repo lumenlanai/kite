@@ -318,11 +318,14 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
           <section v-if="mountedTabs.has('appearance')" v-show="activeTab === 'appearance'" class="sd-sec">
             <SettingsAppearance />
           </section>
+          <!-- compat: T-46 下游自带「派活分档」「守则」时用它的，否则用核心自己的；见过渡台账。 -->
           <section v-if="mountedTabs.has('dispatchPolicy')" v-show="activeTab === 'dispatchPolicy'" class="sd-sec">
-            <SettingsDispatchPolicy :key="reloadKeys.dispatchPolicy ?? 0" @summary="dispatchTierCount = $event" />
+            <component :is="pluginSettingsTab('dispatchPolicy')" v-if="pluginSettingsTab('dispatchPolicy')" />
+            <SettingsDispatchPolicy v-else :key="reloadKeys.dispatchPolicy ?? 0" @summary="dispatchTierCount = $event" />
           </section>
           <section v-if="mountedTabs.has('rules')" v-show="activeTab === 'rules'" class="sd-sec">
-            <SettingsRules :key="reloadKeys.rules ?? 0" @summary="ruleCount = $event" />
+            <component :is="pluginSettingsTab('rules')" v-if="pluginSettingsTab('rules')" />
+            <SettingsRules v-else :key="reloadKeys.rules ?? 0" @summary="ruleCount = $event" />
           </section>
           <section v-if="mountedTabs.has('approval')" v-show="activeTab === 'approval'" class="sd-sec">
             <SettingsApproval />

@@ -148,7 +148,7 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 }
 
 func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) (wire.MCPServicesList, error) {
-	a.startAddonDefaults(identity.member)
+	a.startAddonDefaults(ctx, identity.member)
 	e, err := a.resolveMCP(ctx, identity.member)
 	if err != nil {
 		return wire.MCPServicesList{}, err

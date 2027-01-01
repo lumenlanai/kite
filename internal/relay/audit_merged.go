@@ -520,6 +520,8 @@ func auditEventOfTask(task DelegatedTask) string {
 		return string(AuditRemoteFilePut)
 	case wire.RemoteActionFileRead:
 		return string(AuditRemoteFileRead)
+	case wire.RemoteActionDebugPage:
+		return string(AuditDebugTunnelOpen)
 	case wire.RemoteActionList:
 		return string(AuditRemoteList)
 	default:

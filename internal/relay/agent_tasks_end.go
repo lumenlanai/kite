@@ -940,7 +940,7 @@ func (a *App) performTaskEnd(ctx context.Context, owner string, spec taskEndSpec
 	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditTaskEnd, Actor: owner, SessionID: t.MainSessionID, Result: "ok",
-		Detail: fmt.Sprintf("task=%s reason=%s by=%s summary=%t tidy=%d keep=%d", t.ID, spec.Reason, spec.By, doc.Summary != "", len(closing), len(kept)),
+		Detail: appAuditDetail(ctx, fmt.Sprintf("task=%s reason=%s by=%s summary=%t tidy=%d keep=%d", t.ID, spec.Reason, spec.By, doc.Summary != "", len(closing), len(kept))),
 	})
 	a.broadcastFleet()
 	return map[string]any{"status": "ended", "taskId": t.ID, "endedAt": updated.EndedAt, "closing": closingRunning, "tidying": closing, "waitingOnline": waitingOnline, "kept": kept, "summaryFromMain": doc.Summary != ""}, nil

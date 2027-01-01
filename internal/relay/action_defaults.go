@@ -210,7 +210,7 @@ func (a *App) writeActionDefaults(ctx context.Context, owner, by string, byUser 
 		return actionDefaults{}, errors.New("request_unavailable")
 	}
 	a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: owner, Result: "defaults_set",
-		Detail: fmt.Sprintf("by=%s revision=%d mode=%s->%s max=%d->%d", by, next.Revision, cur.ApprovalMode, next.ApprovalMode, cur.MaxConcurrent, next.MaxConcurrent)})
+		Detail: appAuditDetail(ctx, fmt.Sprintf("by=%s revision=%d mode=%s->%s max=%d->%d", by, next.Revision, cur.ApprovalMode, next.ApprovalMode, cur.MaxConcurrent, next.MaxConcurrent))})
 	return next, nil
 }
 
@@ -428,6 +428,9 @@ func (a *App) agentSetActionDefaults(ctx context.Context, c agentCredential, raw
 		return map[string]any{"status": "updated", "replayed": true, "defaults": cur}, nil
 	}
 	if !defaultsWidens(cur, ch) {
+		if c.App != nil && c.App.AskFirst {
+			return nil, errAppMustAsk
+		}
 		d, err := a.writeActionDefaults(ctx, c.Owner, "agent:"+c.ID, false, *p.ExpectedRevision, ch, writeKey)
 		if err != nil {
 			return nil, err

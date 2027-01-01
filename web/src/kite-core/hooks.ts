@@ -50,6 +50,7 @@ export interface UsageGate {
   openDialog?(name: string): boolean
 }
 
+// compat: T-48 下游改用云电脑应用后删除这组云电脑接口，退役版本见过渡台账。
 /** 界面用插件提供的参数画确认卡，用户确认后继续原操作。 */
 export interface ContainerConfirmation {
   props: Record<string, unknown>

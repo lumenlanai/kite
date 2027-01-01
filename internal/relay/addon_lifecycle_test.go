@@ -206,9 +206,6 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 		index = *prior.index
 	}
 	index.Plugins = append(slices.Clone(index.Plugins), release)
-	if source == "builtin" && len(index.Builtin) == 0 {
-		index.Builtin = []addon.Builtin{{Name: release.Name, Editions: []string{"fixture"}}}
-	}
 	app.addons.mu.Lock() // an earlier install may still be preparing
 	app.addons.catalog = addonCatalog{index: &index, keys: append(slices.Clone(prior.keys), addonsig.Key{ID: keyID, Public: pub})}
 	app.addons.mu.Unlock()

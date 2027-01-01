@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { locale } from '../../i18n'
-import { installPluginSurfaces } from '@lumenlanai/kite-web/surface'
+import { SURFACE, installPluginSurfaces } from '@lumenlanai/kite-web/surface'
 import type { KitePlugin } from '@lumenlanai/kite-web'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
@@ -32,4 +32,20 @@ it('写明产品版本与所基于的开源核心版本，核心版本链到它�
   installPluginSurfaces([{ hidden: { routes: ['help'], userMenu: ['contact'] } } as unknown as KitePlugin])
   expect(about('v0.42.0', 'v0.49.27')).toMatchObject({ lines: ['Kite v0.42.0', 'Built on open-source core v0.49.27'], buttons: [] })
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it('版本给了运营开关：只在关于页末尾出现一次；没给就不多出任何元素', async () => {
+  vi.stubGlobal('__APP_VERSION__', 'v0.56.0')
+  vi.stubGlobal('__KITE_CORE_VERSION__', 'v0.56.0')
+  const children = (w: ReturnType<typeof mount>) => Array.from((w.element as Element).children).map((el) => el.getAttribute('data-testid') ?? el.className)
+  const open = async () => {
+    const w = mount(SettingsAbout, { global: { plugins: [createPinia()] } })
+    await flushPromises()
+    return w
+  }
+
+  expect(children(await open())).toEqual(['sab-row', 'sab-acts'])
+
+  installPluginSurfaces([{ surfaces: { [SURFACE.opsSwitch]: { component: { template: '<section data-testid="ops-switch-slot" />' } } } } as unknown as KitePlugin])
+  expect(children(await open())).toEqual(['sab-row', 'sab-acts', 'ops-switch-slot'])
 })

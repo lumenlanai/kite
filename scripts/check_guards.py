@@ -27,6 +27,7 @@ from scripts.guards import (  # noqa: E402
     g_addon_foundation,
     g_ar1_agent_names,
     g_ar2_web_agent_names,
+    g_audit_result,
     g_f1_binaries,
     g_l1_backend_text,
     g_m1_mysql_version,
@@ -69,6 +70,7 @@ from scripts.guards.core import (  # noqa: E402
 # 这些检查也读取 modes.json 和 baselines/。
 GATES: list[Gate] = [
     g_addon_foundation.GATE,
+    g_audit_result.GATE,
     g_ar1_agent_names.GATE,
     g_ar2_web_agent_names.GATE,
     g_f1_binaries.GATE,

@@ -113,6 +113,8 @@ const RULES: LegacyRule[] = [
   // 旧运维页改成自带的「运维」应用。来源：卡片「去连接」、插件页「去运维页」、旧书签、外发通知里的 /ops?service=…。
   // 参数一个不丢地带到 /apps/ops（?service= / ?tab= / ?connect=&card= / ?terminal=&server=），由应用自己承接。
   { path: '/ops', to: (_p, q) => ({ path: '/apps/ops', query: { ...(q as LocationQueryRaw) } }) },
+  // compat: T-44 旧调试页改成自带的「调试页」应用。来源：通知与外发消息里的 /debug?ask=…、旧书签。/debug/unavailable 是另一条路由，不在此列。
+  { path: '/debug', to: (_p, q) => ({ path: '/apps/debug-pages', query: { ...(q as LocationQueryRaw) } }) },
   // 授权中心 / 审计并入「安全」页。来源：外发邮件授权链接 {web}/authz、审计书签、委派被拒补救指引。
   // 「等你授权」的单条请求在「等你决定」里（汇流 DC-5c）：安全页收到 section=pending 时落授权管理并打开它；
   // 窄屏仍渲染授权页，由页面自己打开「等你决定」。

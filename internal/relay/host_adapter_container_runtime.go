@@ -133,6 +133,7 @@ func (a *App) retireContainerMachine(ctx context.Context, v containerRecord) err
 }
 
 func (a *App) broadcastContainerState(v ext.ContainerRecord) {
+	a.announceAppEvent(v.Owner, "container", v.ID)
 	control := a.Timers()
 	if control == nil {
 		return

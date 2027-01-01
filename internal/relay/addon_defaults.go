@@ -2,41 +2,167 @@ package relay
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/internal/addonpins"
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/wire"
 )
 
 const addonDefaultInstallOp = "kite.default_plugin"
 
+const builtinPluginSource wire.PluginSource = "builtin"
+
 func addonDefaultKey(name string) string { return "builtin-default:" + name }
 
-func (a *App) builtinDefaultAddons() []string {
+// addonDefaultCall is the credential-free receipt that a built-in default was
+// handled for this member, either by installing it or by finding it already
+// installed.
+func addonDefaultCall(member, serviceID string, scope wire.MCPSource, scopeID, version string) opsCall {
+	call := newOpsCall(member, "", "", "internal", json.RawMessage(`{}`))
+	call.ServiceID, call.Tool, call.Scope, call.ScopeID = serviceID, addonDefaultInstallOp, scope, scopeID
+	call.Risk, call.Status, call.AddonVersion = "write", "succeeded", version
+	call.FinishedAt = call.CreatedAt
+	return call
+}
+
+func (a *App) recordAddonDefaultHandled(ctx context.Context, actor, name, version string) error {
+	serviceID := addonServiceID(actor, addonDefaultKey(name))
+	err := insertOpsCall(ctx, a.opsCalls().db, addonDefaultCall(actor, serviceID, "user", actor, version))
+	if err != nil && mcpDuplicate(err) {
+		return nil
+	}
+	return err
+}
+
+// addonDefaultRelease picks the newest non-revoked built-in release for a
+// default app. A failed revocation lookup skips the app.
+func (a *App) addonDefaultRelease(ctx context.Context, index *addon.Index, name string) (addon.Release, bool) {
+	if index == nil {
+		return addon.Release{}, false
+	}
+	revoked, failed := a.addonRevokedCheck(ctx)
+	release, found := latestAddonRelease(index, name, builtinPluginSource, revoked)
+	if *failed || !found {
+		return addon.Release{}, false
+	}
+	return release, true
+}
+
+// builtinDefaultAddon is one built-in package installed by default when the
+// deployment has what it needs.
+type builtinDefaultAddon struct {
+	name    string
+	enabled func(*App) bool
+}
+
+// builtinDefaultAddons is the data table of built-in default applications and
+// the deployment capability each one requires. The whole table is still gated
+// on opsEnabled.
+var builtinDefaultAddons = []builtinDefaultAddon{
+	{name: "ops", enabled: func(a *App) bool { return a.opsEnabled() }},
+	{name: "action-insights", enabled: func(*App) bool { return true }},
+	{name: "debug-pages", enabled: func(a *App) bool { return a.tunnelEdge != nil && a.tunnelEdge.enabled() }},
+	{name: "cloud-computers", enabled: func(a *App) bool { return a.containerProduct.CallTool != nil }},
+}
+
+// defaultAddonNames lists the default packages for this deployment. The
+// edition-provided list stays in front of the built-in table.
+func (a *App) defaultAddonNames() []string {
+	if !a.opsEnabled() {
+		return nil
+	}
 	out := slices.Clone(a.addonDefaults)
-	if a.opsEnabled() && !slices.Contains(out, "ops") {
-		out = append(out, "ops")
+	for _, item := range builtinDefaultAddons {
+		if item.enabled(a) && !slices.Contains(out, item.name) {
+			out = append(out, item.name)
+		}
 	}
 	return out
 }
 
-func (a *App) startAddonDefaults(actor string) {
-	if actor == "" || len(a.builtinDefaultAddons()) == 0 || !a.opsEnabled() || a.addons.db == nil {
-		return
+// appPins returns the built-in application package pins, with a test override.
+func (a *App) appPins() []addonpins.Pin {
+	if a.addonAppPinsForTest != nil {
+		return slices.Clone(a.addonAppPinsForTest)
 	}
-	defaults := a.builtinDefaultAddons()
+	return slices.Clone(addonpins.Apps)
+}
+
+// addonDirectoryNow returns the directory to use right now. Once the real
+// directory has been read it always wins; before that (no directory configured
+// or not read yet) a local directory is assembled from verified preloaded app
+// pins. The bool reports whether the result is the local directory.
+func (a *App) addonDirectoryNow() (*addon.Index, bool) {
+	if !a.opsEnabled() {
+		return nil, false
+	}
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
+	if index != nil {
+		return index, false
+	}
+	local := &addon.Index{}
+	for _, pin := range a.appPins() {
+		release, err := a.readAppPinnedRelease(pin)
+		if err != nil {
+			continue
+		}
+		local.Plugins = append(local.Plugins, release)
+		local.Builtin = append(local.Builtin, addon.Builtin{Name: release.Name})
+	}
+	if len(local.Plugins) == 0 {
+		return nil, false
+	}
+	return local, true
+}
+
+func (a *App) readAppPinnedRelease(pin addonpins.Pin) (addon.Release, error) {
+	release, err := a.readPinnedRelease(pin, "builtin")
+	if err != nil {
+		return addon.Release{}, err
+	}
+	return release, nil
+}
+
+func (a *App) localAppPin(name, version string) (addonpins.Pin, bool) {
+	for _, pin := range a.appPins() {
+		if pin.Name == name && pin.Version == version {
+			return pin, true
+		}
+	}
+	return addonpins.Pin{}, false
+}
+
+func (a *App) localAddonOrigin(release addon.Release) string {
+	if a.cfg.addonIndexURL != "" {
+		return a.cfg.addonIndexURL + "#" + release.Name
+	}
+	return addon.PackageOrigin + "/v1/packages/" + release.Name + "/" + release.Version + "/release.json"
+}
+
+func (a *App) startAddonDefaults(ctx context.Context, actor string) {
+	if actor == "" || a.addons.db == nil {
+		return
+	}
+	defaults := a.defaultAddonNames()
+	if len(defaults) == 0 {
+		return
+	}
+	index, _ := a.addonDirectoryNow()
 	if index == nil {
 		return
 	}
 	wanted := false
-	for _, builtin := range index.Builtin {
-		if slices.Contains(defaults, builtin.Name) {
+	for _, name := range defaults {
+		if _, found := a.addonDefaultRelease(ctx, index, name); found {
 			wanted = true
 			break
 		}
@@ -56,31 +182,42 @@ func (a *App) startAddonDefaults(actor string) {
 }
 
 func (a *App) installAddonDefaults(ctx context.Context, actor string) {
-	a.addons.mu.RLock()
-	index := a.addons.catalog.index
-	a.addons.mu.RUnlock()
+	if actor == "" || !a.opsEnabled() || a.addons.db == nil {
+		return
+	}
+	index, _ := a.addonDirectoryNow()
 	if index == nil {
 		return
 	}
-	defaults := a.builtinDefaultAddons()
-	for _, builtin := range index.Builtin {
-		if !slices.Contains(defaults, builtin.Name) {
+	for _, name := range a.defaultAddonNames() {
+		release, found := a.addonDefaultRelease(ctx, index, name)
+		if !found {
 			continue
 		}
-		input := addonInstallInput{Name: builtin.Name, Scope: "user", ScopeID: actor,
-			IdempotencyKey: addonDefaultKey(builtin.Name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
+		input := addonInstallInput{Name: name, Version: release.Version, Scope: "user", ScopeID: actor,
+			IdempotencyKey: addonDefaultKey(name), RunOn: wire.PluginRunOn{Kind: "remote"}, defaultInstall: true}
 		found, err := a.opsCalls().addonDefaultInstalled(ctx, actor, addonServiceID(actor, input.IdempotencyKey))
 		if err != nil || found {
 			continue
 		}
+		existing, err := a.addonInstallNamed(ctx, "user", actor, name)
+		if err == nil {
+			if err := a.recordAddonDefaultHandled(ctx, actor, name, existing.Version); err != nil {
+				a.log.Debug("unable to record a handled default plugin", zap.String("plugin", name), zap.Error(err))
+			}
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		candidate, err := a.resolveAddonCandidate(ctx, input)
-		if err != nil || candidate.Release.Source != "builtin" || !slices.Contains(addonRunOptions(candidate), "remote") {
+		if err != nil || candidate.Release.Source != string(builtinPluginSource) || !slices.Contains(addonRunOptions(candidate), "remote") {
 			continue
 		}
 		input.Version = candidate.Manifest.Version
 		input.PreviewHash = candidate.preview(input).PreviewHash
 		if _, err := a.installAddon(ctx, mcpCaller{member: actor, via: "internal"}, input); err != nil {
-			a.log.Debug("unable to install a default plugin", zap.String("plugin", builtin.Name), zap.Error(err))
+			a.log.Debug("unable to install a default plugin", zap.String("plugin", name), zap.Error(err))
 		}
 	}
 }

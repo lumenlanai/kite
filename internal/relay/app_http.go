@@ -326,16 +326,18 @@ func (a *App) postAppCall(c *gin.Context) {
 			return
 		}
 	}
+	identity := appIdentityOf(install)
+	identity.view = req.View
 	if install.State != "active" || a.appInstallRevoked(ctx, install) != nil {
+		a.auditAppWriteDenied(actor, identity, manifest, req.Name)
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrUnavailable})
 		return
 	}
 	if !a.appCallRate.allowAppCall(actor, install.ID, time.Now()) {
+		a.auditAppWriteDenied(actor, identity, manifest, req.Name)
 		c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: wire.AppErrRateLimited})
 		return
 	}
-	identity := appIdentityOf(install)
-	identity.view = req.View
 	targets, err := a.expandAppUses(ctx, actor, install, manifest, service)
 	if err != nil {
 		writeAppError(c, err)
@@ -359,15 +361,8 @@ func (a *App) postAppCall(c *gin.Context) {
 		}
 	}
 	if target.core {
-		raw, code, err := a.runAppCoreCall(ctx, actor, identity, req.Name, args)
-		if err != nil {
-			if code == "" {
-				code = "mcp_tool_failed"
-			}
-			c.JSON(http.StatusOK, wire.AppCallReply{Status: "failed", Code: code, Result: appFailureResult(err), Detail: appErrorDetail(err)})
-			return
-		}
-		c.JSON(http.StatusOK, wire.AppCallReply{Status: "done", Result: raw})
+		key := appWriteKey(install.ID, req.IdempotencyKey)
+		c.JSON(http.StatusOK, a.runAppCoreCall(ctx, actor, identity, req.Name, args, key))
 		return
 	}
 	callRaw, _ := json.Marshal(wire.MCPServicesCall{Name: target.tool.ExposedName, Arguments: args})
@@ -418,7 +413,22 @@ func (a *App) getAppCall(c *gin.Context) {
 		writeAppError(c, err)
 		return
 	}
-	call, err := a.opsCalls().get(ctx, c.Param("callId"))
+	callID := c.Param("callId")
+	if isApprovalRef(callID) {
+		d, found, err := a.decisions.GetDecision(ctx, actor, callID)
+		if err != nil || !found {
+			c.JSON(http.StatusNotFound, gin.H{"code": wire.AppErrCallNotFound})
+			return
+		}
+		ap, ok := a.approvalOf(callID)
+		if !ok || ap.Owner != actor || d.Owner != actor || ap.Payload.App == nil || ap.Payload.App.InstallID != install.ID {
+			c.JSON(http.StatusNotFound, gin.H{"code": wire.AppErrCallNotFound})
+			return
+		}
+		c.JSON(http.StatusOK, a.appApprovalReply(d, ap))
+		return
+	}
+	call, err := a.opsCalls().get(ctx, callID)
 	if err != nil || call.AppInstallID != install.ID || call.Member != actor {
 		c.JSON(http.StatusNotFound, gin.H{"code": wire.AppErrCallNotFound})
 		return

@@ -82,7 +82,8 @@ import { SessionHistoryWindows } from './sessionHistoryWindows'
 import { dropMockBlocker } from './machinePurposesMock'
 import { TermMouseCoalescer } from '../util/termMouseCoalescer'
 import { viewingSession } from '../util/viewingSession'
-import { announceFlowRun } from '../apps/flowRuns'
+import { announceAppEvent, announceFlowRun } from '../apps/flowRuns'
+import { CapAppEventsV1, TypeAppEvent, type AppEvent } from '../wire/apps'
 import { resolveNotifyTarget } from '../lib/notifyTarget'
 
 // ?sessionSync=reloadFail 用：每个会话已经取过几次最新一窗（只在 dev mock 下读写）。
@@ -431,7 +432,7 @@ export class KiteSocket {
       // 声明认得页面类待决项（kind=view）：relay 只给声明了的连接发这类 decision.updated 帧，
       // 也只受理它们回报的 inbox.surfaced。旧标签页不声明，就收不到它们不认识的帧。
       // conv.stored.v1：认得「库里首屏 + 要尾页」；不声明的连接由 relay 按电脑端整窗应答。
-      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1, 'conv.stored.v1'].join(','))
+      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1, 'conv.stored.v1', CapAppEventsV1].join(','))
       url = u.toString()
     } catch {
       // 取不到 token（未登录 / 会话失效）→ 不连，交由登录门处理。
@@ -486,7 +487,10 @@ export class KiteSocket {
       // 版本自己连上时要做的事（公网：密钥请求、运营确认、发布页的纠偏）。
       realtimeOpen({ reconnect: this.openedBefore, pinia: this.pinia })
       // 断线期间的运行更新收不到了：让开着的应用自己按第几版补取。
-      if (this.openedBefore) announceFlowRun(null)
+      if (this.openedBefore) {
+        announceFlowRun(null)
+        announceAppEvent(null)
+      }
       this.openedBefore = true
       // 重连成功 = 连接类故障恢复：之后再失败要重新提示。
       this.resetInputNotices()
@@ -887,6 +891,9 @@ export class KiteSocket {
         break
       case 'flow.run':
         announceFlowRun((f.payload as FlowRunEvent).missed ? null : (f.payload as FlowRunEvent))
+        break
+      case TypeAppEvent:
+        announceAppEvent(f.payload as AppEvent)
         break
       case 'decision.updated':
         // 待决项变化：pending 插入/更新，其它状态从「等你决定」拿掉，会话页评审卡同步收。

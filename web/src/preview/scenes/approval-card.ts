@@ -82,7 +82,7 @@ const raise: DecisionApproval = {
 }
 const widen: DecisionApproval = {
   kind: 'defaults_widen', actionId: '', running: 0, max: 3,
-  facts: [{ code: 'defaultMode', params: { from: '逐个问你', to: '不逐个问' } }, { code: 'defaultMax', params: { from: 3, to: 5 } }],
+  facts: [{ code: 'defaultMode', params: { from: 'ask', to: 'auto' } }, { code: 'defaultMax', params: { from: 3, to: 5 } }],
 }
 const groupCreate: DecisionApproval = {
   kind: 'group_add_member', variant: 'create', actionId: '', subject: '发布小组', running: 0, max: 0,
