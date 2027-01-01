@@ -470,6 +470,41 @@ func TestAppOwnerConfirmsStorageCleanup(t *testing.T) {
 	phone.want(done, http.StatusOK, "")
 	mcpCheck.Equal(t, "trashed", state(kept))
 
+	// 移除电脑建出的整组清除卡：带有效票和算对的摘要也不能在应用里同意，票不核销。
+	members := []SessionArchive{archive(), archive()}
+	tx, err := pg.db.BeginTx(ctx, nil)
+	mcpCheck.NoError(t, err)
+	mcpCheck.NoError(t, storageFileLock(ctx, tx, "user-alice"))
+	var tickets []storageCleanup
+	for _, row := range members {
+		got, err := a.storage.previewStorageTx(ctx, tx, "user-alice", "user", "user-alice", "purge", []storageSelection{{Kind: "archive", ID: row.ID}}, false)
+		mcpCheck.NoError(t, err)
+		tickets = append(tickets, got)
+	}
+	mcpCheck.NoError(t, storageGroupPreviewsTx(ctx, tx, "user-alice", tickets))
+	mcpCheck.NoError(t, tx.Commit())
+	group, err := a.storage.getStorageCleanup(ctx, "user-alice", tickets[0].ID)
+	mcpCheck.NoError(t, err)
+	refused, unspent := phone.answer(group.ID, fmt.Sprintf(`{"answer":"confirm","idempotencyKey":"card-group","previewHash":%q}`, storageAppDigest(group.Hash, false)))
+	phone.want(refused, http.StatusServiceUnavailable, "feature_unavailable")
+	mcpCheck.Equal(t, "active", state(members[0]))
+	mcpCheck.Equal(t, "active", state(members[1]))
+	mcpCheck.NoError(t, a.sessionCommands.consumeConfirm(ctx, "user-alice", unspent))
+
+	// 选择项超过卡片上限：卡上和答复按同一份全量查引用。
+	var many []storageSelection
+	for range storageCardMax + 1 {
+		many = append(many, storageSelection{Kind: "archive", ID: archive().ID})
+	}
+	large, err := a.storage.previewStorage(ctx, "user-alice", "agent", "agent-fixture", "purge", many, false)
+	mcpCheck.NoError(t, err)
+	a.storage.externalRefs = func(_ context.Context, _ string, items []storageSelection) (map[string][]storageFileRef, bool) {
+		return nil, len(items) > 0
+	}
+	accepted, _ := phone.answer(large.ID, fmt.Sprintf(`{"answer":"confirm","idempotencyKey":"card-large","previewHash":%q,"acknowledgeReferences":true}`, phone.hash(large.ID)))
+	phone.want(accepted, http.StatusOK, "")
+	a.storage.externalRefs = nil
+
 	// 外部引用查得到与查不到的翻转：卡上写的、摘要绑的、执行时认的是同一份。
 	refsDown := false
 	a.storage.externalRefs = func(context.Context, string, []storageSelection) (map[string][]storageFileRef, bool) {
