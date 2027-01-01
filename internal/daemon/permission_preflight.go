@@ -65,7 +65,12 @@ func preflightPermissionMode(ctx context.Context, spec AgentSpec, vendor string,
 			ocFeatures = f
 		}
 	}
-	key := spec.Bin + "\x00" + modelsBinaryStamp(spec.Bin) + "\x00" + wire.VendorOf(vendor) + "\x00" + string(mode) + "\x00" + string(ocFeatures.Standalone)
+	// spec.Bin 多半是裸名：先解析成真正启动的那个文件再取指纹，程序换过版本才会重试。认不出文件就不缓存。
+	stamp := ""
+	if resolved, ok := resolveAgentBin(spec.Bin); ok {
+		stamp = modelsBinaryStamp(resolved)
+	}
+	key := spec.Bin + "\x00" + stamp + "\x00" + wire.VendorOf(vendor) + "\x00" + string(mode) + "\x00" + string(ocFeatures.Standalone)
 	if _, ok := permissionPreflightCache.Load(key); ok && !isManagedAgentVendor(vendor) {
 		return nil
 	}
@@ -125,7 +130,9 @@ func preflightPermissionMode(ctx context.Context, spec AgentSpec, vendor string,
 			return fmt.Errorf("installed opencode did not apply permission mode %q in debug config", mode)
 		}
 	}
-	permissionPreflightCache.Store(key, struct{}{})
+	if stamp != "" {
+		permissionPreflightCache.Store(key, struct{}{})
+	}
 	return nil
 }
 
