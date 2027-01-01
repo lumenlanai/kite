@@ -460,7 +460,7 @@ function goToVault() {
     <div class="acd-mask" data-testid="ops-add-dialog" @click.self="!busy && closeDialog()">
       <div class="acd" role="dialog" aria-modal="true" :aria-label="t('ops.add')">
         <header class="acd-h">
-          <button v-if="step === 2 && !replacement" type="button" class="acd-x" :aria-label="t('ops.add.back')" data-testid="ops-add-back" :disabled="busy" @click="backToList">‹</button>
+          <button v-if="step === 2 && !replacement && !connection" type="button" class="acd-x" :aria-label="t('ops.add.back')" data-testid="ops-add-back" :disabled="busy" @click="backToList">‹</button>
           <h2>{{ step === 1 || !name ? t('ops.add') : t('ops.add.connect', { name }) }}</h2>
           <span class="acd-steps">{{ step }} / 3</span>
           <button type="button" class="acd-x" :aria-label="t('ops.add.close')" :disabled="busy" @click="closeDialog">×</button>
