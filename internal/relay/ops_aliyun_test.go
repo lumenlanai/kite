@@ -279,9 +279,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	}
 	mcpCheck.Equal(t, wantLegacy, run)
 
-	// 杭州实例的开机、停机、释放；请求里的地域由传输层逐个核对。
+	// 杭州实例的开机预览、停机、释放；请求里的地域由传输层逐个核对。
 	for _, step := range []struct{ tool, action string }{
-		{"start_server", "StartInstance"}, {"stop_server", "StopInstance"}, {"release_server", "DeleteInstances"},
+		{"preview_start_server", "DescribeInstances"}, {"stop_server", "StopInstance"}, {"release_server", "DeleteInstances"},
 	} {
 		clear(actionHosts)
 		_, body, call := tool(step.tool, "hangzhou-"+step.tool, `{"region":"cn-hangzhou","instanceId":"i-fixture"}`)
