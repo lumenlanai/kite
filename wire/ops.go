@@ -36,8 +36,20 @@ type OpsCatalogEntry struct {
 	Help         LocalText      `json:"help"`
 	CloudServers bool           `json:"cloudServers,omitempty"`
 	PluginSource string         `json:"pluginSource,omitempty"`
+	// Version and PreviewHash come with a new connection's entry and are sent
+	// back with it.
+	Version     string `json:"version,omitempty"`
+	PreviewHash string `json:"previewHash,omitempty"`
 	// Unread says the service is listed but its details could not be read just now.
 	Unread bool `json:"unread,omitempty"`
+}
+
+// OpsCatalogItem is one service in the list of those that can be connected.
+type OpsCatalogItem struct {
+	ID     string    `json:"id"`
+	Name   LocalText `json:"name"`
+	Blurb  LocalText `json:"blurb"`
+	Source string    `json:"source,omitempty"`
 }
 
 type OpsEgress struct {

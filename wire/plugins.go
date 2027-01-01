@@ -342,6 +342,8 @@ type PluginListing struct {
 	Source      PluginSource `json:"source"`
 	InstallID   string       `json:"installId,omitempty"`
 	App         bool         `json:"app,omitempty"`
+	// Connects says whether an account has to be connected; nil when unknown.
+	Connects *bool `json:"connects,omitempty"`
 	// FileExtensions and NotifyEvents say what the plugin can open and report.
 	FileExtensions []string `json:"fileExtensions,omitempty"`
 	NotifyEvents   []string `json:"notifyEvents,omitempty"`
@@ -356,6 +358,8 @@ type PluginInstallPreview struct {
 	Signed      bool              `json:"signed"`
 	SHA256      string            `json:"sha256"`
 	PreviewHash string            `json:"previewHash"`
+	// PlanHash covers what installing would do to dependencies; empty without any.
+	PlanHash string `json:"planHash,omitempty"`
 
 	Dependencies []PluginDependency `json:"dependencies,omitempty"`
 	Plan         []PluginPlanStep   `json:"plan,omitempty"`

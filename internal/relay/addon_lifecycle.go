@@ -43,6 +43,7 @@ type addonInstallInput struct {
 	MachineID      string           `json:"machineId,omitempty"`
 	InspectID      string           `json:"inspectId,omitempty"`
 	PreviewHash    string           `json:"previewHash,omitempty"`
+	PlanHash       string           `json:"planHash,omitempty"`
 	RunOn          wire.PluginRunOn `json:"runOn"`
 	Policy         wire.OpsPolicy   `json:"policy"`
 	Scope          wire.MCPSource   `json:"scope"`

@@ -165,8 +165,12 @@ export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   cloudServers?: boolean
   /** 列出了但这次没读到它的资料。 */
   unread?: boolean
+  /** 新连接的单项带这两项，提交时带回。 */
+  version?: string
+  previewHash?: string
 }
-export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogEntry[]; catalogPartial?: boolean; entries?: OpsCatalogEntry[] }
+export interface OpsCatalogItem { id: string; name: LocalText; blurb: LocalText; source?: 'official' | 'kite' }
+export interface OpsOverview { connections: OpsConnection[]; catalog?: OpsCatalogItem[]; entries?: OpsCatalogEntry[] }
 
 export const APP_ERROR_CODES = {
   callRejected: 'ops_call_rejected',

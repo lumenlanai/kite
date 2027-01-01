@@ -44,26 +44,5 @@ func (a *App) initAddonRuntime(parent context.Context) {
 }
 
 func addonRunOptions(candidate addonCandidate) []string {
-	// A notification plugin is sent from the service, so it runs on the cloud
-	// runner only, whatever its servers are; other sources cannot run there.
-	if candidate.Manifest.Notify != nil {
-		if source := candidate.Release.Source; source == "builtin" || source == "third_party" {
-			return []string{}
-		}
-		return []string{"cloud"}
-	}
-	for _, server := range candidate.Manifest.Servers {
-		if server.Command != "" {
-			switch {
-			case candidate.Release.Source == "builtin":
-				// Built-in plugins run only as remote services (A9).
-				return []string{}
-			case candidate.Release.Source == "third_party":
-				return []string{"machine"}
-			default:
-				return []string{"machine", "cloud"}
-			}
-		}
-	}
-	return []string{"remote"}
+	return candidate.Manifest.RunOptions(candidate.Release.Source)
 }

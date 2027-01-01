@@ -325,6 +325,8 @@ export interface PluginListing {
   source: PluginSource
   installId?: string
   app?: boolean
+  /** 要不要连接账号；不知道时不给。 */
+  connects?: boolean
   fileExtensions?: string[]
   notifyEvents?: NotifyEvent[]
   dependencies?: PluginDependencyRef[]
@@ -337,6 +339,8 @@ export interface PluginInstallPreview {
   signed: boolean
   sha256: string
   previewHash: string
+  /** 安装会对依赖做什么的确认值，安装时带回；没有依赖时不给。 */
+  planHash?: string
   dependencies?: PluginDependency[]
   plan?: PluginPlanStep[]
   /** 计划里的更新会让哪些已装应用缺能力。 */
