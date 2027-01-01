@@ -358,9 +358,13 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		capp.hub.removeDaemon("m-mcp-fixture", cdaemon)
 		signIn := &signInCase{t: t, app: capp, router: crouter, provider: provider, plugins: []wire.PluginView{*receipt.Result.Plugin}}
 		authorizing := signIn.start(0)
-		listed := call("s-connect-done", sessiontools.ListPlugins, gin.H{})
-		mcpCheck.Contains(t, string(listed.Data), `"authorizing"`)
-		mcpCheck.NotContains(t, string(listed.Data), `"permissions"`)
+		result, err := capp.callAddonTool(t.Context(), mcpCaller{member: "user-alice"}, sessiontools.ListPlugins, json.RawMessage(`{}`))
+		mcpCheck.NoError(t, err)
+		listed, err := json.Marshal(result)
+		mcpCheck.NoError(t, err)
+		seen.Write(listed)
+		mcpCheck.Contains(t, string(listed), `"authorizing"`)
+		mcpCheck.NotContains(t, string(listed), `"permissions"`)
 		mcpCheck.Contains(t, signIn.finish(authorizing, http.StatusOK), `"outcome":"done"`)
 		awaitAddonActive(t, capp, id)
 		for deadline := time.Now().Add(10 * time.Second); notices("s-connect-done") == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
