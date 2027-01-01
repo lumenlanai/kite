@@ -4,6 +4,7 @@
 //   · 对话输入框旁的权限：各状态、浮层、确认与结果出现前后，输入框、发送按钮、对话流不动；
 //   · 对话与新建两处输入框（含「@」提及）选中的字看得清，选中前后输入框不变；
 //   · 自动、安全、知识三页：有数据、长名称、空列表三种，手机宽度先列表、点进去看详情、能返回，按钮不出屏、不互相遮挡；桌面宽度两栏都在；
+//   · 390 宽操作记录：表头与内容行同列；通知落到的 /trust?section=audit 看得全事情与结果；
 //   · 390 宽没有横向溢出。设备时区固定为洛杉矶；时区几页开 preview.html 的 timezone 场景（账号时区是 UTC），权限几页开 permission 场景。
 // 环境变量：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -50,6 +51,26 @@ const scene = (name, { lang = 'zh-CN', theme = 'light' }) => `/preview.html?scen
 async function ready(page, target) {
   await target.waitFor()
   await page.evaluate(() => document.fonts.ready)
+}
+// 手机宽度的操作记录。两个入口：/audit 与通知落到的 /trust?section=audit。
+async function auditNarrow() {
+  for (const url of ['/audit', '/trust?section=audit']) {
+    await run(url === '/audit' ? 'audit' : 'audit-trust', { width: 390 }, url, async (page, label) => {
+      await page.locator('[data-testid="audit-record"] .au-what').first().waitFor()
+      const cell = (row, sel) => page.locator(row).first().locator(sel).boundingBox()
+      const head = { what: await cell('.au-row-head', ':scope > :nth-child(3)'), result: await cell('.au-row-head', '.au-right') }
+      const body = { what: await cell('[data-testid="audit-record"]', '.au-what'), result: await cell('[data-testid="audit-record"]', '.au-right') }
+      const mid = (b) => b.y + b.height / 2
+      if (url === '/audit') {
+        check(Math.abs(head.what.x - body.what.x) < 1 && Math.abs(head.result.x - body.result.x) < 1 && Math.abs(mid(head.what) - mid(head.result)) < 4,
+          `${label}: 表头与内容行不同列 ${JSON.stringify([head, body])}`)
+      } else {
+        check(body.what.width >= 180 && body.result.x + body.result.width <= 390, `${label}: 事情或结果看不全 ${JSON.stringify(body)}`)
+      }
+      check(!(await overflow(page, '.au-page')), `${label}: 横向溢出`)
+      await shot(page, label)
+    })
+  }
 }
 async function pickMode(page, target) {
   const easy = page.getByTestId('uimode-pick-easy')
@@ -407,6 +428,7 @@ await Promise.all(VIEWS.map(async (view) => { // 四组同时量，一组内逐�
     }
   })
 }))
+await auditNarrow()
 await browser.close()
 await writeFile(path.join(out, 'assertions.json'), `${JSON.stringify({ passed: failures.length === 0, failures }, null, 2)}\n`)
 console.log(JSON.stringify({ passed: failures.length === 0, failures }, null, 2))

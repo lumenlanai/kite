@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // 没有电脑接入时显示设备页空态，引导用户安装接入程序。
 // 一键复制安装命令，并提示「装好后会自动出现在这里」。机器连上后设备页换成卡片，本组件随之卸下。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { onboardMachine, OnboardQuotaError } from '../api/onboard'
 import { config } from '../api/config'
 import { kiteCap } from '@lumenlanai/kite-web/hooks'
+import { useAuthStore } from '../stores/auth'
+import ReloginButton from './ReloginButton.vue'
 import { useOnboardingStore } from '../stores/onboarding'
 import { useSoloInstall } from '../composables/useSoloInstall'
 import InstallSteps from './install/InstallSteps.vue'
@@ -14,6 +16,7 @@ import { t } from '../i18n'
 
 const emit = defineEmits<{ guide: [] }>()
 const ob = useOnboardingStore()
+const auth = useAuthStore()
 // 单人版：命令自带一次性接入码，与「添加电脑」弹框共用同一张码；不签机器令牌，也没有授权向导。
 // 单人版的命令区整个换成 InstallSteps（数据在 useSoloInstall）；下面其余部分只服务非单人版。
 const byCode = kiteCap('enrollByCode')
@@ -87,11 +90,12 @@ async function loadInstall() {
   }
 }
 
-// 空态出现就拉一次安装命令（组件只在没有电脑时挂载）。
-onMounted(() => {
-  if (byCode) void solo.begin() // 手里有没过期、没用过的码就接着用，不另签
+// 空态出现就拉一次安装命令（组件只在没有电脑时挂载）；受限登录里签不出来，等换成普通登录再拉。
+onMounted(() => watch(() => auth.webEntry, (restricted) => {
+  if (restricted) solo.stop()
+  else if (byCode) void solo.begin() // 手里有没过期、没用过的码就接着用，不另签
   else if (!installResult.value && !installLoading.value) void loadInstall()
-})
+}, { immediate: true }))
 </script>
 
 <template>
@@ -103,6 +107,8 @@ onMounted(() => {
 
         <div class="install-card">
           <div class="install-title">{{ t('onboard.empty.installTitle') }}</div>
+          <ReloginButton v-if="auth.webEntry" class="wb-btn primary" />
+          <template v-else>
 
           <!-- 微信/内嵌壳装机降级提示：装 daemon 需桌面，给「在浏览器打开」诚实出口。 -->
           <div v-if="inApp" class="install-inapp" data-testid="install-inapp">
@@ -161,9 +167,10 @@ onMounted(() => {
           <button v-if="!byCode" type="button" class="wizard-link" @click="emit('guide')">
             {{ t('onboard.empty.guide') }}
           </button>
+          </template>
         </div>
 
-        <div v-if="!byCode" class="waiting" role="status">
+        <div v-if="!byCode && !auth.webEntry" class="waiting" role="status">
           <span class="wait-dot" aria-hidden="true"></span>
           <div class="waiting-text">
             <div class="waiting-title">{{ t('onboard.empty.waiting') }}</div>

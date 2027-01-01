@@ -235,9 +235,15 @@ func (s *ptySession) reportConvInterrupted(t wire.ConvTurn) {
 	if key == "" {
 		return
 	}
+	// The marker's own time, not the time it was processed: the next prompt may sit in the same
+	// batch of records and must count as later than this interruption.
+	observedAt := t.At
+	if observedAt <= 0 {
+		observedAt = time.Now().UnixMilli()
+	}
 	s.sup.reportTUITurnDone(s.sessionID, s.convVendor, tuiCompletionRecord{
 		Outcome: "completed", EventID: prefix + key, StableID: true, Code: "cancelled",
-		ObservedAtMs: time.Now().UnixMilli(),
+		ObservedAtMs: observedAt,
 	})
 }
 
@@ -333,15 +339,7 @@ func (s *ptySession) observeTool(sig convproj.ToolSignal) {
 	}
 	s.convProj.ObserveTool(sig)
 	if carrierExact(s.convVendor) == carrierClaudeTx {
-		path, _ := s.convSrcPath.Load().(string)
-		if path == "" {
-			// Wake the existing tail owner; never perform filesystem work or
-			// acquire a panel/feed lock on the hook's receive path.
-			select {
-			case s.claudeTranscriptWake <- struct{}{}:
-			default:
-			}
-		}
+		s.wakeClaudeTranscript()
 	}
 	if sig.Event == convproj.ToolPre {
 		// poll-ok: 钩子事件（ObserveTool）是主信号；这里只是新条目 150 ms 发布延迟到点的一次补时钟，不是轮询

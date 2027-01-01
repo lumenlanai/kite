@@ -665,7 +665,7 @@ func (a *App) deleteSessionArchive(c *gin.Context) {
 		return
 	}
 	owner := webActor(c)
-	t, err := a.storage.previewStorage(c.Request.Context(), owner, "user", owner, "trash", []storageSelection{{Kind: "archive", ID: row.ID}}, false)
+	t, err := a.storage.previewStorage(c.Request.Context(), owner, "user", archiveDeleteActor, "trash", []storageSelection{{Kind: "archive", ID: row.ID}}, false)
 	if err != nil {
 		storageWriteError(c, err)
 		return

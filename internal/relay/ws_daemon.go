@@ -560,7 +560,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		a.cleanupDaemonDisconnect(machineID, conn)
 		return
 	}
-	if a.applyHelloSessionStates(machineID, hello.SessionStates) {
+	if a.applyHelloSessionStatesFrom(machineID, conn, hello.SessionStates) {
 		a.broadcastFleet()
 	}
 	a.pushMachineBusyStaged(machineID)

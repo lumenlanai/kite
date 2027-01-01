@@ -2,13 +2,30 @@ package relay
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/lumenlanai/kite/kit/ids"
 )
 
+// storageRestoreKey replaces a key within the 160 characters the tool promises
+// but too long for the request store, which counts bytes and holds far fewer.
+// Anything else is returned as written, to be accepted or refused as before.
+func storageRestoreKey(key string) string {
+	if key == "" || ids.ValidIdemKey(key) || strings.ContainsAny(key, "\x00\r\n") || utf8.RuneCountInString(key) > 160 {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "k" + hex.EncodeToString(sum[:])[:63]
+}
+
 func (p *trashStore) restoreStorage(ctx context.Context, owner, key string, selections []storageSelection) ([]storageFileItem, error) {
+	key = storageRestoreKey(key)
 	// The idempotency read precedes the task locks. Read quota after those locks
 	// from the latest committed state, even if a writer held a lock first.
 	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})

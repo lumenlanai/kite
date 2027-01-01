@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -81,24 +82,38 @@ func (a *App) broadcastAgentKeyDecision(ctx context.Context, owner string, view 
 	if err != nil {
 		return false
 	}
-	a.hub.BroadcastFilteredConn(full, func(c *wsConn) bool { return c.decisionKinds && c.userWeb && c.actor == owner })
+	// 认得逐笔确认的应用在卡上就能办，和网页本人一样收完整卡。
+	a.hub.BroadcastFilteredConn(full, func(c *wsConn) bool {
+		return c.decisionKinds && (c.userWeb || c.decisionApp && c.deviceConfirmCap) && c.actor == owner
+	})
 	for _, card := range a.webHandoffViews(ctx, owner, []decisionView{view}) {
 		slim, err := wire.NewFrame(wire.TypeDecisionUpdated, card)
 		if err != nil {
 			return false
 		}
-		a.hub.BroadcastFilteredConn(slim, func(c *wsConn) bool { return c.decisionKinds && !c.userWeb && c.decisionApp && c.actor == owner })
+		a.hub.BroadcastFilteredConn(slim, func(c *wsConn) bool {
+			return c.decisionKinds && !c.userWeb && c.decisionApp && !c.deviceConfirmCap && c.actor == owner
+		})
 	}
 	a.announceAppEvent(owner, "decision", view.ID)
 	return true
 }
 func (a *App) getAgentKeyDecisionHTTP(c *gin.Context, owner, id string) {
-	if !a.isUserWebSession(c) {
+	if !a.isUserWebSession(c) && !a.appOwner(c, scopeApprovalsRead) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "execution_denied"})
 		return
 	}
+	a.writeAgentKeyDecision(c, owner, id)
+}
+
+func (a *App) writeAgentKeyDecision(c *gin.Context, owner, id string) {
 	op, err := a.agentKeys.Decision(c.Request.Context(), owner, id)
 	if err != nil {
+		// 应用里 404 只表示没有这张卡；网页沿用原来的回应。
+		if !errors.Is(err, errAgentKeyNotFound) && !a.isUserWebSession(c) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "request_unavailable"})
+			return
+		}
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}

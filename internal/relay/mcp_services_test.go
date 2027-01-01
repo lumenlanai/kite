@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
@@ -1500,6 +1501,365 @@ func seedManagementCredential(t *testing.T, app *App, c agentCredential) string 
 	mcpCheck.NoError(t, app.agentAuth.createCredential(t.Context(), c))
 	return token
 }
+
+// phoneCardAuth：phone* 是手机应用里的账号本人，entry 是「打开即已登录」的网页会话。
+type phoneCardAuth struct{ stubWebAuthn }
+
+func (s phoneCardAuth) VerifyIdentity(ctx context.Context, token string) (Identity, error) {
+	// 权限名照真实委托票的写法写死，不取被测常量。
+	id := Identity{Actor: "user-alice", Kind: ext.CredentialDelegated, SessionKey: token,
+		Scopes: []string{"kite:fleet.read", "kite:approvals.read", "kite:approvals.write"}}
+	switch token {
+	case "phone":
+		return id, nil
+	case "phone-reader":
+		id.Scopes = id.Scopes[:2]
+		return id, nil
+	case "phone-bob":
+		id.Actor = "user-bob"
+		return id, nil
+	case "entry":
+		return Identity{Actor: "user-alice", Kind: credentialWeb, WebEntry: true}, nil
+	}
+	return s.stubWebAuthn.VerifyIdentity(ctx, token)
+}
+
+// cardPlugin 是云版插件的假对端：验票、按答复分级，插件卡执行前核销票号。
+type cardPlugin struct {
+	absentHooks
+	*fakeConfirm
+	executed *int
+}
+
+func (cardPlugin) Name() string                          { return "card_fixture" }
+func (cardPlugin) Configure(func(string) string) error   { return nil }
+func (cardPlugin) Migrations() (string, fs.FS)           { return "", nil }
+func (cardPlugin) Start(context.Context, ext.Host) error { return nil }
+func (p cardPlugin) RelayDecisions() ext.RelayDecisions  { return p }
+func (p cardPlugin) DecisionRoute(id string) string {
+	switch {
+	case strings.HasPrefix(id, "sm_"), strings.HasPrefix(id, "sa_"):
+		return ext.DecisionRoutePlugin
+	case strings.HasPrefix(id, "pmq_"):
+		return decisionKindMediaQuote
+	}
+	return p.absentHooks.DecisionRoute(id)
+}
+func (cardPlugin) AppCardRule(_, answer string) ext.AppCardRule {
+	switch answer {
+	case "":
+		return ext.AppCardWrite
+	case "secret_mode.switch:auto":
+		return ext.AppCardConfirm
+	}
+	return ext.AppCardDeny
+}
+
+func (p cardPlugin) ListMediaQuotes(context.Context, string, string) ([]ext.DecisionProjection, error) {
+	return []ext.DecisionProjection{{ID: "pmq_listed", Payload: json.RawMessage(`{"id":"pmq_listed"}`)}}, nil
+}
+
+// DecisionFamilies 的服务器卡在自己那段投影里说「这种网页会话办不了」。
+func (cardPlugin) DecisionFamilies() []ext.DecisionFamily {
+	return []ext.DecisionFamily{{Family: "server_setup", Prefix: "sa_", ContextField: "serverSetup",
+		Project: func(ext.AgentDecision) json.RawMessage { return json.RawMessage(`{"webEntry":false}`) }}}
+}
+
+// AnswerPluginDecision 不结卡：模拟执行完卡仍待答，同一张票能不能再执行一次只看核销。
+func (p cardPlugin) AnswerPluginDecision(c *gin.Context, _, _, _ string) {
+	proof, ok := ext.OwnerProofOf(c)
+	if !ok {
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	if err := proof.Consume(c.Request.Context()); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	*p.executed++
+	c.JSON(http.StatusOK, gin.H{"via": proof.Via, "key": proof.KeyID})
+}
+
+// 应用里的账号本人办卡：要确认票的动作一张票只执行一次；中途断掉的卡能再答；受限网页会话先拒。
+func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
+	executed := 0
+	confirms := &fakeConfirm{}
+	app, r, daemon := setupMCP(t, cardPlugin{fakeConfirm: confirms, executed: &executed})
+	// 生产的命令账本落库（main.go）；票号防重靠它的唯一键。
+	app.sessionCommands = &sessionCommandJournal{pg: &MySQLStore{db: app.mcp.store.db}}
+	useTestWebAuthn(app, phoneCardAuth{})
+	app.delegatedPolicy = handoffPolicy{}
+	web, phone := relaytestHTTP(r, "alice"), relaytestHTTP(r, "phone")
+	send := func(token, path, body, ticket string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if ticket != "" {
+			req.Header.Set("X-Lumenlan-Confirm", ticket)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	issue := func(id, body string) string {
+		return confirms.issue("user-alice", "card.answer", id, sha256.Sum256([]byte(body)))
+	}
+	want := func(w *httptest.ResponseRecorder, status int, contains string) {
+		t.Helper()
+		mcpCheck.Equal(t, status, w.Code, w.Body.String())
+		mcpCheck.Contains(t, w.Body.String(), contains)
+	}
+	preview := func(args gin.H) (string, string) {
+		t.Helper()
+		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.PreviewSkillChange, args)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+		var opened struct{ DecisionID string }
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &opened))
+		card := phone.Request("GET", "/v1/decisions/"+opened.DecisionID, nil)
+		mcpCheck.Equal(t, 200, card.Code, card.Body.String())
+		var got struct {
+			Decision struct{ SkillChange wire.SkillChangePreview }
+		}
+		mcpCheck.NoError(t, json.Unmarshal(card.Body.Bytes(), &got))
+		mcpCheck.NotEmpty(t, got.Decision.SkillChange.PreviewHash)
+		return opened.DecisionID, got.Decision.SkillChange.PreviewHash
+	}
+	skills := func() []mcpSkill {
+		t.Helper()
+		list, err := app.mcp.store.listSkills(t.Context(), "user", "user-alice", nil, "")
+		mcpCheck.NoError(t, err)
+		return list
+	}
+	confirm := func(hash string) string { return `{"answer":"confirm","previewHash":"` + hash + `"}` }
+
+	want(phone.Request("GET", "/v1/decisions", nil), 200, `"features":["device_confirm.v1"]`)
+	// 网页本人照旧：不带版本、不带票。
+	created, _ := preview(gin.H{"op": "create", "scope": "user", "skill": gin.H{"name": "owned", "title": "Owned", "summary": "Guide", "body": "First body"}})
+	want(web.Request("POST", "/v1/decisions/"+created+"/answer", gin.H{"answer": "confirm"}), 200, `"status":"applied"`)
+	skillID := skills()[0].ID
+	update := func(body string) (string, string) {
+		return preview(gin.H{"scope": "user", "op": "update", "skillId": skillID, "skill": gin.H{"body": body}})
+	}
+
+	id, hash := update("Second body")
+	path, body := "/v1/decisions/"+id+"/answer", confirm(hash)
+	want(send("phone", path, `{"answer":"confirm"}`, issue(id, `{"answer":"confirm"}`)), 400, "preview_required")
+	stale := confirm(strings.Repeat("0", 64))
+	want(send("phone", path, stale, issue(id, stale)), 409, "preview_stale")
+	want(send("phone", path, body, ""), 403, "confirm_required")
+	want(send("phone", path, body, issue(id, stale)), 403, "confirm_invalid")
+	want(send("phone-reader", path, body, issue(id, body)), 403, "user_identity_required")
+	confirms.off = true
+	want(send("phone", path, body, issue(id, body)), 503, "feature_unavailable")
+	want(phone.Request("GET", "/v1/decisions", nil), 200, `"features":[]`)
+	confirms.off = false
+	// 已经记过账的票办不了第二件事。
+	used := issue(id, body)
+	mcpCheck.NoError(t, app.sessionCommands.consumeConfirm(t.Context(), "user-alice", used))
+	want(send("phone", path, body, used), 409, "confirm_used")
+	mcpCheck.Equal(t, "First body", skills()[0].Body)
+	want(send("phone", path, body, issue(id, body)), 200, `"status":"applied"`)
+	mcpCheck.Equal(t, "Second body", skills()[0].Body)
+	mcpCheck.Equal(t, 2, skills()[0].Version)
+
+	// 同意后执行前中断：占位在时是处理中，过了执行上限仍在就核对一次，没执行过的恢复待答。
+	claim := func(id string, at time.Time) {
+		t.Helper()
+		_, changed, err := app.decisions.ResolveDecision(t.Context(), "user-alice", id, decisionAnswered, "mcp_applying", decisionByUser, "web", at)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, changed)
+	}
+	id, hash = update("Third body")
+	claim(id, time.Now())
+	want(phone.Request("GET", "/v1/decisions/"+id, nil), 200, `"result":{"status":"processing"}`)
+	want(send("phone", "/v1/decisions/"+id+"/answer", confirm(hash), issue(id, confirm(hash))), 409, "decision_processing")
+	id, hash = update("Fourth body")
+	claim(id, time.Now().Add(-91*time.Second))
+	want(phone.Request("GET", "/v1/decisions/"+id, nil), 200, `"status":"pending"`)
+	want(send("phone", "/v1/decisions/"+id+"/answer", confirm(hash), issue(id, confirm(hash))), 200, `"status":"applied"`)
+	mcpCheck.Equal(t, "Fourth body", skills()[0].Body)
+	// 已经改成提案内容的，补记已生效。
+	id, _ = update("Fifth body")
+	mcpCheck.Equal(t, 200, web.Request("PATCH", "/v1/skills/"+skillID, gin.H{"body": "Fifth body"}).Code)
+	claim(id, time.Now().Add(-91*time.Second))
+	want(phone.Request("GET", "/v1/decisions/"+id, nil), 200, `"result":{"status":"applied"}`)
+
+	// 写结局只认本轮占位：按更早一轮读到的时刻，既放不回待答，也盖不了结果。
+	id, _ = update("Round body")
+	claim(id, time.Now())
+	stored, _, err := app.decisions.GetDecision(t.Context(), "user-alice", id)
+	mcpCheck.NoError(t, err)
+	older := stored.ResolvedAt.Add(-time.Second)
+	mcpCheck.Equal(t, sql.ErrNoRows, app.storeMCPDecisionReceipt(t.Context(), "user-alice", id, older, `{"status":"applied"}`))
+	changed, err := app.decisions.SettleClaim(t.Context(), "user-alice", id, "mcp_applying", older, "", true)
+	mcpCheck.NoError(t, err)
+	mcpCheck.False(t, changed)
+	mcpCheck.NoError(t, app.storeMCPDecisionReceipt(t.Context(), "user-alice", id, *stored.ResolvedAt, `{"status":"applied"}`))
+	// 重启后的一次性核对：没执行过的回到待答列表，不用按卡号去读。
+	id, _ = update("Swept body")
+	claim(id, time.Now().Add(-91*time.Second))
+	mcpCheck.NoError(t, app.settleStaleMCPClaims(t.Context()))
+	want(phone.Request("GET", "/v1/decisions?status=pending&kind=all", nil), 200, id)
+	want(web.Request("POST", "/v1/decisions/"+id+"/answer", gin.H{"answer": "reject"}), 200, `"status":"rejected"`)
+	// 新建卡中断、同名已在但内容不同：结果不明，不放回去再建。
+	id, _ = preview(gin.H{"op": "create", "scope": "user", "skill": gin.H{"name": "taken", "title": "Taken", "summary": "Guide", "body": "Proposed"}})
+	_, err = app.createMCPSkill(t.Context(), "user-alice", SkillInput{Scope: "user", Name: "taken", Title: "Taken", Summary: "Guide", Body: "Someone else"})
+	mcpCheck.NoError(t, err)
+	claim(id, time.Now().Add(-91*time.Second))
+	want(phone.Request("GET", "/v1/decisions/"+id, nil), 200, `"result":{"status":"unknown"}`)
+	// 删除卡中断、技能还在只是看不见：不能记成已删。
+	hidden, err := app.createMCPSkill(t.Context(), "user-bob", SkillInput{Scope: "user", Name: "hidden", Title: "Hidden", Summary: "Guide", Body: "Theirs"})
+	mcpCheck.NoError(t, err)
+	_, _, err = app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: "sk_hidden", Question: "Skill", Persistent: true,
+		Context: `{"request":{"op":"delete","scope":"user","skillId":"` + hidden.ID + `"},"preview":{"op":"delete"},"hash":"h"}`}, "", "")
+	mcpCheck.NoError(t, err)
+	claim("sk_hidden", time.Now().Add(-91*time.Second))
+	want(phone.Request("GET", "/v1/decisions/sk_hidden", nil), 200, `"status":"answered"`)
+	stored, _, err = app.decisions.GetDecision(t.Context(), "user-alice", "sk_hidden")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, `{"status":"unknown"}`, stored.Answer)
+
+	// 删除卡冻结时没带正文，应用读卡时补上。
+	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.UninstallPlugin, gin.H{"installId": skillID, "reason": "Unused"})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+	var opened struct{ DecisionID string }
+	mcpCheck.NoError(t, json.Unmarshal(reply.Data, &opened))
+	removal := opened.DecisionID
+	mcpCheck.True(t, strings.HasPrefix(removal, "sk_"), string(reply.Data))
+	want(phone.Request("GET", "/v1/decisions/"+removal, nil), 200, `"bodyBefore":"Fifth body"`)
+	mcpCheck.NotContains(t, web.Request("GET", "/v1/decisions?status=pending&kind=all", nil).Body.String(), `"bodyBefore"`)
+	// 正文只给应用本人，不进智能体的工具结果。
+	agentRead := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.GetSkillChange, gin.H{"decisionId": removal})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, agentRead.Status, agentRead.Message)
+	mcpCheck.NotContains(t, string(agentRead.Data), "Fifth body")
+	// 功能关着：应用回 503，网页仍是 404。
+	app.cfg.mcpServicesOff = true
+	want(send("phone", "/v1/decisions/"+removal+"/answer", `{"answer":"reject"}`, ""), 503, "feature_unavailable")
+	mcpCheck.Equal(t, 404, web.Request("POST", "/v1/decisions/"+removal+"/answer", gin.H{"answer": "reject"}).Code)
+	app.cfg.mcpServicesOff = false
+
+	// 插件卡：分级由插件给，需要确认的一张票只执行一次。
+	const mode = "sm_fixture"
+	choice := `{"answer":"secret_mode.switch:auto"}`
+	want(send("phone", "/v1/decisions/"+mode+"/answer", choice, ""), 403, "confirm_required")
+	want(send("phone", "/v1/decisions/"+mode+"/answer", `{"answer":"something"}`, ""), 403, "decision_requires_owner_web")
+	once := issue(mode, choice)
+	want(send("phone", "/v1/decisions/"+mode+"/answer", choice, once), 200, `"key":"key-fixture"`)
+	want(send("phone", "/v1/decisions/"+mode+"/answer", choice, once), 409, "confirm_used")
+	mcpCheck.Equal(t, 1, executed)
+	// 服务器访问卡只给网页本人：插件规则放行也不算。
+	want(send("phone", "/v1/decisions/sa_fixture/answer", `{"answer":"confirm"}`, ""), 403, "decision_requires_owner_web")
+	want(send("phone", "/v1/decisions/sa_fixture/dismiss", `{}`, ""), 403, "decision_requires_owner_web")
+	audits := app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm})
+	mcpCheck.True(t, len(audits) > 0, "no confirm audit")
+	for _, entry := range audits {
+		mcpCheck.NotEmpty(t, entry.SourceIP)
+	}
+
+	// 停用密钥：应用本人要拿绑在这份请求体上的票，一张票只进得去一次。
+	revoked := 0
+	app.agentKeys = newAgentKeyService(newMemAgentKeyRepo(), &agentKeyStub{state: agentKeyState("rb_fixture", 1, true),
+		onRevoke: func(context.Context, string, string, uint64) (ext.RuntimeRetired, error) {
+			revoked++
+			return ext.RuntimeRetired{}, nil
+		}})
+	keys := gin.New()
+	keys.POST("/v1/agent-keys/deepseek:stop", app.webAuth(), app.postAgentKeyStop)
+	stop := `{"bindingId":"rb_fixture","operationId":"stop-fixture"}`
+	stopKey := func(ticket string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/agent-keys/deepseek:stop", strings.NewReader(stop))
+		req.Header.Set("Authorization", "Bearer phone")
+		req.Header.Set("X-Lumenlan-Confirm", ticket)
+		w := httptest.NewRecorder()
+		keys.ServeHTTP(w, req)
+		return w
+	}
+	want(stopKey(""), 403, "confirm_required")
+	allowed := confirms.issue("user-alice", "agent_key.stop", "rb_fixture", sha256.Sum256([]byte(stop)))
+	first := stopKey(allowed)
+	mcpCheck.NotContains(t, first.Body.String(), "confirm")
+	mcpCheck.NotContains(t, first.Body.String(), "execution_denied")
+	want(stopKey(allowed), 409, "confirm_used")
+	// 这几类核销后没有另记结局：合并视图里照常显示，一条不少。
+	spent := 0
+	for _, entry := range app.audit.Query(AuditQuery{Kind: AuditDecisionConfirm}) {
+		if entry.Actor == "user-alice" && entry.Result == "ok" {
+			spent++
+		}
+	}
+	listed := web.Request("GET", "/v1/audit/threads?category=authorization&limit=100", nil)
+	var threads struct {
+		Entries []struct {
+			Event, Result string
+			Steps         int
+		}
+	}
+	mcpCheck.NoError(t, json.Unmarshal(listed.Body.Bytes(), &threads))
+	shown := 0
+	for _, thread := range threads.Entries {
+		if thread.Event == "decision.confirm" && thread.Result == "ok" {
+			shown += max(1, thread.Steps)
+		}
+	}
+	mcpCheck.True(t, spent > 0, "no accepted confirm")
+	mcpCheck.Equal(t, spent, shown, listed.Body.String())
+	mcpCheck.Equal(t, 1, revoked)
+
+	// 带条件改写：内容对不上就不改。
+	_, _, err = app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: mode, Question: "Delivery", Context: "Before", Persistent: true}, "", "")
+	mcpCheck.NoError(t, err)
+	for _, step := range []struct {
+		old, next string
+		changed   bool
+	}{{"before", "Lost", false}, {"Before", "After", true}, {"Before", "Late", false}} {
+		changed, err := app.Decisions().UpdatePendingIf(t.Context(), "user-alice", mode, step.old, step.next, nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, step.changed, changed, step.next)
+	}
+	row, _, err := app.decisions.GetDecision(t.Context(), "user-alice", mode)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "After", row.Context)
+
+	// webEntry 只标投影：核心判办不了的（pmq_ 按插件给的归类）补上 false，插件填的值不被盖掉；
+	// 只是标了的卡不进拒绝名单。
+	app.mediaQuotesConfigured = true
+	_, _, err = app.recordReviewDecision(t.Context(), "user-alice", wire.ReviewRequest{ReqID: "sa_listed", Question: "Server", Context: `{}`, Persistent: true}, "", "")
+	mcpCheck.NoError(t, err)
+	var inbox struct{ Decisions []map[string]any }
+	mcpCheck.NoError(t, json.Unmarshal(web.Request("GET", "/v1/decisions?kind=all", nil).Body.Bytes(), &inbox))
+	entries := map[any]any{}
+	for _, card := range inbox.Decisions {
+		entries[card["id"]] = card["webEntry"]
+	}
+	for _, listed := range []string{"pmq_listed", "sa_listed"} {
+		mcpCheck.Equal(t, false, entries[listed], listed)
+	}
+	want(send("entry", "/v1/decisions/sa_listed/dismiss", `{}`, ""), 404, "not_found")
+
+	// 打开即已登录的网页会话：先拒，不读卡、不调外部。
+	for _, target := range []string{"/v1/decisions/pmq_fixture/answer", "/v1/decisions/apc_fixture/answer", "/v1/decisions/en_fixture/dismiss",
+		"/v1/machines/enroll-requests/en_fixture/approve", "/v1/auth/op-password/reset/send",
+		"/v1/machines", "/v1/machines/enroll", "/v1/machines/enroll/preflight"} {
+		want(send("entry", target, `{"answer":"confirm"}`, ""), 403, "web_entry_restricted")
+	}
+	// 安装码路由由插件挂载，照插件的挂法单独装一份。
+	mounted := gin.New()
+	mountInstallCodeRoutes(mounted, mounted.Group("/v1", app.webAuth()), app)
+	install := httptest.NewRequest(http.MethodPost, "/v1/install-codes", strings.NewReader(`{"os":"linux"}`))
+	install.Header.Set("Authorization", "Bearer entry")
+	refused := httptest.NewRecorder()
+	mounted.ServeHTTP(refused, install)
+	want(refused, 403, "web_entry_restricted")
+
+	// 受限网页会话建不出长期智能体凭据；普通网页会话照常。
+	credential := `{"name":"entry-probe","scopes":["machines.read"],"days":7}`
+	want(send("entry", "/v1/agent-auth/credentials", credential, ""), 403, "web_entry_restricted")
+	mcpCheck.NotContains(t, web.Request("GET", "/v1/agent-auth/credentials", nil).Body.String(), "entry-probe")
+	want(web.Request("POST", "/v1/agent-auth/credentials", gin.H{"name": "entry-probe", "scopes": []string{"machines.read"}, "days": 7}), 201, "entry-probe")
+}
+
 func TestMCPChangesNeedUserDecision(t *testing.T) {
 	app, r, daemon := setupMCP(t)
 	p := gin.H{"op": "create", "scope": "user", "skill": gin.H{"name": "reviewed", "title": "Reviewed", "summary": "Guide", "body": "Full body"}}

@@ -769,17 +769,22 @@ func (a *App) postEnrollRequestApprove(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	rec, err := a.enrolls.approve(actor, strings.TrimSpace(c.Param("id")))
+	a.approveEnrollRequest(c, actor, strings.TrimSpace(c.Param("id")))
+}
+
+// approveEnrollRequest 置为正在接入并回机器码；返回没办成时的码，办成回空串。网页与应用同一段。
+func (a *App) approveEnrollRequest(c *gin.Context, actor, id string) string {
+	rec, err := a.enrolls.approve(actor, id)
 	switch {
 	case errors.Is(err, errEnrollNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
-		return
+		return errEnrollNotFound.Error()
 	case errors.Is(err, errEnrollDecisionSettled):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-		return
+		return err.Error()
 	case err != nil:
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
-		return
+		return "request_unavailable"
 	}
 	a.logAudit(c, AuditEntry{Kind: AuditMachineEnrollRequest, Actor: actor, SessionID: rec.SessionID, Target: rec.ID, Result: "approved", Detail: "host=" + textx.SanitizeForNotify(rec.Hostname, 120)})
 	a.pushEnrollDecision(rec.Owner, rec.ID)
@@ -791,6 +796,7 @@ func (a *App) postEnrollRequestApprove(c *gin.Context) {
 		},
 		"machine": gin.H{"hostname": rec.Hostname, "os": rec.OS, "platform": rec.Platform},
 	})
+	return ""
 }
 
 func (a *App) postEnrollRequestReject(c *gin.Context) {
@@ -799,7 +805,11 @@ func (a *App) postEnrollRequestReject(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	rec, err := a.enrolls.reject(actor, strings.TrimSpace(c.Param("id")))
+	a.rejectEnrollRequest(c, actor, strings.TrimSpace(c.Param("id")))
+}
+
+func (a *App) rejectEnrollRequest(c *gin.Context, actor, id string) {
+	rec, err := a.enrolls.reject(actor, id)
 	switch {
 	case errors.Is(err, errEnrollNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
@@ -817,6 +827,13 @@ func (a *App) postEnrollRequestReject(c *gin.Context) {
 
 func (a *App) postEnrollRequestOutcome(c *gin.Context) {
 	actor, ok := a.enrollCardUser(c)
+	// 应用里同意的由应用回报结果：只是回报，不要确认票。
+	if !ok && a.appCardAnswering(c) {
+		actor, ok = webActor(c), true
+		if a.denyDemoCard(c, actor, accessEnrollPrefix+c.Param("id")) {
+			return
+		}
+	}
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return

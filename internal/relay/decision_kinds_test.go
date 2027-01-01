@@ -963,6 +963,9 @@ func (handoffAuth) VerifyIdentity(_ context.Context, token string) (Identity, er
 	switch token {
 	case "web":
 		return Identity{Actor: adminFixtureOwner, Kind: credentialWeb}, nil
+	case "phone-writer":
+		id.Scopes = []string{scopeApprovalsWrite}
+		return id, nil
 	case "phone", "other-product":
 		return id, nil
 	case "phone-other":
@@ -1094,7 +1097,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		t.Errorf("phone list: %s", raw)
 	}
 	want := map[string]map[string]any{
-		"acceptance_plan": {"question": "有一份验收方案等你确认", "createdAt": "0001-01-01T00:00:00Z", "expiresAt": "2099-01-02T03:04:05Z", "asker": map[string]any{"kind": "agent", "name": "Acceptance app"}},
+		"acceptance_plan": {"question": "有一份验收方案等你确认", "createdAt": "0001-01-01T00:00:00Z", "expiresAt": "2099-01-02T03:04:05Z", "asker": map[string]any{"kind": "agent", "name": "Acceptance app"}, "webEntry": false},
 		"agent_key.fill":  {"question": "智能体请你填写一个密钥", "asker": map[string]any{"kind": "agent", "name": ""}},
 		"agent_key.stop":  {"question": "智能体请你停用一个密钥", "asker": map[string]any{"kind": "agent", "name": ""}},
 		"access":          {"question": "有一项管理员操作等你确认", "sessionId": "s-handoff", "sessionTitle": "整理服务器", "asker": map[string]any{"kind": "agent", "name": "Fixture"}},
@@ -1149,7 +1152,10 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		}
 	}
 	// 网页本人带不带 caps 一样。
-	_, _, plain := list("web", "kind=all")
+	full, _, plain := list("web", "kind=all")
+	if card := full[ids["acceptance_plan"]]; card["webEntry"] != false {
+		t.Errorf("web acceptance plan card = %v", card)
+	}
 	if _, _, with := list("web", "kind=all&caps=web_handoff"); with != plain || !strings.Contains(plain, "wipe-secret-command") {
 		t.Errorf("web list changed with caps:\n%s\n%s", plain, with)
 	}
@@ -1176,9 +1182,7 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 		{ids["acceptance_plan"], "answer", 403, "answer_in_app"},
 		{ids["acceptance_plan"], "dismiss", 409, "decision_kind_mismatch"},
 		{ids["agent_key.fill"], "answer", 409, "decision_kind_mismatch"},
-		{ids["agent_key.fill"], "dismiss", 403, "execution_denied"},
 		{ids["agent_key.stop"], "answer", 409, "decision_kind_mismatch"},
-		{ids["agent_key.stop"], "dismiss", 403, "execution_denied"},
 		{ids["access"], "answer", 409, "decision_kind_mismatch"},
 		{ids["access"], "dismiss", 409, "decision_kind_mismatch"},
 		// 报价的答复由云版处理；核心这份没装它，照旧回找不到。
@@ -1190,6 +1194,13 @@ func TestPhoneAppListsWebOnlyCards(t *testing.T) {
 			t.Errorf("%s %s: %d %s", tc.op, tc.id, w.Code, w.Body.String())
 		}
 	}
+
+	// 应用收掉密钥卡只要待决写权限，成功后直接回收掉的那张。
+	if w := f.web(http.MethodPost, "/v1/decisions/"+ids["agent_key.stop"]+"/dismiss", "phone-writer", `{}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), ids["agent_key.stop"]) {
+		t.Errorf("phone dismiss: %d %s", w.Code, w.Body.String())
+	}
+	pushed(phoneConn)
+	pushed(webConn)
 
 	// 发布 / 验收环境确认卡：手机应用只拿约定字段、结清的不列，其它委托票看不到；网页本人仍是完整卡。
 	now := time.Now().UnixMilli()

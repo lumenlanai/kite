@@ -124,10 +124,10 @@
   "mcp.service.tool.call": "调用第三方 MCP 工具。工具列表里没有的第三方工具（例如刚获准的，或从别的应用接入时），先用 kite_list_ops_tools 查名称与参数，再用它调用。在云鸢对话里创建或修改本人的 GitHub 合并请求，按服务的写入设置执行；从别的应用接入时仍需用户确认。",
   "mcp.skill.tool.read": "读取 Skill 全文与引用工具对你的当前状态。Skill 不授予权限。",
   "mcp.service.tool.binding": "获取云鸢绑定页链接，把链接转给用户本人完成绑定。",
-  "mcp.service.tool.preview": "预览 MCP 服务变更，由用户本人确认。请勿传访问令牌、客户端密钥等凭据。发布时可用 change.memberIds 写成员 id 指定成员，最多 200 个，按整组替换。",
-  "mcp.service.tool.get_change": "查询 MCP 服务变更的待决项及结论。",
-  "mcp.skill.tool.preview": "预览 Skill 变更，由用户本人确认。发布时可用 change.memberIds 写成员 id 指定成员，最多 200 个，按整组替换。",
-  "mcp.skill.tool.get_change": "查询 Skill 变更的待决项及结论。",
+  "mcp.service.tool.preview": "预览 MCP 服务变更，由用户本人在云鸢或{{eco.rt.skill.zhaoye_app}}「等你」里确认。请勿传访问令牌、客户端密钥等凭据。发布时可用 change.memberIds 写成员 id 指定成员，最多 200 个，按整组替换。",
+  "mcp.service.tool.get_change": "查询 MCP 服务变更的待决项及结论。result.status 为 processing 表示正在执行，稍后再查；unknown 表示结果未知，先核对现状，不要直接当作失败重做。",
+  "mcp.skill.tool.preview": "预览 Skill 变更，由用户本人在云鸢或{{eco.rt.skill.zhaoye_app}}「等你」里确认。发布时可用 change.memberIds 写成员 id 指定成员，最多 200 个，按整组替换。",
+  "mcp.skill.tool.get_change": "查询 Skill 变更的待决项及结论。result.status 为 processing 表示正在执行，稍后再查；unknown 表示结果未知，先核对现状，不要直接当作失败重做。",
   "mcp.change.asker.direct": "你的智能体",
   "mcp.change.schema.change": "改发布范围、工具授权或成员访问时填写；op 与外层 op 相同。可用的 op 以本工具 op 的取值为准。",
   "mcp.change.schema.member_ids": "成员 id。重复的会合并；合并后最多 200 个，超出回 mcp_members_too_many，不会截断；含空 id 回 mcp_input_invalid。与 teamIds 一起整组替换现有范围。",
@@ -445,7 +445,7 @@
   "choice.permission_switch.approve": "同意",
   "choice.permission_switch.decline": "不同意",
   "permission_switch.question": "要给这个对话换权限吗？",
-  "tool.request_permission_switch.desc": "对话（工具里叫 session）：申请给一个对话换权限。只是申请：用户本人在云鸢网页上点了同意才会换，你不能替用户同意，收紧和放开都要申请。先用 kite_get_session 看 permission。返回 decisionId 和 state（pending 等用户决定、approved 用户同意了、declined 用户没同意、withdrawn 申请已撤下、expired 申请已过期）；同一对话同一目标已经有没答的申请时回那一个。用户没同意就不要再申请。换没换成看 kite_get_session 的 permission.last。",
+  "tool.request_permission_switch.desc": "对话（工具里叫 session）：申请给一个对话换权限。只是申请：用户本人在云鸢网页或手机 App 上点了同意才会换，你不能替用户同意，收紧和放开都要申请。先用 kite_get_session 看 permission。返回 decisionId 和 state（pending 等用户决定、approved 用户同意了、declined 用户没同意、withdrawn 申请已撤下、expired 申请已过期）；同一对话同一目标已经有没答的申请时回那一个。用户没同意就不要再申请。换没换成看 kite_get_session 的 permission.last。",
   "tool.request_permission_switch.mode": "想换成的权限，取 kite_get_session 的 permission.modes 里的值。",
   "tool.request_permission_switch.when": "after_turn（缺省）：这一轮答完再换；now：同意后立刻换，会打断正在做的事。",
   "tool.request_permission_switch.reason": "为什么要换，会原样给用户看。用用户听得懂的话写。",
@@ -1610,5 +1610,7 @@
   "action.criterion_drop.unnamed_app": "应用",
   "tool.list_action_doc_versions.desc": "会话（工具里叫 action）：列出会话档案里一个文件的历史版本，按版本号从新到旧，只给版本号、大小、摘要、类别、写入者类别和创建时间，不含正文，也不返回写入者编号。before 填上一页返回的 nextBefore 翻更早的版本；limit 默认 20、最多 100。按名册即时生成的「计划.md」只有一个版本。读某个版本用 read_action_doc，恢复旧版本就是读出后以新版本写入。只读。",
   "tool.list_action_doc_versions.path": "档案内路径。",
-  "tool.list_action_doc_versions.before": "只取版本号小于它的更早版本；用上页返回的 nextBefore。"
+  "tool.list_action_doc_versions.before": "只取版本号小于它的更早版本；用上页返回的 nextBefore。",
+  "release.tool.request": "凭 quoteId 请用户确认这次发布：用户会收到通知，云鸢「等你决定」里出现一张确认卡，他在手机 App 的卡上确认，或从卡上去网页「发布」页点发布、过了近期登录验证才算确认（卡上也可以选不发了）。**只是请求，不是确认**——确认只能由用户本人在云鸢网页或手机 App 里点，你没有办法代他确认，也不要说他已经同意。同一报价重复请求返回同一条。返回的 run.state 为 awaiting_confirm 时，告诉用户去云鸢手机 App 的确认卡上或网页「发布」页看门槛并确认；之后用 get_release_status 跟进。报价过期得到 quote_expired、门槛在报价之后变了得到 gates_changed：重新报价，不要沿用旧报价号。",
+  "release.tool.rollback_request": "请用户确认把某次发布退回上一版：用户会收到通知，云鸢「等你决定」里出现一张退回确认卡（他也可以选不用退回）。**只是请求，不会退回**，退回只能由用户本人在云鸢网页或手机 App 里确认。只用于刚发布后发现问题的情形。已有一条等用户处理的退回请求时，再请求返回同一条、不再通知；只有这个产品当前线上的那次发布能请求退回，已被新版本取代的会得到 bad_state；没有回退点会得到 no_rollback_point。"
 }

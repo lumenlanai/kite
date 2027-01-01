@@ -57,6 +57,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   reenroll_requires_current_totp: 'error.reenrollTotp',
   op_password_required: 'error.opPasswordRequired',
   op_password_reset_no_phone: 'error.opPasswordResetNoPhone',
+  web_entry_restricted: 'error.webEntryRestricted',
   unauthorized: 'error.unauthorized',
   forbidden: 'error.forbidden',
   same_machine_forbidden: 'error.sameMachineForbidden',

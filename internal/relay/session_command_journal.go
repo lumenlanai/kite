@@ -14,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/ext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
@@ -138,6 +139,38 @@ func (j *sessionCommandJournal) run(ctx context.Context, owner, method string, p
 		j.mu.Unlock()
 	}
 	return result, err
+}
+
+// consumeConfirm 把一张确认票记为已用。只有这次真正插入成功才返回 nil：已经在账上回 ErrConfirmUsed，
+// 写不进返回错误。与命令账本同表同保留期；前缀让它和账号自带的幂等键不在同一个编号空间。
+func (j *sessionCommandJournal) consumeConfirm(ctx context.Context, owner, jti string) error {
+	if jti == "" {
+		return ext.ErrConfirmInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	id := sessionCommandID("device-confirm", jti)
+	record := sessionCommandRecord{Fingerprint: "device-confirm", Result: json.RawMessage("{}"), CreatedAt: j.now()}
+	if j.pg != nil {
+		_, err := j.pg.db.ExecContext(ctx, `INSERT INTO session_tool_commands (command_id,fingerprint,result,error_code,owner_hash,created_at) VALUES (?,?,?,?,?,?)`, id, record.Fingerprint, string(record.Result), "", ownerHash(owner), record.CreatedAt)
+		if e, ok := errors.AsType[*mysql.MySQLError](err); ok && e.Number == 1062 {
+			return ext.ErrConfirmUsed
+		}
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, used := j.records[id]; used {
+		return ext.ErrConfirmUsed
+	}
+	if j.records == nil {
+		j.records = make(map[string]sessionCommandRecord)
+	}
+	if len(j.records) >= 10000 {
+		return errors.New("command_journal_full")
+	}
+	j.records[id] = record
+	return nil
 }
 
 // forget 撤销一条还没产生任何副作用的命令认领，让同一个命令号可以重新执行。

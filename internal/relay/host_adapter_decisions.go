@@ -38,6 +38,18 @@ func (h hostDecisions) UpdatePending(ctx context.Context, owner, id, body string
 	return updated, err
 }
 
+func (h hostDecisions) UpdatePendingIf(ctx context.Context, owner, id, oldBody, body string, options []string) (bool, error) {
+	updated, err := h.a.decisions.UpdatePendingIf(ctx, owner, id, oldBody, body, options)
+	if err != nil || !updated {
+		return updated, err
+	}
+	row, found, err := h.a.decisions.GetDecision(ctx, owner, id)
+	if err == nil && found && row.pending() {
+		h.a.broadcastDecision(owner, row)
+	}
+	return updated, err
+}
+
 func (h hostDecisions) SettleReview(ctx context.Context, owner, id, status, answer, by, via string, audit *ext.AuditEntry, apply func(*sql.Tx, ext.AgentDecision) error) (ext.AgentDecision, bool, error) {
 	a := h.a
 	store, ok := a.decisions.(*mysqlAgentDecisionStore)

@@ -66,6 +66,13 @@ type AgentDecisionStore interface {
 	// CreateDecision 幂等落一条 pending；同 id 已存在时返回已有那条、created=false。
 	CreateDecision(ctx context.Context, d AgentDecision) (AgentDecision, bool, error)
 	UpdatePending(ctx context.Context, owner, id, body string, options []string) (bool, error)
+	// UpdatePendingIf 只在仍待答且内容仍是 oldBody 时改写。
+	UpdatePendingIf(ctx context.Context, owner, id, oldBody, body string, options []string) (bool, error)
+	// SettleClaim 把占着 claim 的已答卡写成结局；reopen 时改回待答。claimedAt 是读回的那一轮占位时刻：
+	// false 表示那一轮占位已经不在（已结，或又被占了一轮）。
+	SettleClaim(ctx context.Context, owner, id, claim string, claimedAt time.Time, answer string, reopen bool) (bool, error)
+	// StaleClaims 按编号顺序分批列出占位时刻不晚于 before 的卡，afterID 之后起。
+	StaleClaims(ctx context.Context, claim string, before time.Time, afterID string, limit int) ([]AgentDecision, error)
 	GetDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error)
 	// ListDecisions 按创建时间倒序；pendingOnly 只列仍在等的。
 	ListDecisions(ctx context.Context, owner string, pendingOnly bool, limit int) ([]AgentDecision, error)
@@ -177,6 +184,46 @@ func (s *memAgentDecisionStore) UpdatePending(_ context.Context, owner, id, body
 		return false, nil
 	}
 	d.Context, d.Options = body, append([]string(nil), options...)
+	s.rows[id] = d
+	return true, nil
+}
+
+func (s *memAgentDecisionStore) UpdatePendingIf(_ context.Context, owner, id, oldBody, body string, options []string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, found := s.rows[id]
+	if !found || d.Owner != owner || !d.pending() || d.Context != oldBody {
+		return false, nil
+	}
+	d.Context, d.Options = body, append([]string(nil), options...)
+	s.rows[id] = d
+	return true, nil
+}
+
+func (s *memAgentDecisionStore) StaleClaims(_ context.Context, claim string, before time.Time, afterID string, limit int) ([]AgentDecision, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []AgentDecision
+	for id, d := range s.rows {
+		if id > afterID && d.Status == decisionAnswered && d.Answer == claim && d.ResolvedAt != nil && !d.ResolvedAt.After(before) {
+			out = append(out, cloneDecision(d))
+		}
+	}
+	slices.SortFunc(out, func(a, b AgentDecision) int { return strings.Compare(a.ID, b.ID) })
+	return out[:min(limit, len(out))], nil
+}
+
+func (s *memAgentDecisionStore) SettleClaim(_ context.Context, owner, id, claim string, claimedAt time.Time, answer string, reopen bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, found := s.rows[id]
+	if !found || d.Owner != owner || d.Answer != claim || d.ResolvedAt == nil || !d.ResolvedAt.Equal(claimedAt) {
+		return false, nil
+	}
+	d.Answer = answer
+	if reopen {
+		d.Status, d.Answer, d.ResolvedBy, d.ResolvedVia, d.ResolvedAt = decisionPending, "", "", "", nil
+	}
 	s.rows[id] = d
 	return true, nil
 }
@@ -523,6 +570,41 @@ func (s *mysqlAgentDecisionStore) UpdatePending(ctx context.Context, owner, id, 
 	return n > 0, err
 }
 
+func (s *mysqlAgentDecisionStore) UpdatePendingIf(ctx context.Context, owner, id, oldBody, body string, options []string) (bool, error) {
+	encoded, err := json.Marshal(options)
+	if err != nil {
+		return false, err
+	}
+	// 按字节比：列的排序规则不区分大小写与尾部空格。
+	result, err := s.pg.db.ExecContext(ctx, `UPDATE agent_decisions SET context_text=?,options_json=? WHERE owner=? AND id=? AND status=? AND BINARY context_text=BINARY ?`,
+		body, encoded, owner, id, decisionPending, oldBody)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *mysqlAgentDecisionStore) StaleClaims(ctx context.Context, claim string, before time.Time, afterID string, limit int) ([]AgentDecision, error) {
+	return s.queryDecisions(ctx, `SELECT `+agentDecisionColumns+` FROM agent_decisions
+		WHERE status=? AND answer=? AND resolved_at<=? AND id>? ORDER BY id LIMIT ?`,
+		decisionAnswered, claim, before.UTC(), afterID, limit)
+}
+
+func (s *mysqlAgentDecisionStore) SettleClaim(ctx context.Context, owner, id, claim string, claimedAt time.Time, answer string, reopen bool) (bool, error) {
+	query, args := `UPDATE agent_decisions SET answer=? WHERE owner=? AND id=? AND answer=? AND resolved_at=?`, []any{answer, owner, id, claim, claimedAt.UTC()}
+	if reopen {
+		query = `UPDATE agent_decisions SET status=?,answer='',resolved_by='',resolved_via='',resolved_at=NULL WHERE owner=? AND id=? AND answer=? AND resolved_at=?`
+		args = []any{decisionPending, owner, id, claim, claimedAt.UTC()}
+	}
+	result, err := s.pg.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 func (s *mysqlAgentDecisionStore) queryDecisions(ctx context.Context, query string, args ...any) ([]AgentDecision, error) {
 	return scanDecisionQuery(ctx, s.pg.db, query, args...)
 }
@@ -615,8 +697,9 @@ func (s *mysqlAgentDecisionStore) MarkDecisionDelivered(ctx context.Context, own
 	return err
 }
 
-func (a *App) storeMCPDecisionReceipt(ctx context.Context, owner, id, answer string) error {
-	result, err := a.sqlDB().ExecContext(ctx, "UPDATE agent_decisions SET answer=? WHERE id=? AND owner=? AND answer=?", answer, id, owner, mcpDecisionClaim)
+// storeMCPDecisionReceipt 把本轮占位写成结局；claimedAt 对不上回 sql.ErrNoRows。
+func (a *App) storeMCPDecisionReceipt(ctx context.Context, owner, id string, claimedAt time.Time, answer string) error {
+	result, err := a.sqlDB().ExecContext(ctx, "UPDATE agent_decisions SET answer=? WHERE id=? AND owner=? AND answer=? AND resolved_at=?", answer, id, owner, mcpDecisionClaim, claimedAt.UTC())
 	if err != nil {
 		return err
 	}

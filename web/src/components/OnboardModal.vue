@@ -5,6 +5,8 @@ import { kiteCap, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { useSoloInstall } from '../composables/useSoloInstall'
 import InstallSteps from './install/InstallSteps.vue'
 import InstallStepsDialog from './install/InstallStepsDialog.vue'
+import ReloginButton from './ReloginButton.vue'
+import { useAuthStore } from '../stores/auth'
 import { useFleetStore } from '../stores/fleet'
 import { config } from '../api/config'
 import { authDeviceFlow, authLinksIfAny, type DeviceInfo } from '@lumenlanai/kite-web/auth'
@@ -23,6 +25,8 @@ const emit = defineEmits<{ close: [] }>()
 // 单人版的弹框整个换成 InstallStepsDialog（数据在 useSoloInstall）；下面其余部分只服务非单人版。
 const byCode = kiteCap('enrollByCode')
 const solo = useSoloInstall()
+// 受限登录里签不出接入命令、也不能输码授权：弹框里只给「重新登录后办理」，不发请求。
+const auth = useAuthStore()
 
 // 视口：分享按钮只在移动/窄屏出（桌面就地装机方便、且命令与授权页各自有复制按钮，分享按钮多余）。
 const { narrow } = useViewport()
@@ -368,7 +372,7 @@ async function generate() {
 
 // 打开时重置一次（避免上次的命令残留）+ 自动生成接入命令（去掉「先点生成」这一步）。
 watch(
-  () => props.open,
+  () => props.open && !auth.webEntry,
   (isOpen) => {
     if (!isOpen) {
       genSeq++ // 关闭：让在途响应作废，不再落地
@@ -430,14 +434,16 @@ function onBackdrop(e: MouseEvent) {
 <template>
   <!-- 单人版：命令自带一次性接入码。分步命令、有效期行与接入状态条都在 InstallSteps，弹框外壳在 InstallStepsDialog。 -->
   <InstallStepsDialog v-if="byCode && open" :title="t('dev.addComputer')" @close="emit('close')">
+    <ReloginButton v-if="auth.webEntry" class="wb-btn primary" />
     <!-- 微信/内嵌壳装机降级提示：装 daemon 需桌面，给「在浏览器打开」诚实出口。 -->
-    <div v-if="inApp" class="install-inapp" data-testid="onboard-inapp">
+    <div v-if="inApp && !auth.webEntry" class="install-inapp" data-testid="onboard-inapp">
       <span class="install-inapp-txt">{{ t('browserOnly.install.body') }}</span>
       <button type="button" class="install-inapp-btn" @click="openInstallInBrowser">
         {{ t('browserOnly.openBtn') }}
       </button>
     </div>
     <InstallSteps
+      v-if="!auth.webEntry"
       v-model:os="soloOs"
       :steps="soloSteps"
       :validity-text="soloValidity"
@@ -453,6 +459,8 @@ function onBackdrop(e: MouseEvent) {
   <div v-else-if="!byCode" class="ovl" :class="{ open }" @click="onBackdrop">
     <div class="dlg">
       <h3>{{ t('onboard.title') }}</h3>
+      <ReloginButton v-if="auth.webEntry" class="wb-btn primary" />
+      <template v-else>
       <p>{{ t('onboard.intro') }}</p>
 
       <!-- 接入不再让用户选智能体范围（默认探测到即可用）：一句说明去哪收紧即可。 -->
@@ -662,6 +670,7 @@ function onBackdrop(e: MouseEvent) {
         </div>
       </template>
 
+      </template>
       <div class="dlg-foot">
         <button class="x" @click="emit('close')">{{ t('common.close') }}</button>
       </div>

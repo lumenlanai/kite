@@ -1,1 +1,6 @@
-[]
+[
+  {
+    "key": "ext/device_confirm.go::OwnerProofOf",
+    "consumer": "kitecloud:apps/kite-relay/cloud/secret_mode_decision.go"
+  }
+]

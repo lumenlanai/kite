@@ -115,6 +115,7 @@ export class AccountSDK {
   private expiresAt = 0
   private refreshTimer: ReturnType<typeof setTimeout> | null = null
   private listeners = new Set<Listener>()
+  private tokenListeners = new Set<(accessToken: string) => void>()
   private user: User | null = null
   private renewFailures = 0
   private degraded = false
@@ -337,6 +338,13 @@ export class AccountSDK {
     return () => this.listeners.delete(fn)
   }
 
+  // onAccessToken：手里有票先回放一次，之后每换到一张新票（续期 / 重新登录）回调一次；登出清票不回调。
+  onAccessToken(fn: (accessToken: string) => void): () => void {
+    this.tokenListeners.add(fn)
+    if (this.accessToken) fn(this.accessToken)
+    return () => this.tokenListeners.delete(fn)
+  }
+
   // ---- 内部 ----
 
   private clientID(): string {
@@ -447,6 +455,7 @@ export class AccountSDK {
       this.opts.onRenewTrouble?.('recovered')
     }
     this.scheduleRefresh()
+    for (const fn of this.tokenListeners) fn(t.accessToken)
   }
 
   // 会话掉线：清令牌与用户，按原因通知应用层（收起「网络不稳」提示，免得和登录门叠在一起）。

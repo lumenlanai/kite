@@ -19,7 +19,7 @@ export async function agentAPI<T>(path: string, method = 'GET', body?: unknown):
   const response = await fetch(`${config.apiBase}/agent-auth${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
-    throw new AgentAuthError(response.status === 429 ? 'limited' : data.error === 'expired_token' ? 'expired' : data.error === 'not_found' ? 'missing' : 'error')
+    throw new AgentAuthError(response.status === 429 ? 'limited' : data.error === 'expired_token' ? 'expired' : data.error === 'not_found' ? 'missing' : data.error === 'web_entry_restricted' ? 'restricted' : 'error')
   }
   return response.status === 204 ? undefined as T : response.json()
 }

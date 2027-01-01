@@ -28,6 +28,9 @@ const (
 	claudeTodoReadTimeout   = 2 * time.Second
 	// claudeTodoLocateEvery —— 未定位时的重试节流（单位是 nativeTick）：transcript 首次落盘要等 claude 写第一条消息。
 	claudeTodoLocateEvery = 24
+	// 收到输入后的 claudeTodoLocateHot 个 tick 内改成每 claudeTodoLocateHotEvery 个 tick 找一次：第一句话的记录马上就要落盘。
+	claudeTodoLocateHot      = 40
+	claudeTodoLocateHotEvery = 4
 )
 
 var claudeTailLimits = nativeLimits{chunk: claudeTodoChunk, timeout: claudeTodoReadTimeout}
@@ -55,6 +58,8 @@ type claudeTodoTailer struct {
 
 	nativeTail
 	ticks int
+	// hotUntil：ticks 到这个值之前按 claudeTodoLocateHotEvery 找记录文件。
+	hotUntil int
 	// panelFrom 之前的行只喂对话投影，不喂清单 / 用量 / 选项（它们只看尾窗）。
 	panelFrom int64
 	// catchingUp：正在补读挂上之前就已在文件里的历史，补完才推快照。
@@ -64,6 +69,14 @@ type claudeTodoTailer struct {
 
 	state   *claudeTodoState
 	lastSig string
+}
+
+// startClaudePanels 装配 claude 会话启动后的旁路。
+func (s *ptySession) startClaudePanels(transcriptID string, spawnedAt time.Time, promptViaArgv bool) {
+	s.startClaudeTodoPanel(transcriptID, spawnedAt)
+	if promptViaArgv {
+		s.wakeClaudeTranscript() // 首句随启动参数送入，没有后续输入来叫醒
+	}
 }
 
 // startClaudeTodoPanel 为 claude 真 TUI 会话装配任务清单旁路（spawnPTYSession 按 vendor 调）。幂等。
@@ -95,7 +108,18 @@ func (s *ptySession) startClaudeTodoPanel(transcriptID string, spawnedAt time.Ti
 	go t.run()
 }
 
-// run 是 tail 主循环：未定位时低频重试定位；已定位则每 tick 追增量、清单变化即发帧。
+// wakeClaudeTranscript 告诉还没找到记录文件的读取器「记录快出现了」。只发信号：调用方在输入路径上，不做文件读写。
+func (s *ptySession) wakeClaudeTranscript() {
+	if s.convSrcPath.Load() != nil {
+		return
+	}
+	select {
+	case s.claudeTranscriptWake <- struct{}{}:
+	default:
+	}
+}
+
+// run 是 tail 主循环：未定位时低频重试定位，收到叫醒后短时间内加密；已定位则每 tick 追增量、清单变化即发帧。
 // 退出条件与 codex 面板一致：显式 stop / daemon 关停 / Run 在 Wait 后发来的 finalize（先做最后一次
 // 追读再 close(done)，保证尾帧不会越过 session.done）。
 func (t *claudeTodoTailer) run() {
@@ -120,13 +144,17 @@ func (t *claudeTodoTailer) run() {
 			t.drainFinal()
 			return
 		case <-hook:
-			if t.path == "" && t.locate() {
-				t.drainAndEmit()
+			if t.path == "" {
+				t.hotUntil = t.ticks + claudeTodoLocateHot
+				if t.locate() {
+					t.drainAndEmit()
+				}
 			}
 		case <-ticker.C:
 			if t.path == "" {
 				t.ticks++
-				if t.ticks%claudeTodoLocateEvery != 1 {
+				hot := t.ticks <= t.hotUntil && t.ticks%claudeTodoLocateHotEvery == 0
+				if !hot && t.ticks%claudeTodoLocateEvery != 1 {
 					continue
 				}
 				if !t.locate() {

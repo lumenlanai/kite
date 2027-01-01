@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
+import { useFleetStore } from '../../stores/fleet'
+import type { Machine } from '../../wire/view'
 import type { DecisionView } from '../../wire/events'
 import DecisionCard from './DecisionCard.vue'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
@@ -13,6 +16,7 @@ import { OpsApiError, opsApi } from '../../api/ops'
 import { FlowApiError, flowsApi } from '../../api/flows'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { answerDecision, coreStorageCleanupApi, dismissDecision, retryDecision, DecisionApiError } from '../../api/decisions'
+import { installTestSession } from '../../test/auth.fixture'
 import { useSessionStore } from '../../stores/session'
 
 const push = vi.hoisted(() => vi.fn())
@@ -149,13 +153,16 @@ describe('名额卡', () => {
     installPluginHooks([{ id: 'gate', usage: () => ({ isLocked: false, trafficBlocked: false, async refetch() {}, presentLimit() {} }) }])
     const dismiss = vi.spyOn(useDecisionsStore(), 'dismiss').mockResolvedValue(true)
     locale.value = 'en'
-    const w = mount(DecisionCard, { props: { decision: quota({}) } })
+    const w = mount(DecisionCard, { props: { decision: { ...quota({}), webEntry: false } } })
     expect(w.get('[data-testid="mqc-title"]').text()).toBe("A computer couldn't connect")
     expect(w.get('[data-testid="mqc-sub"]').text()).toBe('rustdesk-sv (Linux) · Computer limit reached')
     expect(w.get('[data-testid="mqc-count"]').text()).toBe('20 of 20 computers connected')
     expect(w.findAll('button').map((b) => b.text())).toEqual(['Manage computers', 'Upgrade plan', 'Dismiss'])
     await w.get('[data-testid="mqc-dismiss"]').trigger('click')
     expect(dismiss).toHaveBeenCalledWith('qf_1')
+    installTestSession(true)
+    await nextTick()
+    expect(w.findAll('button').map((b) => b.text())).toEqual(['Manage computers', 'Sign in again to continue'])
 
     expect(mount(DecisionCard, { props: { decision: quota({ upgradable: false }) } }).findAll('button').map((b) => b.text())).toEqual(['Manage computers', 'Dismiss'])
     const license = mount(DecisionCard, { props: { decision: quota({ maxMachines: 0, currentMachines: 0, upgradable: false, os: '' }) } })
@@ -222,10 +229,18 @@ describe('运维调用卡', () => {
     const settled = mount(DecisionCard, { props: { decision: ops({ who: { kind: 'member', name: 'Alice' }, settledBy: 'Bob' }) } })
     expect([settled.findAll('button').length, settled.text()]).toEqual([0, expect.stringContaining('已由 Bob 处理')])
 
-    const connect = mount(DecisionCard, { props: { decision: ops({ kind: 'connect', risk: 'write', catalogId: 'aliyun', preview: undefined, toolLabel: '连接 Aliyun' }) } })
+    const connect = mount(DecisionCard, { props: { decision: { ...ops({ kind: 'connect', risk: 'write', catalogId: 'aliyun', preview: undefined, toolLabel: '连接 Aliyun' }), webEntry: false } } })
     expect(connect.findAll('button').map((b) => b.text())).toEqual(['不用了', '去连接'])
     await connect.get('[data-testid="ops-call-connect"]').trigger('click')
     expect(push).toHaveBeenCalledWith({ path: '/apps/ops', query: { connect: 'aliyun', card: 'mx_1' } })
+    // 受限登录：只换掉「去连接」，「不用了」照常能点；同样受限但没被标的卡不变。
+    installTestSession(true)
+    await nextTick()
+    expect(connect.findAll('button').map((b) => b.text())).toEqual(['不用了', '重新登录后办理'])
+    expect(mount(DecisionCard, { props: { decision: ops({}) } }).find('[data-testid="relogin"]').exists()).toBe(false)
+    vi.mocked(opsApi.reject).mockClear()
+    await connect.get('[data-testid="ops-call-reject"]').trigger('click')
+    expect(vi.mocked(opsApi.reject).mock.calls).toEqual([['c1']])
 
     locale.value = 'en'
     expect(mount(DecisionCard, { props: { decision: ops({}) } }).findAll('button').map((b) => b.text())).toEqual(['Decline', 'Approve and create'])
@@ -322,6 +337,19 @@ describe('换档卡', () => {
   }
 
   it('受理前被拒：卡留在原位可再选，浮层说原因，不出现「正在切换」', async () => {
+    // manual 与 attended 是同一个叫法，只留一个按钮：推荐的优先，否则留排在前面的，提交它原来的值。
+    useFleetStore().machines = [{ id: 'PC-B', agents: [{ name: 'claude', vendor: 'claude-code', caps: { permissionModeInfo: [
+      { mode: 'attended', kind: 'ask' }, { mode: 'auto', kind: 'auto' }, { mode: 'manual', kind: 'ask' },
+    ] } }] }] as unknown as Machine[]
+    const answered = vi.spyOn(useDecisionsStore(), 'answer').mockResolvedValue(true)
+    for (const [recommended, shown, submitted] of [['auto', ['auto', 'attended'], 'attended'], ['manual', ['manual', 'auto'], 'manual']] as const) {
+      const options = ['attended', 'auto', 'manual'].map((m) => `secret_mode.switch:${m}`)
+      const listed = mount(DecisionCard, { props: { decision: card({ ...mode, options, secretMode: { ...mode.secretMode!, recommended } }) } }).findAll('[data-testid="smc-switch"]')
+      expect(listed.map((b) => b.attributes('data-mode'))).toEqual(shown)
+      await listed.find((b) => b.attributes('data-mode') === submitted)!.trigger('click')
+      expect(answered).toHaveBeenLastCalledWith('sm_1', `secret_mode.switch:${submitted}`)
+    }
+    answered.mockRestore()
     vi.mocked(answerDecision).mockRejectedValueOnce(new DecisionApiError('switch_in_progress', 409))
     const { decisions, w } = await pick()
     await vi.waitFor(() => expect(toastTexts()).toEqual(['「Fix deploy」没能换模式：这个对话正在换模式，等它换好再说。']))

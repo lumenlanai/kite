@@ -10,6 +10,8 @@ const KEY_OF: Record<string, ChatMessageKey> = {
   answers_mismatch: 'waitFailGeneric',
   not_written: 'waitFailGeneric',
   confirm_required: 'waitFailGeneric',
+  confirm_invalid: 'waitFailGeneric',
+  confirm_unavailable: 'waitFailGeneric',
   stopped: 'waitFailStopped',
   text_required: 'waitFailTextRequired',
   text_rejected: 'waitFailTextRejected',

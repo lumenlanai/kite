@@ -40,11 +40,15 @@ afterEach(() => {
 
 it('到期前静默续期成功：用户不变、不掉线、新票生效', async () => {
   const { sdk, onUnauthorized, onRenewTrouble } = await signedIn([token('t2')])
+  const tokens: string[] = []
+  sdk.onAccessToken((v) => tokens.push(v))
   const user = sdk.currentUser()
   await advance(840_000)
   expect(sdk.currentAccessToken()).toBe('t2')
   expect(sdk.currentUser()).toBe(user)
   expect([onUnauthorized.mock.calls, onRenewTrouble.mock.calls]).toEqual([[], []])
+  await sdk.logout()
+  expect(tokens).toEqual(['t1', 't2'])
 })
 
 it('断网 / 账号服务暂时不可用只在后台重试：不登出，连续 3 次起提示一次，恢复后收起', async () => {

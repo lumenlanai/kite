@@ -5,9 +5,11 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { t } from '../i18n'
 import { agentText, CONNECT_CLIENTS, buildAgentConnectCommand, maskAgentToken } from '../util/agentAuthText'
 import { config } from '../api/config'
-import { agentAPI, grantableScopes, type AgentCredential } from '../api/agentAuth'
+import { AgentAuthError, agentAPI, grantableScopes, type AgentCredential } from '../api/agentAuth'
 import { releasesHook } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
+import ReloginButton from '../components/ReloginButton.vue'
+import { useAuthStore } from '../stores/auth'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyButton from '../components/CopyButton.vue'
@@ -15,6 +17,7 @@ import SettingsDialogShell from '../components/settings/SettingsDialogShell.vue'
 import { toastError, toastSuccess } from '../composables/useToast'
 import { useSettingsUiStore } from '../stores/settingsUi'
 import '../components/mcp/mcpSurface.css'
+const auth = useAuthStore()
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)
 const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.read']), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
 // 密钥只在内存里：关掉结果弹框或离开页面就清掉。
@@ -65,7 +68,7 @@ function showToken(value: string) {
 async function create() {
  if (busy.value || incomplete.value) return
  busy.value = true
- try { if (config.mock) { showToken('example-for-layout-only'); return }; const result = await agentAPI<{access_token: string}>('/credentials', 'POST', { name: name.value, scopes: scopes.value, machines: limited.value && needsMachines.value ? machines.value : [], days: days.value }); showToken(result.access_token); await load() } catch { toastError(t('agentAuth.errorBody')) } finally { busy.value = false }
+ try { if (config.mock) { showToken('example-for-layout-only'); return }; const result = await agentAPI<{access_token: string}>('/credentials', 'POST', { name: name.value, scopes: scopes.value, machines: limited.value && needsMachines.value ? machines.value : [], days: days.value }); showToken(result.access_token); await load() } catch (e) { toastError(t(e instanceof AgentAuthError && e.state === 'restricted' ? 'error.webEntryRestricted' : 'agentAuth.errorBody')) } finally { busy.value = false }
 }
 // 取消、×、Esc、底部按钮都走这里：密钥还没复制过就先问一句；问的时候再按 Esc 是「返回复制」。
 function requestClose() {
@@ -113,7 +116,7 @@ onMounted(() => { void load(); void releases?.probe() })
  <main class="agent-access">
   <p class="aa-plugins" data-testid="agent-access-plugins">{{ t('agentAccess.pluginsLink') }}<button type="button" class="aa-link" @click="goPlugins">{{ t('agentAccess.pluginsGo') }}</button></p>
   <section class="aa-agent" :aria-label="t('agentAuth.intro')" data-testid="agent-auth">
-  <header class="mcs-head"><p class="mcs-desc">{{ t('agentAuth.introBody') }}</p><button type="button" class="mcs-primary" data-testid="agent-create" @click="openCreate">{{ t('agentAuth.create') }}</button></header>
+  <header class="mcs-head"><p class="mcs-desc">{{ t('agentAuth.introBody') }}</p><ReloginButton v-if="auth.webEntry" class="mcs-primary" /><button v-else type="button" class="mcs-primary" data-testid="agent-create" @click="openCreate">{{ t('agentAuth.create') }}</button></header>
   <div class="invite" data-testid="agent-invite"><input ref="sentenceInput" :value="sentence" readonly :aria-label="t('agentAuth.intro')"><button @click="copy">{{ t(copied ? 'common.copied' : 'common.copy') }}</button></div>
   <p v-if="error" role="alert">{{ t('agentAuth.errorBody') }} <button @click="load">{{ t('agentAuth.retry') }}</button></p>
   <p v-if="loading">{{ t('agentAuth.loading') }}</p>

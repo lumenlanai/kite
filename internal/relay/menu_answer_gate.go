@@ -109,9 +109,16 @@ func (a *App) selectTermMenuAs(actor string, origin *wsConn, cmd wire.TermMenuSe
 	if owner, isMirror := a.attaches.mirrorInputOwner(cmd.SessionID); isMirror && owner != attachInputUser {
 		return "observe_only"
 	}
+	// 确认票只在这里用：取出即清空，不转给电脑，不进日志。
+	token := cmd.Confirm
+	cmd.Confirm = ""
 	m, shown := a.currentSessionMenu(cmd.SessionID)
 	legacy := a.hub == nil || !a.hub.DaemonSupportsMenuApproval(machineID)
-	if code := menuAnswerGate(origin, cmd, m, shown, legacy); code != "" {
+	code := menuAnswerGate(origin, cmd, m, shown, legacy)
+	if code == wire.MenuReasonConfirmRequired {
+		code = a.confirmMenuAnswer(actor, cmd, token)
+	}
+	if code != "" {
 		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: actor, MachineID: machineID, SessionID: cmd.SessionID, Result: "denied", Detail: "channel=menu reason=" + code})
 		// 旧版应用不认得这两个码：回它认得的「没有提交」，按钮才会解锁。
 		if origin != nil && origin.decisionApp && !origin.deviceConfirmCap {

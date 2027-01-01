@@ -20,6 +20,7 @@ import { AgentKeyError, fetchKeySupport, stopAgentKey } from '../api/agentKey'
 import { permissionAskOf, permissionReasonText } from '../util/chatPermission'
 import { chatPermissionMessages } from '../i18n/chatPermission'
 import { useAgentFactsStore } from './agentFacts'
+import { useAuthStore } from './auth'
 import { useFleetStore } from './fleet'
 import { secretModeAgentName, secretModeCaps, secretModeFailText, secretModeLabel } from '../util/limitDecision'
 
@@ -46,6 +47,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   note_required: 'workflow.error.noteRequired',
   invalid_reply: 'workflow.error.invalidReply',
   decision_not_retryable: 'approval.err.notRetryable',
+  web_entry_restricted: 'error.webEntryRestricted',
   acceptance_plan_changed: 'decision.apc.changed',
   acceptance_plan_unavailable: 'decision.apc.unavailable',
   acceptance_plan_not_pending: 'decision.apc.gone',
@@ -141,7 +143,9 @@ export const useDecisionsStore = defineStore('decisions', () => {
   }
 
   // 牌堆里的决策卡：还在等你的，加上刚刚有了结局、留在原位让你看一眼结果的申请卡（criteria_change）与已过期的密钥请求卡（secret），点「知道了」才收起。
-  const deckCards = computed<DecisionView[]>(() => items.value.slice().sort(byAge))
+  // 受限登录里不显示媒体报价，也不计数。
+  const auth = useAuthStore()
+  const deckCards = computed<DecisionView[]>(() => items.value.filter((d) => !(auth.webEntry && d.kind === 'media_quote')).sort(byAge))
   // 还在等你的：status 是 pending、而且没过到期时间（任何卡种都一样）。服务端翻成过期的帧可能晚到，
   // 到期那一刻本地就不再计数——计数与牌堆对得上：过期的卡在牌堆里显示「已过期」，不算一件等你的事。
   const now = ref(Date.now())

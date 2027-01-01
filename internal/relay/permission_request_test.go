@@ -2,9 +2,11 @@ package relay
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -483,6 +485,26 @@ func TestPermissionSwitchGuards(t *testing.T) {
 	code, native := request("s-native", "default", "after_turn")
 	if session, _ := a.sessions.Get("s-native"); code != http.StatusOK || native.Request.From != "default" || !session.PermissionRecord.Pending.FromNative {
 		t.Fatalf("native default → %d %+v", code, native)
+	}
+
+	// 已在目标档位：密钥卡什么都不做，不停对话；用户正把它换去别的档位时仍回换档进行中。
+	a, conn, _ = newPermissionRequestFixture(t)
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: "s-auto", MachineID: permTestMachine, StartedBy: permTestOwner, Agent: "claude", Vendor: "claude-code",
+		Workspace: "~/work", TUI: true, PermissionMode: "auto"})
+	if err := a.switchSessionPermission(t.Context(), permTestOwner, "s-auto", "auto"); !errors.Is(err, ext.ErrPermissionAlreadySet) {
+		t.Fatalf("switch to the current mode = %v", err)
+	}
+	for _, f := range collectDaemonFrames(conn) {
+		if f.Type == wire.TypeSessionKill {
+			t.Fatal("switch to the current mode stopped the session")
+		}
+	}
+	if session, _ := a.sessions.Get("s-auto"); session.PermissionRecord != nil && session.PermissionRecord.Pending != nil || a.permissionSwitchOf("s-auto") != nil {
+		t.Fatalf("refused switch left a record: %+v", session.PermissionRecord)
+	}
+	request("s-auto", "acceptEdits", "after_turn")
+	if err := a.switchSessionPermission(t.Context(), permTestOwner, "s-auto", "auto"); err == nil || err.Error() != "switch_in_progress" {
+		t.Fatalf("secret card while the user is switching away = %v", err)
 	}
 
 	// 密钥卡正在换时，换权限进不来。

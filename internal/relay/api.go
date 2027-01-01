@@ -193,7 +193,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	agents.GET("/reviews", a.getAgentReviews)
 	agents.POST("/reviews/:id/answer", a.postAgentReviewAnswer)
 	agents.GET("/credentials", a.getAgentCredentials)
-	agents.POST("/credentials", a.denyDemo("agent-auth.create"), a.postAgentCredential)
+	agents.POST("/credentials", a.denyWebEntry(), a.denyDemo("agent-auth.create"), a.postAgentCredential)
 	agents.PATCH("/credentials/:id", a.patchAgentCredential)
 	agents.DELETE("/credentials/:id", a.deleteAgentCredential)
 
@@ -221,11 +221,11 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.PUT("/sessions/:id/dispatch-notify", a.denyDemo("session.dispatch_notify"), a.putDispatchNotify) // 有动静时提醒派发者
 	web.POST("/sessions/:id/reopen", a.denyDemo("session.resume"), a.reopenSession)                      // 恢复已终结未删除会话（owner 守门 + 可恢复判定）
 	// 会话归档（owner 守门）。独立 /v1/archives 前缀——避开与 /sessions/:id 通配同级冲突。
-	web.GET("/archives", a.getArchivedSessions)                                      // 归档会话列表
-	web.DELETE("/archives", a.denyDemo("archive.clear"), a.deleteAllSessionArchives) // 清空当前可见归档
-	web.GET("/archives/groups", a.getArchiveGroups)                                  // 左栏分组计数（智能体 / 机器 / 时间段），不随翻页重算
-	web.GET("/archives/:id", a.getSessionArchive)                                    // 归档只读回放（jsonl + md 内容）
-	web.DELETE("/archives/:id", a.deleteSessionArchive)                              // 删归档（级联 OSS 三对象 + 索引软删）
+	web.GET("/archives", a.getArchivedSessions)                                       // 归档会话列表
+	web.DELETE("/archives", a.denyDemo("archive.clear"), a.deleteAllSessionArchives)  // 清空当前可见归档
+	web.GET("/archives/groups", a.getArchiveGroups)                                   // 左栏分组计数（智能体 / 机器 / 时间段），不随翻页重算
+	web.GET("/archives/:id", a.getSessionArchive)                                     // 归档只读回放（jsonl + md 内容）
+	web.DELETE("/archives/:id", a.denyDemo("archive.delete"), a.deleteSessionArchive) // 删归档（级联 OSS 三对象 + 索引软删）
 	// 旧归档链接跳到对应会话（没有会话的旧归档回记录编号）。
 	web.GET("/archives/:id/locate", a.getArchiveLocate)
 	// 历史会话的打开排序、检索，以及已结束对话「能不能接上」的现查。
@@ -250,8 +250,8 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.GET("/auth/op-password/status", a.getOpPwStatus)
 	// 忘记操作密码 → 短信重置：转发 account「敏感操作短信码」发/验 → ResetPIN。
 	if a.webAuthn == nil || a.webAuthn.Caps().StepUp {
-		web.POST("/auth/op-password/reset/send", a.denyDemo("op_password.reset"), a.postOpPwResetSend)
-		web.POST("/auth/op-password/reset/verify", a.denyDemo("op_password.reset"), a.postOpPwResetVerify)
+		web.POST("/auth/op-password/reset/send", a.denyWebEntry(), a.denyDemo("op_password.reset"), a.postOpPwResetSend)
+		web.POST("/auth/op-password/reset/verify", a.denyWebEntry(), a.denyDemo("op_password.reset"), a.postOpPwResetVerify)
 	}
 	// 审计取证：导出 / 链校验限审计管理员（三权分立，与系统管理员分账户分权）。
 	auditExportGate := a.requireRole(RoleAuditAdmin)
@@ -421,9 +421,9 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.POST("/machines/:id/restart", a.denyDemo("machine.restart"), a.postRestartDaemon) // 远程重启 daemon（owner 守门 + 能力预判 + 审计）
 	// 接入新电脑的授权卡：卡上按钮直接调这三条；重活（账号服务 device approve）由
 	// 用户本人的网页拿自己的登录票完成，relay 不代批。入册得到 machineId 之后卡片按它跳设备页。
-	web.POST("/machines/enroll-requests/:id/approve", a.postEnrollRequestApprove)
-	web.POST("/machines/enroll-requests/:id/reject", a.postEnrollRequestReject)
-	web.POST("/machines/enroll-requests/:id/outcome", a.postEnrollRequestOutcome)
+	web.POST("/machines/enroll-requests/:id/approve", a.denyWebEntry(), a.postEnrollRequestApprove)
+	web.POST("/machines/enroll-requests/:id/reject", a.denyWebEntry(), a.postEnrollRequestReject)
+	web.POST("/machines/enroll-requests/:id/outcome", a.denyWebEntry(), a.postEnrollRequestOutcome)
 	// 调试隧道：把这台机器上的一个本机调试端口开成公网可看的地址。
 	// owner 守门 + 在线/能力预判 + 端口策略 + 审计；地址本身的门在 tunnelEdge（凭据不在这条路上）。
 	if !a.teamPolicy().TeamTunnelDisabled() {
@@ -459,16 +459,16 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	onboardChain := []gin.HandlerFunc{a.cors(), a.auditContext(), rateLimitByIP(a.enrollIPLimiter), a.webAuth(), rateLimitByActor(a.enrollActorLimiter)}
 	// 演示凭证禁入册新机器（R6：共享演示租户防污染 + 防把私机挂进匿名共享账号）。演示机群种子由运维在
 	// 启用 DEMO_ACTORS 前入册（demo.go 顶注）。
-	r.POST("/v1/machines", append(append([]gin.HandlerFunc{}, onboardChain...), a.denyDemo("machine.onboard"), a.postOnboard)...)
+	r.POST("/v1/machines", append(append([]gin.HandlerFunc{}, onboardChain...), a.denyWebEntry(), a.denyDemo("machine.onboard"), a.postOnboard)...)
 	// account 在批准 kite-daemon device code 前调用；只读复用正式 enroll 的 owner + quota 守门，
 	// 让满额在浏览器里可操作地失败，正式 enroll 仍二次硬闸。
 	// 预检路由额外接受设备码批准时签的预检短票（token_kind=device_preflight）；其余路由不收。
 	preflightChain := []gin.HandlerFunc{a.cors(), a.auditContext(), rateLimitByIP(a.enrollIPLimiter), allowDevicePreflightToken(), allowLegacyDaemonTicket(), allowDaemonLogin(), a.webAuth(), rateLimitByActor(a.enrollActorLimiter)}
-	r.POST("/v1/machines/enroll/preflight", append(append([]gin.HandlerFunc{}, preflightChain...), a.denyDemo("machine.enroll"), a.postEnrollPreflight)...)
+	r.POST("/v1/machines/enroll/preflight", append(append([]gin.HandlerFunc{}, preflightChain...), a.denyWebEntry(), a.denyDemo("machine.enroll"), a.postEnrollPreflight)...)
 	// daemon 凭 account 身份入册换 per-machine token（设备授权后调，Bearer = account JWT）。
 	// 非浏览器请求无 Origin 头，cors() 直接放行；webAuth() 校验 account JWT、owner=sub。
 	enrollChain := []gin.HandlerFunc{a.cors(), a.auditContext(), rateLimitByIP(a.enrollIPLimiter), allowLegacyDaemonTicket(), allowDaemonLogin(), a.webAuth(), rateLimitByActor(a.enrollActorLimiter)}
-	r.POST("/v1/machines/enroll", append(append([]gin.HandlerFunc{}, enrollChain...), a.denyDemo("machine.enroll"), a.postEnroll)...)
+	r.POST("/v1/machines/enroll", append(append([]gin.HandlerFunc{}, enrollChain...), a.denyWebEntry(), a.denyDemo("machine.enroll"), a.postEnroll)...)
 	// 电脑端带接入凭证提交申请：凭证本身就是鉴权、不带登录票；
 	// 与入册同一个按地址限频器。不带凭证 / 凭证无效的请求一律 401，不建卡（I-E1）。
 	r.POST("/v1/machines/enroll-requests", a.cors(), a.auditContext(), rateLimitByIP(a.enrollIPLimiter), a.postEnrollRequest)

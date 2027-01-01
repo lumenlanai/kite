@@ -739,6 +739,11 @@ type SessionLiveState struct {
 	// 这个会话已上报的对话诊断（未认出的类型与次数）；relay 重启后靠 hello 收回。
 	ConvShapes  []ConvShape  `json:"convShapes,omitempty"`
 	LastCommand *LastCommand `json:"lastCommand,omitempty"`
+	// 能否接收密钥交付、不能收的原因、当前权限档，取值同 SessionStarted 的同名字段。
+	// SecretEligible 为 nil 表示电脑端没报（旧版本或终端对话），false 表示明确不可以。
+	SecretEligible *bool  `json:"secretEligible,omitempty"`
+	SecretReason   string `json:"secretReason,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 const (
@@ -2008,6 +2013,8 @@ type TermMenuSelect struct {
 	Text string `json:"text,omitempty"`
 	// Picks 是多选要勾上的选项编号（TermMenuOption / ConvOption 的 Index）；多选必带，单选带了会被拒。
 	Picks []int `json:"picks,omitempty"`
+	// Confirm 是应用里的本人带的逐笔确认票。服务端核对后清空：不转给电脑，不进日志。
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // DirEntry 是目录列表中的一项。列表只包含目录。

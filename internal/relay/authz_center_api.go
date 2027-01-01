@@ -365,6 +365,7 @@ var authzAuditKinds = map[AuditKind]struct{}{
 	AuditAttachClose:      {}, // 断开收回 / 到期
 	AuditAttachRequest:    {}, // agent 主动请求接入
 	AuditAttachDenied:     {}, // 接入被拒（R3 / 越权 / 离线）
+	AuditDecisionConfirm:  {}, // 本人在手机上的确认：同意、被拒、验票没过
 }
 
 // getAuthzAudit 读授权相关审计条目（时间序全量，owner 过滤）：包含本 owner 的授权动作 / 跨机调用，

@@ -4,14 +4,17 @@
 // 「不同意」什么都不带。只有你本人在网页上能答；方案在你看之前改过，就换成最新的并说一句。
 import { computed, ref, watch } from 'vue'
 import { useDecisionsStore } from '../../stores/decisions'
+import { useAuthStore } from '../../stores/auth'
 import { agoText } from '../../util/agoText'
 import { vFullText } from '../../directives/fullText'
 import { locale, t, type MessageKey } from '../../i18n'
 import { registeredAppName } from '../../i18n/ecoApps'
+import ReloginButton from '../ReloginButton.vue'
 import type { AcceptancePlanItem, DecisionView } from '../../wire/events'
 
 const props = defineProps<{ decision: DecisionView }>()
 const decisions = useDecisionsStore()
+const auth = useAuthStore()
 
 const d = computed(() => props.decision)
 const plan = computed(() => d.value.acceptancePlan!)
@@ -94,7 +97,10 @@ function act(action: 'confirm' | 'reject') {
     <div class="apc-foot">
       <template v-if="live">
         <span v-if="hours" class="apc-faint" data-testid="apc-expires">{{ t('decision.apc.expires', { hours }) }}</span>
-        <div class="apc-btns">
+        <div v-if="auth.cardNeedsRelogin(d)" class="apc-btns">
+          <ReloginButton class="dc-opt dc-yes" :card="d.id" />
+        </div>
+        <div v-else class="apc-btns">
           <button type="button" class="dc-opt" :disabled="busy" data-testid="apc-reject" @click="act('reject')">{{ acting === 'reject' ? t('decision.apc.submitting') : t('decision.apc.reject') }}</button>
           <button type="button" class="dc-opt dc-yes" :disabled="busy" data-testid="apc-confirm" @click="act('confirm')">{{ acting === 'confirm' ? t('decision.apc.submitting') : t('decision.apc.confirm') }}</button>
         </div>

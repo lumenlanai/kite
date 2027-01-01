@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -729,21 +731,46 @@ func (a *App) applyPluginMCPChange(actor string, change ext.MCPScopeChange) mcpC
 func (a *App) answerMCPChangeDecision(c *gin.Context)   { a.answerMCPChange(c, "mc_") }
 func (a *App) answerSkillChangeDecision(c *gin.Context) { a.answerMCPChange(c, "sk_") }
 
+// mcpChangeAnswerer：应用里的本人凭待决写权限进来（同意另验票）；其余沿用只给本人网页的门。
+func (a *App) mcpChangeAnswerer(c *gin.Context) (string, bool) {
+	if !a.appOwner(c, scopeApprovalsWrite) {
+		return a.mcpWebActor(c, true)
+	}
+	// 功能关着对应用回 503：应用里 404 只表示没有这张卡。
+	if !a.mcpEnabled() {
+		cardError(c, http.StatusServiceUnavailable, codeUnavailable)
+		return "", false
+	}
+	// 应用的原生请求没有网页 Origin；身份靠登录票，不靠浏览器自动带的凭据。
+	return a.mcpWebActor(c, false)
+}
+
 func (a *App) answerMCPChange(c *gin.Context, prefix string) {
-	actor, ok := a.mcpWebActor(c, true)
+	actor, ok := a.mcpChangeAnswerer(c)
+	if !ok {
+		return
+	}
+	id := c.Param("id")
+	raw, ok := readCardBody(c, 4096)
 	if !ok {
 		return
 	}
 	var input struct {
-		Answer string `json:"answer"`
+		Answer      string `json:"answer"`
+		PreviewHash string `json:"previewHash"`
 	}
 	if decodeStrictJSONBody(c, 4096, &input) != nil || (input.Answer != "confirm" && input.Answer != "reject") {
 		writeMCPError(c, mcpFailure("mcp_input_invalid", "answer"))
 		return
 	}
+	proof, app := appWriteProof(), a.appOwner(c, scopeApprovalsWrite)
+	if app && input.Answer == "confirm" {
+		if proof, ok = a.ownerForCard(c, ext.ConfirmOp{Action: ext.ConfirmCardAnswer, Resource: id, Digest: sha256.Sum256(raw)}); !ok {
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 75*time.Second)
 	defer cancel()
-	id := c.Param("id")
 	release, err := a.mcp.decisions.LockCtx(ctx, id)
 	if err != nil {
 		writeMCPError(c, err)
@@ -759,6 +786,10 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 		writeMCPError(c, mcpFailure("mcp_service_not_found", ""))
 		return
 	}
+	if card, err = a.settleMCPClaim(ctx, actor, id); err != nil {
+		writeMCPError(c, err)
+		return
+	}
 	if card.Status == decisionAnswered {
 		a.writeMCPChangeResult(c, card)
 		return
@@ -767,6 +798,16 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 	if !card.pending() || card.ExpiresAt != nil && time.Now().After(*card.ExpiresAt) ||
 		json.Unmarshal([]byte(card.Context), &frozen) != nil || frozen.Hash == "" {
 		writeMCPError(c, mcpFailure("decision_stale", ""))
+		return
+	}
+	// 应用的同意必须带上它看到的那一版；网页不带则只靠下面的重算比对。
+	switch {
+	case input.Answer != "confirm":
+	case app && input.PreviewHash == "":
+		cardError(c, http.StatusBadRequest, "preview_required")
+		return
+	case input.PreviewHash != "" && input.PreviewHash != frozen.Hash:
+		c.JSON(http.StatusConflict, gin.H{"error": "preview_stale", "code": "preview_stale", "message": "", "decision": a.decisionViewOf(card)})
 		return
 	}
 	result := wire.MCPChangeResult{Status: "rejected"}
@@ -783,6 +824,9 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 	reply, _ := json.Marshal(result)
 	answer := string(reply)
 	if run != nil {
+		if !a.consumeConfirm(c, proof) {
+			return
+		}
 		answer = mcpDecisionClaim
 	}
 	card, changed, err := a.decisions.ResolveDecision(ctx, actor, id, decisionAnswered, answer, decisionByUser, "mcp_change", time.Now())
@@ -806,7 +850,17 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 		reply, _ = json.Marshal(result)
 		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer saveCancel()
-		err = a.storeMCPDecisionReceipt(saveCtx, actor, id, string(reply))
+		err = sql.ErrNoRows
+		if card.ResolvedAt != nil {
+			err = a.storeMCPDecisionReceipt(saveCtx, actor, id, *card.ResolvedAt, string(reply))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			// 这一轮占位已经被核对收走：按现态回，不把自己这次记成成功。
+			if card, _, err = a.decisions.GetDecision(saveCtx, actor, id); err == nil {
+				a.writeMCPChangeResult(c, card)
+				return
+			}
+		}
 		if err != nil {
 			writeMCPError(c, err)
 			return
@@ -821,14 +875,20 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 func (a *App) writeMCPChangeResult(c *gin.Context, card AgentDecision) {
 	var result wire.MCPChangeResult
 	if card.Answer == mcpDecisionClaim {
-		writeMCPError(c, mcpFailure("decision_stale", ""))
+		view := a.decisionViewOf(card)
+		enrichMCPChangeStatus(card, &view)
+		c.JSON(http.StatusConflict, gin.H{"error": "decision_processing", "code": "decision_processing", "message": "", "decision": view})
 		return
 	}
 	if json.Unmarshal([]byte(card.Answer), &result) == nil && result.Code == "decision_stale" {
 		c.JSON(http.StatusConflict, gin.H{"code": "decision_stale", "message": "", "decision": a.decisionViewOf(card)})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"decision": a.decisionViewOf(card)})
+	view := a.decisionViewOf(card)
+	if a.appOwner(c, scopeApprovalsRead) {
+		enrichMCPChangeStatus(card, &view)
+	}
+	c.JSON(http.StatusOK, gin.H{"decision": view})
 }
 
 func fillMCPChangeView(view *decisionView, d AgentDecision) {
@@ -842,7 +902,8 @@ func fillMCPChangeView(view *decisionView, d AgentDecision) {
 			view.Answer = ""
 		} else {
 			var decoded wire.MCPChangeResult
-			if json.Unmarshal([]byte(d.Answer), &decoded) == nil {
+			// 结果不明只给应用与智能体看（enrichMCPChangeView），网页沿用「已处理过」。
+			if json.Unmarshal([]byte(d.Answer), &decoded) == nil && decoded.Status != mcpResultUnknown {
 				result = &decoded
 			}
 		}
@@ -876,7 +937,11 @@ func (a *App) mcpChangeRead(ctx context.Context, actor, prefix, id string) (any,
 	if !found {
 		return nil, mcpFailure("mcp_service_not_found", "")
 	}
+	if card, err = a.refreshMCPClaim(ctx, actor, card); err != nil {
+		return nil, err
+	}
 	view := a.decisionViewOf(card)
+	enrichMCPChangeStatus(card, &view)
 	if prefix == "mc_" {
 		return gin.H{"decisionId": id, "status": card.Status, "preview": view.MCPChange}, nil
 	}

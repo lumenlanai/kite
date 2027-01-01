@@ -268,6 +268,13 @@ func (p *ProcSupervisor) liveSessionStates() []wire.SessionLiveState {
 			ToolsAttached:    sessionToolsAttached(meta),
 			MCPState:         cloneMCPState(meta.mcpState),
 		}
+		// 服务端不持久化这三项，重启后靠这里补回；取值与 session.started 同一来源。
+		if meta.kind != wire.SessionKindShell {
+			eligible := meta.mcpIdentity.isSecretEligible()
+			state.SecretEligible = &eligible
+			state.SecretReason = meta.mcpIdentity.SecretIneligibleReason()
+			state.PermissionMode = string(meta.permissionMode)
+		}
 		if ps, ok := p.sessions[id].(*ptySession); ok && !ps.runtimeEnded() {
 			state.LastCommand = ps.lastCommand.Load()
 		}
@@ -281,7 +288,8 @@ func (p *ProcSupervisor) liveSessionStates() []wire.SessionLiveState {
 			}
 			return a.RecordType < b.RecordType
 		})
-		if state.SyncState == "" && state.EffortState == "" && state.ToolsAttached == nil && len(state.MCPState) == 0 && len(state.ConvShapes) == 0 && state.LastCommand == nil {
+		if state.SyncState == "" && state.EffortState == "" && state.ToolsAttached == nil && len(state.MCPState) == 0 && len(state.ConvShapes) == 0 && state.LastCommand == nil &&
+			state.SecretEligible == nil && state.SecretReason == "" && state.PermissionMode == "" {
 			continue
 		}
 		out = append(out, state)

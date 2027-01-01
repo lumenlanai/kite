@@ -3,15 +3,25 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/ids"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
+// archiveDeleteActor 标记由「删除这份归档」建的清理单（写在 actor_id）。旧版应用删归档是建单后直接确认，
+// 不带票也不带摘要；只有这种单照旧能办，通用预览写不出它。
+const archiveDeleteActor = "archive_delete"
+
+func isArchiveDeleteTicket(t storageCleanup) bool {
+	return t.ActorKind == "user" && t.ActorID == archiveDeleteActor && t.Mode == "trash" &&
+		len(t.Items) == 1 && t.Items[0].Kind == "archive"
+}
 func isStorageDecision(id string) bool { return strings.HasPrefix(id, "sc_") }
 
 // storageGroupHead reports a machine removal's group as seen by its first ticket.
@@ -163,7 +173,17 @@ func (a *App) answerStorageDecision(c *gin.Context) {
 		storageWriteError(c, err)
 		return
 	}
+	id := c.Param("id")
+	app := !a.isUserWebSession(c)
+	var raw []byte
+	if app {
+		var ok bool
+		if raw, ok = readCardBody(c, 4096); !ok {
+			return
+		}
+	}
 	var in struct {
+		PreviewHash           string `json:"previewHash"`
 		Answer                string `json:"answer"`
 		Key                   string `json:"key"`
 		Mode                  string `json:"mode"`
@@ -183,7 +203,6 @@ func (a *App) answerStorageDecision(c *gin.Context) {
 		in.IdempotencyKey = in.Key
 	}
 	in.AcknowledgeReferences = in.AcknowledgeReferences || in.AckRefs
-	id := c.Param("id")
 	t, err := a.storage.getStorageCleanup(c.Request.Context(), owner, id)
 	if err != nil {
 		storageWriteError(c, err)
@@ -197,6 +216,10 @@ func (a *App) answerStorageDecision(c *gin.Context) {
 	group := ""
 	if t.ActorKind == "user" && t.DecisionID != "" {
 		group = t.DecisionID
+	}
+	confirmApp := app && !isArchiveDeleteTicket(t)
+	if confirmApp && a.denyDemoCard(c, owner, id) {
+		return
 	}
 	if in.Answer == "reject" {
 		if group != "" {
@@ -217,19 +240,55 @@ func (a *App) answerStorageDecision(c *gin.Context) {
 		storageWriteError(c, storageErr("storage_invalid_request"))
 		return
 	}
-	if t.Mode == "purge" && !a.requireOpPassword(c, owner) {
+	var approval *appApproval
+	if confirmApp && group != "" {
+		// 整组清除只在网页办：摘要只绑首张单。验票之前拒，票不核销。
+		a.auditConfirm(c, owner, ext.ConfirmOp{Action: ext.ConfirmCardAnswer, Resource: id}, "", "denied", codeUnavailable)
+		cardError(c, http.StatusServiceUnavailable, codeUnavailable)
+		return
+	}
+	if confirmApp {
+		var ok bool
+		if approval, ok = a.appCardApproval(c, owner, id, raw); !ok {
+			return
+		}
+	} else if t.Mode == "purge" && !a.requireOpPassword(c, owner) {
 		return
 	}
 	external, unknown := a.storage.references(c.Request.Context(), owner, t.Selections)
+	if approval != nil {
+		// 应用先比看到的那一份，内容变了回现状；网页只认此刻查得到查不到。
+		unknown = storageAppRefsUnknown(t, unknown)
+		if in.PreviewHash != storageAppDigest(t.Hash, unknown) {
+			a.replyPreview(c, approval, in.PreviewHash, storageDecisionView(t))
+			return
+		}
+	}
 	if unknown && t.Mode == "purge" && !in.AcknowledgeReferences {
 		storageWriteError(c, storageErr("storage_references_ack_required"))
 		return
+	}
+	if approval != nil {
+		if !ids.ValidIdemKey(in.IdempotencyKey) {
+			storageWriteError(c, storageErr("storage_invalid_request"))
+			return
+		}
+		if !a.consumeConfirm(c, approval.proof) {
+			return
+		}
 	}
 	var result storageCleanup
 	if group != "" {
 		result, err = a.storage.confirmStorageGroup(c.Request.Context(), owner, group, in.IdempotencyKey, true, in.AcknowledgeReferences, external)
 	} else {
 		result, err = a.storage.confirmStorage(c.Request.Context(), owner, id, in.IdempotencyKey, true, in.AcknowledgeReferences, external)
+	}
+	if approval != nil {
+		outcome := ""
+		if err != nil {
+			outcome = storageFileCode(err)
+		}
+		a.auditAppResult(c, approval, outcome)
 	}
 	if err != nil {
 		storageWriteError(c, err)

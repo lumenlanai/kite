@@ -51,7 +51,9 @@ var errMCPIdentityRejected = errors.New("mcp session identity rejected")
 // mcpIdentity 是一个会话当前有效的身份凭据。只存密钥的哈希，原文只在 issue 时交给调用方一次。
 type mcpIdentity struct {
 	liveConns          atomic.Int32
-	toolsListedAt      atomic.Int64 // Unix nanoseconds at the first tools/list response flush.
+	identityFailures   atomic.Int32  // failed identity reads, for the log
+	registrations      atomic.Uint64 // times relay has registered the session
+	toolsListedAt      atomic.Int64  // Unix nanoseconds at the first tools/list response flush.
 	toolsListReady     chan struct{}
 	firstPromptAt      atomic.Int64 // Unix milliseconds at the first UserPromptSubmit.
 	firstPromptSettled atomic.Bool
@@ -97,6 +99,8 @@ type mcpIdentityRegistry struct {
 	// onSpawn runs for a session identity before its process starts.
 	// Set once by newMCPServer before any session is issued.
 	onSpawn func(sessionID string)
+	// onRegistered runs once relay has registered the session. Set once, with onSpawn.
+	onRegistered func(sessionID string)
 	// onListed 在一份凭据的连接第一次写出 tools/list 响应之后调用（云鸢工具已接上）。
 	// 由会话主管在起任何会话之前设一次。
 	onListed func(ident *mcpIdentity)

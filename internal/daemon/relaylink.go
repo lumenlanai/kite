@@ -332,6 +332,7 @@ type RelayLink struct {
 	// Relay-issued generations accompany PTY input. Enter may answer a menu or be empty,
 	// so capture the latest generation at the native completion signal, without a FIFO.
 	turnMu     sync.Mutex
+	keptTurn   map[string]string // guarded by turnMu; see turnLink
 	latestTurn map[string]string
 
 	// remote 关联跨机委派**发起方**的 reqID → 等待通道：RemoteExec/RemoteAgent 上行后据此
@@ -512,6 +513,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	l.installPhaseDrainer()
 	l.wireSessionSettled()
 	l.sup.SetTurnGenerationCapture(l.peekTUITurnGeneration)
+	l.sup.SetTurnLink(l)
 	// 真 TUI 官方 hook/notify 需要回调当前 daemon 的短命 tui-event 子命令。与 MCP 工具注入正交：
 	// MCPInject=0 也必须保留任务完成提醒；解析失败只降级提醒，不影响 daemon 主流程。
 	if exe, err := os.Executable(); err != nil {
@@ -3478,6 +3480,7 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 			return sessionStartRejectedError{reason: outcome.reason}
 		}
 		if ctx.Err() == nil {
+			l.sup.mcpIdentities.registered(sessionID)
 			return nil
 		}
 		err = ctx.Err()
