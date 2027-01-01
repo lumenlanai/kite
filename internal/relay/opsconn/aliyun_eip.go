@@ -202,6 +202,8 @@ func (a aliyun) previewStart(ctx context.Context, cred *OpsCredential, in aliArg
 		return nil, err
 	}
 	in.InstanceType, in.Image, in.Name, in.Zone = instance.InstanceType, instance.ImageID, instance.InstanceName, instance.ZoneID
+	// 卡上写的和确认后下发的用同一份实例编号，取云厂商返回的这一台。
+	in.InstanceID, in.status = instance.InstanceID, instance.Status
 	if instance.SpotStrategy == "" || instance.InstanceChargeType != "PostPaid" || instance.InternetMaxBandwidthOut == nil {
 		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
 	}

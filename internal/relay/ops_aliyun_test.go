@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,10 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	var runCount, dryCount, groupReads int
 	var run url.Values
 	releaseActions := []string{}
+	instanceStatus := "Running"
+	var startCount atomic.Int32
+	var started url.Values
+	var describedIDs atomic.Value
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		response := func(body string) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -50,6 +56,11 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			case "DescribeSecurityGroupAttribute":
 				return response(`{"InnerAccessPolicy":"Accept","Permissions":{"Permission":[{"Direction":"ingress","IpProtocol":"TCP","PortRange":"22/22","Policy":"Accept","SourceCidrIp":"203.0.113.10/32"}]}}`)
 			}
+		}
+		if args.Get("Action") == "StartInstance" {
+			startCount.Add(1)
+			started = args
+			return response(`{"RequestId":"fixture"}`)
 		}
 		switch args.Get("Action") {
 		case "QueryAccountBalance":
@@ -125,6 +136,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			run = args
 			return response(`{"InstanceIdSets":{"InstanceIdSet":["i-fixture"]}}`)
 		case "DescribeInstances":
+			describedIDs.Store(args.Get("InstanceIds"))
 			if missingBilling {
 				return response(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","InternetMaxBandwidthOut":0,"SpotDuration":0}]}}`)
 			}
@@ -135,7 +147,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			if bound {
 				eip = `{"AllocationId":"eip-fixture","IpAddress":"203.0.113.5"}`
 			}
-			return response(fmt.Sprintf(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"fixture","Status":"Running","InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","SpotDuration":0,"SpotInterruptionBehavior":"Stop","InternetMaxBandwidthOut":0,"EipAddress":%s,"SecurityGroupIds":{"SecurityGroupId":["sg-website"]}}]}}`, eip))
+			return response(fmt.Sprintf(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"fixture","Status":%q,"InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","SpotDuration":0,"SpotInterruptionBehavior":"Stop","InternetMaxBandwidthOut":0,"EipAddress":%s,"SecurityGroupIds":{"SecurityGroupId":["sg-website"]}}]}}`, instanceStatus, eip))
 		case "DescribeEipAddresses":
 			if !acquired {
 				return response(`{"TotalCount":0,"EipAddresses":{"EipAddress":[]}}`)
@@ -246,6 +258,87 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	_, unpriced, _ := tool("preview_start_server", "", `{"region":"us-west-1","instanceId":"i-fixture"}`)
 	mcpCheck.Contains(t, unpriced, "server_billing_unknown")
 	missingBilling = false
+
+	// 开机：确认后下发到卡上那台，只发一次；价格、实例状态、旧版预览对不上时按过期处理。
+	const startArgs = `{"region":"us-west-1","instanceId":"i-fixture"}`
+	openStart := func(key string) wire.OpsCallView {
+		t.Helper()
+		instanceStatus = "Stopped"
+		_, body, call := tool("start_server", key, startArgs)
+		if call.Preview == nil || call.Status != "awaiting_confirmation" {
+			t.Fatalf("start preview %s: %s", key, body)
+		}
+		return call
+	}
+	storedStart := func(call wire.OpsCallView) opsStoredPreview {
+		t.Helper()
+		row, err := app.opsCalls().get(t.Context(), call.CallID)
+		mcpCheck.NoError(t, err)
+		var preview opsStoredPreview
+		mcpCheck.NoError(t, json.Unmarshal(row.Preview, &preview))
+		return preview
+	}
+	first := openStart("start")
+	card := storedStart(first)
+	answers := make([]string, 2)
+	var wait sync.WaitGroup
+	for i := range answers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			answers[i] = web.Request(http.MethodPost, "/v1/ops/calls/"+first.CallID+"/confirm",
+				gin.H{"previewHash": first.Preview.PreviewHash}).Body.String()
+		}()
+	}
+	wait.Wait()
+	// 落败那次的回包里可能也带着已经成功的调用，按错误码分两边。
+	if strings.Contains(answers[0], "ops_call_settled") {
+		answers[0], answers[1] = answers[1], answers[0]
+	}
+	mcpCheck.Contains(t, answers[0], `"status":"succeeded"`)
+	mcpCheck.NotContains(t, answers[0], "ops_call_settled")
+	mcpCheck.Contains(t, answers[1], "ops_call_settled")
+	mcpCheck.Contains(t, confirm(first), "ops_call_settled")
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+	mcpCheck.Equal(t, "i-fixture", card.ServerQuote.Spec.InstanceID)
+	mcpCheck.Equal(t, card.ServerQuote.Spec.InstanceID, started.Get("InstanceId"))
+	mcpCheck.Equal(t, card.ServerQuote.Spec.Region, started.Get("RegionId"))
+	mcpCheck.Equal(t, "us-west-1", started.Get("RegionId"))
+	target := "fixture · " + started.Get("InstanceId") + " · " + started.Get("RegionId")
+	mcpCheck.Equal(t, wire.LocalText{ZH: target, EN: target}, first.Preview.Lines[0])
+
+	// 开机结果没收到时，核对按同一台实例查到已开机，不再下发。
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='unknown',finished_at_ms=? WHERE id=?", time.Now().UnixMilli(), first.CallID)
+	mcpCheck.NoError(t, err)
+	instanceStatus = "Running"
+	describedIDs.Store("")
+	app.reconcileOpsCalls(t.Context(), time.Now())
+	settled, err := app.opsCalls().get(t.Context(), first.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "succeeded", settled.Status)
+	mcpCheck.Equal(t, `["i-fixture"]`, describedIDs.Load())
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+
+	// 成功过的调用在确认时限内会被同参数的新请求认回，挪到时限外再开新卡。
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET created_at_ms=created_at_ms-? WHERE id=?", opsApprovalTTL.Milliseconds()+1, first.CallID)
+	mcpCheck.NoError(t, err)
+	repriced := openStart("start-repriced")
+	price = "0.032"
+	mcpCheck.Contains(t, confirm(repriced), "ops_preview_stale")
+	price = "0.024"
+	moved := openStart("start-moved")
+	instanceStatus = "Running"
+	mcpCheck.Contains(t, confirm(moved), "ops_preview_stale")
+	legacy := openStart("start-legacy")
+	old := storedStart(legacy)
+	old.ServerQuote.Spec.InstanceID, old.Reconcile.InstanceID = "", ""
+	raw, err := json.Marshal(old)
+	mcpCheck.NoError(t, err)
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET preview_json=? WHERE id=?", raw, legacy.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Contains(t, confirm(legacy), "ops_preview_stale")
+	mcpCheck.Equal(t, int32(1), startCount.Load())
+	instanceStatus = "Running"
 
 	_, _, release := tool("release_server", "release", `{"region":"us-west-1","instanceId":"i-fixture","deleteDisks":true,"releaseEip":true}`)
 	mcpCheck.Contains(t, confirm(release), `"status":"succeeded"`)

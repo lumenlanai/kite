@@ -28,6 +28,8 @@ type aliArgs struct {
 	EIPID       string   `json:"eipId"`
 	ReleaseEIP  *bool    `json:"releaseEip"`
 	RealIPCIDRs []string `json:"realIpCidrs"`
+	// status 是开机预览时读到的实例状态，只进预览哈希，不接受调用方传入。
+	status string
 }
 
 const aliWebsite = "cloudflare-https"
@@ -400,6 +402,10 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	if frozen != nil && !start {
 		spec = frozen.Spec
 	}
+	// 只有开机带实例编号；新建请求的参数与报价里不出现它。
+	if start {
+		spec.InstanceID = in.InstanceID
+	}
 	if spec.InstanceType == "" || spec.DiskGiB <= 0 || !validRegion(spec.Region) {
 		return nil, ErrInput
 	}
@@ -492,6 +498,13 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	if unit == nil {
 		return nil, errBadReply
 	}
+	lines, hashFields := aliQuoteLines(quote, start), []any{spec, quote.PriceCeiling}
+	if start {
+		// 开机卡第一行写清是哪台机器；实例状态变了，旧卡按过期处理。
+		target := strings.Trim(spec.Name+" · "+spec.InstanceID+" · "+spec.Region, " ·")
+		lines = append([]wire.LocalText{{ZH: target, EN: target}}, lines...)
+		hashFields = append(hashFields, in.status)
+	}
 	view := struct {
 		wire.OpsPreview
 		HashFields  []any              `json:"hashFields"`
@@ -500,10 +513,10 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	}{
 		OpsPreview: wire.OpsPreview{
 			Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, label, nil), EN: agenttext.T(agenttext.EN, label, nil)},
-			Lines:   aliQuoteLines(quote, start),
+			Lines:   lines,
 			Quote:   &wire.OpsQuote{Unit: *unit, Per: "hour", MonthlyEstimate: estimate},
 		},
-		HashFields: []any{spec, quote.PriceCeiling}, Spec: spec, ServerQuote: quote,
+		HashFields: hashFields, Spec: spec, ServerQuote: quote,
 	}
 	return json.Marshal(view)
 }

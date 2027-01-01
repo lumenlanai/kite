@@ -284,6 +284,10 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 			ctx = opsconn.WithAliyunQuote(ctx, saved.ServerQuote)
 			preview.QuoteRef = saved.QuoteRef
 			if saved.ServerQuote != nil && tool.Name == "start_server" {
+				// 报价里没有实例编号就认不出要开哪一台（旧版本存下的卡），按预览过期处理。
+				if saved.ServerQuote.Spec.InstanceID == "" {
+					return preview, opsconn.ErrAliyunPreviewStale
+				}
 				args, _ = json.Marshal(map[string]string{"instanceId": saved.ServerQuote.Spec.InstanceID, "region": saved.ServerQuote.Spec.Region})
 			}
 		}
