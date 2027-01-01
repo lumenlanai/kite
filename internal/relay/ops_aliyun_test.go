@@ -35,6 +35,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	var runCount, dryCount, groupReads int
 	var run url.Values
 	runAnswer := ""
+	diskAttrs, priceExtra, priceRelated := `"Category":"cloud_essd_entry"`, "", ""
+	var askedLevel atomic.Value
+	var leveled, unleveled atomic.Int32
 	releaseActions := []string{}
 	var actionHosts sync.Map // 并发确认时传输层会同时写
 	app.mcp.upstream.outbound.client.Transport = opsAliyunRegionCheck(t, func(req *http.Request) (*http.Response, error) {
@@ -95,7 +98,13 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			if args.Get("SpotStrategy") == "" {
 				compute = "0.2362"
 			}
-			return response(fmt.Sprintf(`{"PriceInfo":{"Price":{"TradePrice":0.05278,"Currency":"CNY","DetailInfos":{"DetailInfo":[{"Resource":"instanceType","TradePrice":%s},{"Resource":"systemDisk","TradePrice":0.02916}]}}}}`, compute))
+			if level := args.Get("SystemDisk.PerformanceLevel"); level != "" {
+				askedLevel.Store(level)
+				leveled.Add(1)
+			} else {
+				unleveled.Add(1)
+			}
+			return response(fmt.Sprintf(`{"PriceInfo":{"Price":{"TradePrice":0.05278,"Currency":"CNY","DetailInfos":{"DetailInfo":[{"Resource":"instanceType","TradePrice":%s},{"Resource":"systemDisk","TradePrice":0.02916}%s]}}%s}}`, compute, priceExtra, priceRelated))
 		case "GetPayAsYouGoPrice":
 			module, cost := args.Get("ModuleList.1.ModuleCode"), "0.5"
 			if module == "InstanceRent" {
@@ -190,7 +199,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			bound = attached
 			return response(`{"RequestId":"fixture"}`)
 		case "DescribeDisks":
-			return response(`{"Disks":{"Disk":[{"DiskId":"d-fixture","DiskName":"system","Type":"system","Size":40,"Category":"cloud_essd_entry","DiskChargeType":"PostPaid","DeleteWithInstance":true}]}}`)
+			return response(`{"Disks":{"Disk":[{"DiskId":"d-fixture","DiskName":"system","Type":"system","Size":40,` + diskAttrs + `,"DiskChargeType":"PostPaid","DeleteWithInstance":true}]}}`)
 		case "DescribeSnapshots":
 			return response(`{"Snapshots":{"Snapshot":[]}}`)
 		case "UnassociateEipAddress":
@@ -415,6 +424,34 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.Contains(t, confirm(metered), "server_billing_unknown")
 	mcpCheck.Equal(t, int32(2), startCount.Load())
 	instanceBandwidth, instanceNetCharge = 0, ""
+
+	// ESSD 系统盘按实际性能等级询价，两次询价都带；新建和其它类别不带；等级变了旧卡过期。
+	mcpCheck.Equal(t, int32(0), leveled.Load())
+	diskAttrs = `"Category":"cloud_essd","PerformanceLevel":"PL2"`
+	unleveled.Store(0)
+	graded := openStart("start-pl2")
+	mcpCheck.Equal(t, "PL2", askedLevel.Load())
+	mcpCheck.Equal(t, int32(0), unleveled.Load())
+	diskAttrs = `"Category":"cloud_essd","PerformanceLevel":"PL3"`
+	mcpCheck.Contains(t, confirm(graded), "ops_preview_stale")
+	diskAttrs = `"Category":"cloud_essd"`
+	_, ungraded, _ := tool("start_server", "start-ungraded", startArgs)
+	mcpCheck.Contains(t, ungraded, "server_billing_unknown")
+	diskAttrs = `"Category":"cloud_essd_entry","PerformanceLevel":"PL0"`
+	leveled.Store(0)
+	// 镜像另收费或金额认不出时不出卡；金额为 0 照常出卡。
+	for i, extra := range []struct{ detail, related, want string }{
+		{`,{"Resource":"image","TradePrice":0.5}`, "", "server_billing_unknown"},
+		{`,{"Resource":"image","TradePrice":"n/a"}`, "", "server_billing_unknown"},
+		{"", `,"RelatedPrice":{"MarketplaceImagePrice":{"TradePrice":100}}`, "server_billing_unknown"},
+		{`,{"Resource":"image","TradePrice":0}`, "", "awaiting_confirmation"},
+	} {
+		priceExtra, priceRelated = extra.detail, extra.related
+		_, body, _ := tool("start_server", fmt.Sprint("start-image-", i), startArgs)
+		mcpCheck.Contains(t, body, extra.want)
+	}
+	mcpCheck.Equal(t, int32(0), leveled.Load())
+	priceExtra = ""
 	bound, acquired = true, true
 	instanceStatus = "Running"
 

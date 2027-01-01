@@ -320,6 +320,8 @@ type OpsServerSpec struct {
 	BandwidthMbps int                  `json:"bandwidthMbps"`
 	SSHCIDRs      []string             `json:"sshCidrs,omitempty"`
 	Cloudflare    *OpsCloudflareRanges `json:"cloudflare,omitempty"`
+	// SystemDiskPerformanceLevel 只在开机报价里带，系统盘是 ESSD 时按它询价。
+	SystemDiskPerformanceLevel string `json:"systemDiskPerformanceLevel,omitempty"`
 }
 
 type OpsServerPrices struct {

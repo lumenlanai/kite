@@ -232,6 +232,13 @@ func (a aliyun) previewStart(ctx context.Context, cred *OpsCredential, in aliArg
 			return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
 		}
 		in.DiskGiB, in.SystemDiskCategory = disk.Size, disk.Category
+		// ESSD 云盘的单价随性能等级走，读不到就不猜默认档。其它类别返回的等级不算数。
+		if disk.Category == "cloud_essd" {
+			if disk.PerformanceLevel == "" {
+				return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
+			}
+			in.diskLevel = disk.PerformanceLevel
+		}
 	}
 	if in.DiskGiB == 0 {
 		return nil, &UpstreamError{Status: http.StatusBadGateway, VendorCode: "server_billing_unknown"}
