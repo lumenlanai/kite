@@ -1721,7 +1721,11 @@ func TestAppOwnerAnswersCardsWithConfirmation(t *testing.T) {
 	mcpCheck.Equal(t, `{"status":"unknown"}`, stored.Answer)
 
 	// 删除卡冻结时没带正文，应用读卡时补上。
-	removal, _ := preview(gin.H{"scope": "user", "op": "delete", "skillId": skillID})
+	// 工具入口不再开删除卡（改由插件卸载）；升级前开出、还在等的那种卡仍要读得出、收得掉。
+	opened, err := app.openMCPChange(t.Context(), mcpCaller{member: "user-alice", session: "s-mcp-fixture", attended: true},
+		"sk_", "Skill", json.RawMessage(`{"op":"delete","scope":"user","skillId":"`+skillID+`"}`))
+	mcpCheck.NoError(t, err)
+	removal, _ := opened.(gin.H)["decisionId"].(string)
 	want(phone.Request("GET", "/v1/decisions/"+removal, nil), 200, `"bodyBefore":"Fifth body"`)
 	mcpCheck.NotContains(t, web.Request("GET", "/v1/decisions?status=pending&kind=all", nil).Body.String(), `"bodyBefore"`)
 	// 正文只给应用本人，不进智能体的工具结果。
