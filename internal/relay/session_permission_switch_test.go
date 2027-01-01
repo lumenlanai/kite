@@ -103,6 +103,8 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 		"f_old_daemon_error_is_unconfirmed",
 		"g_previous_run_done_during_settle",
 		"h_offline_during_settle",
+		"i_suspended_during_settle",
+		"j_reconnected_during_settle",
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, conn := newReliableResumeFixture(t)
@@ -111,7 +113,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
-			settling := name[0] == 'g' || name[0] == 'h'
+			settling := strings.HasSuffix(name, "_during_settle")
 			var deadlines <-chan switchFixtureDeadline
 			if settling {
 				deadlines = fakeSwitchDeadlines(a)
@@ -138,8 +140,14 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 				}
 				if name[0] == 'g' {
 					applyResumeFixtureFrame(t, a, conn, 4, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: uuid.NewString(), Code: "exited", Resumable: true})
-				} else {
+				} else if name[0] == 'h' {
 					a.hub.removeDaemon(resumeTestMachine, conn)
+				} else if name[0] == 'i' { // 连接没换、只是挂起
+					if !a.sessions.Suspend(resumeTestSID, "daemon_replaced") {
+						t.Fatal("suspend failed")
+					}
+				} else { // 重连了、对账还没做
+					a.hub.addDaemon(resumeTestMachine, fakeDaemonConn())
 				}
 				settle.expire()
 				if name[0] == 'g' {
@@ -147,8 +155,12 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 					requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
 				} else {
 					waitFor(t, func() bool { return a.permissionSwitchOf(resumeTestSID) == nil }, "offline switch never settled")
-					if s, _ := a.sessions.Get(resumeTestSID); s.PermissionRecord.Last.State != wire.PermissionRequestUnconfirmed {
-						t.Fatalf("offline at the end of settle = %+v", s.PermissionRecord.Last)
+					if s, _ := a.sessions.Get(resumeTestSID); s.PermissionRecord.Last.State != wire.PermissionRequestUnconfirmed || s.PermissionRecord.Approved != "bypassPermissions" {
+						t.Fatalf("outcome unseen at the end of settle = %+v, approved %s", s.PermissionRecord.Last, s.PermissionRecord.Approved)
+					}
+					rows, err := a.deliveries.list(t.Context(), "", resumeTestSID, false)
+					if err != nil || slices.ContainsFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") }) {
+						t.Fatalf("an unseen outcome told the agent: %+v %v", rows, err)
 					}
 				}
 				assertNoSwitchResume(t, conn)
@@ -1228,6 +1240,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 		{"stage_unwritable", wire.PermissionRequestFailed, "switch_failed_ended"},
 		{"exits_while_settling", wire.PermissionRequestFailed, "switch_failed_ended"},
 		{"restarted_while_settling", wire.PermissionRequestApplied, ""},
+		{"suspended_then_ended", wire.PermissionRequestFailed, "switch_failed_ended"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sid := "s_" + uuid.NewString() // 受理只认生产格式的编号
@@ -1272,7 +1285,8 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				return
 			}
 			settling := tc.name == "exits_while_settling" || tc.name == "restarted_while_settling"
-			if tc.name == "target_run" || tc.name == "original_run" || tc.name == "resume_dies" || settling {
+			suspended := tc.name == "suspended_then_ended"
+			if tc.name == "target_run" || tc.name == "original_run" || tc.name == "resume_dies" || settling || suspended {
 				f.stopped(true)
 				resume := f.resume()
 				if tc.name == "original_run" {
@@ -1284,7 +1298,7 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 
 			// 正常关停：根 ctx 取消，流程里的等待全部返回，记录原样留给重启后。
 			stage := map[string]string{"target_run": "target", "original_run": "original", "resume_dies": "target",
-				"exits_while_settling": "target", "restarted_while_settling": "target"}[tc.name]
+				"exits_while_settling": "target", "restarted_while_settling": "target", "suspended_then_ended": "target"}[tc.name]
 			requireApplying := func(a *App) {
 				t.Helper()
 				for wait := time.Now().Add(300 * time.Millisecond); time.Now().Before(wait); time.Sleep(10 * time.Millisecond) {
@@ -1329,7 +1343,18 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 			default:
 				receiveSwitchDeadline(t, deadlines)
 				hello := wire.Hello{MachineID: permTestMachine, HasRunningSessions: true}
-				if tc.name != "stopped" {
+				if suspended { // 重启回填先标挂起：就绪帧叫醒判定时不能开始观察
+					after.ready(wire.SessionResume{RunID: running})
+					if s, _ := a.sessions.Get(sid); s.SuspendedAt == nil || s.Phase == wire.PhasePreparing {
+						t.Fatalf("not a ready suspended session: %+v", s)
+					}
+					select {
+					case early := <-deadlines:
+						early.expire()
+					case <-time.After(200 * time.Millisecond):
+					}
+				}
+				if tc.name != "stopped" && !suspended {
 					hello.RunningSessions = []string{sid}
 					hello.RunningRuns = []wire.RunningRun{{SessionID: sid, RunID: running, Ready: tc.name != "resume_dies"}}
 				}
@@ -1368,6 +1393,9 @@ func TestPermissionSwitchSurvivesRelayRestart(t *testing.T) {
 				}
 			}
 			after.outcome(tc.state, tc.reason)
+			if s, _ := a.sessions.Get(sid); tc.state != wire.PermissionRequestApplied && s.PermissionRecord.Approved != "manual" {
+				t.Fatalf("approved = %s after %s", s.PermissionRecord.Approved, tc.state)
+			}
 			if frames := collectDaemonFrames(dc); countFrames(frames, wire.TypeSessionKill)+countFrames(frames, wire.TypeSessionResume) != 0 {
 				t.Fatalf("restarted server sent stop or resume: %+v", frames)
 			}

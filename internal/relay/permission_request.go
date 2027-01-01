@@ -750,7 +750,8 @@ func (a *App) judgeRestoredPermission(ctx context.Context, ph *permissionSwitch,
 			failed("switch_failed_ended")
 		case s.PhaseLegacy || s.RunID == "" || pending.BaseRunID == "":
 			unconfirmed()
-		case s.Phase == wire.PhasePreparing || !s.Running:
+		// 新运行挂起时等对账或总时限。旧运行挂起不拦：宽限期到点后再没有别的事会叫醒这里。
+		case s.Phase == wire.PhasePreparing || !s.Running || s.SuspendedAt != nil && s.RunID != pending.BaseRunID:
 			continue
 		case s.RunID != pending.BaseRunID:
 			// 从确认新运行在跑起观察；重启后不补做退回，结束了只如实记失败。

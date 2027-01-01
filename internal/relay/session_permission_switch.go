@@ -103,7 +103,8 @@ const (
 	permissionSettleWindow = 3 * time.Second
 )
 
-// permissionRunUnseen：观察期满时看不到结局（电脑不在线或服务端在关停）。只由 settlePermissionRun 返回，不进 resumeRuns。
+// permissionRunUnseen：观察期满时看不到结局（对话挂起、电脑连接变过或不在线、服务端在关停）。只由
+// settlePermissionRun 返回，不进 resumeRuns。
 const permissionRunUnseen = resumeRunUnconfirmed + 1
 
 func (a *App) withPermissionSwitchTimeout(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
@@ -954,6 +955,7 @@ func (a *App) resumeForPermission(ph *permissionSwitch, mode wire.PermissionMode
 // settlePermissionRun 在续接就绪后等这次运行结束，最多等一个观察期；不持任何锁。用户关对话会提前叫醒它，
 // 由调用方先按关闭收口。上一次运行迟到的结束事件在入口按运行编号丢弃，到不了这里。
 func (a *App) settlePermissionRun(ph *permissionSwitch) resumeRunState {
+	gen := a.hub.DaemonGen(ph.machineID)
 	ctx, cancel := a.withPermissionSwitchTimeout(ph.ctx, permissionSettleWindow)
 	defer cancel()
 	ended := func(s Session, found bool) bool { return !found || s.EndedAt != nil }
@@ -964,7 +966,8 @@ func (a *App) settlePermissionRun(ph *permissionSwitch) resumeRunState {
 		return permissionRunUnseen
 	case ended(s, found):
 		return resumeRunTerminal
-	case !a.hub.DaemonOnline(ph.machineID):
+	// 重连先让电脑变回在线，对账和补发的结束事件随后才到：没结束不等于还活着。
+	case s.SuspendedAt != nil, gen == 0, a.hub.DaemonGen(ph.machineID) != gen:
 		return permissionRunUnseen
 	}
 	return resumeRunEstablished
