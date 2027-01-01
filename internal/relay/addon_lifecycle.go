@@ -220,12 +220,8 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	source := wire.PluginSource(candidate.Release.Source)
 	if source != "third_party" {
-		revoked, err := a.addonReleaseRevoked(ctx, candidate.Manifest.Name, candidate.Manifest.Version)
-		if err != nil {
-			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		}
-		if revoked {
-			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_revoked"}
+		if err := a.refuseRevokedAddon(ctx, candidate.Manifest.Name, candidate.Manifest.Version); err != nil {
+			return wire.PluginInstallResult{}, err
 		}
 	}
 	if policy := installedProvider[ext.AddonPolicy](a.plugins, personalAddonPolicy{}); source == "third_party" &&
@@ -289,6 +285,12 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		}
 		if candidate.preview(input).PreviewHash != input.PreviewHash {
 			return wire.PluginInstallResult{}, a.previewMismatch(ctx, input, input.PreviewHash)
+		}
+		// The release may have been withdrawn while its package downloaded.
+		if source != "third_party" {
+			if err := a.refuseRevokedAddon(ctx, candidate.Manifest.Name, candidate.Manifest.Version); err != nil {
+				return wire.PluginInstallResult{}, err
+			}
 		}
 	}
 	steps, stopped, err := a.installDependencies(ctx, who, input, candidate.Manifest, runOn, plan)
@@ -1362,12 +1364,8 @@ func (a *App) pickAddonRelease(ctx context.Context, name, version string) (addon
 		if release.Name == "" {
 			return release, "", false, addonProblem{Code: "not_found"}
 		}
-		revoked, err := a.addonReleaseRevoked(ctx, release.Name, release.Version)
-		if err != nil {
-			return addon.Release{}, "", false, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-		}
-		if revoked {
-			return addon.Release{}, "", false, addonProblem{Code: "plugin_revoked"}
+		if err := a.refuseRevokedAddon(ctx, release.Name, release.Version); err != nil {
+			return addon.Release{}, "", false, err
 		}
 	} else {
 		revoked, failed := a.addonRevokedCheck(ctx)
@@ -1631,6 +1629,19 @@ func (a *App) addonRevokedCheck(ctx context.Context) (revoked func(name, version
 		}
 		return revoked || err != nil
 	}, failed
+}
+
+// refuseRevokedAddon refuses a release that is revoked, or whose revocation
+// cannot be read now.
+func (a *App) refuseRevokedAddon(ctx context.Context, name, version string) error {
+	revoked, err := a.addonReleaseRevoked(ctx, name, version)
+	if err != nil {
+		return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	if revoked {
+		return addonProblem{Code: "plugin_revoked"}
+	}
+	return nil
 }
 
 // addonReleaseRevoked checks a release against the current directory and the

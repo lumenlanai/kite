@@ -775,15 +775,25 @@ func testDependencyPlanRecheck(t *testing.T, app *App, web relaytest.Client, ask
 	input := addonInstallInput{InspectID: shown.InspectID, PreviewHash: shown.PreviewHash, PlanHash: shown.PlanHash,
 		RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "net-web"}
 	published = app.addons.download.Transport
+	withdraw := false
 	app.addons.download = &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, ".zip") {
-			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			if !withdraw {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+			mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: "loopnet", Version: "8.1.0"}))
 		}
 		return published.RoundTrip(req)
 	})}
 	reply = web.Request(http.MethodPost, "/v1/plugins", input)
 	mcpCheck.True(t, strings.Contains(reply.Body.String(), "plugin_unavailable"), reply.Body.String())
 	absent("netpin", "loopnet")
+	withdraw = true // while the package is on its way
+	reply = web.Request(http.MethodPost, "/v1/plugins", input)
+	mcpCheck.True(t, strings.Contains(reply.Body.String(), "plugin_revoked"), reply.Body.String())
+	absent("netpin", "loopnet")
+	_, err = app.addons.db.Exec("DELETE FROM addon_revocations WHERE name='loopnet'")
+	mcpCheck.NoError(t, err)
 	app.addons.download = &http.Client{Transport: published}
 	reply = web.Request(http.MethodPost, "/v1/plugins", input)
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
