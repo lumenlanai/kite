@@ -46,7 +46,8 @@ type Spec struct {
 	NoDB             bool
 	Probe            ProbeFunc
 	FastReason       string
-	// LogErrorDetail is for jobs whose errors contain no account or request data.
+	// LogErrorDetail logs the error text as is instead of SafeDetail. It is for
+	// jobs whose errors contain no account or request data.
 	LogErrorDetail bool
 }
 type SpecView struct {
@@ -308,11 +309,11 @@ func (s *Scheduler) loop(ctx context.Context, h *Handle) {
 				if label == "timeout" {
 					reason = "timeout"
 				}
-				if runErr != nil && h.spec.LogErrorDetail {
-					log.Printf("schedule: task=%s outcome=%s reason=%s error=%q", h.spec.Name, label, reason, Detail(runErr))
-				} else {
-					log.Printf("schedule: task=%s outcome=%s reason=%s", h.spec.Name, label, reason)
+				detail := SafeDetail(runErr)
+				if h.spec.LogErrorDetail {
+					detail = Detail(runErr)
 				}
+				log.Printf("schedule: task=%s outcome=%s reason=%s error=%q", h.spec.Name, label, reason, detail)
 				h.lastFailureLog = time.Now()
 			}
 			if o := observer(); o != nil {

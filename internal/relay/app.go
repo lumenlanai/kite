@@ -170,6 +170,7 @@ type App struct {
 	// historyBackfillAt / historyBackfillID：旧归档补算的进程内游标（archived_at, id），跨轮保留。
 	historyBackfillAt time.Time
 	historyBackfillID string
+	memoryWatch       memoryWatch
 
 	promptEpisodes        *promptEpisodeStore
 	agentAuth             *agentAuthStore
