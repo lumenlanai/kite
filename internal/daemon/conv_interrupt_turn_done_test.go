@@ -489,7 +489,10 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 					if f.Type == wire.TypeTurnStarted {
 						once.Do(func() {
 							// The arbiter is locked while it publishes: wait until registration is queued on it.
-							go func() { defer close(registered); web() }()
+							go func() {
+								defer close(registered) // the run is named, so the first wait on the arbiter is register itself
+								r.link.noteTurnStarted(wire.TurnStarted{SessionID: sid, RunID: run, Generation: relayG})
+							}()
 							buf := make([]byte, 1<<20)
 							for end := time.Now().Add(3 * time.Second); !caught && time.Now().Before(end); time.Sleep(time.Millisecond) {
 								for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
