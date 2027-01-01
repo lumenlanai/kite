@@ -132,6 +132,43 @@ func TestUpgradeDrainWaitsForClaudeBackgroundWork(t *testing.T) {
 	}
 	release()
 
+	// 排空刚拿到仲裁器、还没查载体时，一条正在写入的消息登记了它的轮次：这次排空要放弃，两边的暂停都放开。
+	arbiter := sup.sessionTurnArbiter(sid, "")
+	held := func() bool {
+		arbiter.mu.Lock()
+		defer arbiter.mu.Unlock()
+		return arbiter.held
+	}
+	drained := make(chan bool, 1)
+	drainer.l.termDeliveries.mu.Lock() // 载体检查停在这里
+	go func() {
+		release, idle, err := drainer.HoldIdle(context.Background(), sid, "")
+		if release != nil {
+			release()
+		}
+		drained <- idle || err != nil
+	}()
+	for end := time.Now().Add(3 * time.Second); !held(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			drainer.l.termDeliveries.mu.Unlock()
+			t.Fatal("排空没有拿到仲裁器")
+		}
+	}
+	drainer.l.noteTurnStarted(wire.TurnStarted{SessionID: sid, Generation: "g-mid"})
+	drainer.l.termDeliveries.mu.Unlock()
+	if <-drained {
+		t.Fatal("刚开始的一轮不能被当作空闲收掉")
+	}
+	drainer.l.termDeliveries.mu.Lock()
+	carrierHeld := drainer.l.termDeliveries.held[sid]
+	drainer.l.termDeliveries.mu.Unlock()
+	if held() || carrierHeld {
+		t.Fatalf("放弃排空后不能留下暂停：arbiter=%v carrier=%v", held(), carrierHeld)
+	}
+	relayTurn.Store("g-mid")
+	stop(`{"hook_event_name":"Stop","session_id":"cc-1","last_assistant_message":"收到。","background_tasks":[]}`)
+	waitTurnDone("g-mid")
+
 	// 成员用定时唤醒暂停（没有后台 shell，background_tasks 为空）：这一轮挂着唤醒，turn.done 带一项 wakeup，
 	// relay 记成「后台还在跑」而不是「停下了」；它不是在跑的活，不挡排空。
 	wakeStop := func(prompt, generation, text, tasks string) wire.TurnDone {

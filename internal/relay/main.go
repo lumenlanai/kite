@@ -75,7 +75,6 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	// 持久层：配了 DSN → 连 MySQL 并跑迁移，会话/审计/token/机群落库（relay 重启不丢）；
 	// DSN 空 → 全传 nil，App 退回内存实现（本地 / 测试可跑，但**重启即丢**，plan 红线 G1）。
 	var deps AppDeps
-	var closePG func()
 	if cfg.DBDSN != "" {
 		// 池参数经 cfg 注入（禁硬编码，红线）：此前从不设池 → Go 默认 MaxIdleConns=2
 		// 让每次查询都白付建连握手，在 PTY 热路径上被观众数放大成转发停摆。
@@ -99,13 +98,15 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 		// if the pool had drained. Workers and hijacked connections are not joined,
 		// so "no write path left" is never assumed; an undrained pool leaves the
 		// lease to expire.
-		closePG = func() {
+		closePG := func() {
 			finishLightWriterShutdown(log, lightWriterDrainWait, writer.stopHeartbeat,
 				func() int { return pg.db.Stats().InUse }, pg.Close,
 				func() { releaseLightWriterLeaseAfterClose(cfg.DBDSN, writer, log) })
 		}
 		processDone := make(chan struct{})
 		r.onClose(func() { close(processDone) })
+		// 紧跟着登记：之后任何启动失败都要关库并释放写入租约。
+		r.onClose(closePG)
 		go writer.watchShutdown(ctx, processDone, lightWriterShutdownGrace, func(err error) {
 			log.Error("kite-relay: writer lease lost, shutting down", zap.Error(err))
 			stop()
@@ -291,9 +292,6 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	if err := app.shares.Hydrate(ctx); err != nil {
 		log.Warn("kite-relay: 从持久层回填分享授权失败", zap.Error(err))
 	}
-	if closePG != nil {
-		r.onClose(closePG)
-	}
 	r.onClose(func() { app.appNews.wg.Wait() })
 	// Closers run last first: the child runner stops after deliveries drain.
 	runnerLife, stopRunner := context.WithCancel(context.WithoutCancel(ctx))
@@ -401,6 +399,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	go func() { defer close(checkpointDone); app.registry.runLastSeenCheckpoints(ctx) }()
 	r.checkpointDone = checkpointDone
 	app.startLoops(ctx, loopPhase("main.runDecisionSweeper"))
+	go app.recoverMCPClaims(ctx)
 	app.startLoops(ctx, loopPhase("main.sweepOpsCalls"))
 	// Before requests are served: plugins on several computers read their rows.
 	repairCtx, repairDone := context.WithTimeout(ctx, 30*time.Second)

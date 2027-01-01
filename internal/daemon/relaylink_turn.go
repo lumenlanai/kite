@@ -11,13 +11,15 @@ func (l *RelayLink) noteTurnStarted(started wire.TurnStarted) {
 	if started.SessionID == "" || started.Generation == "" {
 		return
 	}
-	l.turnMu.Lock()
-	if l.latestTurn == nil {
-		l.latestTurn = make(map[string]string)
-	}
-	l.latestTurn[started.SessionID] = started.Generation
-	l.turnMu.Unlock()
-	l.acceptArbiterTurnStarted(started)
+	// The link only names a turn the arbiter accepted: both change in the arbiter's critical section.
+	l.acceptArbiterTurnStarted(started, func() {
+		l.turnMu.Lock()
+		defer l.turnMu.Unlock()
+		if l.latestTurn == nil {
+			l.latestTurn = make(map[string]string)
+		}
+		l.latestTurn[started.SessionID] = started.Generation
+	})
 }
 
 // peekTUITurnGeneration 在 vendor 原生完成信号出现的当下捕获代际。只 peek、不提前删除：若短
@@ -70,6 +72,9 @@ func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
 	case wire.TypeTurnStarted:
 		var started wire.TurnStarted
 		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
+			if kept := l.keptTurn[started.SessionID]; kept != "" && l.latestTurn[started.SessionID] == kept {
+				return
+			}
 			if l.latestTurn == nil {
 				l.latestTurn = make(map[string]string)
 			}

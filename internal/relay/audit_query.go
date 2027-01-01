@@ -12,10 +12,15 @@ func auditMatchesScope(e AuditEntry, q AuditQuery) bool {
 	if q.CallsByActor && (e.Kind == AuditHeadlessCall || e.Kind == AuditDelegateContract || e.Kind == AuditAppContract) && q.Actor != "" && e.Actor != q.Actor {
 		return false
 	}
-	if e.SessionID != "" && slices.Contains(q.RestrictedMachines, e.MachineID) && !slices.Contains(q.AllowedSessions, e.SessionID) {
+	own := slices.Contains(q.OwnKinds, e.Kind)
+	if own && e.Actor != q.OwnActor {
 		return false
 	}
-	if q.Scoped && (q.Actor == "" || e.Actor != q.Actor) && !slices.Contains(q.MachineIDs, e.MachineID) &&
+	// 共享电脑的对话限制不拦本人做过的事。
+	if !own && e.SessionID != "" && slices.Contains(q.RestrictedMachines, e.MachineID) && !slices.Contains(q.AllowedSessions, e.SessionID) {
+		return false
+	}
+	if q.Scoped && !own && (q.Actor == "" || e.Actor != q.Actor) && !slices.Contains(q.MachineIDs, e.MachineID) &&
 		!slices.Contains(q.AllowedActors, e.Actor) && !slices.Contains(q.AllowedTargets, e.Target) {
 		return false
 	}
@@ -44,6 +49,11 @@ func auditSQLWhere(q AuditQuery) ([]string, []any) {
 	where := []string{}
 	args := []any{}
 	add := func(clause string, value any) { where = append(where, clause+" ?"); args = append(args, value) }
+	ownIn := "kind IN (" + strings.TrimSuffix(strings.Repeat("?,", len(q.OwnKinds)), ",") + ")"
+	ownArgs := make([]any, 0, len(q.OwnKinds))
+	for _, kind := range q.OwnKinds {
+		ownArgs = append(ownArgs, string(kind))
+	}
 	if len(q.RestrictedMachines) > 0 {
 		clause := "(machine_id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(q.RestrictedMachines)), ",") + ") OR session_id=''"
 		for _, id := range q.RestrictedMachines {
@@ -55,10 +65,22 @@ func auditSQLWhere(q AuditQuery) ([]string, []any) {
 				args = append(args, id)
 			}
 		}
+		if len(q.OwnKinds) > 0 {
+			clause += " OR " + ownIn // 下一条限定是本人做的
+			args = append(args, ownArgs...)
+		}
 		where = append(where, clause+")")
+	}
+	if len(q.OwnKinds) > 0 {
+		where = append(where, "(NOT "+ownIn+" OR actor = ?)")
+		args = append(append(args, ownArgs...), q.OwnActor)
 	}
 	if q.Scoped {
 		scope := []string{}
+		if len(q.OwnKinds) > 0 {
+			scope = append(scope, ownIn) // 上一条已限定是本人做的
+			args = append(args, ownArgs...)
+		}
 		if q.Actor != "" {
 			scope = append(scope, "actor = ?")
 			args = append(args, q.Actor)
@@ -139,9 +161,18 @@ func auditSQLWhere(q AuditQuery) ([]string, []any) {
 	return where, args
 }
 
+// ownConfirmsOnly：手机上的确认有的不落在任何电脑上，本人按「是我做的」查，别人一律看不到。
+func ownConfirmsOnly(q *AuditQuery, owner string) {
+	q.OwnKinds, q.OwnActor = []AuditKind{AuditDecisionConfirm}, owner
+}
+
 func (a *App) auditOwnerQuery(owner string, includeActor bool) (AuditQuery, error) {
 	if a.hasTeamPolicy() {
-		return a.teamPolicy().TeamAuditOwnerQuery(owner)
+		q, err := a.teamPolicy().TeamAuditOwnerQuery(owner)
+		if err == nil && !isDevEscapeActor(owner) {
+			ownConfirmsOnly(&q, owner)
+		}
+		return q, err
 	}
 	owned, filter, err := a.machineIDsOwnedByChecked(owner)
 	if err != nil {
@@ -152,6 +183,7 @@ func (a *App) auditOwnerQuery(owner string, includeActor bool) (AuditQuery, erro
 		if includeActor {
 			q.Actor = owner
 		}
+		ownConfirmsOnly(&q, owner)
 		for id := range owned {
 			q.MachineIDs = append(q.MachineIDs, id)
 		}

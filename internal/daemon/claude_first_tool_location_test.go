@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -105,6 +107,78 @@ func TestClaudeTranscriptPollingRemainsNoHookFallback(t *testing.T) {
 			})
 		})
 	}
+	// A conversation that sat empty, then got its first input. The file lands a moment later.
+	for _, tc := range []struct {
+		name     string
+		after    int // ticks between the input and the file
+		attached bool
+	}{{"input_then_file", 2, true}, {"input_long_ago", claudeTodoLocateHot + 1, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := t.TempDir() // every case here uses the same native ID
+			t.Setenv("CLAUDE_CONFIG_DIR", config)
+			synctest.Test(t, func(t *testing.T) {
+				ps, tail, path, stop := coldClaudeTail(t, config, workspace)
+				ps.sup.sessions = map[string]adapter.Session{ps.sessionID: ps}
+				ps.sup.sessMeta = map[string]sessionMeta{ps.sessionID: {vendor: "claude-code"}}
+				// Tick 110: the slow looks are at 121 and 145, clear of both cases below.
+				advanceClaudeFakeClock(110*nativeTick + nativeTick/2)
+				if err := ps.sup.withTUIInputEpoch(ps.sessionID, ps, func() error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				advanceClaudeFakeClock(time.Duration(tc.after) * nativeTick)
+				writeColdClaudeInput(t, path)
+				advanceClaudeFakeClock(claudeTodoLocateHotEvery * nativeTick)
+				stop()
+				if (tail.path == path) != tc.attached {
+					t.Fatalf("attached=%v after %d ticks, want %v", tail.path == path, tc.after, tc.attached)
+				}
+				if tc.attached && len(ps.convProj.Snapshot(wire.ConvSnapshotRequest{}).Items) == 0 {
+					t.Fatal("first message is not in the conversation")
+				}
+			})
+		})
+	}
+	// A first message passed on the command line has no later input to wake the reader. Only
+	// StartAgent knows that, so this one runs in real time: without the wake the next look is 6 s out.
+	t.Run("argv_prompt", func(t *testing.T) {
+		home, workspace := t.TempDir(), t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture")
+		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+		bin := filepath.Join(home, "claude")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '2.1.330 (Claude Code)'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		old := newTermSession
+		t.Cleanup(func() { newTermSession = old })
+		var ps *ptySession
+		var argv []string
+		newTermSession = func(p *ProcSupervisor, id string, tty ttySpec, _ string, args []string, dir string, _ []string, _, _ uint16) (termSession, error) {
+			argv, ps = args, newPTYSession(p, id, tty, dir, &slowInputClaude{exited: make(chan struct{}), reading: true}, 100, 30)
+			return ps, nil
+		}
+		sup := NewProcSupervisor(t.Context(), &Config{ClaudeBin: bin, MachineID: "m1"}, func(wire.Frame) {}, nil, zap.NewNop())
+		t.Cleanup(func() { releaseAndWaitTestSessions(t, sup, sup.CloseAll) })
+		if _, err := sup.StartAgent(wire.SessionStart{Agent: "claude", Workspace: workspace, StartedBy: "owner", InitialPrompt: "say hello"}); err != nil || ps == nil {
+			t.Fatalf("start: %v", err)
+		}
+		at := slices.Index(argv, "--session-id")
+		if at < 0 || !slices.Contains(argv, "say hello") {
+			t.Fatalf("first message did not go on the command line: %q", argv)
+		}
+		time.Sleep(2 * nativeTick) // the first look has happened and found nothing
+		path := filepath.Join(home, ".claude", "projects", encodeClaudeCwd(workspace), argv[at+1]+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeColdClaudeInput(t, path)
+		for deadline := time.Now().Add(3 * time.Second); ps.convSrcPath.Load() == nil; time.Sleep(nativeTick / 5) {
+			if time.Now().After(deadline) {
+				t.Fatal("transcript was not picked up soon after it appeared")
+			}
+		}
+	})
 }
 
 // synctest supplies a fake clock and a deterministic scheduling barrier. No

@@ -95,6 +95,10 @@ func (a *App) resolveSessionReview(actor string, f wire.Frame, via string, userA
 	if isMCPChangeRef(cmd.ReqID) || isStorageDecision(cmd.ReqID) || strings.HasPrefix(cmd.ReqID, customAgentDecisionPrefix) {
 		return false
 	}
+	if strings.HasPrefix(cmd.ReqID, "mr_") || strings.HasPrefix(cmd.ReqID, "mg_") {
+		// 移除、合并电脑只走专门的确认入口：这里结了卡什么都不会执行。
+		return false
+	}
 	if isViewRef(cmd.ReqID) {
 		// 待看记录（vw_）不是提问：不能被答复，更不能往会话里注入文字。打开走打开服务。
 		return false

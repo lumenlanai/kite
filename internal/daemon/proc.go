@@ -385,7 +385,7 @@ type ProcSupervisor struct {
 	daemonBin string
 	// captureTurnGeneration 由 RelayLink 注入：真 TUI 原生完成信号出现时立即捕获当前 generation，
 	// 避免短仲裁窗期间用户已开启下一轮后，旧完成误带新代际。启动期 set-once，之后并发只读。
-	captureTurnGeneration func(string) string
+	turnLinkHooks
 	// turnDoneSeen 是真 TUI 完成旁路的 per-session 去重状态（p.mu 护）；会话收尾同步删除。
 	turnDoneSeen map[string]*tuiCompletionDedupe
 	// tuiBlocked 是 vendor 原生 permission/input 生命周期归一化出的当前等待态（p.mu 护）。完成事件的

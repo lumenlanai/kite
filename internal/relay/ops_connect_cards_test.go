@@ -6,10 +6,19 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
+
+// opsVaultPlugin 是装了密钥保管应用的部署。
+type opsVaultPlugin struct {
+	cardPlugin
+	ext.MCPCredentialVault
+}
 
 // Repeated requests with one idempotency key yield one install decision.
 func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
@@ -53,12 +62,12 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusNotFound, relaytestHTTP(router, "bob").Request(http.MethodPost, answer, reject).Code)
 	mcpCheck.Equal(t, http.StatusOK, relaytestHTTP(router, "alice").Request(http.MethodPost, answer, reject).Code)
 	mcpCheck.Equal(t, http.StatusConflict, relaytestHTTP(router, "alice").Request(http.MethodPost, answer, reject).Code)
-	t.Run("uninstall closes the pending account card", func(t *testing.T) { testUninstallClosesAddonConnectCards(t, app) })
+	t.Run("uninstall closes the pending account card", func(t *testing.T) { testUninstallClosesAddonConnectCards(t, app, router) })
 }
 
 // Uninstalling a plugin closes the account connection card it opened, so no
 // dead card is left in the waiting list.
-func testUninstallClosesAddonConnectCards(t *testing.T, app *App) {
+func testUninstallClosesAddonConnectCards(t *testing.T, app *App, router *gin.Engine) {
 	key := "uninstall-connect-" + uuid.NewString()
 	result, err := installByName(t, app, "mosaic", key)
 	mcpCheck.NoError(t, err)
@@ -79,6 +88,25 @@ func testUninstallClosesAddonConnectCards(t *testing.T, app *App) {
 	if connectID == "" || serviceID == "" {
 		t.Fatal("connection card was not opened")
 	}
+	// 装了密钥保管应用时，「去连接」卡要在它的输入框里才办得完，投影标 webEntry:false；直接填令牌时不标。
+	webEntry := func() any {
+		t.Helper()
+		var inbox struct{ Decisions []map[string]any }
+		body := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/decisions?kind=all", nil).Body.Bytes()
+		mcpCheck.NoError(t, json.Unmarshal(body, &inbox))
+		for _, card := range inbox.Decisions {
+			if card["id"] == connectID {
+				return card["webEntry"]
+			}
+		}
+		t.Fatalf("card %s not listed", connectID)
+		return nil
+	}
+	mcpCheck.True(t, webEntry() == nil)
+	installed := app.plugins
+	app.plugins = append([]ext.RelayPlugin{opsVaultPlugin{cardPlugin: cardPlugin{fakeConfirm: &fakeConfirm{}}}}, installed...)
+	mcpCheck.Equal(t, false, webEntry())
+	app.plugins = installed
 	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", installID, "web"))
 	pending, err := app.decisions.ListDecisions(t.Context(), "user-alice", true, 500)
 	mcpCheck.NoError(t, err)

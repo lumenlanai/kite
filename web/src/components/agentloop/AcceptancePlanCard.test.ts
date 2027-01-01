@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
+import { installTestSession } from '../../test/auth.fixture'
 import { useToasts } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import type { DecisionView } from '../../wire/events'
@@ -38,7 +39,12 @@ afterEach(() => { vi.clearAllMocks() })
 describe('验收方案卡', () => {
   it('逐条列出验收项与验法，答复带上卡上那一份的版本与勾选的红线', async () => {
     api.answerAcceptancePlanDecision.mockResolvedValue({ ...first, status: 'answered', answer: 'confirm' })
-    const { w, store } = await mountCard(first)
+    const { w, store } = await mountCard({ ...first, webEntry: false })
+    const session = installTestSession(true)
+    await flushPromises()
+    expect(w.findAll('.apc-btns button').map((b) => b.text())).toEqual(['重新登录后办理'])
+    session.renew(false)
+    await flushPromises()
 
     expect(w.find('[data-testid="apc-title"]').text()).toBe('确认验收方案 · 云鸢 Kite v0.27.2')
     expect(w.findAll('[data-testid="apc-statement"]').map((x) => x.text())).toEqual(['派路缺关联项时被拦', '交付落在已发布版本线上时被拦', '结束时列出缺项'])

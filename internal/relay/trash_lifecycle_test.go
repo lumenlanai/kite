@@ -226,4 +226,39 @@ func TestActionFileTrashFreesDossierAndRestoreRechecks(t *testing.T) {
 	if usage := put(extraFile, textBytes(512<<10), ""); usage.LimitBytes != 2<<20 || usage.State != "ok" {
 		t.Fatalf("MySQL write did not use the approved limit: %+v", usage)
 	}
+	// Every key the tool allows restores once, however many bytes it takes.
+	long := strings.Repeat("长", 159)
+	restore := func(key string, item storageSelection) (string, string) {
+		t.Helper()
+		out, err := call("kite_restore_storage_items", storageArgs{Items: []storageSelection{item}, IdempotencyKey: key})
+		if err != nil {
+			var refused *storageFileError
+			if !errors.As(err, &refused) {
+				t.Fatalf("restore: %v", err)
+			}
+			return "", refused.Code
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw), ""
+	}
+	version := storageSelection{Kind: "action_file_versions", ActionID: id, Path: history, Versions: []int{2}}
+	first, code := restore(long+"甲", items[1])
+	if code != "" {
+		t.Fatalf("160-character key: %s", code)
+	}
+	if again, code := restore(long+"甲", items[1]); code != "" || again != first {
+		t.Fatalf("retry is another restore: %s %s != %s", code, again, first)
+	}
+	if _, code := restore(long+"甲", version); code != "storage_idempotency_conflict" {
+		t.Fatalf("one key took two requests: %q", code)
+	}
+	if _, code := restore(long+"乙", version); code != "" {
+		t.Fatalf("a key differing only at its end collided: %s", code)
+	}
+	if _, code := restore(long+"甲乙", version); code != "storage_invalid_request" {
+		t.Fatalf("161-character key: %q", code)
+	}
 }

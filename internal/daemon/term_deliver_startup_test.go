@@ -423,14 +423,17 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 		name, native, recorded, want string
 		history                      []string      // 对话起来之前文件里就有的话
 		replaced                     bool          // 送出那一刻文件被换成一份更短的
+		atExit                       bool          // 记录到进程停下前一刻才落盘，读取器还没看到
 		stall                        time.Duration // 读取器停下多久才读到
 		limit                        time.Duration // 收尾最多多久
 	}{
-		{name: "记录里有", native: "late-answered", recorded: body, want: "delivered", limit: 2 * time.Second},
-		{name: "记录里没有", native: "late-missing", recorded: other, want: "not_confirmed session_ended", limit: 2 * time.Second},
+		// 前两条与最后一条：记录到停下前才落盘，要靠收尾时补找才读得到；最后一条读得慢过收尾时限，封板后仍要等它读完再下结论。
+		// 中间两条读取器在停下前就挂上了：一条守着历史里的同一句话不算这次送达，一条守着文件换过后从头读。
+		{name: "记录里有", native: "late-answered", recorded: body, want: "delivered", atExit: true, limit: 2 * time.Second},
+		{name: "记录里没有", native: "late-missing", recorded: other, want: "not_confirmed session_ended", atExit: true, limit: 2 * time.Second},
 		{name: "历史里有同一句话", native: "same-in-history", recorded: other, want: "not_confirmed session_ended", history: []string{body}, limit: 2 * time.Second},
 		{name: "文件换过", native: "replaced", recorded: body, want: "delivered", history: []string{body, strings.Repeat("很久以前说的话", 200)}, replaced: true, limit: 2 * time.Second},
-		{name: "读取超过两秒", native: "slow-reader", recorded: body, want: "delivered", stall: 3 * time.Second, limit: 3 * time.Second},
+		{name: "读取超过两秒", native: "slow-reader", recorded: body, want: "delivered", atExit: true, stall: 3 * time.Second, limit: 3 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -457,14 +460,19 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 				}
 				r.pass(time.Second)
 				r.be.exitAfter = 500 * time.Millisecond
+				flush := func() {}
 				r.be.onSubmit = func(string) {
 					mode := os.O_APPEND
 					if tc.replaced {
 						mode = os.O_TRUNC
 					}
-					write(mode, r.record("late", tc.recorded), nativeRecord(t, map[string]any{"type": "assistant", "uuid": "answer", "parentUuid": "late", "sessionId": tc.native,
+					lines := [][]byte{r.record("late", tc.recorded), nativeRecord(t, map[string]any{"type": "assistant", "uuid": "answer", "parentUuid": "late", "sessionId": tc.native,
 						"message": map[string]any{"role": "assistant", "id": "msg-answer", "model": "claude-opus-5-6", "content": []any{map[string]any{"type": "text", "text": "好了"}},
-							"usage": map[string]any{"input_tokens": 1, "output_tokens": 1}}}))
+							"usage": map[string]any{"input_tokens": 1, "output_tokens": 1}}})}
+					flush = func() { write(mode, lines...) }
+					if !tc.atExit {
+						flush()
+					}
 				}
 				r.be.read(true, false)
 				r.ps.startClaudeTodoPanel(tc.native, time.Now())
@@ -483,6 +491,9 @@ func TestClaudeRecordReadBeforeEndedSessionSettles(t *testing.T) {
 				before := r.outcomes("first")
 				if len(before) == 0 || !strings.HasPrefix(before[0], "written") || !tc.replaced && len(before) != 1 {
 					t.Fatalf("停下之前应只报已写入：%q", before)
+				}
+				if tc.atExit {
+					flush()
 				}
 				asked := time.Now()
 				if err := r.sup.Kill(wire.SessionKill{SessionID: slowInputSID}); err != nil || !time.Now().Equal(asked) {

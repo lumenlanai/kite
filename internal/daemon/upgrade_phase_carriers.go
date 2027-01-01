@@ -140,12 +140,19 @@ func (d *procPhaseDrainer) HoldIdle(_ context.Context, sessionID, runID string) 
 	if err != nil {
 		return nil, false, err
 	}
-	releaseArbiter, idle := d.l.sup.sessionTurnArbiter(sessionID, "").holdIdle(runID)
+	arbiter := d.l.sup.sessionTurnArbiter(sessionID, "")
+	releaseArbiter, idle := arbiter.holdIdle(runID)
 	if !idle {
 		return nil, false, nil
 	}
 	releaseCarrier, idle := c.holdIdleForUpgrade(d.l.sup, &d.l.termDeliveries)
 	if !idle {
+		releaseArbiter()
+		return nil, false, nil
+	}
+	// A message being written as the drain took hold registers its turn all the same.
+	if !arbiter.stillIdle(runID) {
+		releaseCarrier()
 		releaseArbiter()
 		return nil, false, nil
 	}

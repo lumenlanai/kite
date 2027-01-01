@@ -2,6 +2,10 @@
 // 统一发卡（D-UNI）：要你本人同意的操作一律走这张卡。问题按种类出话，对象按类型出名字（取不到用通用说法），
 // 事实按码逐条出话；结局在卡上原位翻成一句话，卡片大小不变。
 export const approvalZh = {
+  // 审计页里手机上确认的说法，按结局分三句。
+  'audit.event.decision.confirm': '在手机上确认了一项操作',
+  'audit.event.decision.confirm.denied': '手机上的确认没有通过',
+  'audit.event.decision.confirm.failed': '手机上已确认，操作没有办成',
   // 临时接入转常设的确认框。
   'authz.manage.promoteTitle': '转为常设授权？',
   'authz.manage.promoteScope': '前一台的智能体可以在后一台上执行命令、委派任务，整台开放',
@@ -221,6 +225,9 @@ export const approvalZh = {
   'approval.fact.fileListMore': '文件：{paths} 等 {n} 个',
 }
 export const approvalEn: Record<keyof typeof approvalZh, string> = {
+  'audit.event.decision.confirm': 'Confirmed an operation on your phone',
+  'audit.event.decision.confirm.denied': 'A confirmation on your phone did not go through',
+  'audit.event.decision.confirm.failed': 'Confirmed on your phone, but the operation did not complete',
   'authz.manage.promoteTitle': 'Make this grant standing?',
   'authz.manage.promoteScope': 'Agents on the first computer can run commands and delegate tasks on the second, with the entire machine open',
   'authz.manage.promoteTerm': 'Lasts until you revoke it',

@@ -50,6 +50,11 @@ export interface AuthProvider {
   completeLogin?(code: string, state: string): Promise<{ session: Session | null; redirect: string }>
   /** 首屏续登没成功时的原因（会话没了 / 本人已断开 / 配置问题）；登录门据此写明原因。没有就按普通登录。 */
   lastFailure?(): 'session' | 'disconnected' | 'config' | 'transient' | null
+  /**
+   * 当前访问票是不是受限登录的票（从应用里打开网页就已登录，有几类事要重新登录才能办）。订阅时先回放当前值，
+   * 之后每换到一张新票再报一次；只决定界面给哪个按钮，能不能办由服务端判。没有这一项就按普通登录。
+   */
+  webEntry?(fn: (restricted: boolean) => void): () => void
   /** 忘记操作密码时，用登录密码代替短信验证码设新的（没有短信的部署）；失败抛出带人话的 Error。 */
   resetOpPasswordByLogin?(password: string, pin: string): Promise<void>
 }

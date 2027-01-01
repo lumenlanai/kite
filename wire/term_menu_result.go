@@ -38,6 +38,9 @@ const (
 
 	// relay 侧：这一项要用户本人确认过才办，什么都没送出。
 	MenuReasonConfirmRequired = "confirm_required"
+	// MenuReasonConfirmInvalid / Unavailable：带了确认票但没对上 / 此刻核对不了。都是确定没送出。
+	MenuReasonConfirmInvalid     = "confirm_invalid"
+	MenuReasonConfirmUnavailable = "confirm_unavailable"
 
 	MenuReasonTextRequired     = "text_required"      // 这一项要填写内容，没带
 	MenuReasonTextRejected     = "text_rejected"      // 内容没能写进那一行（或这一项不收内容）

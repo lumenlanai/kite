@@ -8,11 +8,14 @@ import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicIn
 import { storeToRefs } from 'pinia'
 import { useOpPasswordStore } from '../stores/opPassword'
 import { useViewport } from '../composables/useViewport'
+import ReloginButton from './ReloginButton.vue'
+import { useAuthStore } from '../stores/auth'
 import KeyGlyph from './icons/KeyGlyph.vue'
 import { t } from '../i18n'
 import { authCanResetByLogin } from '@lumenlanai/kite-web/auth'
 
 const store = useOpPasswordStore()
+const auth = useAuthStore()
 const { open, mode, busy, errorMsg, resetSending } = storeToRefs(store)
 const { narrow } = useViewport()
 
@@ -270,7 +273,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
       <!-- 忘记操作密码 → 短信重置（仅校验 / 改密验旧步）。 -->
       <div v-if="showForgot" class="opw-forgot">
-        <button type="button" class="opw-link" @click="onForgot">{{ t('opPw.forgot') }}</button>
+        <ReloginButton v-if="auth.webEntry" class="opw-link" :label="t('opPw.forgotRelogin')" />
+        <button v-else type="button" class="opw-link" @click="onForgot">{{ t('opPw.forgot') }}</button>
       </div>
 
       <!-- 数字键盘（触控 ≥44px；桌面也可用物理键盘）。 -->

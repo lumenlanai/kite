@@ -75,6 +75,10 @@ func TestMCPToolDescriptionCodesExistOnServer(t *testing.T) {
 			if match := ecoName.FindString(description); match != "" {
 				t.Errorf("%s description contains ecosystem name %q", tool.Name, match)
 			}
+			// 文案单元要在给智能体之前展开；{{kite:…}} 是正文里的引用写法，原样保留。
+			if strings.Contains(description, "{{eco.") {
+				t.Errorf("%s description has an unexpanded text unit: %s", tool.Name, description)
+			}
 		}
 		var schemaDescriptions func(any)
 		schemaDescriptions = func(schema any) {

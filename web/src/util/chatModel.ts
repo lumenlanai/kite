@@ -94,6 +94,7 @@ function waitingEntry(it: ConvItem, turn: number): WaitingEntry {
     prompt: it.prompt ?? '',
     detail: it.detail,
     ...(it.tool ? { tool: it.tool } : {}),
+    ...(it.risk ? { risk: it.risk } : {}),
     // 答这张卡要靠菜单编号；没有就当没认出选项，页面如实说要在极客模式里回答。
     options: it.menuId ? (it.options ?? []).map((o) => ({ index: o.index, label: o.label, hint: o.hint })) : [],
     multi: it.multi || undefined,

@@ -83,7 +83,7 @@ func acceptancePlanViews(items []ext.AcceptancePlanConfirmation, asker string) [
 	out := make([]decisionView, 0, len(items))
 	for _, item := range items {
 		item := item
-		out = append(out, decisionView{ID: "apc_" + item.ConfirmationID, Kind: decisionKindAcceptancePlan, Status: decisionPending, Asker: decisionAsker{Kind: "agent", Name: asker}, ExpiresAt: &item.ExpiresAt, AcceptancePlan: &item})
+		out = append(out, decisionView{ID: "apc_" + item.ConfirmationID, Kind: decisionKindAcceptancePlan, Status: decisionPending, Asker: decisionAsker{Kind: "agent", Name: asker}, ExpiresAt: &item.ExpiresAt, AcceptancePlan: &item, WebEntry: new(false)})
 	}
 	return out
 }

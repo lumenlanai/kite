@@ -11,6 +11,7 @@ import { useRouter } from 'vue-router'
 import { locale, t, type TParams } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
+import { useAuthStore } from '../../stores/auth'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { useViewport } from '../../composables/useViewport'
 import { handsOffToApp, isMobileKeptRoute } from '../../util/mobileHandoff'
@@ -24,10 +25,12 @@ import { OPS_PATH } from './opsEntry'
 import { pluginsLink } from '../plugins/pluginsLink'
 import { tight } from '../plugins/pluginText'
 import AppPermissionCard from './AppPermissionCard.vue'
+import ReloginButton from '../ReloginButton.vue'
 import ServerReleaseDialog from './ServerReleaseDialog.vue'
 
 const props = defineProps<{ decision: DecisionView }>()
 const decisions = useDecisionsStore()
+const auth = useAuthStore()
 const routeDialogs = useRouteDialogsStore()
 const router = useRouter()
 const c = computed(() => props.decision.opsCall!)
@@ -242,7 +245,8 @@ function released() {
       <div v-if="!settled" class="oc-btns">
         <template v-if="variant === 'connect'">
           <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-reject" @click="answer(false)">{{ noLabel }}</button>
-          <button type="button" class="dc-opt dc-yes" data-testid="ops-call-connect" @click="goConnect">{{ t('decision.ops.goConnect') }}</button>
+          <ReloginButton v-if="auth.cardNeedsRelogin(decision)" class="dc-opt dc-yes" :card="decision.id" />
+          <button v-else type="button" class="dc-opt dc-yes" data-testid="ops-call-connect" @click="goConnect">{{ t('decision.ops.goConnect') }}</button>
         </template>
         <template v-else-if="variant === 'checkin_failed'">
           <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-wait" @click="keepWaiting">{{ t('decision.ops.wait') }}</button>
