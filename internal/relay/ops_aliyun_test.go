@@ -1,11 +1,14 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -456,4 +460,48 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "unknown", record.Status)
 
+	// 云版挂钩：云厂商已经建出机器、收尾登记失败记结果未知；下发前的准备失败仍记失败。
+	runAnswer = ""
+	hooks := &opsHooksFixture{RelayPlugin: frameTestPlugin{name: "ops-hooks-fixture"}}
+	app.plugins = append(app.plugins, hooks)
+	internal := hostMCP{app}.Ops()
+	createWithHooks := func(name string) opsCall {
+		t.Helper()
+		opened, err := internal.Open(t.Context(), ext.OpsInternalCall{Owner: "user-alice", Member: "user-alice", Via: "web",
+			ServiceID: service.ServiceID, Tool: "create_server", IdempotencyKey: name,
+			Args: json.RawMessage(strings.Replace(refusedArgs, "refused", name, 1))})
+		mcpCheck.NoError(t, err)
+		pending, err := app.opsCalls().get(t.Context(), opened.CallID)
+		mcpCheck.NoError(t, err)
+		_, err = internal.Confirm(t.Context(), "user-alice", pending.ID, "user-alice", pending.PreviewHash)
+		mcpCheck.NoError(t, err)
+		done, err := app.opsCalls().get(t.Context(), pending.ID)
+		mcpCheck.NoError(t, err)
+		return done
+	}
+	before := runCount
+	hooks.settleErr = errors.New("register failed")
+	unsettled := createWithHooks("unsettled")
+	mcpCheck.Equal(t, "unknown", unsettled.Status)
+	mcpCheck.Equal(t, "ops_outcome_unknown", unsettled.Code)
+	mcpCheck.Contains(t, string(unsettled.Result), "i-fixture")
+	mcpCheck.Equal(t, before+1, runCount)
+	hooks.prepareErr = errors.New("prepare failed")
+	unprepared := createWithHooks("unprepared")
+	mcpCheck.Equal(t, "failed", unprepared.Status)
+	mcpCheck.Equal(t, before+1, runCount)
+}
+
+type opsHooksFixture struct {
+	ext.RelayPlugin
+	prepareErr, settleErr error
+}
+
+func (h *opsHooksFixture) PrepareOpsInternal(_ context.Context, _ string, call ext.OpsInternalCall) (json.RawMessage, error) {
+	// 核心下发后会清空这份参数，不能直接交回 call.Args。
+	return slices.Clone(call.Args), h.prepareErr
+}
+
+func (h *opsHooksFixture) SettleOpsInternal(_ context.Context, _ string, _ ext.OpsInternalCall, upstream json.RawMessage) (json.RawMessage, error) {
+	return upstream, h.settleErr
 }
