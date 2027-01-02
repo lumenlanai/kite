@@ -1172,6 +1172,8 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 					app.handleDaemonConnectionFrame("m-mcp-fixture", daemon, mustFrame(t, wire.TypeAddonResult, answer))
 				case reply := <-done:
 					return reply, asked
+				case <-time.After(10 * time.Second):
+					t.Fatalf("%s %s did not answer; the computer was asked %v", method, path, asked)
 				}
 			}
 		}
@@ -1179,7 +1181,25 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			gin.H{"methodId": "token", "name": "cloud", "fields": gin.H{"token": "cloudbox-key"}})
 		mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
 		drain(daemon)
-		reply, asked := serve(http.MethodGet, "/v1/ops/overview?refresh=1", nil)
+		// A caller that leaves halfway leaves no failure for the next one to read.
+		app.mcp.overview.mu.Lock()
+		clear(app.mcp.overview.rows) // an earlier reading must not answer for this one
+		app.mcp.overview.mu.Unlock()
+		left, leave := context.WithCancel(t.Context())
+		gone := make(chan struct{})
+		go func() {
+			defer close(gone)
+			request := httptest.NewRequestWithContext(left, http.MethodGet, "/v1/ops/overview?refresh=1", nil)
+			relaytestHTTP(router, "alice").ServeHTTP(httptest.NewRecorder(), request)
+		}()
+		for range 3 {
+			groupAwaitFrame(t, daemon, wire.TypeAddonInvoke)
+		}
+		leave()
+		<-gone
+		other := relaytestHTTP(router, "alice").Request(http.MethodGet, "/v1/ops/overview?probe=false&serviceId=none", nil)
+		mcpCheck.Contains(t, other.Body.String(), `"connections":[]`)
+		reply, asked := serve(http.MethodGet, "/v1/ops/overview", nil)
 		mcpCheck.ElementsMatch(t, []string{"whoami", "get_billing", "list_resources"}, asked)
 		var view wire.OpsOverview
 		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))

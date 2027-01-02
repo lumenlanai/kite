@@ -226,6 +226,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		view.Health = "disabled"
 		return view
 	}
+	request := ctx
 	ctx, cancel := context.WithTimeout(context.WithValue(ctx, addonTimeLimitKey{}, opsProbeCallSeconds), opsProbeTimeout)
 	defer cancel()
 	callID := newOpsID(now)
@@ -308,6 +309,10 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	}
 	group.Wait()
 	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now, egressOffline, connects)
+	// A caller that left made these failures itself; nobody else should read them.
+	if request.Err() != nil {
+		return view
+	}
 	cache.mu.Lock()
 	if cache.rows == nil {
 		cache.rows = make(map[opsOverviewKey]opsCachedConnection)
@@ -319,8 +324,10 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 			}
 		}
 	}
-	if len(cache.rows) < 2048 {
-		cache.rows[key] = opsCachedConnection{until: now.Add(time.Minute), connection: view}
+	// An entry that lasts longer came from a probe that started later.
+	until := now.Add(time.Minute)
+	if len(cache.rows) < 2048 && !cache.rows[key].until.After(until) {
+		cache.rows[key] = opsCachedConnection{until: until, connection: view}
 	}
 	cache.mu.Unlock()
 	return view

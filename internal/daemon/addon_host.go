@@ -62,12 +62,15 @@ type daemonAddonPackage struct {
 }
 
 type daemonAddonHost struct {
-	host      *addonhost.Host
-	ctx       context.Context
-	dir       string
-	seed      *secretmem.Buf
-	public    string
+	host   *addonhost.Host
+	ctx    context.Context
+	dir    string
+	seed   *secretmem.Buf
+	public string
+	// invokes has its own workers: a plugin that does not answer, or a slow
+	// preparation, must not hold back another plugin's call.
 	jobs      chan daemonAddonJob
+	invokes   chan daemonAddonJob
 	cancel    context.CancelFunc
 	workers   sync.WaitGroup
 	closeOnce sync.Once
@@ -123,10 +126,19 @@ func (l *RelayLink) initAddonHost() {
 	ctx, cancel := context.WithCancel(l.ctx)
 	h := &daemonAddonHost{host: addonhost.New(addonhost.Options{}), ctx: ctx, dir: dir,
 		seed: seed, public: base64.StdEncoding.EncodeToString(private.PublicKey().Bytes()), jobs: make(chan daemonAddonJob, 64),
-		cancel: cancel, packages: make(map[addonhost.Key]daemonAddonPackage), preparing: make(map[addonhost.Key]*daemonAddonPreparation)}
+		invokes: make(chan daemonAddonJob, 64), cancel: cancel, packages: make(map[addonhost.Key]daemonAddonPackage), preparing: make(map[addonhost.Key]*daemonAddonPreparation)}
 	l.addonHost = h
 	for range 4 {
-		h.workers.Go(func() { l.runAddonJobs(ctx, h) })
+		h.workers.Go(func() { l.runAddonJobs(ctx, h, h.jobs) })
+	}
+	// Each call with credentials holds a few KB of the locked pool while it
+	// runs; the small pool has no room for sixteen of them.
+	callers := 16
+	if l.lockedMemory.GuardBytes == smallGuardPoolBytes {
+		callers = 4
+	}
+	for range callers {
+		h.workers.Go(func() { l.runAddonJobs(ctx, h, h.invokes) })
 	}
 }
 
@@ -202,8 +214,12 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 		}
 		return
 	}
+	queue := h.jobs
+	if job.invoke != nil {
+		queue = h.invokes
+	}
 	select {
-	case h.jobs <- job:
+	case queue <- job:
 	default:
 		switch {
 		case job.prepare != nil:
@@ -226,12 +242,12 @@ func addonCoordinate(s string) bool {
 	return strings.TrimSpace(s) == s
 }
 
-func (l *RelayLink) runAddonJobs(ctx context.Context, h *daemonAddonHost) {
+func (l *RelayLink) runAddonJobs(ctx context.Context, h *daemonAddonHost, jobs <-chan daemonAddonJob) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case job := <-h.jobs:
+		case job := <-jobs:
 			l.mu.Lock()
 			current := job.gen == l.connectionGen && l.tunDone != nil
 			l.mu.Unlock()
