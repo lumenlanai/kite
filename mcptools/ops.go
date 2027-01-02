@@ -51,7 +51,7 @@ func OpsTools() []Tool {
 	return []Tool{
 		setPolicy,
 		overview,
-		def(ListOpsResources, agenttext.T(agenttext.ZH, "tool.list_ops_resources.desc", nil), true, []string{"serviceId", "kind", "cursor"}, []string{"serviceId"}),
+		def(ListOpsResources, agenttext.T(agenttext.ZH, "tool.list_ops_resources.desc", nil), true, []string{"serviceId", "kind", "cursor", "region", "otherRegions"}, []string{"serviceId"}),
 		def(ListOpsTools, agenttext.T(agenttext.ZH, "ops.tool.list_tools", nil), true, nil, nil),
 		def(ListOpsCalls, agenttext.T(agenttext.ZH, "tool.list_ops_calls.desc", nil), true,
 			[]string{"serviceId", "installId", "member", "sessionId", "actionId", "since", "cursor"}, nil),

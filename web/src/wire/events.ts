@@ -4592,6 +4592,16 @@ export interface OpsKindCount {
   status: 'ok' | 'not_activated' | 'unreachable'
   count?: number
 }
+export interface OpsRegion {
+  id: string
+  name?: LocalText
+  status: 'ok' | 'permission_denied' | 'unreachable'
+  code?: string
+  total: number
+  /** 这个地域自己的下一页。 */
+  next?: string
+  kinds?: OpsKindCount[]
+}
 export interface OpsResources {
   kinds?: OpsKindCount[]
   status: OpsBlockStatus
@@ -4603,6 +4613,13 @@ export interface OpsResources {
   access?: 'not_allowed'
   name?: string
   policy?: OpsPolicy
+  /** 本次读过的地域；能列出地域的服务才有下面四项。 */
+  regions?: OpsRegion[]
+  /** 还有没读过的地域时给，原样传回即接着读。 */
+  otherRegions?: string
+  /** 还剩几个地域没读；清单还没取时省略。 */
+  regionsLeft?: number
+  kindOptions?: string[]
 }
 export interface OpsPolicyAdjustment {
   tier: 'delete'

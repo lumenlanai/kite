@@ -465,8 +465,18 @@ func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpS
 	return mcpService{}, mcpBinding{}, ext.OpsCatalogEntry{}, mcpFailure("mcp_service_not_found", "")
 }
 
-func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string, who *mcpCaller) (wire.OpsResources, error) {
+// opsResourceQuery is what a caller asks of a service's resources, the same for
+// the web and for agents.
+type opsResourceQuery struct {
+	Kind         string `json:"kind"`
+	Cursor       string `json:"cursor"`
+	Region       string `json:"region"`
+	OtherRegions string `json:"otherRegions"`
+}
+
+func (a *App) opsResources(ctx context.Context, member, id string, query opsResourceQuery, who *mcpCaller) (wire.OpsResources, error) {
 	var view wire.OpsResources
+	kind, cursor := query.Kind, query.Cursor
 	svc, binding, entry, err := a.visibleOpsConnection(ctx, member, id)
 	if err != nil {
 		return view, err
