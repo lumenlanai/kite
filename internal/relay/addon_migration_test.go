@@ -581,7 +581,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		awaitAddonActive(t, app, service.AddonInstallID)
 		previewCalls, runs := 0, 0
-		omitQuote, timeoutWrite := false, false
+		omitQuote, timeoutWrite, refuseCreate := false, false, false
 		var firstPreview, executedPreview, executedArgs json.RawMessage
 		var reconciled []struct {
 			CallID, Status     string
@@ -612,6 +612,10 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 				runs++
 				executedArgs = request.Params.Arguments
 				executedPreview = request.Params.Meta["com.lumenlan.kite/preview"]
+				data["instanceId"] = "i-fixture"
+				if refuseCreate {
+					failed, data = true, gin.H{"code": 403, "notCreated": true}
+				}
 			case "finish":
 				var in struct {
 					CallID, Status     string
@@ -705,6 +709,20 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Equal(t, "ops_outcome_unknown", unsettled.Code)
 		app.reconcileOpsCalls(ctx, time.Now())
 		mcpCheck.Equal(t, "succeeded", get(unsettled.CallID).Status)
+		mcpCheck.Contains(t, string(get(unsettled.CallID).Result), "i-fixture")
+
+		// A refusal never reaches registration, whatever shape its detail has.
+		input.IdempotencyKey = "refused"
+		input.Args = json.RawMessage(`{"quoteId":"refused"}`)
+		refused, err := host.Open(ctx, input)
+		mcpCheck.NoError(t, err)
+		refuseCreate, hooks.settleErr = true, errors.New("fixture registration failed")
+		settledBefore := hooks.settled
+		refused, err = host.Confirm(ctx, member, refused.CallID, member, get(refused.CallID).PreviewHash)
+		refuseCreate, hooks.settleErr = false, nil
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "failed", refused.Status)
+		mcpCheck.Equal(t, settledBefore, hooks.settled)
 
 		input.IdempotencyKey = "missing-quote"
 		omitQuote = true
@@ -724,7 +742,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		stale, err := host.Confirm(ctx, member, waiting.CallID, member, get(waiting.CallID).PreviewHash)
 		mcpCheck.Equal(t, "ops_preview_stale", opsFailureCode(err))
 		mcpCheck.Equal(t, "stale", stale.Status)
-		mcpCheck.Equal(t, 2, runs) // the first call and the unsettled one
+		mcpCheck.Equal(t, 3, runs) // the first call, the unsettled one and the refused one
 
 		setMode := func(mode string) {
 			t.Helper()
