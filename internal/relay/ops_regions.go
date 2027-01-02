@@ -305,11 +305,11 @@ func (a *App) readOtherRegions(ctx context.Context, svc mcpService, tool mcpCata
 	queue, listed := cursor.Queue, []wire.OpsRegion(nil)
 	if cursor.State == "new" {
 		answer, raw, err := read(map[string]string{"kind": "region"})
-		if err == nil {
+		// A list that was not read is not "no other regions", with or without one.
+		if err == nil && answer.Status == "ok" {
 			listed, err = opsPluginRegions(raw)
 		}
-		// A list that was not read is not "no other regions".
-		if err == nil && (answer.Status != "ok" || len(listed) == 0) {
+		if err == nil && len(listed) == 0 {
 			err = opsUnread(answer.Status)
 		}
 		if err != nil {
