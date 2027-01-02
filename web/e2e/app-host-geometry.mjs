@@ -160,6 +160,19 @@ async function dialogChecks(page, tag, sel, vp) {
   return b
 }
 
+// 应用 / 插件列表页的标题行：按钮与页签的字都是单行，控件不超出内容列，页面不横向溢出。
+async function headChecks(page, tag, width, name) {
+  await page.setViewportSize({ width, height: page.viewportSize().height }).then(() => page.waitForTimeout(300))
+  const bad = await page.locator('.pvo-head').evaluate((head) => {
+    const col = head.getBoundingClientRect(), range = document.createRange()
+    const folded = [...head.querySelectorAll('h2, button, .lb')].flatMap((e) => [...e.childNodes]).filter((n) => n.nodeType === 3 && n.data.trim() && (range.selectNodeContents(n), range.getClientRects().length !== 1))
+    const out = [...head.querySelectorAll('button, [role="tablist"]')].filter((e) => { const b = e.getBoundingClientRect(); return b.left < col.left - 0.5 || b.right > col.right + 0.5 })
+    return { folded: folded.map((n) => n.data.trim()), out: out.map((e) => e.innerText) }
+  })
+  check(!bad.folded.length && !bad.out.length && (await overflowOf(page)) <= 0, `${tag} ${name} 标题行有字折行、控件超出内容列或页面横向溢出：${JSON.stringify(bad)}，页面溢出 ${await overflowOf(page)}px`)
+  await page.screenshot({ path: path.join(out, `${name}.png`) })
+}
+
 // 应用区的通用几何：沙箱属性、顶栏之下、撑满余下高度、无横向溢出。
 async function frameChecks(page, tag, vp, strip) {
   const [tb] = await rects(page, '.topbar')
@@ -413,7 +426,9 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
       const [col] = await rects(page, T(`${pre}-column`))
       const cards = await rects(page, `${T(`${pre}-column`)} .pvo-item`)
       check(cards.every((c) => c[0] >= col[0] - 0.5 && c[0] + c[2] <= col[0] + col[2] + 0.5), `${tag} 条目超出内容列：${JSON.stringify([col, cards])}`)
-      await page.screenshot({ path: path.join(out, `${tab}-${size}-${theme}-${lang}.png`) })
+      await headChecks(page, tag, vp.width, `${tab}-${size}-${theme}-${lang}`)
+      if (size === 'narrow') await headChecks(page, tag, 320, `${tab}-320-${theme}-${lang}`)
+      if (size === 'narrow' && tab === 'apps') { await page.locator(T('apps-open-page')).click(); await page.locator(`${T('apps-hub-page')} .pvo-head`).waitFor(); for (const w of [320, 390]) await headChecks(page, tag, w, `apps-page-${w}-${theme}-${lang}`) }
     })
   }
 

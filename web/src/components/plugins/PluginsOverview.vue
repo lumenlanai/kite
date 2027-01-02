@@ -313,7 +313,9 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
 .pvo-sentinel { display: block; height: 1px; }
 
 @container (max-width: 620px) {
-  .pvo-head { flex-wrap: wrap; }
+  /* 一行放不下时整个控件换到下一行，按钮与页签里的字不折行 */
+  .pvo-head, .pvo-head .r { flex-wrap: wrap; }
+  .pvo-head .wb-btn, .pvo-head .wb-tabs { flex: none; white-space: nowrap; }
   .pvo-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .pvo-skel { animation: none; } .pvo-chev { transition: none; } }
