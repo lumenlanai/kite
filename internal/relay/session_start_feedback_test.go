@@ -489,7 +489,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 		})
 	}
 	// Permission source matrix on a machine whose default is manual: owner web may pick any mode,
-	// other web tickets fall back to the default, agents may not widen past it.
+	// other web tickets and agents may not widen past it.
 	a := newTestApp()
 	dc := seedOwnedMachineScoped(a, "userA", "m-perm", MachineScope{AgentPermissions: map[string]string{"claude": "manual"}})
 	a.registry.Connect("m-perm", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Conversation: &wire.ConvSupport{Vendor: "claude", Version: "2.1.307", Supported: true}, Caps: &wire.AgentCaps{PermissionModes: []string{"manual", "acceptEdits", "auto", "bypassPermissions"}, SecretModes: []string{"manual", "acceptEdits", "auto"}}}}, MachineScope{AgentPermissions: map[string]string{"claude": "manual"}})
@@ -506,7 +506,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 		web := fakeWebConn("userA", false)
 		web.userWeb = ownerWeb
 		a.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{RequestID: fmt.Sprintf("web-%d", i), MachineID: "m-perm", Agent: "claude", Workspace: "~/work", PermissionMode: "bypassPermissions"}))
-		if got, want := sentMode(), map[bool]wire.PermissionMode{true: "bypassPermissions", false: "manual"}[ownerWeb]; got != want {
+		if got, want := sentMode(), map[bool]wire.PermissionMode{true: "bypassPermissions", false: "none"}[ownerWeb]; got != want {
 			t.Fatalf("web start (owner web %v) sent %q, want %q", ownerWeb, got, want)
 		}
 	}
