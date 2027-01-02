@@ -1,4 +1,4 @@
-# 云鸢（Kite）v0.57.0 发版说明
+# 云鸢（Kite）发版说明
 
 ## 主要变化
 
@@ -14,7 +14,7 @@
 
 ---
 
-# Kite v0.57.0 release notes
+# Kite release notes
 
 ## What's new
 
