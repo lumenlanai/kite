@@ -167,6 +167,8 @@ export function useOps(app: KiteApp) {
   const resRows = region.rows
   const resKinds = computed(() => region.segments.value[0]?.kinds ?? [])
   const resStatus = computed(() => region.segments.value[0]?.status)
+  /** 从没拿到过资源结果（如还没选凭据）：不能说成「没有资源」或 0 条。 */
+  const resUnread = computed(() => !!cur.value && !cur.value.pending && !cur.value.resources && !region.segments.value.length)
   const resourceCounts = computed(() => resKinds.value.map((item) => {
     if (item.status === 'not_activated') return t('ops.res.snapshotNotActivated')
     const kind = kindLabel(item.kind)
@@ -555,7 +557,7 @@ export function useOps(app: KiteApp) {
 
   return reactive({
     conns, phase, busy, shown, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
-    curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, region, resRows, resKinds, resStatus, calls, loadingMore, tableFailed,
+    curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, region, resRows, resKinds, resStatus, resUnread, calls, loadingMore, tableFailed,
     isTeam, members, kindLabel, resourceTotal, tileResources, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, callWhat, callWhere,
     start, load, choose, pickTab, pickKind, refreshTable, more, allow, refused, connect, settings, policy, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release,

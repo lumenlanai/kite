@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 费用块：四格 + 明细一行 + 更新时间。读不到时四格原位显示「—」（连不上时显示上次读到的数），原因占明细那一行，区块高度不变。
+// 费用块：四格 + 明细一行 + 更新时间。读不到时四格原位显示「—」（连不上但读到过时显示上次读到的数），原因占明细那一行，区块高度不变。
 import { computed } from 'vue'
 import { opsMoney } from './format'
 import { t, type MessageKey } from './i18n'
@@ -7,7 +7,9 @@ import { useOpsState } from './ops'
 
 const ops = useOpsState()
 const billing = computed(() => ops.cur?.billing)
-const code = computed<MessageKey>(() => (ops.cur?.pending ? 'ops.loading' : billing.value?.status === 'permission_denied' ? 'ops.bill.denied' : billing.value?.status === 'unsupported' ? 'ops.bill.unsupported' : 'ops.bill.unreachable'))
+/** 手里有上次读到的数：才说得上「上次读到」和更新时间。 */
+const hasFigures = computed(() => !!(billing.value?.balance || billing.value?.monthToDate))
+const code = computed<MessageKey>(() => (ops.cur?.pending ? 'ops.loading' : billing.value?.status === 'permission_denied' ? 'ops.bill.denied' : billing.value?.status === 'unsupported' ? 'ops.bill.unsupported' : hasFigures.value ? 'ops.bill.unreachable' : 'ops.bill.unread'))
 const updated = (iso: string) => {
   const m = Math.round((Date.now() - Date.parse(iso)) / 60000)
   return m < 1 ? t('ops.bill.updatedNow') : t('ops.bill.updated', { n: m })
@@ -34,7 +36,7 @@ const items = computed(() => billing.value?.items ?? [])
       <div class="ops-kv"><span>{{ t('ops.bill.forecast') }}</span><b class="k-dim">—</b></div>
       <div class="ops-kv"><span>{{ t('ops.bill.last') }}</span><b class="k-dim">—</b></div>
       <div class="ops-items ops-miss" data-testid="ops-billing-unavailable">{{ t(code) }}</div>
-      <span class="ops-fresh">{{ billing?.status === 'unreachable' && billing.fetchedAt ? updated(billing.fetchedAt) : '' }}</span>
+      <span class="ops-fresh">{{ billing?.status === 'unreachable' && hasFigures && billing.fetchedAt ? updated(billing.fetchedAt) : '' }}</span>
     </template>
   </div>
 </template>

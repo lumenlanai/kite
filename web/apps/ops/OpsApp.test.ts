@@ -239,6 +239,22 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   locale.value = 'zh'
   denied.unmount()
 
+  // 从没读到过，和读到过但这次连不上、真的是 0 条，各说各的；版面都不变。
+  const at = new Date().toISOString()
+  for (const [over, bill, fresh, res, count, foot] of [
+    [{ health: 'needs_binding', billing: undefined, resources: undefined }, '还没读到费用。', '', '还没读到资源。', '—', ''],
+    [{ billing: { status: 'unreachable', fetchedAt: at }, resources: emptyPage }, '还没读到费用。', '', '这个账号下还没有资源。', '0', '0 条'],
+    [{ billing: { status: 'unreachable', monthToDate: money(2500), fetchedAt: at } }, '暂时连不上，显示的是上次读到的数。', '刚刚更新', '', '1', '1 条'],
+  ] as [Partial<OpsConnection>, string, string, string, string, string][]) {
+    h.conns = [conn('a', '甲云', over)]
+    const w = await mountPage()
+    await pick(w, 'a')
+    const text = (s: string) => (w.find(s).exists() ? w.get(s).text() : '')
+    expect([text('[data-testid="ops-billing-unavailable"]'), text('.ops-fresh'), text('[data-testid="ops-res-empty"]'), text('.k-tab[data-key="resources"] small'), text('.k-table-foot')]).toEqual([bill, fresh, res, count, foot])
+    expect(cells(w)).toEqual(goodCells)
+    w.unmount()
+  }
+
   // C19：这一家的插件带了 ops_connection 卡片，换一家结构仍一致；同名的第二个按钮发的是它自己的工具与参数，结果走浮层，卡片结构不变。
   const quick = { id: 'quick', position: 'ops_connection', kind: 'actions', title: { zh: '常用操作', en: 'Quick actions' } }
   h.cards = [{ id: 'quick', status: 'ok', at: '2026-12-09T00:00:00Z', data: { buttons: [
