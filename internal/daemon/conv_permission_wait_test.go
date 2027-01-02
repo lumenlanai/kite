@@ -385,6 +385,21 @@ func TestPermissionBoxRiskMarks(t *testing.T) {
 	_, menu = open(permScreenFixture(t, "bash-collapsed-dangerous", warning, " Rule Bash(echo:*) from shared project settings\n Dangerous rm operation below\n says to ask."), command)
 	marked("warning inside a rule note", menu, "high", true, 2)
 
+	// 「先问」规则盖过自动档的说明：整段认得出才是普通，多出任何别的文字都是高风险。
+	const autoNote = " Rule Bash from user settings overrides auto mode. /permissions to let auto mode decide"
+	for _, sample := range []struct{ name, area, risk string }{
+		{"auto mode rule", autoNote, "normal"},
+		{"auto mode rule folded", " Rule Bash(git push:*) from shared project settings overrides auto\n mode. /permissions to let auto mode decide", "normal"},
+		{"auto mode rule with a warning", autoNote + "\n ⚠ This command removes files outside the project", "high"},
+		{"text before the note", " This command removes files\n" + autoNote, "high"},
+		{"text after the note", autoNote + " and removes files", "high"},
+		{"text inside the rule name", " Rule Bash removes files from user settings overrides auto mode. /permissions to let auto mode decide", "high"},
+		{"extra text ahead of another rule", autoNote + " and removes files\n Rule Bash(echo:*) from shared project settings says to ask.", "high"},
+	} {
+		_, menu = open(permScreenFixture(t, "bash-collapsed-dangerous", warning, sample.area), command)
+		marked(sample.name, menu, sample.risk, true, 2)
+	}
+
 	// 倒计时只认警示区：命令正文里的同样文字不算；之后警示区真的出现倒计时才补到卡上。
 	plain := " Rule Bash(echo:*) from shared project settings says to ask.\n /permissions to update rules"
 	quoting := permScreenFixture(t, "bash-collapsed-dangerous", warning, plain, "echo step 08", "echo will automatically block this request in 9:00\n │ echo step 08")

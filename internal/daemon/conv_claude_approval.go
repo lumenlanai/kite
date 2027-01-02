@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,7 +10,11 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// claudeWarningArea 读警示区：lines 是收尾横线与问句之间的那几行。命令框里除了两句已知的普通说明，
+// approvalAutoModeRuleRE 认「用户设置里的先问规则盖过自动档」这一句普通说明，整段匹配。规则名是外部输入：
+// 只认「工具名」或「工具名(条件)」的写法，条件里不许再带括号、长度有限。
+var approvalAutoModeRuleRE = regexp.MustCompile(`^Rule [A-Za-z][A-Za-z0-9_-]*(?:\([^()]{0,200}\))? from (?:[a-z]+ ){1,3}settings overrides auto mode\. /permissions to let auto mode decide$`)
+
+// claudeWarningArea 读警示区：lines 是收尾横线与问句之间的那几行。命令框里除了几句已知的普通说明，
 // 有任何别的内容都算高风险，不认具体措辞；其他工具的框只认危险提示与倒计时两种写法。
 func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
 	var rows []string
@@ -34,11 +39,16 @@ func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
 			continue
 		}
 		if strings.HasPrefix(rows[i], "Rule ") { // 长规则名会折行
+			if j := claudeAutoModeRuleEnd(rows, i); j >= 0 {
+				i = j
+				continue
+			}
 			j := i
 			for j < len(rows) && !strings.HasSuffix(rows[j], "says to ask.") {
 				j++
 			}
-			if j < len(rows) {
+			// 夹着自动档那句却没整段认出来的，不能被后面另一条规则带过去。
+			if j < len(rows) && !strings.Contains(strings.Join(rows[i:j+1], " "), "overrides auto mode") {
 				i = j
 				continue
 			}
@@ -50,6 +60,16 @@ func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
 		a.note = truncateACPRunes(convMaskBeforeClip(strings.Join(rows, "\n")), riskNoteMax)
 	}
 	return a
+}
+
+// claudeAutoModeRuleEnd 返回从 rows[start] 起折行拼成那一句普通说明的末行下标，不是那一句时返回 -1。
+func claudeAutoModeRuleEnd(rows []string, start int) int {
+	for end := start; end < len(rows); end++ {
+		if approvalAutoModeRuleRE.MatchString(strings.Join(rows[start:end+1], " ")) {
+			return end
+		}
+	}
+	return -1
 }
 
 // claudeCollapsedBox 认终端装不下、被收起一截的命令框（`↑ N more lines`）。标题这时看不到，改为同时要求：
