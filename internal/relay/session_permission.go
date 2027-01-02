@@ -54,8 +54,9 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 	if ownerDefault == permissionModeDefault {
 		ownerDefault = ""
 	}
+	machineUnset := machineDefault == "" || machineDefault == permissionModeDefault
 	// 选了原生默认、电脑也没设默认档：两者是同一档。
-	if requested == permissionModeDefault && ownerDefault == "" {
+	if requested == permissionModeDefault && ownerDefault == "" && machineUnset {
 		return machineDefault, ""
 	}
 	mode, vendor := string(requested), wire.VendorOf(agent)
@@ -63,10 +64,12 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 		(!slices.Contains(wire.PermissionModeVocabulary(vendor), mode) || caps == nil || !slices.Contains(caps.PermissionModes, mode)) {
 		return "", "permission_mode_invalid"
 	}
-	var limits []wire.PermissionMode
-	if machineDefault == "" || machineDefault == permissionModeDefault {
-		limits = append(limits, wire.PermissionMode(wire.PermissionModeDefaultReference(vendor)))
+	// 生效范围的默认档始终是一条上限：它与机主设置分两次读，不能假定两者一致。
+	limit := machineDefault
+	if machineUnset {
+		limit = wire.PermissionMode(wire.PermissionModeDefaultReference(vendor))
 	}
+	limits := []wire.PermissionMode{limit}
 	if ownerDefault != "" {
 		limits = append(limits, ownerDefault)
 	}

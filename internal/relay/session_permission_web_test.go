@@ -1,11 +1,30 @@
 package relay
 
 import (
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lumenlanai/kite/wire"
 )
+
+// changedScopeAuthn 让定起会话范围（effectiveScope）读到原设置，其后的读取读到改过的设置。
+type changedScopeAuthn struct {
+	*memAuthn
+	later MachineScope
+}
+
+func (c changedScopeAuthn) ScopeOfChecked(machineID string) (MachineScope, bool, error) {
+	caller := ""
+	if pc, _, _, ok := runtime.Caller(2); ok {
+		caller = runtime.FuncForPC(pc).Name()
+	}
+	if strings.HasSuffix(caller, ".effectiveScope") {
+		return c.memAuthn.ScopeOfChecked(machineID)
+	}
+	return c.later, true, nil
+}
 
 // 网页通道新开对话：按所选的审批方式启动，不能用时给出拒绝码、不开对话。
 func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
@@ -22,11 +41,14 @@ func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
 	}
 	vendors := map[string]string{"claude": "claude-code", "codex": "codex", "opencode": "opencode", "qwen-code": "qwen-code"}
 	const denied, invalid = "permission_mode_not_allowed", "permission_mode_invalid"
+	// reread：定起会话范围之后、核对机主设置之前默认档被改了，后一次读到 ownerNow。
 	for _, row := range []struct {
 		actor, agent, configured string
 		requested, sent          wire.PermissionMode
 		code                     string
 		noCaps                   bool
+		reread                   bool
+		ownerNow                 string
 	}{
 		{actor: ownerTicket, agent: "claude", configured: "auto", requested: "manual", sent: "manual"},
 		{actor: ownerTicket, agent: "claude", requested: "manual", sent: "manual"},
@@ -52,6 +74,9 @@ func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
 		{actor: ownerTicket, agent: "opencode", requested: "ask", sent: "ask"},
 		{actor: grantee, agent: "opencode", configured: "allow", requested: "ask", sent: "ask"},
 		{actor: grantee, agent: "opencode", requested: "allow", code: denied},
+		{actor: ownerTicket, agent: "claude", configured: "manual", requested: "bypassPermissions", code: denied, reread: true},
+		{actor: ownerTicket, agent: "claude", configured: "plan", requested: "auto", code: denied, reread: true, ownerNow: "bypassPermissions"},
+		{actor: ownerTicket, agent: "claude", configured: "plan", requested: "default", code: denied, reread: true},
 		{actor: ownerTicket, agent: "qwen-code", configured: "plan", requested: "attended", code: denied},
 		{actor: ownerTicket, agent: "qwen-code", configured: "auto", requested: "attended", sent: "attended"},
 	} {
@@ -68,6 +93,13 @@ func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
 				info.Caps = &wire.AgentCaps{PermissionModes: slices.Clone(modes[row.agent])}
 			}
 			a.registry.Connect("m-mode", "fixture", "~/work", []AgentInfo{info}, scope)
+			if row.reread {
+				later := MachineScope{}
+				if row.ownerNow != "" {
+					later.AgentPermissions = map[string]string{row.agent: row.ownerNow}
+				}
+				a.authn = changedScopeAuthn{a.authn.(*memAuthn), later}
+			}
 			actor := "userA"
 			if row.actor == grantee {
 				actor = "userB"
