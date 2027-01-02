@@ -15,9 +15,9 @@ func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
 		grantee     = "shared member"
 	)
 	modes := map[string][]string{
-		"claude":   {"attended", "manual", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"},
-		"codex":    {"attended", "manual", "auto", "plan", "readOnly", "fullAccess"},
-		"opencode": {"allow", "ask", "attended"},
+		"claude":    {"attended", "manual", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"},
+		"codex":     {"attended", "manual", "auto", "plan", "readOnly", "fullAccess"},
+		"opencode":  {"allow", "ask", "attended"},
 		"qwen-code": {"attended", "plan", "auto"},
 	}
 	vendors := map[string]string{"claude": "claude-code", "codex": "codex", "opencode": "opencode", "qwen-code": "qwen-code"}

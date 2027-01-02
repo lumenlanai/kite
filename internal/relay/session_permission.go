@@ -72,10 +72,7 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 	}
 	// attended 在高低表里没有位置时，只在默认档明显不比它严（放宽类、或同为逐条确认）时放行。
 	// OpenCode 的 ask 与它是同一套启动配置，判断时同样看待，下发的仍是所选的档。
-	judged := requested
-	if vendor == "opencode" && requested == "ask" {
-		judged = wire.PermissionModeAttended
-	}
+	judged := wire.PermissionModeAsAttended(vendor, requested)
 	if _, ranked := wire.PermissionModeRank(vendor, string(judged)); judged == wire.PermissionModeAttended && !ranked {
 		for _, limit := range limits {
 			if limit != "" && limit != permissionModeDefault && limit != wire.PermissionModeAttended && limit != requested &&
