@@ -709,6 +709,8 @@ func TestTTYSpecPermissionModes(t *testing.T) {
 		{"codex", "yolo", []string{"-a", "never", "-s", "danger-full-access"}, nil},
 		// opencode：无 CLI flag，OPENCODE_CONFIG_CONTENT 内联 JSON env。
 		{"opencode", "default", nil, nil},
+		// ask 与 attended 是同一套启动配置：中继按 attended 判断 ask 能不能选。
+		{"opencode", "attended", nil, []string{`OPENCODE_CONFIG_CONTENT={"permission":"ask"}`}},
 		{"opencode", "ask", nil, []string{`OPENCODE_CONFIG_CONTENT={"permission":"ask"}`}},
 		{"opencode", "allow", nil, []string{`OPENCODE_CONFIG_CONTENT={"permission":"allow"}`}},
 		// copilot：`--allow-all-tools` / `--allow-all`。
