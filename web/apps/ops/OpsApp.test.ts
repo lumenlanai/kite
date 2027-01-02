@@ -140,6 +140,28 @@ it('试连按原因显示说明和操作，换凭据时回到待选择状态', a
     }
     w.unmount()
   }
+
+  // 概况那一格：从没读到过资源写「—」，真的 0 条写 0。重试带回资源就换上，没带不清表；等结果时换了一家，不盖那一家的表。
+  h.catalog = [entry('a', '甲云', ['resources', 'activity']), entry('b', '乙云', ['resources', 'activity'])]
+  const down = { health: 'unreachable', healthCode: 'mcp_vault_unreachable', billing: undefined, resources: undefined } as const
+  h.conns = [conn('a', '甲云', down), conn('b', '乙云', { billing: undefined, resources: emptyPage as OpsConnection['resources'] })]
+  const w = await mountPage()
+  expect(w.findAll('.ops-tile-v').map((x) => x.text())).toEqual(['— 项资源', '0 项资源'])
+  await pick(w, 'a')
+  const seen = () => [w.get('.k-tab[data-key="resources"] small').text(), w.findAll('[data-testid="k-table-row"]').length]
+  const page = conn('a', '甲云').resources
+  for (const [resources, after] of [[undefined, ['—', 0]], [page, ['1', 1]], [undefined, ['1', 1]]] as const) {
+    h.replies.kite_test_ops_connection = () => conn('a', '甲云', { ...down, resources })
+    await click(w, '[data-testid="ops-health-line"] button')
+    expect(seen()).toEqual(after)
+  }
+  let answer = (_: unknown) => {}
+  h.replies.kite_test_ops_connection = () => new Promise((resolve) => { answer = resolve })
+  await click(w, '[data-testid="ops-health-line"] button')
+  await pick(w, 'b')
+  answer(conn('a', '甲云'))
+  await flushPromises()
+  expect(seen()).toEqual(['0', 0])
 })
 
 it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要你处理按原因说人话，「重新确认」换原连接的凭据', async () => {
@@ -238,6 +260,22 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   expect(denied.get('[data-testid="ops-page"]').text().replace(/甲云|乙云|丙发信|开机/g, '')).not.toMatch(/[一-鿿]/)
   locale.value = 'zh'
   denied.unmount()
+
+  // 从没读到过，和读到过但这次连不上、真的是 0 条，各说各的；版面都不变。
+  const at = new Date().toISOString()
+  for (const [over, bill, fresh, res, count, foot] of [
+    [{ health: 'needs_binding', billing: undefined, resources: undefined }, '还没读到费用。', '', '还没读到资源。', '—', ''],
+    [{ billing: { status: 'unreachable', fetchedAt: at }, resources: emptyPage }, '还没读到费用。', '', '这个账号下还没有资源。', '0', '0 条'],
+    [{ billing: { status: 'unreachable', monthToDate: money(2500), fetchedAt: at } }, '暂时连不上，显示的是上次读到的数。', '刚刚更新', '', '1', '1 条'],
+  ] as [Partial<OpsConnection>, string, string, string, string, string][]) {
+    h.conns = [conn('a', '甲云', over)]
+    const w = await mountPage()
+    await pick(w, 'a')
+    const text = (s: string) => (w.find(s).exists() ? w.get(s).text() : '')
+    expect([text('[data-testid="ops-billing-unavailable"]'), text('.ops-fresh'), text('[data-testid="ops-res-empty"]'), text('.k-tab[data-key="resources"] small'), text('.k-table-foot')]).toEqual([bill, fresh, res, count, foot])
+    expect(cells(w)).toEqual(goodCells)
+    w.unmount()
+  }
 
   // C19：这一家的插件带了 ops_connection 卡片，换一家结构仍一致；同名的第二个按钮发的是它自己的工具与参数，结果走浮层，卡片结构不变。
   const quick = { id: 'quick', position: 'ops_connection', kind: 'actions', title: { zh: '常用操作', en: 'Quick actions' } }

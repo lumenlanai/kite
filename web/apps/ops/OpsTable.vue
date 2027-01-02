@@ -72,7 +72,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
         <div v-else-if="unavailable" data-testid="ops-res-unavailable">{{ t('ops.res.unavailable') }} <button type="button" class="k-link" @click="ops.load(true)">{{ t('ops.res.reload') }}</button></div>
         <template v-else>
           <div v-if="ops.cur?.pending" data-testid="ops-res-reading">{{ t('ops.loading') }}</div>
-          <div v-else data-testid="ops-res-empty">{{ t(ops.resStatus === 'unreachable' ? 'ops.res.unavailable' : 'ops.res.empty') }} <button v-if="ops.resStatus === 'unreachable'" type="button" class="k-link" @click="ops.refreshTable()">{{ t('ops.res.reload') }}</button></div>
+          <div v-else data-testid="ops-res-empty">{{ t(ops.resUnread ? 'ops.res.unread' : ops.resStatus === 'unreachable' ? 'ops.res.unavailable' : 'ops.res.empty') }} <button v-if="ops.resStatus === 'unreachable'" type="button" class="k-link" @click="ops.refreshTable()">{{ t('ops.res.reload') }}</button></div>
           <div v-if="ops.resourceCounts">{{ ops.resourceCounts }}</div>
         </template>
       </template>
@@ -84,7 +84,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
             <button v-if="ops.region.nextLabel" type="button" class="k-link" :disabled="ops.region.reading" data-testid="ops-region-next" @click="ops.region.expand()">{{ ops.region.nextLabel }}</button>
           </template>
         </template>
-        <template v-else-if="!ops.cur?.pending">{{ t('ops.table.count', { n: ops.rowCount }) }}</template>
+        <template v-else-if="!ops.cur?.pending && !ops.resUnread">{{ t('ops.table.count', { n: ops.rowCount }) }}</template>
       </template>
     </KTable>
     <KTable v-else :columns="activityColumns" :rows="ops.calls" row-key="callId" :has-more="ops.hasMore" :loading="ops.loadingMore" @more="ops.more()">
