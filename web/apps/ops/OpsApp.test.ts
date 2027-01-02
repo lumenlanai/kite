@@ -684,8 +684,8 @@ it('查看其他地域：点了才请求，失败的能单独重试，操作后�
   const fix = '[data-testid="ops-health-line"] button'
   const two = (over: Args = {}) => page([region('r1', 2, { next: 'p2', ...over })], rowsIn('r1', 1, 1))
   const tail = () => page([region('r1', 2)], rowsIn('r1', 2, 2))
-  for (const [status, after] of [['ok', ''], ['unreachable', '费用暂时读不到 重试'], ['permission_denied', '读不到费用：这份凭据没有账单读取权限，其余信息正常。 换凭据']] as const) {
-    const sick = await open({ ...two(part), ...part }, { health: 'partial', billing: { status, fetchedAt: '' } })
+  for (const [status, after] of [[undefined, ''], ['unreachable', '费用暂时读不到 重试'], ['permission_denied', '读不到费用：这份凭据没有账单读取权限，其余信息正常。 换凭据']] as const) {
+    const sick = await open({ ...two(part), ...part }, { health: 'partial', billing: status && { status, fetchedAt: '' } })
     script(tail(), two(), new Error('down'), two(part), tail(), two(), tail())
     await scroll(sick)
     for (const said of ['这个地域有些资源没读到。 重试', '这个地域有些资源没读到。 重试', after]) {
