@@ -55,9 +55,9 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 		ownerDefault = ""
 	}
 	machineUnset := machineDefault == "" || machineDefault == permissionModeDefault
-	// 选了原生默认、电脑也没设默认档：两者是同一档。
+	// 选了原生默认、电脑也没设默认档：照原样下发。空值在电脑端是「没选」，会另取出厂档。
 	if requested == permissionModeDefault && ownerDefault == "" && machineUnset {
-		return machineDefault, ""
+		return requested, ""
 	}
 	mode, vendor := string(requested), wire.VendorOf(agent)
 	if requested != wire.PermissionModeAttended && requested != permissionModeDefault &&
@@ -78,7 +78,8 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 	judged := wire.PermissionModeAsAttended(vendor, requested)
 	if _, ranked := wire.PermissionModeRank(vendor, string(judged)); judged == wire.PermissionModeAttended && !ranked {
 		for _, limit := range limits {
-			if limit != "" && limit != permissionModeDefault && limit != wire.PermissionModeAttended && limit != requested &&
+			limit = wire.PermissionModeAsAttended(vendor, limit)
+			if limit != "" && limit != permissionModeDefault && limit != wire.PermissionModeAttended &&
 				!slices.Contains(wire.PermissionModeRelaxing, string(limit)) {
 				return "", "permission_mode_not_allowed"
 			}
@@ -86,7 +87,7 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 		return requested, ""
 	}
 	for _, limit := range limits {
-		if requested != limit && !wire.PermissionModeNoWider(vendor, mode, string(limit)) {
+		if requested != limit && !wire.PermissionModeNoWider(vendor, mode, string(wire.PermissionModeAsAttended(vendor, limit))) {
 			return "", "permission_mode_not_allowed"
 		}
 	}

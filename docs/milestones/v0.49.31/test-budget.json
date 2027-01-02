@@ -4,7 +4,7 @@
     "APPROVAL_MODE": {
       "newFunctions": 2,
       "maxNewFunctions": 4,
-      "netTestLines": 155,
+      "netTestLines": 156,
       "maxNetTestLines": 160,
       "reason": "新开对话按所选的审批方式启动，不能用时说明原因：一条走真实网页通道入口的表驱动用例覆盖机主、委托票与被授权人的各种选择和默认设置，另一条钉默认审批方式只出现在机主自己的视图；电脑端启动配置与网页文案扩在已有用例里。"
     }
