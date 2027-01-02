@@ -39,8 +39,9 @@ import (
 
 type addonMigrationHooks struct {
 	ext.RelayPlugin
-	prepared []ext.OpsInternalCall
-	settled  int
+	prepared  []ext.OpsInternalCall
+	settled   int
+	settleErr error
 }
 
 func (h *addonMigrationHooks) PrepareOpsInternal(_ context.Context, _ string, in ext.OpsInternalCall) (json.RawMessage, error) {
@@ -50,7 +51,7 @@ func (h *addonMigrationHooks) PrepareOpsInternal(_ context.Context, _ string, in
 
 func (h *addonMigrationHooks) SettleOpsInternal(_ context.Context, _ string, _ ext.OpsInternalCall, result json.RawMessage) (json.RawMessage, error) {
 	h.settled++
-	return result, nil
+	return result, h.settleErr
 }
 
 func TestOpsConnectionsBecomeAddons(t *testing.T) {
@@ -580,7 +581,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		awaitAddonActive(t, app, service.AddonInstallID)
 		previewCalls, runs := 0, 0
-		omitQuote, timeoutWrite := false, false
+		omitQuote, timeoutWrite, refuseCreate := false, false, false
 		var firstPreview, executedPreview, executedArgs json.RawMessage
 		var reconciled []struct {
 			CallID, Status     string
@@ -611,6 +612,10 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 				runs++
 				executedArgs = request.Params.Arguments
 				executedPreview = request.Params.Meta["com.lumenlan.kite/preview"]
+				data["instanceId"] = "i-fixture"
+				if refuseCreate {
+					failed, data = true, gin.H{"code": 403, "notCreated": true}
+				}
 			case "finish":
 				var in struct {
 					CallID, Status     string
@@ -691,6 +696,34 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			}
 		}
 
+		// The vendor carried it out but registering it failed: unknown, not failed.
+		input.IdempotencyKey = "unsettled"
+		input.Args = json.RawMessage(`{"quoteId":"unsettled"}`)
+		unsettled, err := host.Open(ctx, input)
+		mcpCheck.NoError(t, err)
+		hooks.settleErr = errors.New("fixture registration failed")
+		unsettled, err = host.Confirm(ctx, member, unsettled.CallID, member, get(unsettled.CallID).PreviewHash)
+		hooks.settleErr = nil
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "unknown", unsettled.Status)
+		mcpCheck.Equal(t, "ops_outcome_unknown", unsettled.Code)
+		app.reconcileOpsCalls(ctx, time.Now())
+		mcpCheck.Equal(t, "succeeded", get(unsettled.CallID).Status)
+		mcpCheck.Contains(t, string(get(unsettled.CallID).Result), "i-fixture")
+
+		// A refusal never reaches registration, whatever shape its detail has.
+		input.IdempotencyKey = "refused"
+		input.Args = json.RawMessage(`{"quoteId":"refused"}`)
+		refused, err := host.Open(ctx, input)
+		mcpCheck.NoError(t, err)
+		refuseCreate, hooks.settleErr = true, errors.New("fixture registration failed")
+		settledBefore := hooks.settled
+		refused, err = host.Confirm(ctx, member, refused.CallID, member, get(refused.CallID).PreviewHash)
+		refuseCreate, hooks.settleErr = false, nil
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "failed", refused.Status)
+		mcpCheck.Equal(t, settledBefore, hooks.settled)
+
 		input.IdempotencyKey = "missing-quote"
 		omitQuote = true
 		missing, err := host.Open(ctx, input)
@@ -709,7 +742,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		stale, err := host.Confirm(ctx, member, waiting.CallID, member, get(waiting.CallID).PreviewHash)
 		mcpCheck.Equal(t, "ops_preview_stale", opsFailureCode(err))
 		mcpCheck.Equal(t, "stale", stale.Status)
-		mcpCheck.Equal(t, 1, runs)
+		mcpCheck.Equal(t, 3, runs) // the first call, the unsettled one and the refused one
 
 		setMode := func(mode string) {
 			t.Helper()

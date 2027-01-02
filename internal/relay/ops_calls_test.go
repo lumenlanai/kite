@@ -258,6 +258,14 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.True(t, found)
 	mcpCheck.True(t, app.decisionViewOf(card).OpsCall.PriorUnknown)
+	// 夹进一条没下发过的记录（用户拒绝）后，上一笔结果未知仍要提示。
+	refused := web.Request(http.MethodPost, "/v1/ops/calls/"+retry.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, refused.Code, refused.Body.String())
+	retry = open(`{"ref":"interrupted"}`)
+	card, found, err = app.decisions.GetDecision(t.Context(), "user-alice", retry.DecisionIDs[0])
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	mcpCheck.True(t, app.decisionViewOf(card).OpsCall.PriorUnknown)
 
 	// C3：团队服务由两名管理员审批，各自一张卡；两人各从网页与卡两个入口同轮确认，上游恰好执行一次，两张卡都结清。
 	teamUpstream := &mcpTestCatalog{}
@@ -521,6 +529,31 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	stored, err = app.opsCalls().get(t.Context(), external.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "external", stored.Via)
+	// 外部服务的写操作做完还能再做：同参数再发起出新卡，不把上次的成功当这次的结果。
+	mcpCheck.Equal(t, "succeeded", stored.Status)
+	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
+	repeated := call()
+	mcpCheck.NoError(t, json.Unmarshal(repeated, &rpc))
+	mcpCheck.Equal(t, "needs_confirmation", rpc.Result.StructuredContent.Status, string(repeated))
+	mcpCheck.NotEqual(t, external.CallID, rpc.Result.StructuredContent.CallID)
+	again := web.Request(http.MethodPost, "/v1/ops/calls/"+rpc.Result.StructuredContent.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, again.Code, again.Body.String())
+
+	// 直接执行的写工具：上一笔结果未知时先问人，拒绝之后再发起仍要问，不能直接下发。
+	sent := callAttempts()
+	reply = mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+		wire.MCPServicesCall{Name: "opswrites__report_write", Arguments: json.RawMessage(`{"ref":"direct"}`)})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+	mcpCheck.Equal(t, sent+1, callAttempts())
+	changed, err := db.ExecContext(t.Context(), "UPDATE ops_calls SET status='unknown' WHERE service_id=? AND via='session' AND status='succeeded' AND decided_at_ms IS NULL", svc.ID)
+	mcpCheck.NoError(t, mcpRequireWrite(changed, err))
+	warned := open(`{"ref":"direct"}`)
+	declined := web.Request(http.MethodPost, "/v1/ops/calls/"+warned.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, declined.Code, declined.Body.String())
+	warned = open(`{"ref":"direct"}`)
+	mcpCheck.Equal(t, sent+1, callAttempts())
+	declined = web.Request(http.MethodPost, "/v1/ops/calls/"+warned.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, declined.Code, declined.Body.String())
 
 	t.Run("automation tools require the owner", func(t *testing.T) {
 		const owner, machine = "user-alice", "m-mcp-fixture"

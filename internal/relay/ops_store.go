@@ -225,10 +225,13 @@ func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, 
 		call.CreatedAt-opsApprovalTTL.Milliseconds(), call.IdemKey))
 }
 
+// priorUnknown 看同参数最近一次下发过的调用是不是结果未知；没下发过的记录不能盖掉它。
 func (s opsCallStore) priorUnknown(ctx context.Context, call opsCall) (bool, error) {
 	var found bool
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT status='unknown' FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND app_install_id=?
+		AND status NOT IN ('awaiting_confirmation','rejected','expired','stale','denied')
+		AND (via<>'flow' OR flow_sent_at_ms IS NOT NULL)
 		ORDER BY created_at_ms DESC, id DESC LIMIT 1), FALSE)`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.AppInstallID).Scan(&found)
 	return found, err

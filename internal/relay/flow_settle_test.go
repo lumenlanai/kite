@@ -163,6 +163,17 @@ func testFlowSettle(t *testing.T) {
 	send(call)
 	expect(call, "succeeded", flowOutputTooLarge, one, "")
 
+	// A flow call that has not left does not hide the unknown outcome before it.
+	lost := insert(active, func(c *opsCall) { c.Status = "unknown" })
+	insert(active, func(c *opsCall) {
+		c.Status, c.FlowSentAt, c.CreatedAt, c.IdemKey = "confirmed", 0, lost.CreatedAt+1, c.ID
+	})
+	found, err := app.opsCalls().priorUnknown(ctx, lost)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	_, err = app.opsCalls().db.ExecContext(ctx, "DELETE FROM ops_calls WHERE args_sha=? AND created_at_ms>=?", lost.ArgsSHA, lost.CreatedAt)
+	mcpCheck.NoError(t, err)
+
 	// The sweep: only a flow call sent two minutes ago turns unknown, and then
 	// reconciliation comes first and the normal return late.
 	old := time.Now().Add(-10 * time.Minute).UnixMilli()
