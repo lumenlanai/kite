@@ -29,7 +29,7 @@ const title = computed(() => (!ops.shown.length ? t('ops.name') : ops.sel === 'a
 const tabs = computed(() => {
   const c = ops.cur
   const activity = { key: 'activity', label: t('ops.tab.activity') }
-  return c && ops.provides(c, 'resources') ? [{ key: 'resources', label: t('ops.tab.resources'), count: c.pending || ops.resUnread ? '—' : ops.region.regional ? ops.region.count : ops.resourceTotal(c.resources) }, activity] : [activity]
+  return c && ops.provides(c, 'resources') ? [{ key: 'resources', label: t('ops.tab.resources'), count: c.pending ? '—' : ops.region.regional ? ops.region.count : ops.resourceTotal(c.resources) }, activity] : [activity]
 })
 const memberOptions = computed(() => [{ value: '', label: t('ops.filter.all') }, ...ops.members.map((m) => ({ value: m, label: m }))])
 const unbilledText = computed(() => (ops.unbilled.length ? t('ops.sum.unbilled', { names: opsList(ops.unbilled) }) : ''))

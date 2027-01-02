@@ -140,6 +140,28 @@ it('试连按原因显示说明和操作，换凭据时回到待选择状态', a
     }
     w.unmount()
   }
+
+  // 概况那一格：从没读到过资源写「—」，真的 0 条写 0。重试带回资源就换上，没带不清表；等结果时换了一家，不盖那一家的表。
+  h.catalog = [entry('a', '甲云', ['resources', 'activity']), entry('b', '乙云', ['resources', 'activity'])]
+  const down = { health: 'unreachable', healthCode: 'mcp_vault_unreachable', resources: undefined } as const
+  h.conns = [conn('a', '甲云', down), conn('b', '乙云', { resources: emptyPage as OpsConnection['resources'] })]
+  const w = await mountPage()
+  expect(w.findAll('.ops-tile-v').map((x) => x.text())).toEqual(['— 项资源', '0 项资源'])
+  await pick(w, 'a')
+  const seen = () => [w.get('.k-tab[data-key="resources"] small').text(), w.findAll('[data-testid="k-table-row"]').length]
+  const page = conn('a', '甲云').resources
+  for (const [resources, after] of [[undefined, ['—', 0]], [page, ['1', 1]], [undefined, ['1', 1]]] as const) {
+    h.replies.kite_test_ops_connection = () => conn('a', '甲云', { ...down, resources })
+    await click(w, '[data-testid="ops-health-line"] button')
+    expect(seen()).toEqual(after)
+  }
+  let answer = (_: unknown) => {}
+  h.replies.kite_test_ops_connection = () => new Promise((resolve) => { answer = resolve })
+  await click(w, '[data-testid="ops-health-line"] button')
+  await pick(w, 'b')
+  answer(conn('a', '甲云'))
+  await flushPromises()
+  expect(seen()).toEqual(['0', 0])
 })
 
 it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要你处理按原因说人话，「重新确认」换原连接的凭据', async () => {
