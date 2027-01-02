@@ -181,7 +181,7 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
               <div class="pvo-grid" role="list">
                 <div v-for="x in c.results.items" :key="x.name" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!c.installedId(x), failed: failedOf(x) }" :data-testid="`${pre}-find-${x.name}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
                   <PluginTile :name="lt(x.displayName)" :icon-sha256="x.iconSha256" catalog />
-                  <span class="pvo-txt"><b>{{ lt(x.displayName) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
+                  <span class="pvo-txt"><b class="pvo-name"><span>{{ lt(x.displayName) }}</span><em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span>{{ lt(x.description) }}</span></span>
                   <template v-if="c.installedId(x)">
                     <span v-if="failedOf(x)" class="pvo-mark" data-tone="bad">{{ pt('plugins.state.failed') }}</span>
                     <span v-else-if="app && x.app && offOf(x)" class="pvo-mark">{{ pt('plugins.state.disabled') }}</span>
@@ -229,7 +229,7 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
                   :data-testid="`${pre}-row-${x.installId}`" :title="pname(x)" @click="emit('pick', x.installId)" @keydown.enter.self="emit('pick', x.installId)"
                 >
                   <PluginTile :name="pname(x)" :kind="x.kind" :icon-sha256="x.iconSha256" />
-                  <span class="pvo-txt"><b>{{ pname(x) }}<em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span class="pvo-sub">{{ subOf(x) }}</span></span>
+                  <span class="pvo-txt"><b class="pvo-name"><span>{{ pname(x) }}</span><em v-if="x.app" class="pvo-app">{{ pt('apps.badge') }}</em></b><span class="pvo-sub">{{ subOf(x) }}</span></span>
                   <button v-if="x.app && x.state !== 'disabled'" type="button" class="wb-btn" :data-testid="`${pre}-row-open-${x.installId}`" @click.stop="openApp(x)">{{ pt('apps.open') }}</button>
                   <button
                     v-if="pluginMenu(x, noop, true).length" type="button" class="pvo-kebab wb-wait" :aria-busy="waiting === x.installId || undefined" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
@@ -279,9 +279,12 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
 .pvo-item:focus-visible { outline: 2px solid var(--azure); outline-offset: -2px; }
 .pvo-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .pvo-txt b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 名称过长只截名称，后面的「应用」小标不缩、不截 */
+.pvo-txt .pvo-name { display: flex; align-items: baseline; }
+.pvo-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pvo-txt > span { color: var(--ink-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvo-item .wb-btn { flex: none; min-width: 64px; justify-content: center; }
-.pvo-app { margin-left: 6px; padding: 0 6px; border: 1px solid var(--azure-soft); border-radius: 5px; color: var(--azure-ink); font-size: 11px; font-style: normal; font-weight: 500; vertical-align: 1px; }
+.pvo-app { flex: none; position: relative; top: -1px; margin-left: 6px; padding: 0 6px; border: 1px solid var(--azure-soft); border-radius: 5px; color: var(--azure-ink); font-size: 11px; font-style: normal; font-weight: 500; line-height: 16px; }
 .pvo-mark { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .pvo-mark .wb-ico { width: 12px; height: 12px; }
 .pvo-mark[data-tone='bad'] { border-color: color-mix(in srgb, var(--vermilion) 40%, transparent); color: var(--verm-ink); }
@@ -315,6 +318,9 @@ watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scro
 @container (max-width: 620px) {
   /* 一行放不下时整个控件换到下一行，按钮与页签里的字不折行 */
   .pvo-head, .pvo-head .r { flex-wrap: wrap; }
+  /* 标题占满余宽：按钮组与标题同一行时靠右，换到下一行时与标题左对齐 */
+  .pvo-head h2 { flex: 1 0 auto; }
+  .pvo-head .r { margin-left: 0; }
   .pvo-head .wb-btn, .pvo-head .wb-tabs { flex: none; white-space: nowrap; }
   .pvo-grid { grid-template-columns: minmax(0, 1fr); }
 }
