@@ -145,7 +145,7 @@ func TestSharedFleetViewOmitsOwnerApprovalDefaults(t *testing.T) {
 	scope := MachineScope{AgentPermissions: map[string]string{"claude": "acceptEdits"}}
 	seedSharedMachine(a, "userA", "userB", "m-view", scope, MachineScope{})
 	for actor, want := range map[string]string{"userA": "acceptEdits", "userB": ""} {
-		machines := a.buildWebFleetSnapshotFor(actor).Machines
+		machines := a.webFleetSnapshotFor(fakeWebConn(actor, false), nil).Machines
 		if len(machines) != 1 || machines[0].AgentPermissions["claude"] != want {
 			t.Fatalf("%s view: %+v, want default %q", actor, machines, want)
 		}
