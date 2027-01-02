@@ -220,6 +220,8 @@ export const useTerminalDockStore = defineStore('terminalDock', () => {
       ssh_dial_rate_limited: 'terminal.error.rate',
       plan_quota_exhausted: 'terminal.error.plan',
       hosted_terminal_unavailable: 'terminal.error.unavailable',
+      server_stopped: 'terminal.stopped',
+      server_joining: 'terminal.joining',
       ssh_host_key_unverified: 'sshsrv.trust.title',
       ssh_host_key_changed: 'sshsrv.trust.changed',
     }

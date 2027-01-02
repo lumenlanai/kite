@@ -29,10 +29,9 @@ const title = computed(() => (!ops.shown.length ? t('ops.name') : ops.sel === 'a
 const tabs = computed(() => {
   const c = ops.cur
   const activity = { key: 'activity', label: t('ops.tab.activity') }
-  return c && ops.provides(c, 'resources') ? [{ key: 'resources', label: t('ops.tab.resources'), count: c.pending ? '—' : ops.resourceTotal(c.resources) }, activity] : [activity]
+  return c && ops.provides(c, 'resources') ? [{ key: 'resources', label: t('ops.tab.resources'), count: c.pending ? '—' : ops.region.regional ? ops.region.count : ops.resourceTotal(c.resources) }, activity] : [activity]
 })
 const memberOptions = computed(() => [{ value: '', label: t('ops.filter.all') }, ...ops.members.map((m) => ({ value: m, label: m }))])
-const kindOptions = computed(() => [{ value: '', label: t('ops.filter.all') }, ...ops.kindsSeen.map((k) => ({ value: k, label: ops.kindLabel(k) }))])
 const unbilledText = computed(() => (ops.unbilled.length ? t('ops.sum.unbilled', { names: opsList(ops.unbilled) }) : ''))
 const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
 </script>
@@ -93,8 +92,8 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
                 <div class="ops-tile-h"><b>{{ c.name }}</b><KTag v-if="!c.pending" small :tone="HEALTH_TONE[c.health]">{{ ops.healthName(c) }}</KTag></div>
                 <div v-if="c.pending" class="ops-tile-v k-dim">{{ t('ops.loading') }}</div>
                 <div v-else-if="c.billing?.status === 'ok'" class="ops-tile-v">{{ t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) }}<small>{{ t('ops.tile.balance', { amount: opsMoney(c.billing.balance) }) }}</small></div>
-                <div v-else-if="ops.provides(c, 'billing')" class="ops-tile-v k-dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="ops.provides(c, 'resources')">{{ t('ops.tile.resources', { n: ops.resourceTotal(c.resources) }) }}</small></div>
-                <div v-else-if="ops.provides(c, 'resources')" class="ops-tile-v k-dim">{{ t('ops.tile.resources', { n: ops.resourceTotal(c.resources) }) }}</div>
+                <div v-else-if="ops.provides(c, 'billing')" class="ops-tile-v k-dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="ops.provides(c, 'resources')">{{ ops.tileResources(c) }}</small></div>
+                <div v-else-if="ops.provides(c, 'resources')" class="ops-tile-v k-dim">{{ ops.tileResources(c) }}</div>
                 <div v-else class="ops-tile-v k-dim">{{ c.account }}</div>
                 <p class="ops-tile-note">{{ c.health === 'partial' ? t('ops.tile.partialNote') : '' }}</p>
               </div>
@@ -105,7 +104,7 @@ const entry = computed(() => (ops.cur ? ops.entryOf(ops.cur) : undefined))
             </template>
             <KTabs :tabs="tabs" :model-value="ops.showResources ? 'resources' : 'activity'" @update:model-value="ops.pickTab($event as Tab)">
               <template #extra>
-                <KSelect v-if="ops.showResources && ops.kindsSeen.length > 1" :model-value="ops.kindFilter" :options="kindOptions" :label="t('ops.col.type')" @update:model-value="ops.pickKind($event)" />
+                <KSelect v-if="ops.showResources && ops.region.kindMenu.length > 1" :model-value="ops.kindFilter" :options="ops.region.kindMenu" :label="t('ops.col.type')" data-testid="ops-kind" @update:model-value="ops.pickKind($event)" />
                 <label v-if="ops.isTeam && !ops.showResources" class="ops-filter">{{ t('ops.filter.member') }}
                   <KSelect v-model="ops.memberFilter" :options="memberOptions" :label="t('ops.filter.member')" data-testid="ops-member-filter" />
                 </label>

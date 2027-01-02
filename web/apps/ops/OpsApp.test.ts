@@ -182,7 +182,7 @@ it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要�
 
   h.catalog = [entry('aliyun', '阿里云', ['health', 'resources'])]
   h.conns = [conn('aliyun', '阿里云', { health: 'partial', healthCode: 'mcp_upstream_denied', resources: { status: 'unreachable', code: 'mcp_upstream_denied', total: 0, rows: [], fetchedAt: '' } })]
-  h.replies.kite_list_ops_resources = () => emptyPage // 重试读回来了
+  h.replies.kite_list_ops_resources = () => ({ ...emptyPage, status: 'empty' }) // 重试读回来了：一样都没有也算读到
   h.opens.splice(0)
   const partial = await mountPage()
   await pick(partial, 'aliyun')
@@ -480,6 +480,8 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
     ['设备卡片', {}, '[data-act="open_device"]', { target: 'device', machineId: 'dev_4' }],
     ['插件设置', {}, '[data-testid="ops-settings"]', { target: 'plugin', installId: 'ad_a' }],
     ['地址带终端链接', { terminal: 'open', server: 'srv_1' }, '', { target: 'server.terminal', serverId: 'srv_1', name: 'web-1', kind: 'ssh' }],
+    ['链接里的服务器还没读到，写明了类型', { terminal: 'open', server: 'srv_9', kind: 'host' }, '', { target: 'server.terminal', serverId: 'srv_9', kind: 'host' }],
+    ['链接里的服务器还没读到，没写类型', { terminal: 'open', server: 'srv_9' }, '', undefined],
   ]
   for (const [, query, trigger, expected] of table) {
     Object.assign(h, { opens: [], navs: [], tools: [] })
@@ -491,7 +493,8 @@ it('能力与工具名 / 宿主界面一一对应（表驱动）', async () => {
       await pick(w, 'a')
       await click(w, trigger)
     }
-    expect(h.opens).toEqual([expected])
+    expect(h.opens).toEqual(expected ? [expected] : [])
+    expect(w.find('[data-testid="ops-terminal-tip"]').exists() ? w.get('[data-testid="ops-terminal-tip"]').text() : '').toBe(expected ? '' : '还没读到这台服务器。先查看其他地域，再从那一行打开终端。')
     w.unmount()
   }
   // 读数据用的工具名：概况带目录，资源与操作记录按页取，插件按服务号对上。
@@ -570,4 +573,203 @@ it('操作记录：动作和位置用有业务含义的中英名称，认不出�
     ['Dec 9 12:00', '智能体', 'Other service', 'Ops action', 'Write', 'Done'],
   ])
   w.unmount()
+})
+
+it('查看其他地域：点了才请求，失败的能单独重试，操作后不收回', async () => {
+  type Args = Record<string, unknown>
+  const CITY: Record<string, string> = { r1: '甲城', r2: '乙城', r3: '丙城', r4: '丁城' }
+  const kinds = (...list: [string, string][]) => list.map(([kind, status]) => ({ kind, status, count: 0 }))
+  const region = (id: string, total: number, over: Args = {}) => ({ id, name: { zh: CITY[id], en: id }, status: 'ok', total, kinds: kinds(['server', 'ok']), ...over })
+  const lost = (id: string, over: Args = {}) => region(id, 0, { status: 'unreachable', kinds: undefined, ...over })
+  const rowsIn = (id: string, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => server({ id: `${id}-${from + i}`, name: `${id}-${from + i}`, region: id, actions: ['release'], actionCalls: undefined, deviceId: `dev_${id}_${from + i}` }))
+  const page = (regions: Args[], rows: OpsResource[] = [], over: Args = {}) => ({ status: 'ok', total: regions.reduce((n, r) => n + (r.total as number), 0), rows, regions, next: regions.length === 1 ? regions[0]!.next : undefined, kindOptions: ['server', 'disk'], fetchedAt: '2026-12-09T00:00:00Z', ...over })
+  const asked = () => called('kite_list_ops_resources').map((x) => Object.fromEntries(Object.entries(x.args).filter(([k]) => k !== 'serviceId')))
+  const names = (w: VueWrapper) => w.findAll('.ops-nm').map((x) => x.text())
+  const foot = (w: VueWrapper) => w.get('.k-table-foot').text()
+  const tab = (w: VueWrapper) => w.get('.k-tab[data-key="resources"] small').text()
+  const scroll = async (w: VueWrapper) => { await w.get('[data-testid="k-table-scroll"]').trigger('scroll'); await flushPromises() }
+  const next = '[data-testid="ops-region-next"]'
+  const retry = '[data-testid="ops-region-retry"]'
+  const open = async (resources: unknown, over: Partial<OpsConnection> = {}, tile = /^甲城 (\d+\+?|—) 项资源$/) => {
+    h.catalog = [entry('a', '甲云', ['resources', 'activity'])]
+    h.conns = [conn('a', '甲云', { billing: undefined, resources: resources as OpsConnection['resources'], ...over })]
+    h.tools = []
+    toastItems.value = []
+    const w = await mountPage()
+    expect(w.get('.ops-tile-v').text()).toMatch(tile) // 总览那一格只说默认地域
+    await pick(w, 'a')
+    return w
+  }
+  /** 依次回这些结果；用完再要就报错。 */
+  const script = (...replies: unknown[]) => {
+    h.tools = []
+    h.replies.kite_list_ops_resources = () => { const r = replies.shift(); if (!r || r instanceof Error) throw r ?? new Error('没有准备这一次的结果'); return r }
+  }
+
+  // 点之前不请求；点了接在后面，没读到的地域不影响别的行，重试只读那一个。
+  const first = page([region('r1', 3)], rowsIn('r1', 1, 3), { otherRegions: 'c0' })
+  const w = await open(first)
+  expect([asked(), tab(w), foot(w)]).toEqual([[], '3+', '甲城 · 3 条查看其他地域'])
+  expect(w.findAll('[data-testid="ops-kind"] option').map((o) => o.text())).toEqual(['云服务器', '磁盘']) // 一块磁盘都没有也能选
+  let answer!: (value: unknown) => void
+  script(new Promise((resolve) => { answer = resolve }), page([region('r4', 0)]), page([lost('r2', { name: undefined })]), page([region('r2', 1)], rowsIn('r2', 1, 1)))
+  await click(w, next)
+  expect([foot(w), names(w).length, w.get(next).attributes('disabled')]).toEqual(['甲城 · 3 条正在查看其他地域…', 3, ''])
+  answer(page([lost('r2'), region('r3', 4)], rowsIn('r3', 1, 4), { otherRegions: 'c1', regionsLeft: 1 }))
+  await flushPromises()
+  expect([asked(), tab(w), foot(w)]).toEqual([[{ otherRegions: 'c0' }], '7+', '已看 3 个地域，还剩 1 个 · 7 条继续查看'])
+  expect(w.findAll('[data-testid="k-table-row"]')[3]!.findAll('td')[3]!.text()).toBe('丙城')
+  await scroll(w)
+  expect([asked()[1], tab(w), foot(w)]).toEqual([{ otherRegions: 'c1' }, '7+', '乙城没读到 · 已看 3 个地域 · 7 条重试'])
+  await click(w, retry)
+  expect([foot(w), toasts()]).toEqual(['乙城没读到 · 已看 3 个地域 · 7 条重试', ['乙城没读到']]) // 这次没给名称，沿用拿到过的
+  await click(w, retry)
+  expect([asked().slice(2), tab(w), foot(w)]).toEqual([[{ region: 'r2' }, { region: 'r2' }], '8', '全部 4 个地域 · 8 条'])
+  w.unmount()
+
+  // 滚到底先续已展开地域的下一页；释放第 1 行后只重读这个地域、读回原来的页数，别的地域不收回。
+  const long = await open(page([region('r1', 51, { next: 'p2' })], rowsIn('r1', 1, 50), { otherRegions: 'c0' }))
+  script(page([region('r2', 1)], rowsIn('r2', 1, 1), { otherRegions: 'c1', regionsLeft: 1 }), page([region('r1', 51)], rowsIn('r1', 51, 51)), page([region('r3', 1)], rowsIn('r3', 1, 1)))
+  await click(long, next)
+  await scroll(long)
+  await scroll(long)
+  expect([asked(), names(long).length, tab(long)]).toEqual([[{ otherRegions: 'c0' }, { region: 'r1', cursor: 'p2' }, { otherRegions: 'c1' }], 53, '53'])
+  script(page([region('r1', 50, { next: 'q2' })], rowsIn('r1', 2, 50)), page([region('r1', 50)], rowsIn('r1', 51, 51)))
+  h.changed = true
+  await click(long, '[data-act="release"]')
+  expect([asked(), names(long)[0], names(long).slice(-3), tab(long)]).toEqual([[{ region: 'r1' }, { region: 'r1', cursor: 'q2' }], 'r1-2', ['r1-51', 'r2-1', 'r3-1'], '52'])
+  // 读到一半失败：旧行都在，标成没读全。
+  script(page([region('r1', 49, { next: 'z2' })], rowsIn('r1', 3, 50)), new Error('down'))
+  await click(long, '[data-act="release"]')
+  expect([names(long).length, foot(long)]).toEqual([52, '甲城没读全 · 已看 3 个地域 · 52 条重试'])
+  h.changed = false
+  long.unmount()
+
+  // 一行都没有就接着查；一批全部失败就停下，等用户点。空态只说查过的种类。
+  const none = await open(page([region('r1', 0)], [], { otherRegions: 'c0' }))
+  const empty = () => none.get('[data-testid="ops-region-empty"]').text()
+  expect([tab(none), empty(), foot(none)]).toEqual(['—', '甲城没有云服务器。 查看其他地域', '甲城 · 0 条'])
+  script(page([region('r2', 0)], [], { otherRegions: 'c1', regionsLeft: 2 }), page([lost('r3')], [], { otherRegions: 'c2', regionsLeft: 1 }), page([region('r4', 0)]), page([region('r3', 0)]))
+  await click(none, next)
+  expect([asked(), empty()]).toEqual([[{ otherRegions: 'c0' }, { otherRegions: 'c1' }], '丙城没读到 继续查看'])
+  await click(none, next)
+  await click(none, retry)
+  expect([asked().slice(2), tab(none), empty(), foot(none)]).toEqual([[{ otherRegions: 'c2' }, { region: 'r3' }], '0', '全部 4 个地域都没有云服务器。', '全部 4 个地域 · 0 条'])
+  none.unmount()
+
+  // 换种类沿用展开；旧种类晚到的结果丢弃。其他地域读不到时只弹一句，入口还在。
+  const late = await open(first)
+  script(new Promise((resolve) => { answer = resolve }), page([region('r1', 1)], [server({ id: 'd-1', kind: 'disk', name: 'd-1', region: 'r1' })], { otherRegions: 'd0' }), new Error('down'))
+  await click(late, next)
+  await late.get('[data-testid="ops-kind"]').setValue('disk')
+  await flushPromises()
+  answer(page([region('r2', 1)], rowsIn('r2', 1, 1)))
+  await flushPromises()
+  expect([asked(), names(late), toasts(), foot(late)]).toEqual([[{ otherRegions: 'c0' }, { kind: 'disk' }, { kind: 'disk', otherRegions: 'd0' }], ['d-1'], ['其他地域暂时读不到'], '甲城 · 1 条查看其他地域'])
+  // 地域清单没读到（返回里没有地域，也没有游标）不算查完：入口还在，再点接着查。
+  script({ status: 'unreachable', code: 'mcp_upstream_unreachable', total: 0, rows: [], fetchedAt: '' }, page([region('r2', 0)]))
+  await click(late, next)
+  expect([tab(late), foot(late)]).toEqual(['1+', '甲城 · 1 条查看其他地域'])
+  await click(late, next)
+  expect([asked(), foot(late)]).toEqual([[{ kind: 'disk', otherRegions: 'd0' }, { kind: 'disk', otherRegions: 'd0' }], '全部 2 个地域 · 1 条'])
+  late.unmount()
+
+  // 默认地域没读全、没权限：页头、表体与页脚不互相矛盾。
+  const part = { status: 'unreachable', kinds: kinds(['server', 'ok'], ['disk', 'unreachable']) }
+  for (const [resources, line, body, kind] of [
+    [page([region('r1', 3, part)], rowsIn('r1', 1, 3), { ...part, otherRegions: 'c0' }), '这个地域有些资源没读到。 重试', '甲城没读全 · 3 条重试查看其他地域', '云服务器等 2 种'],
+    [page([lost('r1', { status: 'permission_denied' })], [], { status: 'permission_denied', otherRegions: 'c0' }), '当前凭据无法读取此地区的资源，请核对权限。 重试', '没有权限读取这个地域的资源。 查看其他地域', '种类'],
+  ] as const) {
+    const view = await open(resources, { health: 'partial' })
+    expect([view.get('[data-testid="ops-kind"] option').text(), view.get('[data-testid="ops-health-line"]').text(), view.find('.k-table-empty').exists() ? view.get('.k-table-empty').text() + foot(view) : foot(view)]).toEqual([kind, line, body])
+    view.unmount()
+  }
+
+  // 页头的提示只由读全了的重读来清：翻过页的要读到原来的页数，地域里有一种没读到也不算；账单读不到时改按账单说。
+  const line = (w: VueWrapper) => (w.find('[data-testid="ops-health-line"]').exists() ? w.get('[data-testid="ops-health-line"]').text() : '')
+  const fix = '[data-testid="ops-health-line"] button'
+  const two = (over: Args = {}) => page([region('r1', 2, { next: 'p2', ...over })], rowsIn('r1', 1, 1))
+  const tail = () => page([region('r1', 2)], rowsIn('r1', 2, 2))
+  for (const [status, after] of [[undefined, ''], ['unreachable', '费用暂时读不到 重试'], ['permission_denied', '读不到费用：这份凭据没有账单读取权限，其余信息正常。 换凭据']] as const) {
+    const sick = await open({ ...two(part), ...part }, { health: 'partial', billing: status && { status, fetchedAt: '' } })
+    script(tail(), two(), new Error('down'), two(part), tail(), two(), tail())
+    await scroll(sick)
+    for (const said of ['这个地域有些资源没读到。 重试', '这个地域有些资源没读到。 重试', after]) {
+      await click(sick, fix)
+      expect([line(sick), names(sick)]).toEqual([said, ['r1-1', 'r1-2']])
+    }
+    expect(asked()).toEqual([{ region: 'r1', cursor: 'p2' }, ...[1, 2, 3].flatMap(() => [{ region: 'r1' }, { region: 'r1', cursor: 'p2' }])])
+    sick.unmount()
+  }
+  // 提示本来就是账单引起的：资源重读成功也不清。
+  h.changed = true
+  const bill = await open(first, { health: 'partial', billing: { status: 'unreachable', fetchedAt: '' } })
+  script(first)
+  await click(bill, '[data-act="release"]')
+  expect([asked(), line(bill)]).toEqual([[{ region: 'r1' }], '费用暂时读不到 重试'])
+  bill.unmount()
+
+  // 没有地域概念的服务：页头重试也读到原来的页数再整段换上；没读到只弹一句，表格不动。
+  const plain = (from: number, next?: string, status = 'ok') => ({ status, total: 2, rows: [server({ id: `n-${from}`, name: `n-${from}` })], next, fetchedAt: '' })
+  const flat = await open(plain(1, 'p2', 'unreachable'), { health: 'partial' }, /项资源$/)
+  script(plain(2), plain(3, 'q2'), plain(4, undefined, 'unreachable'), plain(5, 'z2'), plain(6))
+  await scroll(flat)
+  await click(flat, fix)
+  expect([names(flat), toasts(), line(flat)]).toEqual([['n-1', 'n-2'], ['账号可连接，暂时无法读取此地区的资源。'], '这个地域有些资源没读到。 重试'])
+  await click(flat, fix)
+  expect([asked(), names(flat), line(flat)]).toEqual([[{ cursor: 'p2' }, {}, { cursor: 'q2' }, {}, { cursor: 'z2' }], ['n-5', 'n-6'], ''])
+  flat.unmount()
+
+  // 换种类还没读回来就释放：按新种类从头读、接着查，旧种类的行和游标都不再用。
+  const disks = (id: string, over: Args = {}) => page([region(id, 1, { kinds: kinds(['disk', 'ok']) })], [server({ id: `d-${id}`, kind: 'disk', name: `d-${id}`, region: id })], over)
+  const cut = await open(first)
+  script(page([region('r2', 1)], rowsIn('r2', 1, 1), { otherRegions: 'c1', regionsLeft: 1 }), new Promise((resolve) => { answer = resolve }), disks('r1', { otherRegions: 'd0' }), disks('r2'))
+  await click(cut, next)
+  await cut.get('[data-testid="ops-kind"]').setValue('disk')
+  await click(cut, '[data-act="release"]')
+  answer(disks('r4'))
+  await flushPromises()
+  expect([asked().slice(1), names(cut), foot(cut)]).toEqual([[{ kind: 'disk' }, { kind: 'disk' }, { kind: 'disk', otherRegions: 'd0' }], ['d-r1', 'd-r2'], '全部 2 个地域 · 2 条'])
+  cut.unmount()
+
+  // 释放后马上切到「操作记录」：那个地域照样重读，切回来已是新的。
+  const away = await open(first)
+  script(page([region('r1', 2)], rowsIn('r1', 2, 3)))
+  h.replies.kite_get_ops_overview = () => new Promise((resolve) => { answer = resolve })
+  await click(away, '[data-act="release"]')
+  await click(away, '.k-tab[data-key="activity"]')
+  answer({ connections: h.conns, entries: h.catalog })
+  await flushPromises()
+  await click(away, '.k-tab[data-key="resources"]')
+  expect([asked(), names(away)]).toEqual([[{ region: 'r1' }], ['r1-2', 'r1-3']])
+  delete h.replies.kite_get_ops_overview
+  away.unmount()
+
+  // 选着种类、默认地域没读到：重试和查看其他地域都给。
+  const pickd = await open(first)
+  script(page([lost('r1')], [], { otherRegions: 'd0' }), disks('r1'))
+  await pickd.get('[data-testid="ops-kind"]').setValue('disk')
+  await flushPromises()
+  expect(pickd.findAll('.k-table-empty button').map((b) => b.text())).toEqual(['重试', '查看其他地域'])
+  await click(pickd, retry)
+  expect([asked(), names(pickd)]).toEqual([[{ kind: 'disk' }, { kind: 'disk', region: 'r1' }], ['d-r1']])
+  pickd.unmount()
+
+  // 换过凭据：旧凭据读到的行、种类和其他地域马上收起，只按新凭据读默认地域。
+  for (const entrance of [fix, '[data-testid="ops-add"]']) {
+    const swap = await open(first, { health: 'auth_failed' })
+    script(disks('r1', { otherRegions: 'd0' }), disks('r2'))
+    await swap.get('[data-testid="ops-kind"]').setValue('disk')
+    await flushPromises()
+    await click(swap, next)
+    expect(names(swap)).toEqual(['d-r1', 'd-r2'])
+    h.replies.kite_get_ops_overview = () => new Promise((resolve) => { answer = resolve })
+    await click(swap, entrance)
+    expect([names(swap), swap.get('.k-table-empty').text()]).toEqual([[], '正在读取…'])
+    answer({ connections: [{ ...h.conns[0]!, health: 'ok', resources: page([region('r1', 1)], rowsIn('r1', 9, 9), { otherRegions: 'e0' }) }], entries: h.catalog })
+    await flushPromises()
+    expect([names(swap), foot(swap), asked().length]).toEqual([['r1-9'], '甲城 · 1 条查看其他地域', 2])
+    delete h.replies.kite_get_ops_overview
+    swap.unmount()
+  }
 })
