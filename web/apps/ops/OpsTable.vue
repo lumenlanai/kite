@@ -104,6 +104,8 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
 .ops-tablebox { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; padding: 12px 16px 16px; }
 /* 页脚定高：提示与按钮出现、消失都不改变表格和各行的位置。 */
 .ops-tablebox :deep(.k-table-foot) { flex: none; box-sizing: border-box; height: 41px; padding: 0 12px; }
+/* 空态占满表体，页脚与有行时在同一处。 */
+.ops-tablebox :deep(.k-table-empty) { flex: 1 1 auto; }
 .ops-foot-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ops-tablebox :deep(.k-table-foot .k-link) { flex: none; font-size: 12px; white-space: nowrap; }
 .ops-tablebox .k-link:disabled { color: var(--k-text-3); cursor: default; }

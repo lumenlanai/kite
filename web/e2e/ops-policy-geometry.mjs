@@ -185,10 +185,15 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await state('failed', lang === 'zh' ? '南区没读到' : 'South failed')
     await F.locator(T('ops-region-retry')).click()
     await state('partial', lang === 'zh' ? '南区没读全' : 'South incomplete')
+    // 换到一个没有资源的种类：空态时页脚仍在原处。
+    await F.locator(T('ops-kind')).selectOption('disk')
+    await foot.filter({ hasText: lang === 'zh' ? '0 条' : '0 rows' }).waitFor({ timeout: 8000 })
+    check(same(before.foot, await rects(F, '.k-table-foot')), `${tag} 空态时页脚换了位置：${JSON.stringify([before.foot, await rects(F, '.k-table-foot')])}`)
   }, async (call) => {
     const first = regionPage([area('North', '北区', { total: 3 })], near, { otherRegions: 'c0' })
     if (call.name === 'kite_get_ops_overview') return { connections: [{ ...CONN, resources: first }], entries: CATALOG }
     if (call.name !== 'kite_list_ops_resources') return replyTo(call.name, '')
+    if (call.arguments?.kind) return regionPage([area('North', '北区')])
     if (call.arguments?.region) return regionPage([area('South', '南区', { status: 'unreachable', kinds: [{ kind: 'server', status: 'ok', count: 0 }, { kind: 'disk', status: 'unreachable' }] })])
     await searching
     return regionPage([area('South', '南区', { status: 'unreachable', kinds: undefined })])
