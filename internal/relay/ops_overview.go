@@ -18,6 +18,17 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+const (
+	// opsProbeCallSeconds caps each of the probe, billing and resources calls.
+	// Not shorter: the cloud plugins give up by themselves at 28 seconds, and a
+	// relay that stops first makes a computer's host end the plugin and count a
+	// crash (kit/addonhost).
+	opsProbeCallSeconds = 30
+	// opsProbeTimeout covers one capped call, addonBudgetMargin, and 6 seconds
+	// to read the credential and send the calls.
+	opsProbeTimeout = 38 * time.Second
+)
+
 type opsOverviewCache struct {
 	mu   sync.Mutex
 	rows map[opsOverviewKey]opsCachedConnection
@@ -214,7 +225,8 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		view.Health = "disabled"
 		return view
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	request := ctx
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, addonTimeLimitKey{}, opsProbeCallSeconds), opsProbeTimeout)
 	defer cancel()
 	callID := newOpsID(now)
 	ctx = a.opsCredentialContext(ctx, svc, callID)
@@ -284,6 +296,10 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	}
 	group.Wait()
 	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now, egressOffline, connects)
+	// A caller that left made these failures itself; nobody else should read them.
+	if request.Err() != nil {
+		return view
+	}
 	cache.mu.Lock()
 	if cache.rows == nil {
 		cache.rows = make(map[opsOverviewKey]opsCachedConnection)
@@ -295,8 +311,10 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 			}
 		}
 	}
-	if len(cache.rows) < 2048 {
-		cache.rows[key] = opsCachedConnection{until: now.Add(time.Minute), connection: view}
+	// An entry that lasts longer came from a probe that started later.
+	until := now.Add(time.Minute)
+	if len(cache.rows) < 2048 && !cache.rows[key].until.After(until) {
+		cache.rows[key] = opsCachedConnection{until: until, connection: view}
 	}
 	cache.mu.Unlock()
 	return view
@@ -493,8 +511,9 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
 		return view, err
 	}
-	result, executionErr := a.executeOpsTool(ctx, call, svc, tool, raw, false)
-	if err := a.recordOpsOutcome(ctx, &call, result, executionErr, "running"); err != nil {
+	// The rows are read from the whole result; only the record is cut.
+	result, executionErr := a.runOpsTool(ctx, call, svc, tool, raw, false)
+	if err := a.recordOpsOutcome(ctx, &call, boundOpsResult(result, false, opsResultMaxBytes), executionErr, "running"); err != nil {
 		return view, err
 	}
 	if executionErr != nil {

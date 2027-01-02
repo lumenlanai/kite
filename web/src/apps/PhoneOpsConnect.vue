@@ -35,8 +35,9 @@ onMounted(async () => {
   delete q.card
   void router.replace({ path: route.path, query: q })
   try {
-    const conns = await opsApi.overview()
-    const mine = conns.find((c) => c.catalogId === catalogId && c.scope === 'user')
+    // 先只列名称：别家读得慢或读不到，都不该挡住这一家的弹框。
+    const named = (await opsApi.overview({ probe: false })).find((c) => c.catalogId === catalogId && c.scope === 'user')
+    const mine = named && (await opsApi.overview({ serviceId: named.serviceId })).find((c) => c.serviceId === named.serviceId)
     // 地址里只有卡号，凭据从卡的内容里取。
     const credential = decisions.items.find((d) => d.id === card)?.opsCall?.credential
     if (!mine) dialog.value = { catalogId, credential }

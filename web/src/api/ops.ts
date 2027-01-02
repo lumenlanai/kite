@@ -158,9 +158,9 @@ export const opsApi = {
   service(id: string, opts: { serviceId?: string; refresh?: boolean } = {}): Promise<OpsCatalogEntry> {
     return call('GET', `/ops/catalog/${enc(id)}${qs({ serviceId: opts.serviceId, refresh: opts.refresh ? '1' : undefined })}`)
   },
-  /** probe: false 只列出连接，不向任何一家询问。 */
-  async overview(opts: { scope?: string; refresh?: boolean; probe?: boolean } = {}): Promise<OpsConnection[]> {
-    const data = await call<OpsOverview>('GET', `/ops/overview${qs({ scope: opts.scope, refresh: opts.refresh ? '1' : undefined, probe: opts.probe === false ? 'false' : undefined })}`)
+  /** probe: false 只列出连接，不向任何一家询问；serviceId 只问这一家。 */
+  async overview(opts: { scope?: string; serviceId?: string; refresh?: boolean; probe?: boolean } = {}): Promise<OpsConnection[]> {
+    const data = await call<OpsOverview>('GET', `/ops/overview${qs({ scope: opts.scope, serviceId: opts.serviceId, refresh: opts.refresh ? '1' : undefined, probe: opts.probe === false ? 'false' : undefined })}`)
     return data.connections ?? []
   },
   resources(serviceId: string, q: { kind?: string; cursor?: string } = {}): Promise<OpsResources> {
