@@ -106,7 +106,14 @@ func (a *App) openDeviceShell(ctx context.Context, caller agentCredential, raw j
 		if !found {
 			return nil, errors.New("not_found")
 		}
-		return map[string]string{"url": "/ops?terminal=open&server=" + url.QueryEscape(serverID), "serverId": serverID, "name": name}, nil
+		// kind lets the page open a server whose row it has not read, by the same
+		// test the terminal itself is opened with.
+		kind := "host"
+		if sshServerID(serverID) {
+			kind = string(wire.SessionKindSSH)
+		}
+		link := "/ops?terminal=open&server=" + url.QueryEscape(serverID) + "&kind=" + kind
+		return map[string]string{"url": link, "serverId": serverID, "name": name}, nil
 	}
 	auditOrigin := workbenchOrigin(ctx, caller.ID)
 	machine, _ := a.resolveTargetAlias(caller.Owner, ref)

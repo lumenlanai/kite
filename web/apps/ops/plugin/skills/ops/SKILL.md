@@ -10,7 +10,7 @@ description: 看已连接的云与服务的费用、资源和操作记录，对�
 ## 查看
 
 1. `kite_get_ops_overview` 列出已连接的服务，每项带 `serviceId`、状态、费用和 `policy`（允许智能体做什么）。
-2. `kite_list_ops_resources` 分页看一项服务的资源，`kite_list_ops_calls` 看操作记录，`kite_get_ops_call` 看单次操作的结果。
+2. `kite_list_ops_resources` 分页看一项服务的资源。`regions` 写明这次读了哪些地域，每个地域有自己的 `next`：续读用 `region` 加 `cursor`。返回带 `otherRegions` 时还有地域没读：找不到要的资源，或用户问「所有」「一共」时，把它原样传回，直到不再返回；一批全部失败就先停下告诉用户。某个地域 `status` 不是 `ok` 就是没读全，照实说，可用 `region` 重读。对用户说地域名称，不说编号。`kite_list_ops_calls` 看操作记录，`kite_get_ops_call` 看单次操作的结果。
 3. 某项服务读不到时，说明是哪一项、什么原因，不拿旧数据当现状。`kite_test_ops_connection` 可以重新试一次连接。
 
 ## 操作

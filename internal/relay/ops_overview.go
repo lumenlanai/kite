@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -237,9 +238,9 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	defer credential.Ops.Close()
 	var probeErr error
 	var group sync.WaitGroup
-	call := func(tool string) (json.RawMessage, error) {
+	call := func(tool string, args json.RawMessage) (json.RawMessage, error) {
 		call := opsCall{ID: callID, Member: member, Risk: "read", Via: "internal"}
-		result, err := a.executeAddonTool(ctx, call, svc, mcpCatalogTool{Name: tool, Risk: "read"}, nil, false, credential, current, nil)
+		result, err := a.executeAddonTool(ctx, call, svc, mcpCatalogTool{Name: tool, Risk: "read"}, args, false, credential, current, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -254,13 +255,13 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	if entry.Probe != "" {
 		group.Go(func() {
 			var raw json.RawMessage
-			raw, probeErr = call(entry.Probe)
+			raw, probeErr = call(entry.Probe, nil)
 			view.Account = opsAccountName(raw)
 		})
 	}
 	if tool := entry.Standard["billing"]; tool != "" {
 		group.Go(func() {
-			raw, err := call(tool)
+			raw, err := call(tool, nil)
 			billing := wire.OpsBilling{Status: opsBlockStatus(err), FetchedAt: now.UTC().Format(time.RFC3339)}
 			if err == nil {
 				if json.Unmarshal(raw, &billing) != nil {
@@ -276,10 +277,19 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	}
 	if tool := entry.Standard["resources"]; tool != "" {
 		group.Go(func() {
-			raw, err := call(tool)
+			scheme, regional := a.opsRegionsDeclared(ctx, svc.ID, tool)
+			var args json.RawMessage
+			if regional {
+				// Only the default region until the user asks for the others.
+				args, _ = json.Marshal(map[string]string{"region": scheme.Default})
+			}
+			raw, err := call(tool, args)
 			resources := wire.OpsResources{Rows: []wire.OpsResource{}, FetchedAt: now.UTC().Format(time.RFC3339)}
-			if err == nil && json.Unmarshal(raw, &resources) != nil {
-				err = errMCPBadResponse
+			var named json.RawMessage
+			if err == nil {
+				if named, err = decodeOpsResources(raw, &resources); err != nil {
+					err = errMCPBadResponse
+				}
 			}
 			clearOpsActionCalls(resources.Rows)
 			resources.Code = ""
@@ -289,6 +299,9 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 				}
 				resources.Status = opsBlockStatus(err)
 				resources.Code = opsFailureCode(err)
+			}
+			if regional {
+				opsRegionAnswer(&resources, scheme, scheme.Default, "", true, named, err)
 			}
 			view.Resources = &resources
 		})
@@ -503,12 +516,38 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 	if err != nil {
 		return view, err
 	}
+	// A service that cannot list its regions is read as before: region and
+	// otherRegions are not passed on.
+	scheme, regional := opsRegionsOf(tool)
+	var others opsRegionCursor
+	region := ""
+	switch {
+	case !regional:
+	case query.OtherRegions != "":
+		var valid bool
+		if others, valid = decodeOpsRegionCursor(query.OtherRegions, kind); !valid || query.Region != "" || cursor != "" {
+			return view, mcpFailure("mcp_input_invalid", "otherRegions")
+		}
+		args["otherRegions"] = query.OtherRegions
+		raw, _ = json.Marshal(args)
+	default:
+		region = cmp.Or(query.Region, scheme.Default)
+		args["region"] = region
+		raw, _ = json.Marshal(args)
+	}
 	var call opsCall
 	if who == nil {
 		call = newOpsCall(member, "", "", "web", raw)
 		call.setTool(svc, tool, raw)
 	} else {
 		call = a.opsAgentCall(*who, svc, tool, raw)
+	}
+	if others.State != "" {
+		view, err = a.readOtherRegions(ctx, svc, tool, call, scheme, others)
+		if err != nil {
+			return view, err
+		}
+		return view, a.completeOpsRows(ctx, member, svc, view.Rows)
 	}
 	call.Status = "running"
 	if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
@@ -519,26 +558,33 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 	if err := a.recordOpsOutcome(ctx, &call, boundOpsResult(result, false, opsResultMaxBytes), executionErr, "running"); err != nil {
 		return view, err
 	}
+	first := query.Region == "" && cursor == ""
 	if executionErr != nil {
-		code := opsFailureCode(executionErr)
-		if code == "mcp_input_invalid" || code == "invalid_arguments" {
-			return view, mcpFailure(code, opsInputField(executionErr))
+		view, err = opsResourcesFailure(executionErr)
+		if err == nil && regional {
+			opsRegionAnswer(&view, scheme, region, kind, first, nil, executionErr)
 		}
-		return wire.OpsResources{Status: opsBlockStatus(executionErr), Code: code, Rows: []wire.OpsResource{}}, nil
+		return view, err
 	}
 	var wrapped struct {
 		Structured json.RawMessage `json:"structuredContent"`
 	}
-	if json.Unmarshal(result, &wrapped) != nil || json.Unmarshal(wrapped.Structured, &view) != nil {
+	if json.Unmarshal(result, &wrapped) != nil {
 		return view, errMCPBadResponse
 	}
-	clearOpsActionCalls(view.Rows)
+	named, err := decodeOpsResources(wrapped.Structured, &view)
+	if err != nil {
+		return view, errMCPBadResponse
+	}
 	view.Code = ""
-	if err := a.linkOpsServers(ctx, member, id, view.Rows); err != nil {
+	if regional {
+		opsRegionAnswer(&view, scheme, region, kind, first, named, nil)
+	}
+	if err := a.completeOpsRows(ctx, member, svc, view.Rows); err != nil {
 		return view, err
 	}
-	a.opsResourceActionCalls(ctx, svc, view.Rows, member)
-	if kind == "" && cursor == "" && view.Status == "ok" {
+	// The cached overview holds the first page of the default region.
+	if kind == "" && cursor == "" && view.Status == "ok" && region == scheme.Default {
 		key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.version()}
 		cache := &a.mcp.overview
 		cache.mu.Lock()
@@ -546,6 +592,7 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 			(old.connection.Resources.Status == "unreachable" || old.connection.Resources.Status == "permission_denied") {
 			fresh := view
 			fresh.Rows = slices.Clone(view.Rows)
+			fresh.OtherRegions = old.connection.Resources.OtherRegions
 			old.connection.Resources = &fresh
 			old.connection.Health, old.connection.HealthCode = deriveHealth(svc, binding, old.connection, nil, time.Now(), false, false)
 			cache.rows[key] = old
@@ -571,6 +618,16 @@ func (a *App) opsTestConnection(ctx context.Context, who *mcpCaller, member, id 
 		a.settleOpsConnectCards(ctx, member, svc.CatalogID)
 	}
 	return view, nil
+}
+
+// completeOpsRows adds to rows read from a plugin what only the relay knows.
+func (a *App) completeOpsRows(ctx context.Context, member string, svc mcpService, rows []wire.OpsResource) error {
+	clearOpsActionCalls(rows)
+	if err := a.linkOpsServers(ctx, member, svc.ID, rows); err != nil {
+		return err
+	}
+	a.opsResourceActionCalls(ctx, svc, rows, member)
+	return nil
 }
 
 func clearOpsActionCalls(rows []wire.OpsResource) {
