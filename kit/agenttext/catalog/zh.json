@@ -798,6 +798,7 @@
   "tool.list_creator_computers.desc": "列出本人的电脑及每家助手画画、做网页的能力。要用本人电脑先挑在线且 draw=ready / canMakeSites 的电脑，",
   "tool.list_creator_computers.desc_tail": "；signed_out 要在电脑上登录，plan 表示当前 ChatGPT 账号尚未开通该能力。",
   "start.denied.jail": "这台电脑的授权限定了工作目录，但它上面的云鸢此刻没法执行这道限制，所以不在它上面起会话。请用户升级这台电脑上的云鸢，或换一台电脑。",
+  "start.denied.permission_mode": "这台电脑不允许用这种审批方式。选「自动」会沿用电脑的默认设置；也可以先在网页上修改这台电脑的默认审批方式。",
   "start.denied.offline": "这台电脑此刻不在线。用 kite_list_machines 看哪些在线，换一台或等它上线再试。",
   "start.denied.upgrading": "这台电脑上的云鸢正在更新。等更新完成再试，或换一台在线的电脑。",
   "relay.daemon_release.unverified_fetch": "电脑端自动更新暂未开始：{version} 的更新包下载失败（{status}）。已接入的电脑保持当前版本。请确认 {url} 不用登录就能打开，或按部署指引自建下载点。",
