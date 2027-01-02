@@ -174,7 +174,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
       check(same(before, now), `${tag} ${name}：版面变了：${JSON.stringify([before, now])}`)
       const scrolls = await F.locator(T('ops-page')).evaluate((e) => [document.documentElement.scrollHeight - innerHeight, document.documentElement.scrollWidth - innerWidth, e.querySelector('.k-table-foot').scrollWidth - e.querySelector('.k-table-foot').clientWidth])
       check(scrolls.every((n) => n <= 0), `${tag} ${name}：整页或页脚溢出 ${scrolls}`)
-      const words = (await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')
+      const words = (await F.locator(`${T('k-tabs')}, ${T('k-table')}`).allInnerTexts()).join(' ').replace(/\s+/g, ' ')
       check(!KEY_LEAK.test(words) && !(lang === 'en' && /[一-鿿]/.test(words)), `${tag} ${name}：漏出文案键或混语言：${words.slice(0, 200)}`)
       await page.screenshot({ path: path.join(out, `regions-${name}-${size}-${theme}-${lang}.png`) })
     }

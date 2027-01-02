@@ -71,7 +71,8 @@ export function useRegions(d: RegionDeps) {
     for (const r of page.regions ?? []) if (r.name) names.value[nameKey(r.id)] = r.name
     if (page.kindOptions) kindOptions.value = page.kindOptions
     const kinds = page.regions?.find((r) => r.kinds?.length)?.kinds ?? page.kinds
-    if (!kind && kinds?.length) baseKinds.value = kinds.map((k) => k.kind)
+    // 第一次知道就定下：别的地域读回来时，下拉第一项的字和宽度不变。
+    if (!kind && kinds?.length && !baseKinds.value.length) baseKinds.value = kinds.map((k) => k.kind)
   }
   const list = (args: Record<string, unknown>, kind = d.kindFilter.value) => d.call<OpsResources>('kite_list_ops_resources', { serviceId: d.serviceId(), kind, ...args })
   function begin(what: typeof working.value) {
