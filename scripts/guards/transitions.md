@@ -70,4 +70,5 @@
 | T-47 | `SURFACE.opsSwitch` 插槽 | `web/src/kite-core/surface.ts`、`web/src/components/settings/SettingsAbout.vue` | 0.56.0 | 最低兼容版本：下游核心 0.49。云版把运营开关移到自己的管理页后删除插槽 | 云版不再使用 `SURFACE.opsSwitch` 插槽（《容器》E4） | 网页负责人 | 0.60.0 |
 | T-48 | `web/src/kite-core/*` 的云电脑重导出 | `web/src/kite-core/api.ts`、`web/src/kite-core/stores.ts`、`web/src/kite-core/composables.ts`、`web/src/kite-core/wire.ts`、`web/src/kite-core/hooks.ts` | 0.56.0 | 最低兼容版本：下游核心 0.49。两个下游改用云电脑应用、不再导入后删除重导出 | 两个下游不再从 `web/src/kite-core/*` 导入云电脑相关导出（《容器》E5） | 网页负责人 | 0.60.0 |
 | T-49 | 没有 `planHash` 的安装确认卡按卡里原有的 `plan`、`affected` 比对 | `internal/relay/addon_dependencies.go` | 0.57.0 | 最低兼容版本：核心 0.56.1。确认卡 24 小时过期，升级满一天就不再有；删除后旧卡按「请重看」处理 | 升级前已出、还在等确认的安装卡为 0 | relay 负责人（主持指派） | 0.58.0 |
-| T-50 | 不带 `kind` 的旧终端链接：服务器那一行还没读到时只提示先查看其他地域，不直接打开终端 | `web/src/stores/terminalDock.ts` | 0.57.0 | 最低兼容版本：核心 0.57.0 起发出的链接都带 `kind`。删除不带 `kind` 时的提示分支与对应文案 | 0.57.0 之前发出的链接不再需要支持（0.60.0 起） | 网页负责人 | 0.60.0 |
+| T-50 | 不带 `kind` 的旧终端链接：服务器那一行还没读到时只提示先查看其他地域，不直接打开终端 | `web/apps/ops/ops.ts` | 0.57.0 | 最低兼容版本：核心 0.57.0 起发出的链接都带 `kind`。删除不带 `kind` 时的提示分支与对应文案 | 0.57.0 之前发出的链接不再需要支持（0.60.0 起） | 网页负责人 | 0.60.0 |
+| T-51 | 插件没给地域名称时，「运维」的地域列显示编号 | `web/apps/ops/ops.ts` | 0.57.0 | 最低兼容版本：阿里云插件 1.6.0、火山引擎插件 1.5.0 起给名称。阿里云 ≤ 1.5.1、火山引擎 ≤ 1.4.0 在用的都已更新后，删除显示编号的回落 | 在用的阿里云、火山引擎插件版本分别都高于 1.5.1、1.4.0 | 网页负责人 | 0.60.0 |
