@@ -1236,7 +1236,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		page2 := map[string]string{"region": "reg-a", "cursor": "p2"}
 		one, sent := read("region=reg-a&cursor=p2")
 		mcpCheck.Equal(t, []map[string]string{page2}, sent)
-		mcpCheck.Empty(t, one.OtherRegions)
+		mcpCheck.Equal(t, "", one.OtherRegions)
 		usedBefore := uses()
 		all, succeeded := records()
 		rest, sent := read(others)
