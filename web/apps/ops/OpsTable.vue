@@ -66,8 +66,8 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
       </template>
       <template #empty>
         <div v-if="ops.region.regional && !ops.cur?.pending" data-testid="ops-region-empty">{{ ops.region.emptyText }}
+          <button v-if="ops.region.bad.length && (ops.kindFilter || !ops.region.nextLabel)" type="button" class="k-link" :disabled="!!ops.region.working" data-testid="ops-region-retry" @click="ops.region.retry()">{{ t('ops.retry') }}</button>
           <button v-if="ops.region.nextLabel" type="button" class="k-link" :disabled="ops.region.reading" data-testid="ops-region-next" @click="ops.region.expand()">{{ ops.region.nextLabel }}</button>
-          <button v-else-if="ops.region.bad.length" type="button" class="k-link" :disabled="!!ops.region.working" data-testid="ops-region-retry" @click="ops.region.retry()">{{ t('ops.retry') }}</button>
         </div>
         <div v-else-if="unavailable" data-testid="ops-res-unavailable">{{ t('ops.res.unavailable') }} <button type="button" class="k-link" @click="ops.load(true)">{{ t('ops.res.reload') }}</button></div>
         <template v-else>
@@ -106,6 +106,7 @@ const unavailable = computed(() => !ops.resKinds.length && ops.resStatus && ops.
 .ops-tablebox :deep(.k-table-foot) { flex: none; box-sizing: border-box; height: 41px; padding: 0 12px; }
 /* 空态占满表体，页脚与有行时在同一处。 */
 .ops-tablebox :deep(.k-table-empty) { flex: 1 1 auto; }
+.ops-tablebox :deep(.k-table-empty .k-link + .k-link) { margin-left: 8px; }
 .ops-foot-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ops-tablebox :deep(.k-table-foot .k-link) { flex: none; font-size: 12px; white-space: nowrap; }
 .ops-tablebox .k-link:disabled { color: var(--k-text-3); cursor: default; }

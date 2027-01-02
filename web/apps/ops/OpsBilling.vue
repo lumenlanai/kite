@@ -46,5 +46,10 @@ const items = computed(() => billing.value?.items ?? [])
 .ops-kv b { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .ops-items { display: flex; flex: 1 0 100%; flex-wrap: nowrap; gap: 14px; height: 20px; overflow: hidden; color: var(--k-text-2); font-size: 12px; line-height: 20px; white-space: nowrap; }
 .ops-miss { display: block; text-overflow: ellipsis; }
-.ops-fresh { position: absolute; top: 12px; right: 16px; color: var(--k-text-3); font-size: 12px; }
+.ops-fresh { position: absolute; top: 12px; right: 16px; color: var(--k-text-3); font-size: 12px; white-space: nowrap; }
+@media (max-width: 960px) {
+  /* 四格占满一行时右上角没有空位：更新时间放到明细那一行的右端，明细让出这一段。 */
+  .ops-fresh { top: auto; bottom: 12px; line-height: 20px; }
+  .ops-items:has(+ .ops-fresh:not(:empty)) { flex-basis: calc(100% - 140px); margin-right: 140px; }
+}
 </style>

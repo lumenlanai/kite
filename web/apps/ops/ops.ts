@@ -4,7 +4,7 @@ import { computed, inject, reactive, ref, watch, type InjectionKey } from 'vue'
 import { KiteAppError, toast, type HostTarget, type KiteApp, type ToolResult } from '../../packages/kite-app-ui/src'
 import { HEALTH_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
 import { locale, setLocale, t, type MessageKey } from './i18n'
-import { isPartial, toSegment, useRegions } from './regions'
+import { isBad, isPartial, toSegment, useRegions } from './regions'
 import type { OpsCallView, OpsCallsPage, OpsConnection, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
 import type { OpsCatalogEntry, OpsOverview } from '../../src/wire/apps'
 import type { PluginView } from '../../src/wire/plugins'
@@ -243,7 +243,7 @@ export function useOps(app: KiteApp) {
     } catch { /* 下面按这一家读不到处理 */ }
     if (mine !== loadSeq) return
     conns.value = conns.value.map((c) => (c.serviceId === serviceId ? next ?? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
-    if (sel.value === serviceId && showResources.value && !kindFilter.value) region.backfill(cur.value?.resources, token)
+    if (sel.value === serviceId && !kindFilter.value) region.backfill(cur.value?.resources, token)
   }
   /** own：只等这一家读完（改权限、资源操作）；listedNow：名称一列出来就调。 */
   async function load(refresh = false, connectedCatalog?: string, own?: string, listedNow?: () => void) {
@@ -251,7 +251,7 @@ export function useOps(app: KiteApp) {
     // 已经读出来的各段不收回：只有还没有内容，或这次列出时就带着结果，才换默认地域那一段。
     const settle = (listed: OpsConnection[] = []) => {
       if (!showResources.value) void refreshTable()
-      else if (!kindFilter.value && (!region.segments.value.length || listed.some((c) => c.serviceId === sel.value && !c.pending))) region.backfill(cur.value?.resources)
+      if (cur.value && !kindFilter.value && (!region.segments.value.length || listed.some((c) => c.serviceId === sel.value && !c.pending))) region.backfill(cur.value?.resources)
     }
     try {
       const view = await call<OpsOverview>('kite_get_ops_overview', { probe: false, refresh: refresh || undefined })
@@ -306,9 +306,16 @@ export function useOps(app: KiteApp) {
     if (unpermitted(e)) showMissingPermission(missingPermission(e, fallback))
     else if (!acted || codeOf(e) !== 'ops_not_allowed') toast(errorText(e, service, tool), { tone: 'bad' })
   }
+  /** 凭据可能换过：旧凭据读到的内容全部收起，回到默认地域等新结果。没指明是哪一家时（弹框里能改成换别家的凭据），各家都算。 */
+  function forget({ catalogId, replaceServiceId }: { catalogId?: string; replaceServiceId?: string }) {
+    const hit = (c: OpsConnection) => (replaceServiceId ? c.serviceId === replaceServiceId : !catalogId || c.catalogId === catalogId)
+    if (cur.value && hit(cur.value)) { kindFilter.value = ''; region.seed(undefined) }
+    conns.value = conns.value.map((c) => (hit(c) ? { ...c, pending: true, billing: undefined, resources: undefined } : c))
+  }
   /** 添加服务 / 连接 / 换凭据：宿主弹框走完后有改动就重读。 */
   async function connect(params: { catalogId?: string; replaceServiceId?: string; card?: string } = {}) {
     if (!(await hostOpen('ops.connect', params))) return
+    forget(params)
     await load(true, params.catalogId ?? conns.value.find((c) => c.serviceId === params.replaceServiceId)?.catalogId)
     if (params.card) toast(t('ops.add.toast.askerTold'))
   }
@@ -329,12 +336,13 @@ export function useOps(app: KiteApp) {
       if (!quiet) await refused(e, c.name, false, 'ops_act')
     }
   }
-  /** 默认地域重读到了：概况里的资源换成新的，原先因资源读不到的提示随之消失。 */
+  const resourcesDown = (c: OpsConnection) => c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')
+  /** 默认地域重读全了：概况里的资源换成新的；提示是资源没读到引起的才消失，账单也读不到时改按账单说。 */
   function readDefault(page: OpsResources) {
     const c = cur.value
-    if (!c || page.status !== 'ok') return
+    if (!c) return
     const denied = c.billing?.status === 'permission_denied'
-    const health = c.health === 'partial' ? { health: denied ? 'partial' as const : 'ok' as const, healthCode: denied ? 'ops_permission_denied' : undefined } : {}
+    const health = resourcesDown(c) ? { health: denied || c.billing?.status === 'unreachable' ? 'partial' as const : 'ok' as const, healthCode: denied ? 'ops_permission_denied' : undefined } : {}
     // 单读一个地域的返回不带「还有哪些地域」，沿用概况里的，换走再回来入口还在。
     const { otherRegions, regionsLeft, kindOptions } = c.resources ?? {}
     conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? { ...x, resources: { otherRegions, regionsLeft, kindOptions, ...page }, ...health } : x))
@@ -342,19 +350,22 @@ export function useOps(app: KiteApp) {
   async function retryResources(c: OpsConnection) {
     if (busy.value) return
     busy.value = 'retry'
+    const mine = loadSeq
+    const unread = (why: unknown) => {
+      if (typeof why !== 'string') void refused(why, c.name)
+      else toast(t(why === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), { tone: 'bad' })
+    }
     try {
       const id = region.segments.value[0]?.id
-      if (id && !kindFilter.value) return await region.rebuild([id])
+      if (!kindFilter.value) return await region.rebuild([id ?? ''], unread)
       const page = await call<OpsResources>('kite_list_ops_resources', { serviceId: c.serviceId, region: id })
-      if (cur.value?.serviceId !== c.serviceId) return
-      if (page.status !== 'ok') {
-        toast(t(page.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), { tone: 'bad' })
-        return
-      }
-      readDefault(page)
-      if (!kindFilter.value) region.backfill(page)
+      // 期间整体重读过（如换了凭据）：那一次的结果更新，这一份不用。
+      if (cur.value?.serviceId !== c.serviceId || mine !== loadSeq) return
+      const got = toSegment(page)
+      if (isBad(got)) unread(got.status)
+      else readDefault(page)
     } catch (e) {
-      await refused(e, c.name)
+      unread(e)
     } finally {
       busy.value = ''
     }
@@ -369,9 +380,10 @@ export function useOps(app: KiteApp) {
   const healthLine = computed(() => {
     const c = cur.value
     if (!c || c.pending || c.health === 'ok') return null
-    if (c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')) {
+    if (c.resources && resourcesDown(c)) {
       return { msg: t(isPartial(toSegment(c.resources)) ? 'ops.line.resourcesPartial' : c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), action: t('ops.line.retry'), run: () => void retryResources(c) }
     }
+    if (c.health === 'partial' && c.billing?.status === 'unreachable') return { msg: t('ops.tile.costDown'), action: t('ops.line.retry'), run: () => void load(true, undefined, c.serviceId) }
     const name = c.name
     const text: Record<string, [string, string, () => void]> = {
       partial: [t('ops.line.partial'), t('ops.line.changeCredential'), () => void settings(c)],
@@ -397,20 +409,20 @@ export function useOps(app: KiteApp) {
   }
 
   // ── 行上的动作 ──
-  /** 动过一行之后：重读这一家的概况，再重读这一行所在的地域；其他地域不动。 */
-  async function reread(row: OpsResource) {
-    const id = cur.value?.serviceId
+  /** 动过一行之后：重读这一家的概况，再重读这一行所在的地域；其他地域不动。看着「操作记录」时也读，切回来就是新的。 */
+  async function reread(row: OpsResource, id: string | undefined) {
     await load(true, undefined, id)
-    if (showResources.value && cur.value?.serviceId === id) await region.rebuildRow(row)
+    if (id && cur.value?.serviceId === id) await region.rebuildRow(row)
   }
   async function runAction(row: OpsResource, a: OpsResourceActionCall) {
     if (busy.value) return
     busy.value = `${row.id}/${a.action}`
+    const id = cur.value?.serviceId
     try {
       const result = await app.callTool(a.tool, plain(a.arguments))
       if (result.isError) throw failure(result)
       toast(t('ops.act.sent', { act: a.label, name: row.name }))
-      await reread(row)
+      await reread(row, id)
     } catch (e) {
       await refused(e, cur.value?.name, true, 'ops_act', a.tool)
     } finally {
@@ -423,18 +435,20 @@ export function useOps(app: KiteApp) {
   }
   const canTerminal = (row: OpsResource) => (row.terminal?.state === 'ready' && !!row.terminal.serverId) || (row.terminal?.state === 'not_joined' && !!row.terminal.joinable)
   async function openTerminal(row: OpsResource) {
+    const id = cur.value?.serviceId
     const target = terminalTarget(row)
     if (row.terminal?.state === 'ready' && target) {
       await hostOpen('server.terminal', target)
     } else if (row.terminal?.state === 'not_joined' && row.terminal.joinable) {
-      if (await hostOpen('server.join', { serverId: row.terminal.serverId, name: row.name, address: row.terminal.address })) await reread(row)
+      if (await hostOpen('server.join', { serverId: row.terminal.serverId, name: row.name, address: row.terminal.address })) await reread(row, id)
     }
   }
   const canOpenDevice = (row: OpsResource) => row.actions.includes('open_device') && !!row.deviceId
   const openDevice = (row: OpsResource) => hostOpen('device', { machineId: row.deviceId })
   const canRelease = (row: OpsResource) => row.actions.includes('release') && !!row.deviceId
   async function release(row: OpsResource) {
-    if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await reread(row)
+    const id = cur.value?.serviceId
+    if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await reread(row, id)
   }
   // 终端会话数：宿主随上下文给每台服务器开着几个会话（只有自带应用拿得到）
   const terminals = ref<Record<string, number>>({})

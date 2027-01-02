@@ -21,7 +21,7 @@ export function toSegment(page: OpsResources, region: OpsRegion | undefined = pa
   const from = region ?? page
   return { id: region?.id ?? '', rows: page.rows ?? [], next: from.next ?? '', total: from.total, pages: 1, status: from.status, kinds: from.kinds ?? [] }
 }
-const isBad = (s: Segment) => s.status !== 'ok' && s.status !== 'empty'
+export const isBad = (s: Segment) => s.status !== 'ok' && s.status !== 'empty'
 /** 没读全：读到了一部分；一样都没读到的是没读到。 */
 export const isPartial = (s: Segment) => isBad(s) && (s.rows.length > 0 || s.kinds.some((k) => k.status === 'ok'))
 const isLost = (s: Segment) => isBad(s) && !isPartial(s)
@@ -38,7 +38,7 @@ interface RegionDeps {
   kindLabel: (kind: string) => string
   /** 查看被收回时收起页面并返回 true。 */
   shut: (e: unknown) => boolean
-  /** 默认地域不限种类重读到了第一页。 */
+  /** 默认地域不限种类重读完、且读全了：给它的第一页。 */
   onDefault: (page: OpsResources) => void
 }
 
@@ -55,6 +55,8 @@ export function useRegions(d: RegionDeps) {
   const kindOptions = ref<string[]>([])
   const baseKinds = ref<string[]>([])
   const names = ref<Record<string, LocalText>>({})
+  /** 表里这些段是按哪个种类读的：游标只能配它用。 */
+  let heldKind = ''
   let round = 0
   let seededAt = 0
 
@@ -97,6 +99,7 @@ export function useRegions(d: RegionDeps) {
   /** 换了一家：只放概况里读到的默认地域。 */
   function seed(page: OpsResources | undefined) {
     seededAt = ++round
+    heldKind = ''
     working.value = ''
     queued.value = expanded.value = halted.value = failed.value = false
     kindOptions.value = []
@@ -127,9 +130,12 @@ export function useRegions(d: RegionDeps) {
       const page = await list({})
       if (mine !== round) return
       learn(page)
-      segments.value = [toSegment(page)]
+      const got = toSegment(page)
+      segments.value = [got]
+      heldKind = d.kindFilter.value
       halted.value = false
       setRest(page)
+      if (!heldKind && !isBad(got)) d.onDefault(page)
     } catch (e) {
       if (mine !== round) return
       queued.value = false
@@ -174,19 +180,26 @@ export function useRegions(d: RegionDeps) {
     complain([s.id])
     finish(mine)
   }
-  /** 把这几个地域各自从第 1 页读到原来的页数，读完整段替换；中途失败保留旧行。 */
-  async function rebuild(ids: string[]) {
+  /**
+   * 把这几个地域各自从第 1 页读到原来的页数，读完整段替换；中途失败保留旧行。
+   * 换种类还没读回来时旧段已经作废，改为按当前种类从头读。
+   * onFail：没有地域概念的服务没读到时交给它说，表格不动；不给就换成整表的失败提示。
+   */
+  async function rebuild(ids: string[], onFail?: (why: unknown) => void) {
+    if (working.value === 'first' || heldKind !== d.kindFilter.value || !segments.value.length) return readFirst()
     const mine = begin('rebuild')
     try {
       for (const s of segments.value.filter((x) => ids.includes(x.id))) {
         let got: Segment | undefined
+        let first: OpsResources | undefined
         try {
           for (let n = 0; n < s.pages && (!got || got.next); n++) {
             const page = await list({ region: s.id, cursor: got?.next })
             if (mine !== round) return
             learn(page)
             const part = toSegment(page)
-            if (!n && s === segments.value[0] && !d.kindFilter.value) d.onDefault(page)
+            first ??= page
+            if (!s.id && onFail && isBad(part)) { onFail(part.status); return finish(mine) }
             if (s.id && isLost(part)) { got = keep(s, part.status); break }
             got = got ? append(got, part) : part
           }
@@ -195,10 +208,11 @@ export function useRegions(d: RegionDeps) {
           throw e
         }
         if (got) replace(got)
+        if (got && first && !isBad(got) && got.id === segments.value[0]?.id && !heldKind) d.onDefault(first)
       }
     } catch (e) {
       if (mine !== round) return
-      if (!d.shut(e) && !regional.value) failed.value = true
+      if (!d.shut(e) && !regional.value) { if (onFail) onFail(e); else failed.value = true }
     }
     complain(ids)
     finish(mine)

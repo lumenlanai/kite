@@ -104,6 +104,16 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     // 这一家的插件带的连接卡片读回来才算页面定型（示例里这一家带了卡片）；先等它，再量打开弹框前的位置
     await F.locator(T('plugin-cards')).waitFor({ timeout: 8000 })
     const main = async () => ({ rows: await rects(F, T('k-table-row')), bill: await rects(F, T('ops-billing')), rail: await rects(F, T('k-rail-item')), page: await rects(F, T('ops-page')), host: await rects(page, T('app-frame')) })
+    // 更新时间不压住费用各格；它出现前后各格不动。
+    const bill = () => F.locator(T('ops-billing')).evaluate((e) => [...e.querySelectorAll('.ops-fresh, .ops-kv span, .ops-kv b, .ops-items')].map((x) => { const r = x.getBoundingClientRect(); return { fresh: x.className === 'ops-fresh', at: [r.left, r.top, r.right, r.bottom].map((n) => Math.round(n)) } }))
+    const cells = (all) => all.filter((x) => !x.fresh).map((x) => x.at.slice(0, 2))
+    const shown = await bill()
+    const fresh = shown.find((x) => x.fresh).at
+    const hit = shown.filter((x) => !x.fresh && x.at[0] < fresh[2] && fresh[0] < x.at[2] && x.at[1] < fresh[3] && fresh[1] < x.at[3])
+    check(fresh[2] > fresh[0] && !hit.length, `${tag} 更新时间压住了费用内容：${JSON.stringify([fresh, hit])}`)
+    const said = await F.locator('.ops-fresh').evaluate((e) => { const was = e.textContent; e.textContent = ''; return was })
+    check(same(cells(shown), cells(await bill())), `${tag} 更新时间出现前后费用各格换了位置`)
+    await F.locator('.ops-fresh').evaluate((e, was) => { e.textContent = was }, said)
     const before = await main()
     await F.locator(T('ops-policy-open')).click()
     // 刚弹出的 500 毫秒内点选无效（防误点）：等它生效再量、再点
