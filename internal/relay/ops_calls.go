@@ -698,8 +698,14 @@ type opsHookError string
 
 func (err opsHookError) Error() string { return string(err) }
 
+// errOpsUnsettled：云厂商已经返回成功、登记没做完。记结果未知，留给定时核对补登记。
+var errOpsUnsettled = errors.New("ops_outcome_unknown")
+
 func opsResultStatus(risk string, result json.RawMessage, err error) (string, string) {
 	if err != nil {
+		if errors.Is(err, errOpsUnsettled) {
+			return "unknown", errOpsUnsettled.Error()
+		}
 		var hook opsHookError
 		if errors.As(err, &hook) {
 			return "failed", hook.Error()
@@ -1106,7 +1112,7 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	}
 	settled, err := hooks.SettleOpsInternal(ctx, call.ID, input, result)
 	if err != nil {
-		return result, opsHookError(opsFailureCode(err))
+		return result, errOpsUnsettled
 	}
 	return settled, nil
 }

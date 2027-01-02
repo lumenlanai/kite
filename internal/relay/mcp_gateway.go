@@ -829,6 +829,10 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 		d.Next = agenttext.T(locale, "ops.error.ops_not_allowed", nil)
 	case "connect_host_update_required", "connect_outcome_unknown", "connect_refresh_unavailable":
 		d.Next = agenttext.T(locale, "mcp.error."+code+".next", nil)
+	case "server_billing_unknown":
+		if t.Name == "start_server" || t.Name == "preview_start_server" {
+			d.Next = agenttext.T(locale, "ops.error.server_billing_unknown.start", nil)
+		}
 	}
 	return d
 }

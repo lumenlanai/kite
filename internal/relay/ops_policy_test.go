@@ -36,6 +36,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	web := relaytestHTTP(router, "alice")
 	const session = "s-mcp-fixture"
 	var upstreamCalls atomic.Int32
+	var unpriced atomic.Bool
 	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture", category: "ops", tools: `{
 		"get_account":{"risk":"read","role":"health","label":{"en":"Account"}},
 		"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}},
@@ -54,6 +55,9 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	service := installAddonFixture(t, app, router, "alice", input)
 	flowTestVendor(app, func(tool string, _ gin.H, _ []byte) any {
 		upstreamCalls.Add(1)
+		if unpriced.Load() && (tool == "make_preview" || tool == "quote_server") {
+			return flowTestReply{data: gin.H{"code": "server_billing_unknown"}, isError: true}
+		}
 		detail := `{}`
 		switch tool {
 		case "get_account":
@@ -516,5 +520,25 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "failed", probe.Status)
 		mcpCheck.Equal(t, "ops_not_allowed", probe.Code)
 		mcpCheck.Equal(t, beforeProbe, upstreamCalls.Load())
+	})
+	t.Run("unpriced start says where to go", func(t *testing.T) {
+		saved := web.Request(http.MethodPatch, path, gin.H{"idempotencyKey": "unpriced",
+			"policy": gin.H{"read": "direct", "write": "off", "cost": "ask", "delete": "off", "unrated": "off"}})
+		mcpCheck.Equal(t, 200, saved.Code, saved.Body.String())
+		unpriced.Store(true)
+		defer unpriced.Store(false)
+		refused := func(name string, args json.RawMessage) *wire.MCPServicesDenied {
+			t.Helper()
+			raw, err := json.Marshal(wire.MCPServicesCall{Name: name, Arguments: args})
+			mcpCheck.NoError(t, err)
+			_, denied, _ := app.mcpServicesCall(t.Context(), mcpSessionIdentity{member: "user-alice", via: "session", attended: true}, "", session, raw)
+			if denied == nil {
+				t.Fatalf("%s was not refused", name)
+			}
+			mcpCheck.Equal(t, "server_billing_unknown", denied.Code)
+			return denied
+		}
+		mcpCheck.Contains(t, refused("opsfixture_start_server", cost.Arguments).Next, "云厂商控制台")
+		mcpCheck.Equal(t, "server_billing_unknown", refused("opsfixture_quote_server", cost.Arguments).Next)
 	})
 }
