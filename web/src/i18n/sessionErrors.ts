@@ -11,6 +11,7 @@ export const sessionErrorsZh = {
   'err.session.permissionDisabled': '这台电脑关掉了审批设置，所选的审批方式用不了。请在电脑设置里改成「默认」后再试。',
   'err.session.permissionInvalid': '这个智能体没有所选的审批方式。请刷新电脑设置后重试。',
   'err.session.permissionUnsupported': '这个智能体用不了所选的审批方式。',
+  'err.session.permissionNotAllowed': '这台电脑不允许用这种审批方式。请改选「默认」再试。',
   'err.session.permissionCliUnsupported': '这台电脑上的智能体版本用不了所选的审批方式，请更新后再试。',
   'err.session.permissionTransportUnsupported': '这种对话方式用不了所选的审批方式。',
 } as const
@@ -26,6 +27,7 @@ export const sessionErrorsEn = {
   'err.session.permissionDisabled': "Approval settings are turned off on this computer, so the selected approval mode can't be used. Switch it to Default in the computer's settings and try again.",
   'err.session.permissionInvalid': "This agent doesn't have the selected approval mode. Refresh the computer's settings and try again.",
   'err.session.permissionUnsupported': "This agent can't use the selected approval mode.",
+  'err.session.permissionNotAllowed': "This computer doesn't allow that approval mode. Choose Default and try again.",
   'err.session.permissionCliUnsupported': "The agent version on this computer can't use the selected approval mode. Update it and try again.",
   'err.session.permissionTransportUnsupported': "This kind of conversation can't use the selected approval mode.",
 } as const

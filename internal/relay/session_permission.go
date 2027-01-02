@@ -42,6 +42,80 @@ func requestedPermissionMode(scope MachineScope, caps *wire.AgentCaps, agent str
 	return "", "permission_mode_not_allowed"
 }
 
+// webPermissionMode 定「机主网页登录」以外的网页连接（委托票、被授权人）新开对话用哪一档：照所选的档启动，或给出拒绝码。
+// scope 是这次起会话生效的范围；ownerScope 是机主对这台电脑的设置。所选的档要同时不宽于：生效范围的默认档（没设时取
+// 这一家的参照档）和机主设的默认档。比较不出宽窄的按不允许处理。没带档位时用生效范围的默认档。
+func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, agent string, requested wire.PermissionMode) (wire.PermissionMode, string) {
+	machineDefault := permissionModeFromScope(scope, agent, false)
+	if requested == "" {
+		return machineDefault, ""
+	}
+	ownerDefault := permissionModeFromScope(ownerScope, agent, false)
+	if ownerDefault == permissionModeDefault {
+		ownerDefault = ""
+	}
+	// 选了原生默认、电脑也没设默认档：两者是同一档。
+	if requested == permissionModeDefault && ownerDefault == "" {
+		return machineDefault, ""
+	}
+	mode, vendor := string(requested), wire.VendorOf(agent)
+	if requested != wire.PermissionModeAttended && requested != permissionModeDefault &&
+		(!slices.Contains(wire.PermissionModeVocabulary(vendor), mode) || caps == nil || !slices.Contains(caps.PermissionModes, mode)) {
+		return "", "permission_mode_invalid"
+	}
+	var limits []wire.PermissionMode
+	if machineDefault == "" || machineDefault == permissionModeDefault {
+		limits = append(limits, wire.PermissionMode(wire.PermissionModeDefaultReference(vendor)))
+	}
+	if ownerDefault != "" {
+		limits = append(limits, ownerDefault)
+	}
+	// attended 按定义是这一家最保守的可交互形态；没有高低表的家不再另行比较。
+	// OpenCode 的 ask 与它是同一套启动配置，判断时同样看待，下发的仍是所选的档。
+	judged := requested
+	if vendor == "opencode" && requested == "ask" {
+		judged = wire.PermissionModeAttended
+	}
+	if _, ranked := wire.PermissionModeRank(vendor, string(judged)); judged == wire.PermissionModeAttended && !ranked {
+		for _, limit := range limits {
+			// 这一家认识的默认档都不比逐条确认更严；不认识的仍按不允许处理。
+			if limit != "" && limit != permissionModeDefault && limit != wire.PermissionModeAttended &&
+				!slices.Contains(wire.PermissionModeVocabulary(vendor), string(limit)) {
+				return "", "permission_mode_not_allowed"
+			}
+		}
+		return requested, ""
+	}
+	for _, limit := range limits {
+		if requested != limit && !wire.PermissionModeNoWider(vendor, mode, string(limit)) {
+			return "", "permission_mode_not_allowed"
+		}
+	}
+	return requested, ""
+}
+
+// webStartPermissionMode 定网页通道新开对话用的档。终端没有审批方式，沿用电脑设置。
+func (a *App) webStartPermissionMode(actor string, origin *wsConn, scope MachineScope, cmd wire.SessionStart, isShell bool) (wire.PermissionMode, string) {
+	caps := a.reportedDispatchCaps(cmd.MachineID, cmd.Agent)
+	if isShell {
+		return requestedPermissionMode(scope, caps, cmd.Agent, cmd.PermissionMode, authorityGranteeWeb)
+	}
+	if origin != nil && origin.userWeb {
+		if owns, err := a.ownsMachineStrictChecked(actor, cmd.MachineID); err == nil && owns {
+			return requestedPermissionMode(scope, caps, cmd.Agent, cmd.PermissionMode, authorityOwnerWeb)
+		}
+	}
+	var ownerScope MachineScope
+	if cmd.PermissionMode != "" {
+		configured, ok, err := lookupMachineScope(a.authn, cmd.MachineID)
+		if err != nil || !ok {
+			return "", "permission_mode_not_allowed"
+		}
+		ownerScope = configured
+	}
+	return webPermissionMode(scope, ownerScope, caps, cmd.Agent, cmd.PermissionMode)
+}
+
 func permissionModeReceivesSecrets(caps *wire.AgentCaps, mode wire.PermissionMode) bool {
 	if mode == "" {
 		mode = "default"

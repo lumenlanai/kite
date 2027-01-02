@@ -124,6 +124,7 @@ const SESSION_ERROR_TEXT_KEYS: Record<string, MessageKey> = {
   codex_upgrade_required: 'err.session.codexUpgradeRequired',
   permission_mode_disabled: 'err.session.permissionDisabled',
   permission_mode_invalid: 'err.session.permissionInvalid',
+  permission_mode_not_allowed: 'err.session.permissionNotAllowed',
   permission_mode_unsupported: 'err.session.permissionUnsupported',
   permission_mode_cli_unsupported: 'err.session.permissionCliUnsupported',
   permission_mode_transport_unsupported: 'err.session.permissionTransportUnsupported',

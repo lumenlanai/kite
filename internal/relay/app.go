@@ -2014,6 +2014,8 @@ func (a *App) projectGrantView(m *Machine, actor string) {
 	m.AllowedAgents = nil
 	m.CustomAgentsRev = nil
 	m.ShellAllowed = false
+	// 默认审批方式是机主的设置：被授权人新开对话时只带自己选的档。
+	m.AgentPermissions = nil
 	m.Agents = registeredAgentInfos(m.Agents)
 	m.ReportedAgents = registeredAgentInfos(m.ReportedAgents)
 	// 授权待办与凭证存储降级都是 owner 机器的内部基础设施状态（grantee 既修不了
@@ -5042,15 +5044,13 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		// relay 据此落 Session.StartedBy 贯穿创建→归档（grantee 起的会话归 grantee、owner 仍能看自己机器上 grantee 会话）。
 		// [should-fix STB-3] 重建帧失败 **fail-closed**：不回退 web 原传帧（其 StartedBy 可被 web 伪造），直接拒起会话
 		// （marshal 简单结构体几乎不可能失败；宁拒一次也不路由带伪造 StartedBy 的帧）。
-		authority := authorityGranteeWeb
-		if !isShell && origin != nil && origin.userWeb {
-			if owns, err := a.ownsMachineStrictChecked(actor, cmd.MachineID); err == nil && owns {
-				authority = authorityOwnerWeb
-			}
-		}
-		mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(cmd.MachineID, cmd.Agent), cmd.Agent, cmd.PermissionMode, authority)
+		mode, modeCode := a.webStartPermissionMode(actor, origin, scope, cmd, isShell)
 		if modeCode != "" {
-			denyStart(cmd.MachineID, modeCode, "", cmd.RequestID)
+			hint := ""
+			if modeCode == "permission_mode_not_allowed" {
+				hint = agenttext.T(agenttext.ZH, "start.denied.permission_mode", nil)
+			}
+			denyStart(cmd.MachineID, modeCode, hint, cmd.RequestID)
 			return
 		}
 		cmd.PermissionMode = mode
