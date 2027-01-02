@@ -1117,7 +1117,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		region := func(id string) string {
 			return `{"id":"` + id + `","name":{"zh":"` + names[id] + `","en":"` + id + `"}}`
 		}
-		silent, leave := true, false
+		silent, unplug := true, false
 		broken := ""                  // the status every answer reports instead of reading
 		var reads []map[string]string // what each resources call was given
 		result := func(invoke wire.AddonInvoke) wire.AddonResult {
@@ -1166,7 +1166,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 					asked = append(asked, invoke.Tool)
 					answer := result(invoke)
 					answer.ReqID = invoke.ReqID
-					if leave && len(reads) > 0 && reads[len(reads)-1]["region"] == "reg-b" {
+					if unplug && len(reads) > 0 && reads[len(reads)-1]["region"] == "reg-b" {
 						app.hub.removeDaemon("m-mcp-fixture", daemon)
 						app.addonInvokes.resolve(daemon, answer)
 						continue
@@ -1300,8 +1300,8 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			mcpCheck.Equal(t, "failed mcp_upstream_unreachable", outcome, query)
 		}
 		// Nor is a list that was not read "no other regions".
-		view, outcome := recorded(others)
-		mcpCheck.True(t, view.Status == "unreachable" && view.OtherRegions == "" && outcome == "failed mcp_upstream_unreachable", outcome)
+		unlisted, outcome := recorded(others)
+		mcpCheck.True(t, unlisted.Status == "unreachable" && unlisted.OtherRegions == "" && outcome == "failed mcp_upstream_unreachable", outcome)
 		broken = "permission_denied"
 		_, outcome = recorded("region=reg-a")
 		mcpCheck.Equal(t, "failed ops_permission_denied", outcome)
@@ -1313,18 +1313,18 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		bogus := "otherRegions=" + opsRegionCursor{State: "left", Kind: "bogus", Queue: []string{"reg-a"}}.encode()
 		for query, field := range map[string]string{diskOnly + "&kind=server": "otherRegions", "kind=region&region=reg-a": "kind", bogus: "otherRegions"} {
 			refused := relaytestHTTP(router, "alice").Request(http.MethodGet, path+query, nil)
-			mcpCheck.Contains(t, refused.Body.String(), `"field":"`+field+`"`, query)
+			mcpCheck.True(t, strings.Contains(refused.Body.String(), `"field":"`+field+`"`), query, refused.Body.String())
 		}
 
 		// A computer that goes offline ends the batch; the rest stays queued.
-		silent, leave = false, true
+		silent, unplug = false, true
 		rest, sent = read(others)
 		mcpCheck.Equal(t, []map[string]string{list, {"region": "reg-b"}}, sent)
 		mcpCheck.Equal(t, []string{"reg-b 乙地 ok"}, states(rest))
-		left, valid := decodeOpsRegionCursor(rest.OtherRegions, "", nil)
+		queued, valid := decodeOpsRegionCursor(rest.OtherRegions, "", nil)
 		mcpCheck.True(t, valid && rest.RegionsLeft == 1)
-		mcpCheck.Equal(t, []string{"reg-c"}, left.Queue)
-		leave = false
+		mcpCheck.Equal(t, []string{"reg-c"}, queued.Queue)
+		unplug = false
 		host := daemon.addonHost
 		daemon = seedOwnedMachine(app, "user-alice", "m-mcp-fixture", "")
 		daemon.addonHost, daemon.mcpServicesCap = host, true
