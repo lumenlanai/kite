@@ -898,6 +898,7 @@
   "tool.list_creator_computers.desc": "List your computers and each assistant’s ability to paint or make web pages. Pick an online computer with draw=ready / canMakeSites, ",
   "tool.list_creator_computers.desc_tail": ". signed_out requires login on that computer; plan means the current ChatGPT account does not have this capability.",
   "start.denied.jail": "This computer's authorization restricts the working directory, but Kite on it cannot enforce that restriction right now, so no session is started there. Ask the user to update Kite on that computer, or use another computer.",
+  "start.denied.permission_mode": "This computer doesn't allow that approval mode. Choose Auto to use the computer's default, or change its default approval mode on the web first.",
   "start.denied.offline": "This computer is offline. Use kite_list_machines to see which are online, then pick another one or retry once it is back.",
   "start.denied.upgrading": "Kite on this computer is updating. Retry after the update finishes, or use another online computer.",
   "relay.daemon_release.unverified_fetch": "Computers will not update automatically yet: the update for {version} could not be downloaded ({status}). Connected computers stay on their current version. Make sure {url} opens without signing in, or host the files yourself as the deployment guide describes.",

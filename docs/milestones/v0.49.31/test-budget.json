@@ -1,0 +1,19 @@
+{
+  "baseline": "a5115117d08e69c736fbfca57282a68b4f8dcc11",
+  "lanes": {
+    "APPROVAL_MODE": {
+      "newFunctions": 2,
+      "maxNewFunctions": 4,
+      "netTestLines": 156,
+      "maxNetTestLines": 160,
+      "reason": "新开对话按所选的审批方式启动，不能用时说明原因：一条走真实网页通道入口的表驱动用例覆盖机主、委托票与被授权人的各种选择和默认设置，另一条钉默认审批方式只出现在机主自己的视图；电脑端启动配置与网页文案扩在已有用例里。"
+    },
+    "APPROVAL_NOTE": {
+      "newFunctions": 0,
+      "maxNewFunctions": 0,
+      "netTestLines": 18,
+      "maxNetTestLines": 18,
+      "reason": "带「先问」规则说明的确认框按普通命令提示、带别的提醒仍按高风险：样本扩在现有确认框风险用例里。"
+    }
+  }
+}

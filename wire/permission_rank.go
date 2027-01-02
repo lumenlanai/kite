@@ -39,6 +39,17 @@ var permissionDefaultReferences = map[string]string{
 	"grok":             "default",
 }
 
+// attendedEquivalentModes lists the modes whose launch configuration is the attended one.
+var attendedEquivalentModes = map[string]PermissionMode{"opencode": "ask"}
+
+// PermissionModeAsAttended returns attended for a mode that launches the same way, and mode otherwise.
+func PermissionModeAsAttended(vendor string, mode PermissionMode) PermissionMode {
+	if same, ok := attendedEquivalentModes[VendorOf(vendor)]; ok && mode == same {
+		return PermissionModeAttended
+	}
+	return mode
+}
+
 // PermissionModeDefaultReference is the rank reference for an unset or native default.
 func PermissionModeDefaultReference(vendor string) string {
 	return permissionDefaultReferences[VendorOf(vendor)]
