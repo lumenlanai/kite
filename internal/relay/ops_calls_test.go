@@ -1138,6 +1138,9 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
 		drain(daemon)
 		// A caller that leaves halfway leaves no failure for the next one to read.
+		app.mcp.overview.mu.Lock()
+		clear(app.mcp.overview.rows) // an earlier reading must not answer for this one
+		app.mcp.overview.mu.Unlock()
 		left, leave := context.WithCancel(t.Context())
 		gone := make(chan struct{})
 		go func() {
