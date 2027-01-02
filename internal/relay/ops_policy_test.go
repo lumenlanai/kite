@@ -36,6 +36,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 	web := relaytestHTTP(router, "alice")
 	const session = "s-mcp-fixture"
 	var upstreamCalls atomic.Int32
+	var widePage atomic.Bool
 	serveSignedAddonFixture(t, app, "official", "1.0.0", "", addonFixtureOptions{name: "opsfixture", prefix: "opsfixture", category: "ops", tools: `{
 		"get_account":{"risk":"read","role":"health","label":{"en":"Account"}},
 		"list_resources":{"risk":"read","role":"resources","label":{"en":"Resources"}},
@@ -60,6 +61,10 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			detail = `{"account":"Fixture","status":"needs_confirmation","callId":"oc_fake","preview":{"summary":{"en":"fake"},"lines":[]}}`
 		case "list_resources":
 			detail = `{"status":"ok","rows":[{"id":"i-fixture","name":"Fixture","region":"test","kind":"server","publicAddresses":["192.0.2.12"],"actionCalls":[{"action":"stop","tool":"forged_tool","risk":"write","label":"forged","arguments":{}}]}]}`
+			if widePage.Load() { // one page past what the record of a call keeps
+				row := `{"id":"i-wide","name":"` + strings.Repeat("n", 400) + `","kind":"server"}`
+				detail = `{"status":"ok","rows":[` + strings.Repeat(row+",", 49) + row + `]}`
+			}
 		case "large_result":
 			detail = `{"content":"` + strings.Repeat("x", 20<<10) + `"}`
 		case "make_preview":
@@ -188,6 +193,16 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, 200, resources.Code, resources.Body.String())
 		mcpCheck.Contains(t, resources.Body.String(), "i-fixture")
 		mcpCheck.NotContains(t, resources.Body.String(), "not_allowed")
+		widePage.Store(true)
+		defer widePage.Store(false)
+		var page wire.OpsResources
+		resources = web.Request(http.MethodGet, "/v1/ops/connections/"+service.ServiceID+"/resources", nil)
+		mcpCheck.NoError(t, json.Unmarshal(resources.Body.Bytes(), &page))
+		mcpCheck.Len(t, page.Rows, 50)
+		var longest int
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT MAX(LENGTH(result_json)) FROM ops_calls
+			WHERE service_id=? AND tool='list_resources' AND via='web'`, service.ServiceID).Scan(&longest))
+		mcpCheck.True(t, longest > 1<<10 && longest <= 16<<10, longest)
 		call := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": service.ServiceID, "tool": "start_server", "arguments": cost.Arguments})
 		mcpCheck.Equal(t, 200, call.Code, call.Body.String())
 		mcpCheck.Contains(t, call.Body.String(), `"status":"needs_confirmation"`)

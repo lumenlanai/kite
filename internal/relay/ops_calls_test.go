@@ -3,6 +3,9 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -1044,6 +1047,69 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		app.sessions.Done(sid, "fixture")
 		mcpCheck.Equal(t, "session_identity_denied", call("create_pull_request").ErrorCode)
 		mcpCheck.Equal(t, int32(2), attempts.Load())
+	})
+	t.Run("the overview reads a plugin on a computer", func(t *testing.T) {
+		app, router, daemon := setupMCP(t)
+		t.Cleanup(func() {
+			_, err := app.addons.db.Exec("DELETE FROM vault_items WHERE scope_id='user-alice'")
+			mcpCheck.NoError(t, err)
+		})
+		recipient, err := ecdh.X25519().GenerateKey(rand.Reader)
+		mcpCheck.NoError(t, err)
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64", RecipientPK: base64.StdEncoding.EncodeToString(recipient.PublicKey().Bytes())}
+		daemon.mcpServicesCap = true
+		origin := serveAddonFixture(t, app, "1.0.0", `,"connect":{"site":{"id":"mosaic-site","name":{"en":"Mosaic"}},"methods":[{"id":"token","type":"secret",
+			"label":{"en":"Access token"},"credentialType":"api_token","fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+			"delivery":{"mode":"handoff"}}]}`, nil, addonFixtureOptions{name: "cloudbox", prefix: "cloudbox", category: "ops", protocol: "1.2",
+			platform: "linux-amd64", servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
+			tools: `{"whoami":{"risk":"read","role":"health","label":{"en":"Check"}},
+				"get_billing":{"risk":"read","role":"billing","label":{"en":"Billing"}},
+				"list_resources":{"risk":"read","role":"resources","timeoutSec":45,"label":{"en":"Resources"}}}`})
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+		mcpCheck.NoError(t, err)
+		_, err = app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, IdempotencyKey: "cloudbox", RunOn: wire.PluginRunOn{Kind: "machine", MachineID: "m-mcp-fixture"}})
+		mcpCheck.NoError(t, err)
+		var prepare wire.AddonPrepare
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version,
+			PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256, Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(
+				`{"tools":[{"name":"whoami","inputSchema":{"type":"object"}},{"name":"get_billing","inputSchema":{"type":"object"}},{"name":"list_resources","inputSchema":{"type":"object"}}]}`)}})
+		awaitAddonActive(t, app, prepare.InstallID)
+		drain(daemon)
+		// serve answers as the computer does until the request is over.
+		serve := func(method, path string, body any) (*httptest.ResponseRecorder, []string) {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- relaytestHTTP(router, "alice").Request(method, path, body) }()
+			var asked []string
+			for {
+				select {
+				case message := <-daemon.send:
+					if message.json.Type != wire.TypeAddonInvoke {
+						continue
+					}
+					var invoke wire.AddonInvoke
+					mcpCheck.NoError(t, message.json.Decode(&invoke))
+					asked = append(asked, invoke.Tool)
+					app.handleDaemonConnectionFrame("m-mcp-fixture", daemon, mustFrame(t, wire.TypeAddonResult, wire.AddonResult{
+						ReqID: invoke.ReqID, Result: json.RawMessage(`{"content":[],"structuredContent":{"status":"ok","rows":[]}}`)}))
+				case reply := <-done:
+					return reply, asked
+				}
+			}
+		}
+		saved, _ := serve(http.MethodPost, "/v1/plugins/"+prepare.InstallID+"/connection/secret",
+			gin.H{"methodId": "token", "name": "cloud", "fields": gin.H{"token": "cloudbox-key"}})
+		mcpCheck.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+		drain(daemon)
+		reply, asked := serve(http.MethodGet, "/v1/ops/overview?refresh=1", nil)
+		mcpCheck.ElementsMatch(t, []string{"whoami", "get_billing", "list_resources"}, asked)
+		var view wire.OpsOverview
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))
+		mcpCheck.Len(t, view.Connections, 1)
+		got := view.Connections[0]
+		mcpCheck.True(t, got.Health == "ok" && got.Billing != nil && got.Billing.Status == "ok" &&
+			got.Resources != nil && got.Resources.Status == "ok", reply.Body.String())
 	})
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}
 	app, router, daemon := setupMCP(t, vault)
