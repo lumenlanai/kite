@@ -103,7 +103,7 @@ func (a *App) getOpsOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil, opsPick{names: c.Query("probe") == "false"})
+	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil, opsPick{only: c.Query("serviceId"), names: c.Query("probe") == "false"})
 	writeOpsReply(c, value, err)
 }
 

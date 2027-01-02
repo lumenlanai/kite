@@ -65,7 +65,10 @@ beforeEach(() => {
   openRequestById.mockClear()
   vi.stubGlobal('WebSocket', class { static OPEN = 1; readyState = 0; send() {} close() {} addEventListener() {} removeEventListener() {} })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const reply = replies[new URL(url, location.origin).pathname]
+    const { pathname, search } = new URL(url, location.origin)
+    // 全量概况一直不返回：手机「去连接」不能等它。
+    if (pathname === '/api/ops/overview' && !search.includes('probe=false')) return new Promise<Response>(() => {})
+    const reply = replies[pathname]
     return new Response(JSON.stringify(reply ?? { error: 'not_found' }), { status: reply ? 200 : 404 })
   }))
 })
