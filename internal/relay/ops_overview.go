@@ -528,11 +528,14 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 	scheme, regional := opsRegionsOf(tool)
 	var others opsRegionCursor
 	region := ""
+	if regional && kind != "" && !slices.Contains(scheme.Kinds, kind) {
+		return view, mcpFailure("mcp_input_invalid", "kind")
+	}
 	switch {
 	case !regional:
 	case query.OtherRegions != "":
 		var valid bool
-		if others, valid = decodeOpsRegionCursor(query.OtherRegions, kind); !valid || query.Region != "" || cursor != "" {
+		if others, valid = decodeOpsRegionCursor(query.OtherRegions, kind, scheme.Kinds); !valid || query.Region != "" || cursor != "" {
 			return view, mcpFailure("mcp_input_invalid", "otherRegions")
 		}
 		args["otherRegions"] = query.OtherRegions
@@ -562,7 +565,16 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 	}
 	// The rows are read from the whole result; only the record is cut.
 	result, executionErr := a.runOpsTool(ctx, call, svc, tool, raw, false)
-	if err := a.recordOpsOutcome(ctx, &call, boundOpsResult(result, false, opsResultMaxBytes), executionErr, "running"); err != nil {
+	var named json.RawMessage
+	var badAnswer error
+	outcome := executionErr
+	if executionErr == nil {
+		// An answer that says nothing was read is not a successful read.
+		if named, badAnswer = decodeOpsAnswer(result, &view); badAnswer == nil {
+			outcome = opsNothingRead(len(view.Rows), opsRegionEntry(region, nil, view, nil))
+		}
+	}
+	if err := a.recordOpsOutcome(ctx, &call, boundOpsResult(result, false, opsResultMaxBytes), outcome, "running"); err != nil {
 		return view, err
 	}
 	first := query.Region == "" && cursor == ""
@@ -573,15 +585,8 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 		}
 		return view, err
 	}
-	var wrapped struct {
-		Structured json.RawMessage `json:"structuredContent"`
-	}
-	if json.Unmarshal(result, &wrapped) != nil {
-		return view, errMCPBadResponse
-	}
-	named, err := decodeOpsResources(wrapped.Structured, &view)
-	if err != nil {
-		return view, errMCPBadResponse
+	if badAnswer != nil {
+		return view, badAnswer
 	}
 	view.Code = ""
 	if regional {
@@ -599,7 +604,7 @@ func (a *App) opsResources(ctx context.Context, member, id string, query opsReso
 			(old.connection.Resources.Status == "unreachable" || old.connection.Resources.Status == "permission_denied") {
 			fresh := view
 			fresh.Rows = slices.Clone(view.Rows)
-			fresh.OtherRegions = old.connection.Resources.OtherRegions
+			fresh.OtherRegions = cmp.Or(old.connection.Resources.OtherRegions, fresh.OtherRegions)
 			old.connection.Resources = &fresh
 			old.connection.Health, old.connection.HealthCode = deriveHealth(svc, binding, old.connection, nil, time.Now(), false, false)
 			cache.rows[key] = old

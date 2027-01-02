@@ -89,13 +89,16 @@ func (c opsRegionCursor) encode() string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func decodeOpsRegionCursor(value, kind string) (opsRegionCursor, bool) {
+// A request that names no kind goes on with the cursor's; kinds are the ones the
+// service declares.
+func decodeOpsRegionCursor(value, kind string, kinds []string) (opsRegionCursor, bool) {
 	var cursor opsRegionCursor
 	if len(value) > opsRegionCursorBytes {
 		return cursor, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || decodeActionArguments(raw, &cursor) != nil || cursor.Kind != kind {
+	if err != nil || decodeActionArguments(raw, &cursor) != nil || kind != "" && cursor.Kind != kind ||
+		cursor.Kind != "" && !slices.Contains(kinds, cursor.Kind) {
 		return cursor, false
 	}
 	switch cursor.State {
@@ -184,6 +187,48 @@ func opsRegionEntry(id string, named []wire.OpsRegion, view wire.OpsResources, e
 	return entry
 }
 
+// opsUnread is why something that answered was not read, as a record says it.
+func opsUnread(status string) error {
+	if status == "permission_denied" {
+		return addonProblem{Code: "ops_permission_denied"}
+	}
+	return addonProblem{Code: "mcp_upstream_unreachable"}
+}
+
+// opsNothingRead is why reads that got answers still read nothing: no rows, no
+// region read in full and no kind read. It is nil when something was read.
+func opsNothingRead(rows int, regions ...wire.OpsRegion) error {
+	read := func(region wire.OpsRegion) bool {
+		return region.Status == "ok" ||
+			slices.ContainsFunc(region.Kinds, func(kind wire.OpsKindCount) bool { return kind.Status == "ok" })
+	}
+	if rows > 0 || len(regions) == 0 || slices.ContainsFunc(regions, read) {
+		return nil
+	}
+	status := "permission_denied"
+	for _, region := range regions {
+		if region.Status != status {
+			status = region.Status
+		}
+	}
+	return opsUnread(status)
+}
+
+// decodeOpsAnswer reads the framed result of a resources call.
+func decodeOpsAnswer(result json.RawMessage, view *wire.OpsResources) (json.RawMessage, error) {
+	var wrapped struct {
+		Structured json.RawMessage `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &wrapped) != nil {
+		return nil, errMCPBadResponse
+	}
+	named, err := decodeOpsResources(wrapped.Structured, view)
+	if err != nil {
+		return nil, errMCPBadResponse
+	}
+	return named, nil
+}
+
 // opsRegionAnswer adds to the reading of one region what a regional service
 // answers with. first is a read that named no region and no page: it also says
 // how to go on to the other regions.
@@ -254,23 +299,18 @@ func (a *App) readOtherRegions(ctx context.Context, svc mcpService, tool mcpCata
 		if err != nil {
 			return answer, nil, err
 		}
-		var wrapped struct {
-			Structured json.RawMessage `json:"structuredContent"`
-		}
-		if json.Unmarshal(result, &wrapped) != nil {
-			return answer, nil, errMCPBadResponse
-		}
-		named, err := decodeOpsResources(wrapped.Structured, &answer)
-		if err != nil {
-			return answer, nil, errMCPBadResponse
-		}
-		return answer, named, nil
+		named, err := decodeOpsAnswer(result, &answer)
+		return answer, named, err
 	}
 	queue, listed := cursor.Queue, []wire.OpsRegion(nil)
 	if cursor.State == "new" {
-		_, raw, err := read(map[string]string{"kind": "region"})
+		answer, raw, err := read(map[string]string{"kind": "region"})
 		if err == nil {
 			listed, err = opsPluginRegions(raw)
+		}
+		// A list that was not read is not "no other regions".
+		if err == nil && (answer.Status != "ok" || len(listed) == 0) {
+			err = opsUnread(answer.Status)
 		}
 		if err != nil {
 			return fail(err)
@@ -282,7 +322,6 @@ func (a *App) readOtherRegions(ctx context.Context, svc mcpService, tool mcpCata
 		}
 	}
 	var stopped, failed error
-	succeeded := false
 	// A call always gets somewhere: the list, or at least one region.
 	for progressed := cursor.State == "new"; len(queue) > 0 && len(view.Regions) < opsRegionsBatch && len(view.Rows) == 0 &&
 		(!progressed || time.Since(start) < opsRegionsStartBefore); progressed = true {
@@ -301,7 +340,6 @@ func (a *App) readOtherRegions(ctx context.Context, svc mcpService, tool mcpCata
 		if err != nil {
 			failed = err
 		} else {
-			succeeded = true
 			view.Rows = append(view.Rows, answer.Rows...)
 			view.Total += answer.Total
 		}
@@ -331,8 +369,10 @@ func (a *App) readOtherRegions(ctx context.Context, svc mcpService, tool mcpCata
 		!slices.ContainsFunc(view.Regions, func(region wire.OpsRegion) bool { return region.Status == "ok" }) {
 		view.Status = view.Regions[n-1].Status
 	}
-	if succeeded {
+	if unread := opsNothingRead(len(view.Rows), view.Regions...); unread == nil {
 		failed = nil
+	} else if failed == nil {
+		failed = unread
 	}
 	record, _ := json.Marshal(map[string]any{"content": []any{}, "structuredContent": view})
 	if err := a.recordOpsOutcome(ctx, &call, boundOpsResult(record, false, opsResultMaxBytes), failed, "running"); err != nil {

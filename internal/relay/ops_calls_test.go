@@ -1118,6 +1118,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			return `{"id":"` + id + `","name":{"zh":"` + names[id] + `","en":"` + id + `"}}`
 		}
 		silent, leave := true, false
+		broken := ""                  // the status every answer reports instead of reading
 		var reads []map[string]string // what each resources call was given
 		result := func(invoke wire.AddonInvoke) wire.AddonResult {
 			if invoke.Tool != "list_resources" {
@@ -1143,7 +1144,11 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			if id != "" {
 				body += `,"regions":[` + region(id) + `]`
 			}
-			return wire.AddonResult{Result: json.RawMessage(`{"content":[],"structuredContent":{"status":"ok",` + body + `}}`)}
+			status := "ok"
+			if broken != "" {
+				status, body = broken, `"rows":[]`
+			}
+			return wire.AddonResult{Result: json.RawMessage(`{"content":[],"structuredContent":{"status":"` + status + `",` + body + `}}`)}
 		}
 		// serve answers as the computer does until the request is over.
 		serve := func(method, path string, body any) (*httptest.ResponseRecorder, []string) {
@@ -1281,12 +1286,42 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		bad := relaytestHTTP(router, "alice").Request(http.MethodGet, path+others+"&cursor=p2", nil)
 		mcpCheck.Contains(t, bad.Body.String(), "mcp_input_invalid")
 
+		// A batch or a page that read nothing is a failed record, not a success.
+		recorded := func(query string) (wire.OpsResources, string) {
+			view, _ := read(query)
+			var outcome string
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT CONCAT(status,' ',code) FROM ops_calls
+				WHERE service_id=? AND tool='list_resources' ORDER BY id DESC LIMIT 1`, got.ServiceID).Scan(&outcome))
+			return view, outcome
+		}
+		broken = "unreachable"
+		for _, query := range []string{later("reg-a"), "region=reg-a"} {
+			_, outcome := recorded(query)
+			mcpCheck.Equal(t, "failed mcp_upstream_unreachable", outcome, query)
+		}
+		// Nor is a list that was not read "no other regions".
+		view, outcome := recorded(others)
+		mcpCheck.True(t, view.Status == "unreachable" && view.OtherRegions == "" && outcome == "failed mcp_upstream_unreachable", outcome)
+		broken = "permission_denied"
+		_, outcome = recorded("region=reg-a")
+		mcpCheck.Equal(t, "failed ops_permission_denied", outcome)
+		broken = ""
+		// The cursor carries the kind; a kind the service does not have is refused.
+		diskOnly := "otherRegions=" + opsRegionCursor{State: "left", Kind: "disk", Queue: []string{"reg-a"}}.encode()
+		_, sent = read(diskOnly)
+		mcpCheck.Equal(t, []map[string]string{{"region": "reg-a", "kind": "disk"}}, sent)
+		bogus := "otherRegions=" + opsRegionCursor{State: "left", Kind: "bogus", Queue: []string{"reg-a"}}.encode()
+		for query, field := range map[string]string{diskOnly + "&kind=server": "otherRegions", "kind=region&region=reg-a": "kind", bogus: "otherRegions"} {
+			refused := relaytestHTTP(router, "alice").Request(http.MethodGet, path+query, nil)
+			mcpCheck.Contains(t, refused.Body.String(), `"field":"`+field+`"`, query)
+		}
+
 		// A computer that goes offline ends the batch; the rest stays queued.
 		silent, leave = false, true
 		rest, sent = read(others)
 		mcpCheck.Equal(t, []map[string]string{list, {"region": "reg-b"}}, sent)
 		mcpCheck.Equal(t, []string{"reg-b 乙地 ok"}, states(rest))
-		left, valid := decodeOpsRegionCursor(rest.OtherRegions, "")
+		left, valid := decodeOpsRegionCursor(rest.OtherRegions, "", nil)
 		mcpCheck.True(t, valid && rest.RegionsLeft == 1)
 		mcpCheck.Equal(t, []string{"reg-c"}, left.Queue)
 		leave = false
