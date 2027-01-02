@@ -44,5 +44,5 @@ var Apps = []Pin{
 	{Name: "debug-pages", Version: "1.0.1", ReleaseSHA256: "297996254a9164ed47c97fb8b5eb929a7cf3ca4caf8355e6b70ca852bc68dae7", Source: "builtin"},
 	{Name: "cloud-computers", Version: "1.0.1", ReleaseSHA256: "13491f6a746ad9457432d2dbdd0ac730fdec498fa037bd3a94a46c9e395e2640", Source: "builtin"},
 	{Name: "action-insights", Version: "1.1.1", ReleaseSHA256: "72d92ae6e4e921256f43f8013494684f7410f80b771e7c76bc62d2beeacba930", Source: "builtin"},
-	{Name: "ops", Version: "1.1.3", ReleaseSHA256: "388eb06084b3ae8a61931393648fb4bc6a7240153a0e791a09994fd4eeda89fe", Source: "builtin"},
+	{Name: "ops", Version: "1.2.0", ReleaseSHA256: "eb8a707d082aea041a1f26dc12cd4a07066bc14651b835c29b5fdb45527594d1", Source: "builtin"},
 }
