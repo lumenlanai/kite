@@ -1065,6 +1065,9 @@ type addonProblem struct {
 	// said is the plugin's own refusal, credentials removed. Only applications
 	// are shown it when the code answers for it elsewhere.
 	said string
+	// unanswered marks a read that was sent and got no answer, as opposed to
+	// one that was never sent.
+	unanswered bool
 }
 
 func (e addonProblem) Error() string { return e.Code }

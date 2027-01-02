@@ -112,7 +112,9 @@ func (a *App) getOpsResources(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := a.opsResources(c.Request.Context(), actor, c.Param("serviceId"), c.Query("kind"), c.Query("cursor"), nil)
+	view, err := a.opsResources(c.Request.Context(), actor, c.Param("serviceId"), opsResourceQuery{
+		Kind: c.Query("kind"), Cursor: c.Query("cursor"), Region: c.Query("region"), OtherRegions: c.Query("otherRegions"),
+	}, nil)
 	writeOpsReply(c, view, err)
 }
 
@@ -688,13 +690,12 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 	case sessiontools.ListOpsResources:
 		var input struct {
 			ServiceID string `json:"serviceId"`
-			Kind      string `json:"kind"`
-			Cursor    string `json:"cursor"`
+			opsResourceQuery
 		}
 		if decodeActionArguments(raw, &input) != nil || input.ServiceID == "" {
 			return nil, bad
 		}
-		return a.opsResources(ctx, who.member, input.ServiceID, input.Kind, input.Cursor, &who)
+		return a.opsResources(ctx, who.member, input.ServiceID, input.opsResourceQuery, &who)
 	case sessiontools.ListOpsCalls:
 		var input opsFilters
 		if decodeActionArguments(raw, &input) != nil {

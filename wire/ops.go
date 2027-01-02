@@ -137,6 +137,26 @@ type OpsResources struct {
 	Rows      []OpsResource  `json:"rows"`
 	Next      string         `json:"next,omitempty"`
 	FetchedAt string         `json:"fetchedAt"`
+	// Regions are the regions this answer read. Only a service that can list its
+	// regions fills these four.
+	Regions []OpsRegion `json:"regions,omitempty"`
+	// OtherRegions is passed back to read regions not read yet.
+	OtherRegions string `json:"otherRegions,omitempty"`
+	// RegionsLeft is how many are not read yet, once the list is known.
+	RegionsLeft int      `json:"regionsLeft,omitempty"`
+	KindOptions []string `json:"kindOptions,omitempty"`
+}
+
+type OpsRegion struct {
+	ID   string     `json:"id"`
+	Name *LocalText `json:"name,omitempty"`
+	// Status is ok, permission_denied or unreachable.
+	Status string `json:"status"`
+	Code   string `json:"code,omitempty"`
+	Total  int    `json:"total"`
+	// Next is this region's own next page.
+	Next  string         `json:"next,omitempty"`
+	Kinds []OpsKindCount `json:"kinds,omitempty"`
 }
 
 type OpsTerminal struct {

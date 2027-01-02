@@ -1107,9 +1107,49 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
 		app.recordAddonPrepareReady("m-mcp-fixture", daemon, wire.AddonReady{InstallID: prepare.InstallID, Version: prepare.Version,
 			PrepareID: prepare.PrepareID, PackageSha256: prepare.Artifact.SHA256, Tools: map[string]json.RawMessage{"mosaic": json.RawMessage(
-				`{"tools":[{"name":"whoami","inputSchema":{"type":"object"}},{"name":"get_billing","inputSchema":{"type":"object"}},{"name":"list_resources","inputSchema":{"type":"object"}}]}`)}})
+				`{"tools":[{"name":"whoami","inputSchema":{"type":"object"}},{"name":"get_billing","inputSchema":{"type":"object"}},{"name":"list_resources","inputSchema":{"type":"object","properties":{
+				"region":{"type":"string","default":"reg-a"},"kind":{"type":"string","enum":["server","disk","region"]}}}}]}`)}})
 		awaitAddonActive(t, app, prepare.InstallID)
 		drain(daemon)
+		// The computer's plugin: reg-a has two pages, reg-b never answers when
+		// silent, and reg-c reads one of its two kinds.
+		names := map[string]string{"reg-a": "甲地", "reg-b": "乙地", "reg-c": "丙地"}
+		region := func(id string) string {
+			return `{"id":"` + id + `","name":{"zh":"` + names[id] + `","en":"` + id + `"}}`
+		}
+		silent, unplug := true, false
+		broken := ""                  // the status every answer reports instead of reading
+		var reads []map[string]string // what each resources call was given
+		result := func(invoke wire.AddonInvoke) wire.AddonResult {
+			if invoke.Tool != "list_resources" {
+				return wire.AddonResult{Result: json.RawMessage(`{"content":[],"structuredContent":{"status":"ok","rows":[]}}`)}
+			}
+			var args map[string]string
+			mcpCheck.NoError(t, json.Unmarshal(invoke.Arguments, &args))
+			reads = append(reads, args)
+			id, body := args["region"], `"rows":[]`
+			switch {
+			case args["kind"] == "region":
+				id, body = "", `"rows":[],"regions":[`+region("reg-a")+`,`+region("reg-b")+`,`+region("reg-c")+`,{"id":"Not An ID"}]`
+			case id == "reg-b" && silent:
+				return wire.AddonResult{Code: "ops_outcome_unknown"}
+			case id == "reg-a" && args["cursor"] == "":
+				body = `"total":2,"next":"p2","rows":[{"id":"a-1","region":"reg-a","kind":"server","actions":[]}]`
+			case id == "reg-a":
+				body = `"total":2,"rows":[{"id":"a-2","region":"reg-a","kind":"server","actions":[]}]`
+			case id == "reg-c":
+				body = `"total":1,"rows":[{"id":"c-1","region":"reg-c","kind":"server","actions":[]}],
+					"kinds":[{"kind":"server","status":"ok"},{"kind":"disk","status":"unreachable"}]`
+			}
+			if id != "" {
+				body += `,"regions":[` + region(id) + `]`
+			}
+			status := "ok"
+			if broken != "" {
+				status, body = broken, `"rows":[]`
+			}
+			return wire.AddonResult{Result: json.RawMessage(`{"content":[],"structuredContent":{"status":"` + status + `",` + body + `}}`)}
+		}
 		// serve answers as the computer does until the request is over.
 		serve := func(method, path string, body any) (*httptest.ResponseRecorder, []string) {
 			done := make(chan *httptest.ResponseRecorder, 1)
@@ -1124,8 +1164,17 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 					var invoke wire.AddonInvoke
 					mcpCheck.NoError(t, message.json.Decode(&invoke))
 					asked = append(asked, invoke.Tool)
-					app.handleDaemonConnectionFrame("m-mcp-fixture", daemon, mustFrame(t, wire.TypeAddonResult, wire.AddonResult{
-						ReqID: invoke.ReqID, Result: json.RawMessage(`{"content":[],"structuredContent":{"status":"ok","rows":[]}}`)}))
+					answer := result(invoke)
+					answer.ReqID = invoke.ReqID
+					if unplug && len(reads) > 0 && reads[len(reads)-1]["region"] == "reg-b" {
+						app.hub.removeDaemon("m-mcp-fixture", daemon)
+						app.addonInvokes.resolve(daemon, answer)
+						continue
+					}
+					if args := reads; len(args) > 0 && args[len(args)-1]["region"] == "reg-c" {
+						mcpCheck.Equal(t, 14_000, invoke.TimeoutMs)
+					}
+					app.handleDaemonConnectionFrame("m-mcp-fixture", daemon, mustFrame(t, wire.TypeAddonResult, answer))
 				case reply := <-done:
 					return reply, asked
 				case <-time.After(10 * time.Second):
@@ -1163,6 +1212,130 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		got := view.Connections[0]
 		mcpCheck.True(t, got.Health == "ok" && got.Billing != nil && got.Billing.Status == "ok" &&
 			got.Resources != nil && got.Resources.Status == "ok", reply.Body.String())
+
+		// Opening asked for the default region alone, and not for the list.
+		mcpCheck.Equal(t, []map[string]string{{"region": "reg-a"}}, reads)
+		mcpCheck.Equal(t, []string{"server", "disk"}, got.Resources.KindOptions)
+		mcpCheck.Len(t, got.Resources.Regions, 1)
+		mcpCheck.Equal(t, "p2", got.Resources.Regions[0].Next)
+		path := "/v1/ops/connections/" + got.ServiceID + "/resources?"
+		read := func(query string) (view wire.OpsResources, sent []map[string]string) {
+			t.Helper()
+			reads = nil
+			reply, _ := serve(http.MethodGet, path+query, nil)
+			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &view))
+			return view, reads
+		}
+		states := func(view wire.OpsResources) (out []string) {
+			for _, one := range view.Regions {
+				name := ""
+				if one.Name != nil {
+					name = one.Name.ZH
+				}
+				out = append(out, one.ID+" "+name+" "+one.Status)
+			}
+			return out
+		}
+		uses := func() (n uint64) {
+			families, err := app.metrics.reg.Gather()
+			mcpCheck.NoError(t, err)
+			for _, family := range families {
+				for _, metric := range family.GetMetric() {
+					for _, label := range metric.GetLabel() {
+						if family.GetName() == "kite_relay_credential_use_seconds" && label.GetValue() == credentialPhaseTotal {
+							n += metric.GetHistogram().GetSampleCount()
+						}
+					}
+				}
+			}
+			return n
+		}
+		records := func() (all, succeeded int) {
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT COUNT(*), COALESCE(SUM(status='succeeded'),0)
+				FROM ops_calls WHERE service_id=? AND tool='list_resources'`, got.ServiceID).Scan(&all, &succeeded))
+			return all, succeeded
+		}
+		others := "otherRegions=" + got.Resources.OtherRegions
+		list := map[string]string{"kind": "region"}
+		page2 := map[string]string{"region": "reg-a", "cursor": "p2"}
+		one, sent := read("region=reg-a&cursor=p2")
+		mcpCheck.Equal(t, []map[string]string{page2}, sent)
+		mcpCheck.Equal(t, "", one.OtherRegions)
+		usedBefore := uses()
+		all, succeeded := records()
+		rest, sent := read(others)
+		mcpCheck.Equal(t, []map[string]string{list, {"region": "reg-b"}, {"region": "reg-c"}}, sent)
+		mcpCheck.Equal(t, []string{"reg-b 乙地 unreachable", "reg-c 丙地 unreachable"}, states(rest))
+		mcpCheck.True(t, len(rest.Rows) == 1 && rest.Rows[0].ID == "c-1" && rest.Total == 1 && rest.OtherRegions == "")
+		mcpCheck.Equal(t, usedBefore+1, uses())
+		allAfter, succeededAfter := records()
+		mcpCheck.Equal(t, []int{all + 1, succeeded + 1}, []int{allAfter, succeededAfter})
+		_, sent = read("region=reg-a&cursor=p2")
+		mcpCheck.Equal(t, []map[string]string{page2}, sent)
+
+		// A later batch asks for the list only to name a region that failed.
+		later := func(queue ...string) string {
+			return "otherRegions=" + opsRegionCursor{State: "left", Queue: queue}.encode()
+		}
+		rest, sent = read(later("reg-b", "reg-c"))
+		mcpCheck.Equal(t, []map[string]string{{"region": "reg-b"}, {"region": "reg-c"}, list}, sent)
+		mcpCheck.Equal(t, "reg-b 乙地 unreachable", states(rest)[0])
+		_, sent = read(later("reg-a"))
+		mcpCheck.Equal(t, []map[string]string{{"region": "reg-a"}}, sent)
+		bad := relaytestHTTP(router, "alice").Request(http.MethodGet, path+others+"&cursor=p2", nil)
+		mcpCheck.Contains(t, bad.Body.String(), "mcp_input_invalid")
+
+		// A batch or a page that read nothing is a failed record, not a success.
+		recorded := func(query string) (wire.OpsResources, string) {
+			view, _ := read(query)
+			var outcome string
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT CONCAT(status,' ',COALESCE(code,'')) FROM ops_calls
+				WHERE service_id=? AND tool='list_resources' ORDER BY id DESC LIMIT 1`, got.ServiceID).Scan(&outcome))
+			return view, outcome
+		}
+		broken = "unreachable"
+		for _, query := range []string{later("reg-a"), "region=reg-a"} {
+			_, outcome := recorded(query)
+			mcpCheck.Equal(t, "failed mcp_upstream_unreachable", outcome, query)
+		}
+		// Nor is a list that was not read "no other regions".
+		unlisted, outcome := recorded(others)
+		mcpCheck.True(t, unlisted.Status == "unreachable" && unlisted.OtherRegions == "" && outcome == "failed mcp_upstream_unreachable", outcome)
+		broken = "permission_denied"
+		_, outcome = recorded("region=reg-a")
+		mcpCheck.Equal(t, "failed ops_permission_denied", outcome)
+		broken = ""
+		// The cursor carries the kind; a kind the service does not have is refused.
+		diskOnly := "otherRegions=" + opsRegionCursor{State: "left", Kind: "disk", Queue: []string{"reg-a"}}.encode()
+		_, sent = read(diskOnly)
+		mcpCheck.Equal(t, []map[string]string{{"region": "reg-a", "kind": "disk"}}, sent)
+		bogus := "otherRegions=" + opsRegionCursor{State: "left", Kind: "bogus", Queue: []string{"reg-a"}}.encode()
+		for query, field := range map[string]string{diskOnly + "&kind=server": "otherRegions", "kind=region&region=reg-a": "kind", bogus: "otherRegions"} {
+			refused := relaytestHTTP(router, "alice").Request(http.MethodGet, path+query, nil)
+			mcpCheck.True(t, strings.Contains(refused.Body.String(), `"field":"`+field+`"`), query, refused.Body.String())
+		}
+
+		// A computer that goes offline ends the batch; the rest stays queued.
+		silent, unplug = false, true
+		rest, sent = read(others)
+		mcpCheck.Equal(t, []map[string]string{list, {"region": "reg-b"}}, sent)
+		mcpCheck.Equal(t, []string{"reg-b 乙地 ok"}, states(rest))
+		queued, valid := decodeOpsRegionCursor(rest.OtherRegions, "", nil)
+		mcpCheck.True(t, valid && rest.RegionsLeft == 1)
+		mcpCheck.Equal(t, []string{"reg-c"}, queued.Queue)
+		unplug = false
+		host := daemon.addonHost
+		daemon = seedOwnedMachine(app, "user-alice", "m-mcp-fixture", "")
+		daemon.addonHost, daemon.mcpServicesCap = host, true
+
+		// A default region alone does not make a service regional.
+		_, err = app.mcp.store.db.ExecContext(t.Context(), `UPDATE mcp_service_tools SET input_schema=? WHERE service_id=? AND tool_name='list_resources'`,
+			[]byte(`{"type":"object","properties":{"region":{"default":"reg-a"},"kind":{"enum":["server"]}}}`), got.ServiceID)
+		mcpCheck.NoError(t, err)
+		plain, sent := read("region=reg-b&" + others)
+		mcpCheck.Equal(t, []map[string]string{{}}, sent)
+		mcpCheck.True(t, plain.Regions == nil && plain.OtherRegions == "" && plain.KindOptions == nil)
 	})
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}
 	app, router, daemon := setupMCP(t, vault)
