@@ -2046,7 +2046,7 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 	before := len(app.hostedSessions("user-alice", server.ServerID))
 	var shellLink struct{ URL, ServerID, Name string }
 	mcpCheck.True(t, client.Tool(t, "kite_open_device_shell", gin.H{"serverId": server.ServerID}, &shellLink))
-	mcpCheck.Equal(t, "/ops?terminal=open&server="+server.ServerID, shellLink.URL)
+	mcpCheck.Equal(t, "/ops?terminal=open&server="+server.ServerID+"&kind=ssh", shellLink.URL)
 	mcpCheck.Equal(t, server.ServerID, shellLink.ServerID)
 	mcpCheck.Equal(t, "Ops terminal fixture", shellLink.Name)
 	mcpCheck.Equal(t, before, len(app.hostedSessions("user-alice", server.ServerID)))

@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -941,9 +943,13 @@ func (c *addonRunnerClient) post(ctx context.Context, path string, value, reply 
 	req.GetBody = nil
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	connected := false
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected = true },
+	}))
 	res, err := c.http.Do(req)
 	if err != nil {
-		return true, err
+		return connected, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
@@ -954,6 +960,10 @@ func (c *addonRunnerClient) post(ctx context.Context, path string, value, reply 
 	}
 	return true, nil
 }
+
+// errRunnerNotReached: the runner never took the call, unlike one it took and
+// did not answer.
+var errRunnerNotReached = errors.New("plugin runner not reached")
 
 // healthy reports whether the runner answers its health check within a second.
 func (c *addonRunnerClient) healthy(ctx context.Context) bool {
@@ -1108,7 +1118,10 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 		}
 	}
 	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials, FetchCredentials: fetch}
-	_, err = client.post(ctx, "/v1/run", req, &reply)
+	sent, err := client.post(ctx, "/v1/run", req, &reply)
+	if err != nil && !sent {
+		err = fmt.Errorf("%w: %w", errRunnerNotReached, err)
+	}
 	return reply, err
 }
 

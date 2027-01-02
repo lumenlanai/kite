@@ -666,6 +666,12 @@ it('查看其他地域：点了才请求，失败的能单独重试，操作后�
   answer(page([region('r2', 1)], rowsIn('r2', 1, 1)))
   await flushPromises()
   expect([asked(), names(late), toasts(), foot(late)]).toEqual([[{ otherRegions: 'c0' }, { kind: 'disk' }, { kind: 'disk', otherRegions: 'd0' }], ['d-1'], ['其他地域暂时读不到'], '甲城 · 1 条查看其他地域'])
+  // 地域清单没读到（返回里没有地域，也没有游标）不算查完：入口还在，再点接着查。
+  script({ status: 'unreachable', code: 'mcp_upstream_unreachable', total: 0, rows: [], fetchedAt: '' }, page([region('r2', 0)]))
+  await click(late, next)
+  expect([tab(late), foot(late)]).toEqual(['1+', '甲城 · 1 条查看其他地域'])
+  await click(late, next)
+  expect([asked(), foot(late)]).toEqual([[{ kind: 'disk', otherRegions: 'd0' }, { kind: 'disk', otherRegions: 'd0' }], '全部 2 个地域 · 1 条'])
   late.unmount()
 
   // 默认地域没读全、没权限：页头、表体与页脚不互相矛盾。

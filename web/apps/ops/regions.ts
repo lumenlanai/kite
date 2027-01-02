@@ -152,6 +152,8 @@ export function useRegions(d: RegionDeps) {
         const cursor = others.value
         const page = await list({ otherRegions: cursor })
         if (mine !== round) return
+        // 一个地域都没读到（清单没取到、凭据用不了）：不是查完了，游标留着还能再点。
+        if (!page.regions?.length && isBad(toSegment(page))) throw new Error(page.status)
         learn(page)
         const got = (page.regions ?? []).map((r) => toSegment({ ...page, rows: page.rows.filter((x) => x.region === r.id) }, r))
         segments.value = [...segments.value, ...got]

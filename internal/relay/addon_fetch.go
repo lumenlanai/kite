@@ -331,7 +331,13 @@ func (a *App) invokeLocalAddon(ctx context.Context, d addonDispatch, credential 
 		if errors.As(callErr, &problem) {
 			return nil, false, callErr
 		}
-		return nil, false, addonCallInterrupted(d.definition.Risk)
+		interrupted := addonCallInterrupted(d.definition.Risk)
+		var unknown addonProblem
+		if errors.As(interrupted, &unknown) && errors.Is(callErr, errRunnerNotReached) {
+			unknown.unanswered = false
+			interrupted = unknown
+		}
+		return nil, false, interrupted
 	}
 	if d.fileSize != nil && reply.Result.FileSize > 0 {
 		*d.fileSize = reply.Result.FileSize

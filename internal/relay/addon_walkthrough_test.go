@@ -459,11 +459,20 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 			req.Body = io.NopCloser(bytes.NewReader(body))
 			var in struct {
 				Method string
-				Params struct{ Name string }
+				Params struct {
+					Name      string
+					Arguments map[string]string
+				}
 			}
 			_ = json.Unmarshal(body, &in)
 			if in.Method == "tools/call" && (in.Params.Name == "list_resources" || in.Params.Name == "preview_start") {
 				detail := `{"status":"ok","rows":[{"id":"i-1","name":"web-1","region":"cn-h","kind":"server","actions":["start"]}]}`
+				switch {
+				case in.Params.Arguments["kind"] == "region":
+					detail = `{"status":"ok","rows":[],"regions":[{"id":"cn-h"},{"id":"reg-b"}]}`
+				case in.Params.Arguments["region"] == "reg-b":
+					detail = `{"status":"ok","rows":[{"id":"i-2","name":"web-2","region":"reg-b","kind":"server","actions":["start"]}]}`
+				}
 				if in.Params.Name == "preview_start" {
 					detail = `{"summary":{"zh":"开机","en":"Start"},"quote":{"amountMinor":100,"currency":"CNY"}}`
 				}
@@ -498,6 +507,9 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		mcpCheck.True(t, nav.AppNav != nil && nav.AppNav.Home == "opsapp" && slices.Equal(nav.AppNav.Order, []string{"opsapp"}))
 		tested := call(sessiontools.TestOpsConnection, gin.H{"serviceId": official.Plugin.ServiceID})
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, tested.Status, tested.Message)
+		_, err = wapp.mcp.store.db.ExecContext(t.Context(), `UPDATE mcp_service_tools SET input_schema=? WHERE service_id=? AND tool_name='list_resources'`,
+			[]byte(`{"type":"object","properties":{"region":{"default":"cn-h"},"kind":{"enum":["server","region"]}}}`), official.Plugin.ServiceID)
+		mcpCheck.NoError(t, err)
 		resources := call(sessiontools.ListOpsResources, gin.H{"serviceId": official.Plugin.ServiceID})
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, resources.Status, resources.Message)
 		var rs wire.OpsResources
@@ -513,7 +525,19 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		needs := call(wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: actionCalls[0].Tool, Arguments: actionCalls[0].Arguments})
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, needs.Status, needs.Message)
 		mcpCheck.Contains(t, string(needs.Data), `"status":"needs_confirmation"`)
-		_ = wrouter
+		// C10: the agent reaches the second region with the tool alone, and the web
+		// reads the same from the same cursor.
+		more := call(sessiontools.ListOpsResources, gin.H{"serviceId": official.Plugin.ServiceID, "otherRegions": rs.OtherRegions})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, more.Status, more.Message)
+		var agent, web wire.OpsResources
+		mcpCheck.NoError(t, json.Unmarshal(more.Data, &agent))
+		reply := relaytestHTTP(wrouter, "alice").Request(http.MethodGet,
+			"/v1/ops/connections/"+official.Plugin.ServiceID+"/resources?otherRegions="+rs.OtherRegions, nil)
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &web))
+		mcpCheck.True(t, len(agent.Rows) == 1 && len(agent.Rows[0].ActionCalls) == 1, string(more.Data))
+		mcpCheck.JSONEq(t, `{"instanceId":"i-2","region":"reg-b"}`, string(agent.Rows[0].ActionCalls[0].Arguments))
+		mcpCheck.Equal(t, agent.Rows, web.Rows)
+		mcpCheck.Equal(t, agent.Regions, web.Regions)
 	})
 	t.Run("agent delivers a version", testDeliveryWalkthrough)
 	t.Run("agent runs a flow written from the release Skill", testFlowWalkthrough)

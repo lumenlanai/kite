@@ -183,7 +183,7 @@ func addonCallInterrupted(risk string) error {
 	if risk != "read" {
 		return addonProblem{Code: "ops_outcome_unknown"}
 	}
-	return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+	return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1, unanswered: true}
 }
 
 // addonInvokeDaemon sends a call to the plugin's computer. With invoke.Fetch

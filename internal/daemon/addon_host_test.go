@@ -50,6 +50,7 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 				ID     uint64
 				Method string
 				Params struct {
+					Name string
 					Meta map[string]json.RawMessage `json:"_meta"`
 				}
 			}
@@ -61,6 +62,9 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 			case "initialize":
 				result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}}
 			case "tools/call":
+				if request.Params.Name == "hang" {
+					continue // never answered
+				}
 				var fields map[string]string
 				if json.Unmarshal(request.Params.Meta["com.lumenlan.kite/credentials"], &fields) != nil || fields["apiKey"] != secret ||
 					fields["pin"] != "123456" || fields["region"] != "cn" {
@@ -260,16 +264,30 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	}
 	call.BudgetMs = call.TimeoutMs + 5000
 	invoke := frameOf(wire.TypeAddonInvoke, call)
+	// Four calls another plugin never answers do not hold this one back.
+	stuck := addonhost.Key{InstallID: "ad_hang", Version: "1.0.0", PackageSHA256: fixturePackage}
+	host.packages[stuck] = host.packages[key]
+	for i := range 4 {
+		l.dispatch(frameOf(wire.TypeAddonInvoke, wire.AddonInvoke{ReqID: fmt.Sprint("hang-", i), InstallID: stuck.InstallID,
+			Version: stuck.Version, PackageSha256: fixturePackage, Server: "fixture", Tool: "hang", TimeoutMs: 5000, BudgetMs: 30000}))
+	}
 	l.dispatch(invoke)
 	select {
 	case reply := <-l.send:
 		var result wire.AddonResult
-		if reply.Type != wire.TypeAddonResult || reply.Decode(&result) != nil || result.Code != "" ||
+		if reply.Type != wire.TypeAddonResult || reply.Decode(&result) != nil || result.Code != "" || result.ReqID != call.ReqID ||
 			bytes.Contains(reply.Payload, []byte(secret)) || !bytes.Contains(result.Result, []byte("received "+secretguard.Mask)) {
 			t.Fatalf("expected a masked plugin result, got frame %s with code %q", reply.Type, result.Code)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("plugin invocation did not complete")
+	}
+	for range 4 {
+		select {
+		case <-l.send:
+		case <-time.After(15 * time.Second):
+			t.Fatal("unanswered calls were not settled")
+		}
 	}
 	checkAddonFetch(t, l, upstream, root, name)
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -408,8 +426,10 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		t.Fatalf("oldest unkept package survived: %v", err)
 	}
 	host.close()
-	for len(host.jobs) < cap(host.jobs) {
-		host.jobs <- daemonAddonJob{}
+	for _, queue := range []chan daemonAddonJob{host.jobs, host.invokes} {
+		for len(queue) < cap(queue) {
+			queue <- daemonAddonJob{}
+		}
 	}
 	l.dispatch(invoke)
 	select {

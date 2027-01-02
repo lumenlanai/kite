@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -385,7 +388,49 @@ func testRunnerFetch(t *testing.T) {
 	app, router, daemon := setupMCP(t)
 	r := newHostFetchRig(t, app, router, daemon, "cloud")
 	r.outdated(func(old bool) { r.with(func() { r.old = old }) })
+	r.unreached()
 	r.refusedTokens()
+}
+
+// unreached: a read the runner never took ends a batch of regions.
+func (r *hostFetchRig) unreached() {
+	t := r.t
+	t.Helper()
+	svc, tool, err := r.app.authorizeOpsTool(t.Context(), "user-alice", r.plugin.ServiceID, "look", false)
+	mcpCheck.NoError(t, err)
+	credential, binding, err := r.app.credentialFor(t.Context(), svc, "user-alice", 0)
+	mcpCheck.NoError(t, err)
+	defer credential.Ops.Close()
+	standIn := r.app.addonRunner.Load()
+	defer r.app.addonRunner.Store(standIn)
+	for _, check := range []struct {
+		name  string
+		dials int32 // the health check takes the first connection
+		own   bool
+	}{{"no connection", 1, false}, {"refused", 2, false}, {"cut off", 2, true}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/healthz" {
+				w.Header().Set(wire.AddonRunnerCapsHeader, wire.AddonRunnerCapFetch)
+				w.WriteHeader(http.StatusNoContent)
+			} else if check.name == "refused" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			} else if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}))
+		var dials atomic.Int32
+		transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if dials.Add(1) > check.dials {
+				return nil, errors.New("connection refused")
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		}}
+		r.app.addonRunner.Store(&addonRunnerClient{url: server.URL, token: "fixture-runner-token", http: &http.Client{Transport: transport}})
+		_, err := r.app.executeOpsWithCredential(t.Context(), newOpsCall("user-alice", "", "", "web", nil), svc, tool,
+			json.RawMessage(`{}`), false, credential, binding)
+		mcpCheck.True(t, err != nil && opsRegionFailed(err) == check.own, check.name, err)
+		server.Close()
+	}
 }
 
 // teamPlugins lets a team install plugins that are not official.
