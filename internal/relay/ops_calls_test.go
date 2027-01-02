@@ -1290,7 +1290,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		recorded := func(query string) (wire.OpsResources, string) {
 			view, _ := read(query)
 			var outcome string
-			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT CONCAT(status,' ',code) FROM ops_calls
+			mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT CONCAT(status,' ',COALESCE(code,'')) FROM ops_calls
 				WHERE service_id=? AND tool='list_resources' ORDER BY id DESC LIMIT 1`, got.ServiceID).Scan(&outcome))
 			return view, outcome
 		}
