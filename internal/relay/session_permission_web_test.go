@@ -18,8 +18,10 @@ func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
 		"claude":   {"attended", "manual", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"},
 		"codex":    {"attended", "manual", "auto", "plan", "readOnly", "fullAccess"},
 		"opencode": {"allow", "ask", "attended"},
+
+		"deepseek-harness": {"attended", "readOnly", "auto", "fullAccess"},
 	}
-	vendors := map[string]string{"claude": "claude-code", "codex": "codex", "opencode": "opencode"}
+	vendors := map[string]string{"claude": "claude-code", "codex": "codex", "opencode": "opencode", "deepseek-harness": "deepseek-harness"}
 	const denied, invalid = "permission_mode_not_allowed", "permission_mode_invalid"
 	for _, row := range []struct {
 		actor, agent, configured string
@@ -51,6 +53,7 @@ func TestWebStartUsesSelectedApprovalMode(t *testing.T) {
 		{actor: ownerTicket, agent: "opencode", requested: "ask", sent: "ask"},
 		{actor: grantee, agent: "opencode", configured: "allow", requested: "ask", sent: "ask"},
 		{actor: grantee, agent: "opencode", requested: "allow", code: denied},
+		{actor: ownerTicket, agent: "deepseek-harness", configured: "readOnly", requested: "attended", code: denied},
 	} {
 		name := row.actor + "/" + row.agent + "/default=" + row.configured + "/selected=" + string(row.requested)
 		t.Run(name, func(t *testing.T) {

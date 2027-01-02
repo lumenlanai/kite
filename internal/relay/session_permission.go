@@ -70,7 +70,7 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 	if ownerDefault != "" {
 		limits = append(limits, ownerDefault)
 	}
-	// attended 按定义是这一家最保守的可交互形态；没有高低表的家不再另行比较。
+	// attended 在高低表里没有位置时，只在默认档明显不比它严（放宽类、或同为逐条确认）时放行。
 	// OpenCode 的 ask 与它是同一套启动配置，判断时同样看待，下发的仍是所选的档。
 	judged := requested
 	if vendor == "opencode" && requested == "ask" {
@@ -78,9 +78,8 @@ func webPermissionMode(scope, ownerScope MachineScope, caps *wire.AgentCaps, age
 	}
 	if _, ranked := wire.PermissionModeRank(vendor, string(judged)); judged == wire.PermissionModeAttended && !ranked {
 		for _, limit := range limits {
-			// 这一家认识的默认档都不比逐条确认更严；不认识的仍按不允许处理。
-			if limit != "" && limit != permissionModeDefault && limit != wire.PermissionModeAttended &&
-				!slices.Contains(wire.PermissionModeVocabulary(vendor), string(limit)) {
+			if limit != "" && limit != permissionModeDefault && limit != wire.PermissionModeAttended && limit != requested &&
+				!slices.Contains(wire.PermissionModeRelaxing, string(limit)) {
 				return "", "permission_mode_not_allowed"
 			}
 		}
