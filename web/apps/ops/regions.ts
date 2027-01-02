@@ -258,10 +258,10 @@ export function useRegions(d: RegionDeps) {
     return !others.value && good.length === all.length && all.length > 1 ? t('ops.region.emptyAll', { n: all.length, kinds }) : t('ops.region.empty', { name: nameAll(good), kinds })
   })
   const nextLabel = computed(() => (!others.value ? '' : t(reading.value ? 'ops.region.reading' : segments.value.length > 1 ? 'ops.region.continue' : 'ops.region.more')))
-  /** 第一项是不选种类时实际查的那几种，其余是工具声明的可选值。 */
+  /** 第一项是不选种类时实际查的那几种（分地域的服务还不知道时写「种类」），其余是工具声明的可选值。 */
   const kindMenu = computed(() => {
     const [first, ...rest] = baseKinds.value.map(d.kindLabel)
-    const label = !first ? t('ops.filter.all') : rest.length ? t('ops.kind.many', { first, n: rest.length + 1, rest: rest.length }) : first
+    const label = !first ? t(regional.value ? 'ops.kind.any' : 'ops.filter.all') : rest.length ? t('ops.kind.many', { first, n: rest.length + 1, rest: rest.length }) : first
     return [{ value: '', label }, ...kindOptions.value.filter((k) => rest.length || k !== baseKinds.value[0]).map((k) => ({ value: k, label: d.kindLabel(k) }))]
   })
   /** 概况那一格：只说默认地域。 */

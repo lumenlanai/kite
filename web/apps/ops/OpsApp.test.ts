@@ -670,12 +670,12 @@ it('查看其他地域：点了才请求，失败的能单独重试，操作后�
 
   // 默认地域没读全、没权限：页头、表体与页脚不互相矛盾。
   const part = { status: 'unreachable', kinds: kinds(['server', 'ok'], ['disk', 'unreachable']) }
-  for (const [resources, line, body] of [
-    [page([region('r1', 3, part)], rowsIn('r1', 1, 3), { ...part, otherRegions: 'c0' }), '这个地域有些资源没读到。 重试', '甲城没读全 · 3 条重试查看其他地域'],
-    [page([lost('r1', { status: 'permission_denied' })], [], { status: 'permission_denied', otherRegions: 'c0' }), '当前凭据无法读取此地区的资源，请核对权限。 重试', '没有权限读取这个地域的资源。 查看其他地域'],
+  for (const [resources, line, body, kind] of [
+    [page([region('r1', 3, part)], rowsIn('r1', 1, 3), { ...part, otherRegions: 'c0' }), '这个地域有些资源没读到。 重试', '甲城没读全 · 3 条重试查看其他地域', '云服务器等 2 种'],
+    [page([lost('r1', { status: 'permission_denied' })], [], { status: 'permission_denied', otherRegions: 'c0' }), '当前凭据无法读取此地区的资源，请核对权限。 重试', '没有权限读取这个地域的资源。 查看其他地域', '种类'],
   ] as const) {
     const view = await open(resources, { health: 'partial' })
-    expect([view.get('[data-testid="ops-health-line"]').text(), view.find('.k-table-empty').exists() ? view.get('.k-table-empty').text() + foot(view) : foot(view)]).toEqual([line, body])
+    expect([view.get('[data-testid="ops-kind"] option').text(), view.get('[data-testid="ops-health-line"]').text(), view.find('.k-table-empty').exists() ? view.get('.k-table-empty').text() + foot(view) : foot(view)]).toEqual([kind, line, body])
     view.unmount()
   }
 })
