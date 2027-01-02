@@ -3,7 +3,7 @@
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-policy-geometry.mjs
 // 断言：权限弹框打开前后页面主体位置不变（浮层不占位）；保存后的提示是浮层、前后页面主体不动；费用与删除两组没有「直接执行」；
-// 中英文不混语言、不漏文案键；连接弹框的凭据一行各态等高 62；权限一段 11 个选项都是可点的单选；无横向溢出。
+// 「查看其他地域」的四种状态之间标签行、表格、页脚与各行不动；中英文不混语言、不漏文案键；连接弹框的凭据一行各态等高 62；权限一段 11 个选项都是可点的单选；无横向溢出。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -150,6 +150,48 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     if (!call.arguments?.serviceId) return { connections: listed, entries: CATALOG }
     await arrived
     return { connections: [call.arguments.serviceId === second.serviceId ? second : CONN] }
+  })
+
+  // 查看其他地域：点之前、正在查看、没读到、没读全四态下，标签行、表格、页脚与各行的位置大小不变。
+  at(`其他地域 ${size}/${theme}/${lang}`)
+  let found
+  const searching = new Promise((resolve) => { found = resolve })
+  const area = (id, zh, over = {}) => ({ id, name: L(zh, id), status: 'ok', total: 0, kinds: [{ kind: 'server', status: 'ok', count: 0 }], ...over })
+  const regionPage = (regions, rows = [], over = {}) => ({ status: 'ok', total: rows.length, rows, regions, kindOptions: ['server', 'disk', 'snapshot', 'ip', 'security_group', 'vpc'], fetchedAt: now(), ...over })
+  const near = ROWS.slice(0, 3).map((r) => ({ ...r, region: 'North' }))
+  await session(size, theme, lang, '', async (page, tag) => {
+    const F = page.frameLocator(T('app-frame'))
+    await F.locator(`${T('k-rail-item')}[data-key="svc_cloud_a"]`).click()
+    await F.locator(T('plugin-cards')).waitFor({ timeout: 8000 })
+    const foot = F.locator('.k-table-foot')
+    const layout = async () => ({ tabs: await rects(F, `${T('k-tabs')}, .k-tab, ${T('ops-kind')}`), table: await rects(F, T('k-table')), foot: await rects(F, '.k-table-foot'), rows: await rects(F, T('k-table-row')) })
+    let before
+    const state = async (name, text) => {
+      await foot.filter({ hasText: text }).waitFor({ timeout: 8000 })
+      const now = await layout()
+      before ??= now
+      check(now.rows.length === 3 && now.foot[0]?.[3] === 41, `${tag} ${name}：应有 3 行、页脚高 41，实为 ${now.rows.length} 行、${now.foot[0]?.[3]}`)
+      check(same(before, now), `${tag} ${name}：版面变了：${JSON.stringify([before, now])}`)
+      const scrolls = await F.locator(T('ops-page')).evaluate((e) => [document.documentElement.scrollHeight - innerHeight, document.documentElement.scrollWidth - innerWidth, e.querySelector('.k-table-foot').scrollWidth - e.querySelector('.k-table-foot').clientWidth])
+      check(scrolls.every((n) => n <= 0), `${tag} ${name}：整页或页脚溢出 ${scrolls}`)
+      const words = (await F.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')
+      check(!KEY_LEAK.test(words) && !(lang === 'en' && /[一-鿿]/.test(words)), `${tag} ${name}：漏出文案键或混语言：${words.slice(0, 200)}`)
+      await page.screenshot({ path: path.join(out, `regions-${name}-${size}-${theme}-${lang}.png`) })
+    }
+    await state('before', lang === 'zh' ? '查看其他地域' : 'See other regions')
+    await F.locator(T('ops-region-next')).click()
+    await state('reading', lang === 'zh' ? '正在查看其他地域…' : 'Checking other regions…')
+    found()
+    await state('failed', lang === 'zh' ? '南区没读到' : 'South failed')
+    await F.locator(T('ops-region-retry')).click()
+    await state('partial', lang === 'zh' ? '南区没读全' : 'South incomplete')
+  }, async (call) => {
+    const first = regionPage([area('North', '北区', { total: 3 })], near, { otherRegions: 'c0' })
+    if (call.name === 'kite_get_ops_overview') return { connections: [{ ...CONN, resources: first }], entries: CATALOG }
+    if (call.name !== 'kite_list_ops_resources') return replyTo(call.name, '')
+    if (call.arguments?.region) return regionPage([area('South', '南区', { status: 'unreachable', kinds: [{ kind: 'server', status: 'ok', count: 0 }, { kind: 'disk', status: 'unreachable' }] })])
+    await searching
+    return regionPage([area('South', '南区', { status: 'unreachable', kinds: undefined })])
   })
 
   // 2) 连接弹框：凭据一行各态等高 62，权限一段 11 个选项

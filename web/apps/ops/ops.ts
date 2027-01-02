@@ -4,7 +4,8 @@ import { computed, inject, reactive, ref, watch, type InjectionKey } from 'vue'
 import { KiteAppError, toast, type HostTarget, type KiteApp, type ToolResult } from '../../packages/kite-app-ui/src'
 import { HEALTH_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, vaultParams } from './format'
 import { locale, setLocale, t, type MessageKey } from './i18n'
-import type { OpsCallView, OpsCallsPage, OpsConnection, OpsKindCount, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
+import { isPartial, toSegment, useRegions } from './regions'
+import type { OpsCallView, OpsCallsPage, OpsConnection, OpsProvide, OpsResource, OpsResourceActionCall, OpsResources } from '../../src/wire/events'
 import type { OpsCatalogEntry, OpsOverview } from '../../src/wire/apps'
 import type { PluginView } from '../../src/wire/plugins'
 
@@ -154,65 +155,50 @@ export function useOps(app: KiteApp) {
   const tab = ref<Tab>('resources')
   const kindFilter = ref('')
   const memberFilter = ref('')
-  const resRows = ref<OpsResource[]>([])
-  const resNext = ref('')
-  const resTotal = ref(0)
-  const resKinds = ref<OpsKindCount[]>([])
-  const resStatus = ref<OpsResources['status']>()
-  const kindsSeen = ref<string[]>([])
   const calls = ref<OpsCallView[]>([])
   const callsNext = ref('')
-  const loadingMore = ref(false)
-  const tableFailed = ref(false)
+  const callsMore = ref(false)
+  const callsFailed = ref(false)
   const isTeam = computed(() => shown.value.some((c) => c.scope !== 'user'))
   const members = computed(() => [...new Set(calls.value.filter((a) => a.who.kind === 'member').map((a) => a.who.name))])
-  const kindLabel = (k: string) => (['server', 'disk', 'snapshot', 'ip', 'security_group', 'domain', 'dns_record', 'mail_domain', 'runner'].includes(k) ? t(`ops.kind.${k}` as MessageKey) : k)
+  const kindLabel = (k: string) => (['server', 'disk', 'snapshot', 'ip', 'security_group', 'vpc', 'domain', 'dns_record', 'mail_domain', 'runner'].includes(k) ? t(`ops.kind.${k}` as MessageKey) : k)
   const resourceTotal = (r: OpsResources | undefined) => (r?.kinds?.some((kind) => kind.status === 'unreachable') ? '—' : r?.total ?? 0)
+  const region = useRegions({ call, kindFilter, kindLabel, serviceId: () => cur.value?.serviceId ?? '', shut: (e) => shut(e), onDefault: (page) => readDefault(page) })
+  const resRows = region.rows
+  const resKinds = computed(() => region.segments.value[0]?.kinds ?? [])
+  const resStatus = computed(() => region.segments.value[0]?.status)
   const resourceCounts = computed(() => resKinds.value.map((item) => {
     if (item.status === 'not_activated') return t('ops.res.snapshotNotActivated')
     const kind = kindLabel(item.kind)
     return item.status === 'unreachable' ? t('ops.res.kindUnavailable', { kind }) : t('ops.res.kindCount', { kind, n: item.count ?? 0 })
   }).join(' · '))
+  const tileResources = (c: OpsConnection) => region.tile(c.serviceId, c.resources) ?? t('ops.tile.resources', { n: resourceTotal(c.resources) })
   const showResources = computed(() => tab.value === 'resources' && sel.value !== 'all' && !!cur.value)
-  const hasMore = computed(() => (showResources.value ? !!resNext.value : !!callsNext.value))
-  const rowCount = computed(() => (showResources.value ? resTotal.value || resRows.value.length : calls.value.length))
+  const hasMore = computed(() => (showResources.value ? region.hasMore.value : !!callsNext.value))
+  const loadingMore = computed(() => (showResources.value ? !!region.working.value : callsMore.value))
+  const tableFailed = computed(() => (showResources.value ? region.failed.value : callsFailed.value))
+  const rowCount = computed(() => (showResources.value ? region.total.value : calls.value.length))
 
-  function seedResources(c: OpsConnection | undefined) {
-    resRows.value = c?.resources?.rows ?? []
-    resNext.value = c?.resources?.next ?? ''
-    resTotal.value = c?.resources?.total ?? 0
-    resKinds.value = c?.resources?.kinds ?? []
-    resStatus.value = c?.resources?.status
-    kindsSeen.value = [...new Set([...resRows.value.map((r) => r.kind), ...resKinds.value.filter((k) => (k.count ?? 0) > 0).map((k) => k.kind)])]
-  }
-  let tableSeq = 0
-  async function refreshTable(reset = true) {
-    const mine = ++tableSeq
-    tableFailed.value = false
+  let callsSeq = 0
+  async function readCalls(reset = true) {
+    const mine = ++callsSeq
+    callsFailed.value = false
     try {
-      if (showResources.value && cur.value) {
-        const page = await call<OpsResources>('kite_list_ops_resources', { serviceId: cur.value.serviceId, kind: kindFilter.value, cursor: reset ? '' : resNext.value })
-        if (mine !== tableSeq) return
-        resRows.value = reset ? page.rows : [...resRows.value, ...page.rows]
-        resNext.value = page.next ?? ''
-        resTotal.value = page.total
-        if (reset) resKinds.value = page.kinds ?? []
-        resStatus.value = page.status
-      } else {
-        const page = await call<OpsCallsPage>('kite_list_ops_calls', { serviceId: sel.value === 'all' ? '' : sel.value, member: memberFilter.value, cursor: reset ? '' : callsNext.value })
-        if (mine !== tableSeq) return
-        calls.value = reset ? page.calls : [...calls.value, ...page.calls]
-        callsNext.value = page.next ?? ''
-      }
+      const page = await call<OpsCallsPage>('kite_list_ops_calls', { serviceId: sel.value === 'all' ? '' : sel.value, member: memberFilter.value, cursor: reset ? '' : callsNext.value })
+      if (mine !== callsSeq) return
+      calls.value = reset ? page.calls : [...calls.value, ...page.calls]
+      callsNext.value = page.next ?? ''
     } catch (e) {
-      if (mine === tableSeq && !shut(e)) tableFailed.value = true
+      if (mine === callsSeq && !shut(e)) callsFailed.value = true
     }
   }
+  const refreshTable = () => (showResources.value ? region.readFirst() : readCalls())
   async function more() {
-    if (loadingMore.value || !hasMore.value) return
-    loadingMore.value = true
-    await refreshTable(false)
-    loadingMore.value = false
+    if (showResources.value) return region.more()
+    if (callsMore.value || !hasMore.value) return
+    callsMore.value = true
+    await readCalls(false)
+    callsMore.value = false
   }
   function choose(id: string, remember = true) {
     sel.value = id
@@ -220,8 +206,8 @@ export function useOps(app: KiteApp) {
     memberFilter.value = ''
     const c = shown.value.find((x) => x.serviceId === id)
     tab.value = c && provides(c, 'resources') ? 'resources' : 'activity'
-    seedResources(c)
-    tableFailed.value = false
+    region.seed(c?.resources)
+    callsFailed.value = false
     if (tab.value === 'activity') void refreshTable()
     if (remember) void app.saveState({ service: id }).catch(() => {})
   }
@@ -235,7 +221,7 @@ export function useOps(app: KiteApp) {
   }
   watch(memberFilter, () => void refreshTable())
   watch(shown, (list) => {
-    if (sel.value !== 'all' && !list.some((c) => c.serviceId === sel.value)) sel.value = 'all'
+    if (sel.value !== 'all' && !list.some((c) => c.serviceId === sel.value)) { sel.value = 'all'; region.seed(undefined) }
   })
 
   // ── 概况 ──
@@ -251,18 +237,21 @@ export function useOps(app: KiteApp) {
   }
   async function readOne(serviceId: string, refresh: boolean, mine: number) {
     let next: OpsConnection | undefined
+    const token = region.mark()
     try {
       next = (await call<OpsOverview>('kite_get_ops_overview', { serviceId, refresh: refresh || undefined })).connections?.find((c) => c.serviceId === serviceId)
     } catch { /* 下面按这一家读不到处理 */ }
     if (mine !== loadSeq) return
     conns.value = conns.value.map((c) => (c.serviceId === serviceId ? next ?? { ...c, pending: false, health: 'unreachable' as const, healthCode: undefined } : c))
-    if (sel.value === serviceId && showResources.value && !kindFilter.value) seedResources(cur.value)
+    if (sel.value === serviceId && showResources.value && !kindFilter.value) region.backfill(cur.value?.resources, token)
   }
   /** own：只等这一家读完（改权限、资源操作）；listedNow：名称一列出来就调。 */
   async function load(refresh = false, connectedCatalog?: string, own?: string, listedNow?: () => void) {
     const mine = ++loadSeq
-    const settle = () => {
-      if (showResources.value) { if (!kindFilter.value) seedResources(cur.value) } else void refreshTable()
+    // 已经读出来的各段不收回：只有还没有内容，或这次列出时就带着结果，才换默认地域那一段。
+    const settle = (listed: OpsConnection[] = []) => {
+      if (!showResources.value) void refreshTable()
+      else if (!kindFilter.value && (!region.segments.value.length || listed.some((c) => c.serviceId === sel.value && !c.pending))) region.backfill(cur.value?.resources)
     }
     try {
       const view = await call<OpsOverview>('kite_get_ops_overview', { probe: false, refresh: refresh || undefined })
@@ -275,7 +264,7 @@ export function useOps(app: KiteApp) {
       })
       entries.value = view.entries ?? []
       phase.value = 'ready'
-      settle()
+      settle(listed)
       const reads = new Map(listed.filter((c) => c.pending).map((c) => [c.serviceId, readOne(c.serviceId, refresh, mine)]))
       listedNow?.()
       await (own ? reads.get(own) : Promise.all(reads.values()))
@@ -340,20 +329,30 @@ export function useOps(app: KiteApp) {
       if (!quiet) await refused(e, c.name, false, 'ops_act')
     }
   }
+  /** 默认地域重读到了：概况里的资源换成新的，原先因资源读不到的提示随之消失。 */
+  function readDefault(page: OpsResources) {
+    const c = cur.value
+    if (!c || page.status !== 'ok') return
+    const denied = c.billing?.status === 'permission_denied'
+    const health = c.health === 'partial' ? { health: denied ? 'partial' as const : 'ok' as const, healthCode: denied ? 'ops_permission_denied' : undefined } : {}
+    // 单读一个地域的返回不带「还有哪些地域」，沿用概况里的，换走再回来入口还在。
+    const { otherRegions, regionsLeft, kindOptions } = c.resources ?? {}
+    conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? { ...x, resources: { otherRegions, regionsLeft, kindOptions, ...page }, ...health } : x))
+  }
   async function retryResources(c: OpsConnection) {
     if (busy.value) return
     busy.value = 'retry'
     try {
-      const page = await call<OpsResources>('kite_list_ops_resources', { serviceId: c.serviceId })
+      const id = region.segments.value[0]?.id
+      if (id && !kindFilter.value) return await region.rebuild([id])
+      const page = await call<OpsResources>('kite_list_ops_resources', { serviceId: c.serviceId, region: id })
       if (cur.value?.serviceId !== c.serviceId) return
       if (page.status !== 'ok') {
         toast(t(page.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), { tone: 'bad' })
         return
       }
-      const billingDenied = c.billing?.status === 'permission_denied'
-      const next: OpsConnection = { ...c, resources: page, health: billingDenied ? 'partial' : 'ok', healthCode: billingDenied ? 'ops_permission_denied' : undefined }
-      conns.value = conns.value.map((x) => (x.serviceId === c.serviceId ? next : x))
-      if (!kindFilter.value) seedResources(next)
+      readDefault(page)
+      if (!kindFilter.value) region.backfill(page)
     } catch (e) {
       await refused(e, c.name)
     } finally {
@@ -371,7 +370,7 @@ export function useOps(app: KiteApp) {
     const c = cur.value
     if (!c || c.pending || c.health === 'ok') return null
     if (c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')) {
-      return { msg: t(c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), action: t('ops.line.retry'), run: () => void retryResources(c) }
+      return { msg: t(isPartial(toSegment(c.resources)) ? 'ops.line.resourcesPartial' : c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'), action: t('ops.line.retry'), run: () => void retryResources(c) }
     }
     const name = c.name
     const text: Record<string, [string, string, () => void]> = {
@@ -398,6 +397,12 @@ export function useOps(app: KiteApp) {
   }
 
   // ── 行上的动作 ──
+  /** 动过一行之后：重读这一家的概况，再重读这一行所在的地域；其他地域不动。 */
+  async function reread(row: OpsResource) {
+    const id = cur.value?.serviceId
+    await load(true, undefined, id)
+    if (showResources.value && cur.value?.serviceId === id) await region.rebuildRow(row)
+  }
   async function runAction(row: OpsResource, a: OpsResourceActionCall) {
     if (busy.value) return
     busy.value = `${row.id}/${a.action}`
@@ -405,8 +410,7 @@ export function useOps(app: KiteApp) {
       const result = await app.callTool(a.tool, plain(a.arguments))
       if (result.isError) throw failure(result)
       toast(t('ops.act.sent', { act: a.label, name: row.name }))
-      await load(true, undefined, cur.value?.serviceId)
-      if (showResources.value) await refreshTable()
+      await reread(row)
     } catch (e) {
       await refused(e, cur.value?.name, true, 'ops_act', a.tool)
     } finally {
@@ -423,14 +427,14 @@ export function useOps(app: KiteApp) {
     if (row.terminal?.state === 'ready' && target) {
       await hostOpen('server.terminal', target)
     } else if (row.terminal?.state === 'not_joined' && row.terminal.joinable) {
-      if (await hostOpen('server.join', { serverId: row.terminal.serverId, name: row.name, address: row.terminal.address })) await load(true)
+      if (await hostOpen('server.join', { serverId: row.terminal.serverId, name: row.name, address: row.terminal.address })) await reread(row)
     }
   }
   const canOpenDevice = (row: OpsResource) => row.actions.includes('open_device') && !!row.deviceId
   const openDevice = (row: OpsResource) => hostOpen('device', { machineId: row.deviceId })
   const canRelease = (row: OpsResource) => row.actions.includes('release') && !!row.deviceId
   async function release(row: OpsResource) {
-    if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await load(true)
+    if (await hostOpen('server.release', { serverId: row.deviceId, name: row.name })) await reread(row)
   }
   // 终端会话数：宿主随上下文给每台服务器开着几个会话（只有自带应用拿得到）
   const terminals = ref<Record<string, number>>({})
@@ -449,8 +453,8 @@ export function useOps(app: KiteApp) {
     clearTimeout(tipTimer)
     tipTimer = setTimeout(() => { tip.value = '' }, 5000)
   }
-  function linkUnavailable(row: OpsResource | undefined) {
-    const terminal = row?.terminal
+  function linkUnavailable(row: OpsResource) {
+    const terminal = row.terminal
     const reasons: Record<string, MessageKey> = {
       not_joined: terminal?.joinable ? 'terminal.notJoined.joinable' : 'terminal.notJoined',
       joining: 'terminal.joining',
@@ -462,7 +466,7 @@ export function useOps(app: KiteApp) {
 
   // ── 地址承接：读一次、先从地址里抹掉，再做事 ──
   let pending: { path: string; query: Query } | null = null
-  const INTAKE = ['service', 'tab', 'connect', 'card', 'terminal', 'server']
+  const INTAKE = ['service', 'tab', 'connect', 'card', 'terminal', 'server', 'kind']
   const until = (ready: () => boolean) => new Promise<void>((resolve) => {
     if (ready()) return resolve()
     const stop = watch(ready, (ok) => { if (ok) { stop(); resolve() } })
@@ -486,7 +490,7 @@ export function useOps(app: KiteApp) {
     if (q.terminal === 'open' && q.server) {
       const chosen = sel.value
       await until(() => !reading.value || shown.value.some((c) => c.resources?.rows?.some((r) => r.terminal?.serverId === q.server)))
-      await terminalLink(q.server, sel.value === chosen)
+      await terminalLink(q.server, sel.value === chosen, q.kind)
     }
   }
   // 从「等你决定」里的「去连接」卡过来：这家还没有连接 → 开连接弹框；已有但没连好 → 换原连接的凭据；已连好 → 说一句并试连一次。
@@ -500,7 +504,7 @@ export function useOps(app: KiteApp) {
     }
   }
   /** mayChoose：等待期间用户没换过选中项，才替用户选到那台服务器所在的一家。 */
-  async function terminalLink(serverId: string, mayChoose: boolean) {
+  async function terminalLink(serverId: string, mayChoose: boolean, kind?: string) {
     const find = (rows: OpsResource[] | undefined) => rows?.find((r) => r.terminal?.serverId === serverId)
     let row = find(resRows.value)
     if (!row) {
@@ -511,7 +515,10 @@ export function useOps(app: KiteApp) {
       }
     }
     if (row?.terminal?.state === 'ready' && terminalTarget(row)) await openTerminal(row)
-    else linkUnavailable(row)
+    else if (row) linkUnavailable(row)
+    // 这一行还没读到：链接写明了类型就直接打开，结果由终端面板说；没写的只提示，不替用户去查其他地域。
+    else if (kind === 'ssh' || kind === 'host') await hostOpen('server.terminal', { serverId, kind })
+    else showTip(t('terminal.findFirst'))
   }
 
   async function start() {
@@ -534,8 +541,8 @@ export function useOps(app: KiteApp) {
 
   return reactive({
     conns, phase, busy, shown, sel, cur, attention, unbilled, reading, totals, healthName, attentionText,
-    curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, resRows, resKinds, resStatus, kindsSeen, calls, loadingMore, tableFailed,
-    isTeam, members, kindLabel, resourceTotal, resourceCounts, showResources, hasMore, rowCount,
+    curPlugin, thirdParty, entryOf, provides, tab, kindFilter, memberFilter, region, resRows, resKinds, resStatus, calls, loadingMore, tableFailed,
+    isTeam, members, kindLabel, resourceTotal, tileResources, resourceCounts, showResources, hasMore, rowCount,
     healthLine, accountLine, callWhat, callWhere,
     start, load, choose, pickTab, pickKind, refreshTable, more, allow, refused, connect, settings, policy, runAction, canTerminal, openTerminal, canOpenDevice, openDevice, canRelease, release,
     terminalCount, terminalLabel, tip,
