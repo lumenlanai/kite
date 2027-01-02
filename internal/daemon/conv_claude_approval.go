@@ -14,6 +14,9 @@ import (
 // 只认「工具名」或「工具名(条件)」的写法，条件里不许再带括号、长度有限。
 var approvalAutoModeRuleRE = regexp.MustCompile(`^Rule [A-Za-z][A-Za-z0-9_-]*(?:\([^()]{0,200}\))? from (?:[a-z]+ ){1,3}settings overrides auto mode\. /permissions to let auto mode decide$`)
 
+// approvalRuleHeadRE 认那一句开头的规则名。条件必须在同一行里闭合：跨行的括号分不清是条件还是另起的提示。
+var approvalRuleHeadRE = regexp.MustCompile(`^Rule [A-Za-z][A-Za-z0-9_-]*(?:\([^()]{0,200}\))?(?: |$)`)
+
 // claudeWarningArea 读警示区：lines 是收尾横线与问句之间的那几行。命令框里除了几句已知的普通说明，
 // 有任何别的内容都算高风险，不认具体措辞；其他工具的框只认危险提示与倒计时两种写法。
 func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
@@ -33,7 +36,9 @@ func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
 	}
 	// 危险提示与倒计时一律高风险，折行的规则说明吞不掉它们。
 	high := strings.Contains(joined, "will automatically block this request in") ||
-		slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, "Dangerous ") })
+		slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, "Dangerous ") }) ||
+		// 命令框里带 ⚠ 的行先逐行认出来，跳过规则说明时带不过去。
+		commandBox && slices.ContainsFunc(rows, func(row string) bool { return strings.Contains(row, "⚠") })
 	for i := 0; commandBox && i < len(rows); i++ {
 		if rows[i] == "/permissions to update rules" {
 			continue
@@ -64,6 +69,9 @@ func claudeWarningArea(lines []string, commandBox bool) *menuApproval {
 
 // claudeAutoModeRuleEnd 返回从 rows[start] 起折行拼成那一句普通说明的末行下标，不是那一句时返回 -1。
 func claudeAutoModeRuleEnd(rows []string, start int) int {
+	if !approvalRuleHeadRE.MatchString(rows[start]) {
+		return -1
+	}
 	for end := start; end < len(rows); end++ {
 		if approvalAutoModeRuleRE.MatchString(strings.Join(rows[start:end+1], " ")) {
 			return end

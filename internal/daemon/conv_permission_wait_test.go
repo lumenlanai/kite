@@ -394,6 +394,9 @@ func TestPermissionBoxRiskMarks(t *testing.T) {
 		{"text before the note", " This command removes files\n" + autoNote, "high"},
 		{"text after the note", autoNote + " and removes files", "high"},
 		{"text inside the rule name", " Rule Bash removes files from user settings overrides auto mode. /permissions to let auto mode decide", "high"},
+		{"condition across rows", " Rule Bash(git push:*\n --force) from user settings overrides auto mode. /permissions to let auto mode decide", "high"},
+		{"warning inside the condition", " Rule Bash(git push:*\n ⚠ This command removes files\n ) from user settings overrides auto mode. /permissions to let auto mode decide", "high"},
+		{"warning inside an ask rule", " Rule Bash(echo:*) from shared project settings\n ⚠ This command removes files\n says to ask.", "high"},
 		{"extra text ahead of another rule", autoNote + " and removes files\n Rule Bash(echo:*) from shared project settings says to ask.", "high"},
 	} {
 		_, menu = open(permScreenFixture(t, "bash-collapsed-dangerous", warning, sample.area), command)
