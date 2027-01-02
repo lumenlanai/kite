@@ -757,7 +757,10 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	}
 	call.Status, call.Code = status, ""
 	call.retainArgs = status == "succeeded"
-	call.Result = boundOpsResult(reply.Result, false, opsResultMaxBytes)
+	// A success receipt already on record stays: registering what was made reads it.
+	if len(call.Result) == 0 || opsRefused(call.Result) {
+		call.Result = boundOpsResult(reply.Result, false, opsResultMaxBytes)
+	}
 	if status == "failed" {
 		call.Code = "ops_upstream_rejected"
 	}

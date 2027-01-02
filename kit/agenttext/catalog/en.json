@@ -175,6 +175,7 @@
   "ops.card.no_inputs": "Nothing else to check. It runs once you approve.",
   "ops.card.unknown": "Couldn't find out which one this is. If you're not sure, decline and ask the agent first.",
   "ops.error.ops_not_allowed": "You haven’t allowed agents to do this",
+  "ops.error.server_billing_unknown.start": "Kite can't work out what this server will cost once it's running, so it wasn't started. Common reasons are fixed-bandwidth billing or extra charges such as a paid image. Start it in your cloud provider's console, and check the cost there.",
   "ops.error.mcp_input_invalid": "Check the resource type or page parameter.",
   "ops.tool.withdraw": "For an ops call, pass the original card ID from needs_confirmation.decisionIds. After withdrawal, check kite_get_ops_call. Calling the original tool again requires a new confirmation.",
   "ops.error.ops_policy_invalid": "Costly and deleting operations can at most ask you first",
